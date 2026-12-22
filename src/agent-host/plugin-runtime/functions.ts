@@ -24,6 +24,7 @@ import {
   type HttpTransport,
 } from './network'
 import { ownCalls, type PluginOwnDeps } from './own-api'
+import { jobCalls, type PluginJobsApiDeps } from './jobs-api'
 import { profileCalls, supportsProfiles, type PluginProfileDeps } from './profiles-api'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { providersCalls, type PluginProvidersDeps } from './providers-api'
@@ -109,6 +110,8 @@ export interface PluginApiDeps {
   info?: PluginInfoDeps
   /** The bridge to protected local settings on desktop hosts. */
   profiles?: PluginProfileDeps
+  /** Host-managed platform 2 background jobs (`yuyu.jobs.*`). */
+  jobs?: PluginJobsApiDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -184,6 +187,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...socketCalls,
     ...ownCalls(deps.own),
     ...profileCalls(deps.profiles),
+    ...jobCalls(deps.jobs),
     'requests.answer': relayCall(deps.channels),
     ...sessionCalls(deps.sessions),
     ...botCalls,

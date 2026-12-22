@@ -471,6 +471,46 @@ describe('host-sessions per-host localStorage persistence and migration', () => 
   })
 })
 
+describe("requests to another computer's Marketplace", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('ask for the language shown here and word a refusal in it by its code', async () => {
+    const refusal = (code: string) => ({
+      name: 'PortRequestError',
+      code: 'unavailable',
+      message: 'This version was withdrawn.',
+      data: { code },
+    })
+    const { requestMock } = await setupModule(createQuotaStorage(), {
+      request: (_hostId, method) =>
+        Promise.reject(refusal(method === 'market.addSkill' ? 'withdrawn' : 'failed')),
+    })
+    const [{ errorMessage, hostAt }, { applyLanguage }] = await Promise.all([
+      import('@renderer/lib/host'),
+      import('@renderer/lib/i18n'),
+    ])
+    applyLanguage('zh-CN')
+    try {
+      const source = { kind: 'kettu' as const, id: 'pdf-tools' }
+      const refused = await hostAt(HOST_A, 'market.addSkill', { source }).catch((e: unknown) => e)
+      expect(requestMock).toHaveBeenLastCalledWith(HOST_A, 'market.addSkill', {
+        source,
+        locale: 'zh-CN',
+      })
+      expect(errorMessage(refused)).toBe('这个版本已被撤回。')
+
+      // A computer from before takes no params here, and only its own words say why it failed.
+      const failed = await hostAt(HOST_A, 'market.account', undefined).catch((e: unknown) => e)
+      expect(requestMock).toHaveBeenLastCalledWith(HOST_A, 'market.account', undefined)
+      expect(errorMessage(failed)).toBe('This version was withdrawn.')
+    } finally {
+      applyLanguage('en')
+    }
+  })
+})
+
 describe('host-sessions connection epoch and readLists failure guards', () => {
   beforeEach(() => {
     vi.useFakeTimers()

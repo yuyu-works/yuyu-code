@@ -428,6 +428,8 @@ import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
 import { PluginPages } from './plugin-runtime/pages'
+import { PluginJobBridge } from './plugin-runtime/job-bridge'
+import { PluginJobs } from './plugin-runtime/jobs'
 import { ProfileRequests } from './plugin-runtime/profile-requests'
 import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
@@ -1279,6 +1281,8 @@ export class AgentHost {
   private readonly pluginFiles = new PluginFiles()
   readonly profileRequests = new ProfileRequests((message) => this.options.send(message))
   readonly mediaParser = new MediaParser((message) => this.options.send(message))
+  readonly pluginJobBridge = new PluginJobBridge((message) => this.options.send(message))
+  private readonly pluginJobs: PluginJobs
   /** Private host adapter for trusted page actions. No general-purpose port or script method. */
   readonly pluginMedia = new PluginMedia({
     device: (portId) =>
@@ -1333,6 +1337,14 @@ export class AgentHost {
         platform: (id) =>
           this.pluginScripts.syncing ? undefined : this.plugins.profilePlatform(id),
         request: (id, query) => this.profileRequests.request(id, query),
+      },
+      jobs: {
+        available: () => this.options.isDesktopApp === true,
+        submit: (context, input) => this.pluginJobs.submit(context, input),
+        get: (pluginId, input) => this.pluginJobs.get(pluginId, input),
+        list: (pluginId, input) => this.pluginJobs.list(pluginId, input),
+        cancel: (pluginId, input) => this.pluginJobs.cancel(pluginId, input),
+        retryDownload: (pluginId, input) => this.pluginJobs.retryDownload(pluginId, input),
       },
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
@@ -1471,8 +1483,14 @@ export class AgentHost {
     },
     call: (pluginId: string, name: string, args: unknown[]) =>
       this.pluginHost.call(pluginId, name, args),
-    hookReply: (pluginId: string, name: string, payload: unknown, deadline?: PluginDeadline) =>
-      this.pluginHost.hookReply(pluginId, name, payload, deadline),
+    hookReply: (
+      pluginId: string,
+      name: string,
+      payload: unknown,
+      deadline?: PluginDeadline,
+      invocation?: string,
+    ) => this.pluginHost.hookReply(pluginId, name, payload, deadline, invocation),
+    runWithInvocation: this.pluginHost.runWithInvocation.bind(this.pluginHost),
   }
   /** The tools of the plugins that are on, which Kettu's MCP service lists. */
   private readonly pluginTools = new PluginTools({
@@ -1577,6 +1595,34 @@ export class AgentHost {
 
   private constructor(private readonly options: HostOptions) {
     const { platform } = options
+    this.pluginJobs = new PluginJobs({
+      dir: path.join(options.userDataPath, 'plugin-jobs'),
+      hostLabel: () => this.localHostName(),
+      isDesktopApp: () => this.options.isDesktopApp === true,
+      owner: (pluginId) => {
+        const owner = this.pluginScripts.syncing ? null : this.plugins.jobOwner(pluginId)
+        return owner && { ...owner, permissions: this.pluginHost.permissionsOf(pluginId) }
+      },
+      windows: () => this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id)),
+      isLocalWindow: (portId) =>
+        this.options.isDesktopApp === true &&
+        this.hub.isInteractivePort(portId) &&
+        this.hub.deviceOf(portId) === null,
+      send: (ports, event) => this.hub.send(ports, event),
+      emitPluginEvent: (pluginId, event, payload) => {
+        if (!this.pluginHost.status().some((s) => s.id === pluginId && s.state === 'active')) return
+        void this.pluginHost.deliverEvent(pluginId, event, payload).catch(() => {})
+      },
+      pinMedia: (origin, refs, job) => this.pluginMedia.pin(origin, refs, job),
+      takeMedia: (origin, job) => this.pluginMedia.take(origin, job),
+      unpinMedia: (job) => this.pluginMedia.unpin(job),
+      prepareProfile: (input) => this.pluginJobBridge.prepare({ callId: mcpId(), ...input }),
+      executeJob: (input) => this.pluginJobBridge.execute(input),
+      pollJob: (input) => this.pluginJobBridge.poll(input),
+      downloadItem: (input) => this.pluginJobBridge.download(input),
+      abortCall: (callId) => this.pluginJobBridge.abort(callId),
+      log: (level, message) => writeLog(level, 'plugins', message),
+    })
     this.settings = options.settings
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
     this.personalAgentV1 = options.personalAgentV1 ?? PERSONAL_AGENT_V1
@@ -5448,6 +5494,7 @@ export class AgentHost {
     host.plugins.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
     host.pushProfileOwners()
+    await host.pluginJobs.recover()
     await host.pluginScripts.sync(host.plugins.scripts())
     host.enabledPluginIds = new Set(
       Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
@@ -8312,8 +8359,13 @@ export class AgentHost {
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
         this.pluginMedia.clear(prevId)
+        void this.pluginJobs.pluginChanged(prevId, null)
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
       }
+    }
+    for (const id of currentEnabled) {
+      const owner = this.plugins.jobOwner(id)
+      void this.pluginJobs.pluginChanged(id, owner?.revision ?? null)
     }
     this.enabledPluginIds = currentEnabled
 
@@ -8788,6 +8840,9 @@ export class AgentHost {
           host: await this.collectDiagnostics(),
           logDir: logFolder(),
           crashDir: typeof message.crashDir === 'string' ? message.crashDir : null,
+          ...(Array.isArray(message.sensitiveDumpWindows)
+            ? { sensitiveDumpWindows: message.sensitiveDumpWindows }
+            : {}),
           screenshot:
             typeof message.screenshot === 'string'
               ? new Uint8Array(Buffer.from(message.screenshot, 'base64'))
@@ -10410,6 +10465,7 @@ export class AgentHost {
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
+      this.pluginJobs.stop()
       this.pluginHost.stop()
       this.load.stop()
       this.shortage.stop() // yuyu: ours
@@ -10461,6 +10517,7 @@ export class AgentHost {
         this.skillUsage.flush(),
         this.marketBundles.flush(),
         this.plugins.flush(),
+        this.pluginJobs.flush(),
         this.publishDrafts.flush(),
         this.publishStaging.disposeAll(),
         this.workflowLibrary.flush(),
@@ -12133,9 +12190,15 @@ export class AgentHost {
       'plugins.pageData': (params, ctx) => this.pluginPages.data(ctx, params),
       'plugins.pageAction': (params, ctx) => this.pluginPages.action(ctx, params),
       'plugins.pageClose': (params, ctx) => this.pluginPages.close(ctx, params),
-      'plugins.pageMedia': ({ pluginId, instance, ref }, ctx) => {
+      'plugins.pageMedia': async ({ pluginId, instance, ref }, ctx) => {
         const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
         if (!origin) return null
+        if (ref.startsWith('pjo_')) {
+          const output = await this.pluginJobs.readOutputThumbnail(pluginId, ref)
+          if (!output) return null
+          const base64 = Buffer.from(output.bytes).toString('base64')
+          return { dataUrl: `data:${output.mime};base64,${base64}` }
+        }
         try {
           const bytes = Buffer.from(this.pluginMedia.thumbnail(origin, ref))
           return { dataUrl: `data:image/webp;base64,${bytes.toString('base64')}` }
@@ -12143,6 +12206,23 @@ export class AgentHost {
           return null
         }
       },
+      'plugins.pendingJobConsents': (_params, { portId }) => ({
+        asks: this.pluginJobs.pendingConsents(portId),
+      }),
+      'plugins.answerJobConsent': (params, { portId }) =>
+        this.pluginJobs.answerConsent(params, portId),
+      'plugins.jobGet': ({ pluginId, job }, { portId }) => ({
+        job: this.pluginJobs.jobCard(pluginId, job, portId),
+      }),
+      'plugins.jobCancel': async ({ pluginId, job }, { portId }) => ({
+        job: await this.pluginJobs.hostCancel(pluginId, job, portId),
+      }),
+      'plugins.jobRetryDownload': async ({ pluginId, job, index }, { portId }) => ({
+        job: await this.pluginJobs.hostRetryDownload(pluginId, job, index, portId),
+      }),
+      'plugins.jobCheckStatus': async ({ pluginId, job }, { portId }) => ({
+        job: await this.pluginJobs.hostCheckStatus(pluginId, job, portId),
+      }),
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),

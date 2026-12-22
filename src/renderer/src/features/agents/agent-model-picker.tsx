@@ -156,6 +156,7 @@ import {
   type BotAgentChoice,
 } from '@renderer/lib/bot-ui-state'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
@@ -2004,7 +2005,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             {t('agentPicker.failedTitle', { agent: shownStatus.name })}
           </div>
           <div className="kettu-agent-picker__state-desc">
-            {shownStatus.detail ?? tSession('newSession.picker.failed')}
+            {statusDetail(shownStatus) ?? tSession('newSession.picker.failed')}
           </div>
           {hostId === null && (
             <button

@@ -52,7 +52,9 @@ describe('plugin discovery and installation', () => {
           platform: 2,
         })
         expect(preview.blocked === null).toBe(options.supported)
-        expect(preview.promptPermissions).toEqual(options.isDesktopApp ? ['yuyu.profiles.use'] : [])
+        expect(preview.promptPermissions).toEqual(
+          options.isDesktopApp ? ['yuyu.profiles.use', 'yuyu.jobs.submit'] : [],
+        )
         const local = await window.request('market.inspectLocal', { path: host.project })
         const github = await window.request('market.inspectGithub', { url: 'sample/profiles' })
         expect([local.items, github.items]).toMatchObject([

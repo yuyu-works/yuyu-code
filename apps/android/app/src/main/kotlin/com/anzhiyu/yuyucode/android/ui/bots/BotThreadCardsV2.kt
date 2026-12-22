@@ -1668,7 +1668,7 @@ fun BotWorkRequestCard(
                     ) {
                         if (rejectOpt != null) {
                             YuyuButton(
-                                text = rejectOpt.name.ifBlank { YuyuStrings.t("Deny") },
+                                text = localizedPermissionOptionLabel(rejectOpt).ifBlank { YuyuStrings.t("Deny") },
                                 style = YuyuButtonStyle.Ghost,
                                 compact = true,
                                 enabled = host.isOnline && !busy,

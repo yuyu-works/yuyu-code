@@ -1340,6 +1340,65 @@ describe('turns', () => {
   })
 })
 
+describe('calls made for a user action', () => {
+  it('carry its invocation across turns, and no other call does', async () => {
+    const calls: [string, string | undefined][] = []
+    const { env } = await reading(
+      `kettu.on('act', async (name) => {
+         setTimeout(() => kettu.call(name + ' timer'), 1)
+         await kettu.call(name + ' first')
+         await kettu.call(name + ' second')
+       })
+       kettu.on('look', async () => {
+         await kettu.call('look first')
+         await kettu.call('look second')
+       })`,
+      {
+        callHost: (name, _args, invocation) => {
+          calls.push([name, invocation])
+        },
+      },
+    )
+    await Promise.all([
+      env.hook('act', 'a', 'call', 'inv-a'),
+      env.hook('look', null, 'call'),
+      env.hook('act', 'b', 'call', 'inv-b'),
+    ])
+    await vi.waitFor(() => expect(calls).toHaveLength(8))
+    expect(Object.fromEntries(calls)).toEqual({
+      'a first': 'inv-a',
+      'a second': 'inv-a',
+      'a timer': undefined,
+      'b first': 'inv-b',
+      'b second': 'inv-b',
+      'b timer': undefined,
+      'look first': undefined,
+      'look second': undefined,
+    })
+  })
+
+  it('count toward the same limits, and none starts once the plugin is stopped', async () => {
+    const started: unknown[][] = []
+    const { env } = await reading(
+      `const submit = (text) =>
+         kettu.call('yuyu.jobs.submit', text).then(() => 'ok', (error) => error.code)
+       kettu.on('act', () => Promise.all([submit('x'.repeat(100)), submit('one'), submit('two')]))
+       kettu.on('loop', () => { submit('late'); for (;;) {} })`,
+      {
+        callHost: (_name, args, invocation) => {
+          started.push([args[0], invocation])
+        },
+        limits: { ...LIMITS, messageChars: 64, pending: 1 },
+      },
+    )
+    const { answers } = await env.hook('act', null, 'call', 'inv-a')
+    expect(answers).toEqual([['too_large', 'ok', 'busy']])
+    expect(await code(env.hook('loop', null, 'call', 'inv-b'))).toBe('crashed')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(started).toEqual([['one', 'inv-a']])
+  })
+})
+
 describe('crashes', () => {
   it('disables a plugin after three crashes in a minute until it is enabled', async () => {
     const { manager, wake, statuses, clock } = setup()

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
 /** Internal placeholder key marking a binary upload slot inside RPC params. */
 const val BINARY_UPLOAD_REF_KEY: String = "\$kettu_upload_ref"
@@ -34,7 +35,7 @@ data class HostEvent(
 /** Protocol-level error returned by a host RPC or Data Lane stream. */
 class HostRpcException(
     val code: String,
-    override val message: String,
+    message: String,
     /** Fine-grained reason code carried in `error.data.reason`, if present. */
     val reason: String? = null,
     /** Optional localization/error key (`remoteDesktop.officialRelayRestricted`, `remoteDesktop.mainRelayRestricted`). */
@@ -46,7 +47,23 @@ class HostRpcException(
     /** Optional cooldown wait in milliseconds before the next automatic P2P attempt. */
     val retryAfterMs: Int? = null,
     val dataLaneAttempts: DataLaneAttempts? = null,
+    /** What fills in the text of the [reason], carried in `error.data.params`. */
+    val params: JsonObject? = null,
+    /** Why the Marketplace refused, where the host passes that on, carried in `error.data.code`. */
+    val marketCode: String? = null,
 ) : Exception(message) {
+    /** What the host wrote, for code that looks for something in it. */
+    val hostMessage: String = message
+
+    /**
+     * In the app's language where the [reason] or the [marketCode] names a text this version has,
+     * else as the host wrote it.
+     */
+    override val message: String
+        get() = HostMessage.worded(null, reason, params)
+            ?: HostMessage.worded(null, marketCode?.let { "market.code.$it" })
+            ?: hostMessage
+
     val officialRelayRestricted: Boolean =
         officialRelayRestricted ||
             key == OFFICIAL_RELAY_RESTRICTED_KEY ||
@@ -106,6 +123,8 @@ class HostRpcException(
                 officialRelayRestricted = officialFlag,
                 p2pReason = p2pReason,
                 retryAfterMs = retryAfterMs,
+                params = data.obj("params"),
+                marketCode = data.str("code"),
             )
         }
     }

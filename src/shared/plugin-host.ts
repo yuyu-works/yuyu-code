@@ -200,6 +200,8 @@ export type AgentToPluginHost =
       name: string
       payload: unknown
       deadline?: PluginDeadline
+      /** Opaque host-generated invocation id bound to a live user action or tool call. */
+      invocation?: string
     }
   | { type: 'deactivate'; requestId: number; pluginId: string }
   | { type: 'enable'; requestId: number; pluginId: string }
@@ -218,7 +220,15 @@ export type PluginHostToAgent =
   // Every plugin the process knows, sent whenever one changes.
   | { type: 'status'; plugins: PluginStatus[] }
   // A plugin calls a host function the plugin host does not answer itself.
-  | { type: 'function-call'; callId: number; pluginId: string; name: string; args: unknown[] }
+  | {
+      type: 'function-call'
+      callId: number
+      pluginId: string
+      name: string
+      args: unknown[]
+      /** Host-propagated invocation id captured outside guest memory, if any. */
+      invocation?: string
+    }
   // A runtime log line from a plugin script or plugin host lifecycle event.
   | {
       type: 'log'

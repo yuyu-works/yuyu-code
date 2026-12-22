@@ -167,6 +167,8 @@ export default function CompanyHomePage() {
         activate: true,
       })
       if (!result.ok) {
+        // A check holds for ten minutes. Do it again, so that trying again can work.
+        if (result.code === 'not-probed') setCertProbe(await api.probe(instance.origin))
         setCertError(t('teamInstances.addServer.errTrustFailed'))
         return
       }

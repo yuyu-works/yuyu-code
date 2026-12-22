@@ -154,6 +154,7 @@ function servePort(
               : message.deadline === 'action'
                 ? 'action'
                 : 'before-send',
+            typeof message.invocation === 'string' ? message.invocation : undefined,
           )
         case 'deactivate':
           if (!isPluginId(message.pluginId)) return invalid('The plugin is not valid')
@@ -254,13 +255,20 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
   const manager = new PluginManager({
     engine: options.engine,
     functions: HOST_FUNCTIONS,
-    forward: (pluginId, name, args) => {
+    forward: (pluginId, name, args, invocation) => {
       const to = port
       if (!to) return Promise.reject(unreachable())
       const callId = nextForward++
       const answer = awaitAnswer(callId, pluginId, name, pluginCallWaitMs(name, args))
       try {
-        to.send({ type: 'function-call', callId, pluginId, name, args })
+        to.send({
+          type: 'function-call',
+          callId,
+          pluginId,
+          name,
+          args,
+          ...(invocation ? { invocation } : {}),
+        })
       } catch (error) {
         const call = forwarded.get(callId)
         forwarded.delete(callId)

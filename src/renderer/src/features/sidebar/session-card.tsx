@@ -17,6 +17,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { countdown, duration, longAgo } from '@renderer/lib/format'
+import { retryReason } from '@renderer/lib/host-words'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
@@ -198,7 +199,7 @@ function State({
     return (
       <span
         className="flex min-w-0 items-center gap-1.5"
-        title={waitingModel ? summary.modelWait?.error : undefined}
+        title={waitingModel && summary.modelWait ? retryReason(summary.modelWait) : undefined}
       >
         <TurnDots
           phase={waitingModel ? 'waiting_model' : status.running ? 'working' : 'thinking'}

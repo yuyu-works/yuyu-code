@@ -12,9 +12,10 @@ const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const AUTH_HEADER =
-  /\b((?:(?:proxy-)?authorization|x-goog-api-key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;]+/gi
+  /\b((?:(?:proxy-)?authorization|x-goog-api-key|x-api-key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;]+/gi
 const HTTP_URL = /\bhttps?:\/\/[^\s"\\<>]+/gi
-const SIGNATURE_PARAM = /[?&](?:sig|sign|signature|x-amz-signature|x-goog-signature|auth_key)=/i
+const SIGNATURE_PARAM =
+  /[?&](?:sig|sign|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|x-oss-signature|x-cos-signature|ossaccesskeyid|auth_key)=/i
 const PARAM_WITH_PROSE = /^[^=]+=[\x21-\x7e]+([\p{Script=Han}\u3000-\u303f\uff00-\uffef]+)$/u
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
@@ -48,7 +49,7 @@ function maskSignedUrl(url: string): string {
 // Reports can hold multiple JSON records. Replace a non-string header as a whole, keeping
 // the surrounding delimiters and skipping brackets inside quoted strings.
 function maskJsonHeaders(text: string): string {
-  const header = /"(?:(?:proxy-)?authorization|x-goog-api-key)"\s*:\s*(?=[[{tfn\d-])/gi
+  const header = /"(?:(?:proxy-)?authorization|x-goog-api-key|x-api-key)"\s*:\s*(?=[[{tfn\d-])/gi
   // The closing quote is optional, so that a string cut off is read once, to the end of the text.
   const token = /"(?:[^"\\]|\\.)*"?|[{}[\]]|[^\s"{}[\],]+/g
   let out = ''

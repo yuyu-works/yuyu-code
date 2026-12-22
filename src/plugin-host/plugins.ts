@@ -29,7 +29,7 @@ export interface PluginManagerOptions {
   /** The host functions answered here; any other name goes to `forward`. */
   functions: HostFunctions
   /** Asks the agent host to answer a host function. */
-  forward(pluginId: string, name: string, args: unknown[]): Promise<unknown>
+  forward(pluginId: string, name: string, args: unknown[], invocation?: string): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
   log(
@@ -114,8 +114,9 @@ export class PluginManager {
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    return this.active(pluginId).hook(name, payload, deadline)
+    return this.active(pluginId).hook(name, payload, deadline, invocation)
   }
 
   /** Unloads the plugin; it stays known, with its crashes. */
@@ -225,10 +226,10 @@ export class PluginManager {
           engine: this.options.engine,
           hostCalls: entry.hostCalls,
           turns: this.turns,
-          callHost: (name, args) =>
+          callHost: (name, args, invocation) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
-              : this.options.forward(id, name, args),
+              : this.options.forward(id, name, args, invocation),
           log,
           onCrash: (reason) => {
             if (entry.generation === generation) this.crashed(id, entry, reason)

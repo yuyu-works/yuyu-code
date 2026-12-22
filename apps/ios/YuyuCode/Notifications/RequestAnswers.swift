@@ -286,7 +286,7 @@ extension NotificationsModel {
       let context: DeliverableArtifactContext? =
         host.supportsPersonalAgent
         ? DeliverableArtifactContext(
-          sourceHostId: nil,
+          sourceHostId: primary.hostId,
           sessionId: notice.sessionId,
           assistantBotId: notice.botId ?? host.personalBotId,
           title: primary.title,

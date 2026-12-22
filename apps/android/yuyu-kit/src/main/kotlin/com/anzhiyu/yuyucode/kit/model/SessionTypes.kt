@@ -40,6 +40,7 @@ import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
@@ -928,7 +929,11 @@ data class WorktreeFailure(
     /** 命令异常退出时的退出码。 */
     val exitCode: Int? = null,
     val message: String,
-)
+    /** Names what the message says, where the computer wrote it. */
+    val reason: String? = null,
+) {
+    val shownMessage: String get() = HostMessage.worded(message, reason) ?: message
+}
 
 /** 会话所使用的 Worktree 状态摘要。 */
 @Serializable
@@ -1297,6 +1302,7 @@ data class AgentStatus(
     val updateCheckedAt: Double? = null,
     val updateSkipped: Boolean? = null,
     val detail: String? = null,
+    val detailTemplate: HostMessage? = null,
     val progress: List<String>? = null,
     val modelProviders: List<ModelProvider>? = null,
     val balance: AgentProvider.Usage? = null,
@@ -1310,6 +1316,8 @@ data class AgentStatus(
     val credentialExpired: Boolean? = null,
     val authMethods: List<AuthMethod> = emptyList(),
 ) {
+    val shownDetail: String? get() = detailTemplate?.text ?: detail
+
     @Serializable
     data class AuthMethod(val id: String, val type: String, val delegated: Boolean = false)
 
