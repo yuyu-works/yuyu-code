@@ -60,20 +60,15 @@ private const val LABEL_MARGIN = 4f
  * The four buttons that stay on screen: a row below the picture, or a column at its right on a phone
  * that lies on its side. The first three need control of the computer. Without it they are dimmed,
  * and tapping one still reports [onTap], so that the screen can say why nothing happens.
- *
- * With the picture under it, as [onPicture] says, white icons could be on a white window, so a dark
- * strip goes in between.
  */
 @Composable
 internal fun RemoteDesktopToolbar(
     layout: RemoteDesktopLayout,
-    onPicture: Boolean,
     canControl: Boolean,
     controlsOpen: Boolean,
     modifiersArmed: Boolean,
     onTap: (RemoteDesktopControl) -> Unit,
 ) {
-    if (onPicture) Box(Modifier.placeAt(layout.strip).background(Color.Black.copy(alpha = 0.7f)))
     for (item in ToolbarItems) {
         val bounds = layout.targets[item.control] ?: continue
         val usable = canControl || item.control == RemoteDesktopControl.CONTROLS
@@ -90,6 +85,12 @@ internal fun RemoteDesktopToolbar(
             onTap = { onTap(item.control) },
         )
     }
+}
+
+/** For a picture that reaches under the toolbar, whose white icons could be on a white window. */
+@Composable
+internal fun RemoteDesktopToolbarBacking(layout: RemoteDesktopLayout) {
+    Box(Modifier.placeAt(layout.strip).background(Color.Black.copy(alpha = 0.7f)))
 }
 
 @Composable

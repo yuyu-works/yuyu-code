@@ -479,6 +479,11 @@ fun RemoteDesktopScreen(
         )
 
         RemoteDesktopChrome {
+            // The toolbar's backing goes below the mouse keys, which are on it on a tablet.
+            ChromeVisibility(!keyboardOpen) {
+                if (toolbarOnPicture) RemoteDesktopToolbarBacking(layout)
+            }
+
             // 2. Mouse keys, out of the way of whatever else opens at the bottom.
             ChromeVisibility(
                 canControl && mouseKeysShown && session.hasRenderedVideo && !panelOpen && !keyboardOpen && !voiceShown,
@@ -635,7 +640,6 @@ fun RemoteDesktopScreen(
             ChromeVisibility(!keyboardOpen) {
                 RemoteDesktopToolbar(
                     layout = layout,
-                    onPicture = toolbarOnPicture,
                     canControl = canControl,
                     controlsOpen = panelOpen,
                     modifiersArmed = stickyModifiers.activeModifiers().isNotEmpty(),

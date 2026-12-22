@@ -270,6 +270,10 @@ class RemoteDesktopLayoutTest {
             val wheel = layout.targets.getValue(RemoteDesktopControl.WHEEL)
             assertEquals(width - 32f, wheel.center.x, 0.01f)
             assertEquals(layout.toolbar.bottom, wheel.bottom, 0.01f)
+            // Zoomed, the picture is under them, but so is the toolbar's backing, except for the wheel.
+            val zoomed = TrackpadViewportState(area = layout.viewportArea).applyPinchZoom(4f).drawn(layout.picture)
+            assertTrue(layout.toolbarCovers(zoomed))
+            assertEquals(setOf(RemoteDesktopControl.WHEEL), layout.floating(zoomed))
         }
         check(1280f, 800f, toolbar = 480f)
         check(1024f, 768f, toolbar = 480f)
