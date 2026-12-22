@@ -65,6 +65,19 @@ final class HostModel: Identifiable {
   private(set) var personalBotId: String?
   /// Routing mode for the Personal Agent (`auto` or `confirm`).
   private(set) var botRoutingMode: BotRoutingMode = .auto
+  /// The order the host keeps of its Bots by ID. Nil where this device's own stands: on a host
+  /// from before it kept one, and after a move here until the host has taken it.
+  private(set) var botOrder: [String]?
+  /// A move of its Bots here that the host has not taken yet, which outlasts a launch.
+  @ObservationIgnored private var botOrderUnsent = false {
+    didSet {
+      guard botOrderUnsent != oldValue else { return }
+      HomeBotOrder.setUnsent(botOrderUnsent, for: id)
+      publish()
+    }
+  }
+  /// The last order on its way to the host; the answer to an earlier one is out of date.
+  @ObservationIgnored private var botOrderSend: UUID?
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
@@ -327,6 +340,8 @@ final class HostModel: Identifiable {
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
     if personalBotId != cache.personalBotId { personalBotId = cache.personalBotId }
     if botRoutingMode != cache.botRoutingMode { botRoutingMode = cache.botRoutingMode }
+    let nextBotOrder = botOrderUnsent ? nil : cache.botOrder
+    if botOrder != nextBotOrder { botOrder = nextBotOrder }
     if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
     if projects != cache.projects {
       projects = cache.projects
@@ -511,7 +526,10 @@ final class HostModel: Identifiable {
     if let saved = deviceCache?.lists(info.id) {
       cache.load(saved)
       cachedAt = saved.savedAt
+      // Its assistant stays marked and first until the computer says what it has.
+      if saved.personalAgent == true { features = [personalAgentV1Feature] }
     }
+    botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
     // An initializer's own assignments run no observers.
     publish()
     screens.onUnwatch = { [weak self] sessionId in
@@ -550,6 +568,7 @@ final class HostModel: Identifiable {
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
+    botOrderUnsent = false
     client.artifactCache.clearAll()
   }
 
@@ -594,7 +613,7 @@ final class HostModel: Identifiable {
   /// Only lists the host sent are saved, not saved ones with events on top.
   private func saveLists() {
     guard loaded, cachedAt == nil else { return }
-    deviceCache?.save(cache.cached(), for: id)
+    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id)
   }
 
   /// What is shown stops being live, and carries the time it was last current until the host sends
@@ -974,6 +993,56 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Puts the host's Bots in `ids` order, which Home already shows and this device saved, on the
+  /// host, which tells the other devices. A host that is away takes it once it is back.
+  func setBotOrder(_ ids: [String]) {
+    if cachedAt == nil, cache.botOrder == nil { return }
+    botOrderUnsent = true
+    sendBotOrder(ids)
+  }
+
+  /// Follows the order the host sent with its Bots: sends again a move it has not taken, and hands
+  /// over this device's own order while the host has none.
+  private func settleBotOrder() {
+    let ids = HomeBotOrder.own(self)
+    guard let kept = cache.botOrder, !ids.isEmpty else {
+      botOrderUnsent = false
+      return
+    }
+    guard botOrderSend == nil else { return }
+    if botOrderUnsent {
+      sendBotOrder(ids)
+    } else if kept.isEmpty, ids != HomeBotOrder.own(self, saved: "") {
+      sendBotOrder(ids, ifUnset: true)
+    }
+  }
+
+  private func sendBotOrder(_ ids: [String], ifUnset: Bool = false) {
+    guard state.isConnected else { return }
+    let send = UUID()
+    botOrderSend = send
+    Task {
+      do {
+        let order = try await client.setBotOrder(ids, ifUnset: ifUnset)
+        guard botOrderSend == send else { return }
+        botOrderSend = nil
+        cache.load(botOrder: order)
+        botOrderUnsent = false
+        saveLists()
+      } catch {
+        guard botOrderSend == send else { return }
+        botOrderSend = nil
+        // Without an answer it stays unsent, and goes again with the host's next list.
+        let code = (error as? HostRequestError)?.code ?? ""
+        if ["offline", "host_restarted", "timeout"].contains(code) { return }
+        botOrderUnsent = false
+        guard !ifUnset else { return }
+        actionError = words(for: error)
+        await refreshBots()
+      }
+    }
+  }
+
   /// Updates a project's custom icon (or resets it to the default folder when `icon` is `nil`) on
   /// the host and refreshes the local cache immediately.
   @discardableResult
@@ -1175,6 +1244,21 @@ final class HostModel: Identifiable {
     botRequests.filter { $0.botId == botId }
   }
 
+  /// The jobs `bot` handed to other Bots, by where each one stands.
+  func handedOut(by bot: BotView) -> BotHandoffSections {
+    BotHandoffSections.build(for: bot, requests: botRequests)
+  }
+
+  /// What one of them opens: the chat that asks its question while it waits for the user, else the Bot doing it.
+  func route(toHandedOut row: BotHandoffSections.Row) -> AppRoute {
+    let worker = row.handoff.toBotId
+    guard row.state.status == .waitingUser, let bot = bot(worker) else {
+      return .bot(BotRef(hostId: id, botId: worker))
+    }
+    let asking = BotWorkApprovalTarget.resolve(bot: bot, request: row.state.request, bots: bots)
+    return .botChat(BotChatRoute(hostId: id, botId: asking.botId, chatId: asking.chatId))
+  }
+
   /// Installed plugin channels explicitly bound and enabled on `botId`.
   func boundChannels(forBot botId: String) -> [BotChannelView] {
     guard let bot = bot(botId) else { return [] }
@@ -1198,7 +1282,7 @@ final class HostModel: Identifiable {
       }
       return total + max(1, summary.permissionCount)
     }
-    return BotRequest.waitingWorkCount(for: botId, requests: botRequests, chatCount: waitingMain)
+    return BotRequest.waitingWorkCount(for: botId, requests: botRequests, bots: bots, chatCount: waitingMain)
   }
 
   /// Refreshes cached start options for every agent on this host.
@@ -1222,6 +1306,7 @@ final class HostModel: Identifiable {
     if let list = await listTask {
       cache.load(bots: list, startedAtEpoch: startedAtEpoch)
       saveLists()
+      settleBotOrder()
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
       botTargets = targets
@@ -1873,56 +1958,36 @@ final class HostModel: Identifiable {
     return updated
   }
 
-  /// Keeps cached custom Bot photos synchronized with `.botChanged`, `.botRemoved`, and full
-  /// `bots.list` refreshes, including format switches (`avatar.png` -> `avatar.jpg`), fixed-name
-  /// overwrites (`avatar.<ext>`), and initial `version: nil` -> `updatedAt` transitions.
+  /// Keeps cached Bot photos and avatar pack pictures synchronized with `.botChanged`, `.botRemoved`,
+  /// and full `bots.list` refreshes, including format switches (`avatar.png` -> `avatar.jpg`),
+  /// fixed-name overwrites (`avatar.<ext>`), and initial `version: nil` -> `updatedAt` transitions.
   private func syncBotAvatarCache(botId: String, before: BotView?, after: BotView?) {
-    guard let after else {
-      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    let oldFile = before?.avatar.primaryAssetFile
+    guard let after, let newFile = after.avatar.primaryAssetFile else {
+      if after == nil || oldFile != nil { AvatarImageStore.shared.forgetBot(hostId: id, botId: botId) }
       return
     }
-    guard let before else {
-      if case .image(let newFile, _) = after.avatar, !newFile.isEmpty {
-        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
-        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
-        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
-          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
-        }
-      }
-      return
-    }
-    switch (before.avatar, after.avatar) {
-    case (.image(let oldFile, _), .image(let newFile, _)):
-      guard !newFile.isEmpty else {
-        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-        return
-      }
-      if oldFile != newFile || before.updatedAt != after.updatedAt {
-        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
-        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
-        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
-          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
-        }
-      }
-    case (.image, _):
+    if let before, oldFile != nil, before.avatar == after.avatar, before.updatedAt == after.updatedAt { return }
+    let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+    let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+    guard !AvatarImageStore.shared.hasFreshMemoryImage(for: key) else { return }
+    if before != nil, oldFile == nil {
       AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-    case (_, .image(let newFile, _)):
-      guard !newFile.isEmpty else { return }
-      let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
-      let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
-      if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
-        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-      }
-    default:
-      break
+    } else {
+      AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
     }
   }
 
-  /// Fetches raw image bytes for a custom uploaded Bot avatar via `bots.readAvatar`.
-  func readBotAvatarResult(_ botId: String) async -> AvatarFetchResult {
+  /// Fetches raw image bytes for a Bot's uploaded photo, or for `file` of its avatar pack, via
+  /// `bots.readAvatar`. A pack's SVG comes back drawn as a PNG, so the avatar cache holds only bitmaps.
+  func readBotAvatarResult(_ botId: String, packFile file: String? = nil) async -> AvatarFetchResult {
     guard state.isConnected else { return .failure }
     do {
-      guard let dataUrl = try await client.readBotAvatar(botId) else { return .missing }
+      guard let dataUrl = try await client.readBotAvatar(botId, file: file) else { return .missing }
+      if file != nil, let svg = BotAvatarAssetData.parse(dataURL: dataUrl)?.svgMarkup {
+        guard let drawn = await BlockRenderer.shared.renderSvg(svg)?.image.pngData() else { return .failure }
+        return .image(drawn)
+      }
       guard let data = AvatarCache<UIImage>.dataURLImageData(from: dataUrl) else { return .missing }
       return .image(data)
     } catch {
@@ -2045,6 +2110,7 @@ final class HostModel: Identifiable {
           startReload(generation: reloadGeneration)
         } else {
           scheduleSessionsRefresh(forceFull: false)
+          if botOrderUnsent { settleBotOrder() }
         }
         maybeBackfillDaemonAccount()
         resuming = false
@@ -2198,6 +2264,8 @@ final class HostModel: Identifiable {
           app?.prunePendingShares(forHost: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
+        case .botOrderChanged:
+          if botOrderUnsent { settleBotOrder() }
         default: break
         }
       }
@@ -2502,6 +2570,7 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      if bots != nil { settleBotOrder() }
       app?.flushOfflineBotShares(for: id)
     } catch {
       cache.cancelSessionsSync(syncToken)

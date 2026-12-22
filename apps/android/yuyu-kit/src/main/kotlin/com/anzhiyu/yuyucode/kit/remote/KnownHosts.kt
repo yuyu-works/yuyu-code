@@ -143,19 +143,63 @@ data class KnownHost(
     val accountId: String? = null,
     /** Per-host relay route override (`follow`, `auto`, `prefer:*`, or legacy `own`/`official`); defaults to `follow`. */
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
+    /** Optional device-local display name (alias) overriding [name] in UI and surviving reconnects/re-pairing. */
+    val displayName: String? = null,
 ) {
     /** 主机唯一标识：公钥 SHA-256 前 16 字节小写十六进制（与主机端设备 ID 算法一致）。 */
     val id: String
         get() = deviceId(publicKey)
 
+    /** Effective display name: user-chosen local [displayName] alias if non-blank, otherwise canonical [name]. */
+    val effectiveName: String
+        get() = normalizeHostDisplayName(displayName) ?: name
+
     /** 推送通知中标识该主机的 ID（Ed25519 签名公钥的 Relay hostId）。 */
     val signingId: String?
         get() = signingKey?.let { Relay.hostId(it) }
+
+    /**
+     * Merges device-local metadata from [existing] (custom [displayName], [relayRoutePreference],
+     * push [signingKey], fallback [deviceName], and optionally self-hosted relay endpoints) so
+     * re-pairing or signing in never wipes prior local configuration for the same host.
+     */
+    fun preservingLocalStateFrom(
+        existing: KnownHost,
+        preserveExistingOwnRelays: Boolean = false,
+        mainOrigin: String = Relay.MAIN,
+        isOfficialOrigin: (String) -> Boolean = { Relay.isTrusted(it, mainOrigin) },
+    ): KnownHost {
+        val mergedDisplayName = normalizeHostDisplayName(displayName)
+            ?: normalizeHostDisplayName(existing.displayName)
+        val mergedPreference = if (relayRoutePreference != HostRelayPreference.FOLLOW) {
+            relayRoutePreference
+        } else {
+            existing.relayRoutePreference
+        }
+        val mergedRelay = if (preserveExistingOwnRelays) {
+            mergeOwnRelays(
+                incoming = relay,
+                existing = existing.relay,
+                mainOrigin = mainOrigin,
+                isOfficialOrigin = isOfficialOrigin,
+            )
+        } else {
+            relay
+        }
+        return copy(
+            displayName = mergedDisplayName,
+            deviceName = deviceName ?: existing.deviceName,
+            relay = mergedRelay,
+            signingKey = signingKey ?: existing.signingKey,
+            relayRoutePreference = mergedPreference,
+        )
+    }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is KnownHost) return false
         return name == other.name &&
+            displayName == other.displayName &&
             publicKey.contentEquals(other.publicKey) &&
             addresses == other.addresses &&
             platform == other.platform &&
@@ -172,6 +216,7 @@ data class KnownHost(
 
     override fun hashCode(): Int {
         var result = name.hashCode()
+        result = 31 * result + (displayName?.hashCode() ?: 0)
         result = 31 * result + publicKey.contentHashCode()
         result = 31 * result + addresses.hashCode()
         result = 31 * result + (platform?.hashCode() ?: 0)
@@ -190,6 +235,41 @@ data class KnownHost(
         /** 派生密钥对应的主机/设备 ID（SHA-256 前 16 字节小写 hex）。 */
         fun deviceId(publicKey: ByteArray): String =
             HexCodec.encode(CryptoPrimitives.sha256(publicKey).copyOfRange(0, 16))
+
+        /** Normalizes a device-local custom host alias (trimmed, control chars stripped, max 64 code points). */
+        fun normalizeHostDisplayName(raw: String?): String? =
+            raw?.let { normalizedDeviceName(it) }
+
+        /**
+         * Preserves self-hosted relay endpoints (including SPKI pins) from [existing] when
+         * [incoming] is null or omits them (e.g., fallback relay construction on re-pair/reconnect).
+         */
+        internal fun mergeOwnRelays(
+            incoming: HostRelay?,
+            existing: HostRelay?,
+            mainOrigin: String = Relay.MAIN,
+            isOfficialOrigin: (String) -> Boolean = { Relay.isTrusted(it, mainOrigin) },
+        ): HostRelay? {
+            if (existing == null) return incoming
+            val existingOwns = existing.ownEndpoints(mainOrigin, isOfficialOrigin)
+            if (existingOwns.isEmpty()) return incoming
+            if (incoming == null) return existing
+
+            val incomingOwns = incoming.ownEndpoints(mainOrigin, isOfficialOrigin)
+            val existingPinByUrl = existingOwns.associate { it.url to it.pin }
+            val merged = LinkedHashMap<String, OwnRelayEndpoint>()
+            for (ep in incomingOwns) {
+                merged[ep.url] = if (ep.pin == null) ep.copy(pin = existingPinByUrl[ep.url]) else ep
+            }
+            for (ep in existingOwns) {
+                merged.putIfAbsent(ep.url, ep)
+            }
+            val list = merged.values.toList()
+            return incoming.copy(
+                own = list.firstOrNull(),
+                owns = list.takeIf { it.isNotEmpty() },
+            )
+        }
     }
 }
 
@@ -225,6 +305,26 @@ class KnownHostStore(val file: File) {
     init {
         val loaded = loadFromDisk()
         _hostsFlow = MutableStateFlow(loaded)
+    }
+
+    /** Returns the stored [KnownHost] matching [id], or null if not found. */
+    fun find(id: String): KnownHost? = synchronized(lock) {
+        _hostsFlow.value.firstOrNull { it.id == id }
+    }
+
+    /** Updates the device-local [KnownHost.displayName] alias for [id], or clears it when null/blank. */
+    fun setDisplayName(id: String, displayName: String?): KnownHost? {
+        var updated: KnownHost? = null
+        val normalized = KnownHost.normalizeHostDisplayName(displayName)
+        update { list ->
+            val index = list.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                val next = list[index].copy(displayName = normalized)
+                list[index] = next
+                updated = next
+            }
+        }
+        return updated
     }
 
     /** 新增或按公钥 ID 覆盖已有主机。 */

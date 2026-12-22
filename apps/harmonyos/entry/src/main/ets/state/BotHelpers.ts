@@ -2,15 +2,23 @@
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
 import {
+  allBotChats,
   asksForAccess,
+  botChatForSessionId,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
+  handoffJobState,
+  isBotRequestAwaitingApproval,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  localStartOfDayMs,
+  permissionReasons,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
   BotChannelReplyEntry,
+  BotChat,
   BotDeliveryEntry,
+  BotHandoffView,
   BotHostAgent,
   BotHostProject,
   BotHostTarget,
@@ -21,6 +29,8 @@ import type {
   BotTargetAccessEntry,
   BotView,
   BotWorkRequestEntry,
+  HandoffJobState,
+  HostMessage,
   HostSummary,
   PermissionOption,
   PermissionRequest,
@@ -78,12 +88,14 @@ export interface PendingBotAsk {
   sessionId: string;
   fullSessionId: string;
   headline: string;
+  headlineMessage?: HostMessage;
+  /** What approving it runs, to show whole. */
+  command?: string;
   requestId: string;
   approveOptionId?: string;
-  approveLabel?: string;
+  approve?: PermissionOption;
   botMcpOptionId?: string;
   declineOptionId?: string;
-  declineLabel?: string;
   botChange?: BotChangeEntry;
   botTargetAccess?: BotTargetAccessEntry;
   botSshAccess?: BotSshAccessEntry;
@@ -100,6 +112,27 @@ function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
     perm.options.find((o): boolean => o.tone !== 'danger');
 }
 
+interface AskWords {
+  headline: string;
+  headlineMessage?: HostMessage;
+  command?: string;
+}
+
+/** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
+function askWords(perm: PermissionRequest, said: string): AskWords {
+  const command = perm.command?.trim() || undefined;
+  const title = perm.title.trim() === command ? '' : perm.title;
+  const detail = command !== undefined ? permissionReasons(perm, '')[0] ?? '' : said;
+  if (title.length === 0) return { headline: detail, command };
+  if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
+  return {
+    headline: `${title}: ${detail}`,
+    headlineMessage: perm.titleMessage !== undefined
+      ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
+    command,
+  };
+}
+
 export function extractPendingAsk(
   hostId: string,
   sessionId: string,
@@ -114,20 +147,20 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const detail = perm.command ?? perm.filePath ?? perm.summary;
-      const headline = detail.length > 0 ? `${perm.title}: ${detail}` : perm.title;
+      const words = askWords(perm, perm.filePath ?? perm.summary);
       return {
         kind: 'permission',
         hostId,
         sessionId,
         fullSessionId,
-        headline,
+        headline: words.headline,
+        headlineMessage: words.headlineMessage,
+        command: words.command,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
-        approveLabel: approve?.label,
+        approve,
         botMcpOptionId: botMcp?.optionId,
         declineOptionId: decline?.optionId,
-        declineLabel: decline?.label,
       };
     }
     if (entry.kind === 'bot_change' && entry.botChange !== undefined && entry.botChange.outcome === undefined) {
@@ -196,18 +229,20 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
+      const words = askWords(perm, '');
       return {
         kind: 'bot_work_request',
         hostId,
         sessionId,
         fullSessionId,
-        headline: wr.toolTitle.length > 0 ? wr.toolTitle : wr.workSessionTitle,
+        headline: words.headline || (words.command !== undefined ? '' : wr.workSessionTitle),
+        headlineMessage: words.headlineMessage,
+        command: words.command,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
-        approveLabel: approve?.label,
+        approve,
         botMcpOptionId: botMcp?.optionId,
         declineOptionId: decline?.optionId,
-        declineLabel: decline?.label,
         botWorkRequest: wr,
       };
     }
@@ -228,10 +263,40 @@ export function extractPendingAsk(
   return null;
 }
 
-export function waitingBotWorkCountForBot(botId: string, botSessions: SessionSummary[]): number {
+/** Bot work, as `<computer>/<session>`, whose question is a card in one of the chats given, named alike. */
+export function botWorkAskedIn(chats: Set<string>, requests: BotRequest[]): Set<string> {
+  const work = new Set<string>();
+  for (const req of requests) {
+    if (!isBotRequestAwaitingApproval(req) || req.sessionId === undefined || req.escalatedEntryId === undefined) continue;
+    if (!chats.has(`${req.hostId}/${req.escalatedSessionId ?? ''}`)) continue;
+    const target = req.targetHostId ?? '';
+    work.add(`${target.length > 0 ? target : req.hostId}/${req.sessionId}`);
+  }
+  return work;
+}
+
+/** Work asked in a chat of a Bot that is not one of those shown, as the assistant asks for what it hands out. */
+function askedElsewhere(shown: (bot: BotView) => boolean, bots: BotView[], requests: BotRequest[]): Set<string> {
+  const chats = new Set<string>();
+  for (const bot of bots) {
+    if (shown(bot)) continue;
+    for (const chat of allBotChats(bot)) {
+      if (chat.sessionId !== undefined) chats.add(`${bot.hostId}/${chat.sessionId}`);
+    }
+  }
+  return botWorkAskedIn(chats, requests);
+}
+
+export function waitingBotWorkCountForBot(
+  botId: string,
+  botSessions: SessionSummary[],
+  bots: BotView[] = [],
+  requests: BotRequest[] = [],
+): number {
+  const elsewhere = askedElsewhere((bot: BotView): boolean => bot.id === botId, bots, requests);
   let count = 0;
   for (const s of botSessions) {
-    if (s.archivedAt === undefined && s.origin === 'bot_work' && s.bot?.botId === botId &&
+    if (s.archivedAt === undefined && s.origin === 'bot_work' && s.bot?.botId === botId && !elsewhere.has(s.id) &&
       (s.phase === 'needs_you' || s.pendingRequestCount > 0)) {
       count += 1;
     }
@@ -239,18 +304,71 @@ export function waitingBotWorkCountForBot(botId: string, botSessions: SessionSum
   return count;
 }
 
+/** Where a job handed to a Bot on `hostId` stands, by the request made for it: a hand-off only knows it runs. */
+export function botHandoffState(hostId: string, handoff: BotHandoffView, requests: BotRequest[]): HandoffJobState {
+  return handoffJobState(handoff.id, handoff.status, handoff.summary, undefined,
+    requests.filter((r: BotRequest): boolean => r.hostId === hostId));
+}
+
+/** The jobs a Bot handed to others, in the groups its own work is listed in. */
+export interface BotHandoffTasks {
+  needsYou: BotHandoffView[];
+  running: BotHandoffView[];
+  queued: BotHandoffView[];
+  waitingHost: BotHandoffView[];
+  todayDone: BotHandoffView[];
+}
+
+/** `requests` are all of the computer's: those of the Bots doing the jobs say where each one stands. */
+export function botHandoffTasks(bot: BotView, requests: BotRequest[], nowMs: number = Date.now()): BotHandoffTasks {
+  const tasks: BotHandoffTasks = { needsYou: [], running: [], queued: [], waitingHost: [], todayDone: [] };
+  const today = localStartOfDayMs(nowMs);
+  for (const handoff of bot.handoffs ?? []) {
+    // One handed to the Bot itself is its own work, and one reassigned since is listed where it went.
+    if (handoff.toBotId === bot.id || handoff.reassignedTo !== undefined) continue;
+    if (handoff.status === 'completed' && (handoff.endedAt ?? 0) >= today) tasks.todayDone.push(handoff);
+    if (handoff.status !== 'running') continue;
+    switch (botHandoffState(bot.hostId, handoff, requests).status) {
+      case 'waiting_user':
+        tasks.needsYou.push(handoff);
+        break;
+      case 'waiting_host':
+        tasks.waitingHost.push(handoff);
+        break;
+      case 'queued':
+        tasks.queued.push(handoff);
+        break;
+      default:
+        tasks.running.push(handoff);
+    }
+  }
+  return tasks;
+}
+
+/** The chat of `bot` that asks for a job it handed out, as the assistant's does; undefined when it asks nothing there. */
+export function botHandoffAskedIn(bot: BotView, handoff: BotHandoffView, requests: BotRequest[]): BotChat | undefined {
+  const job = botHandoffState(bot.hostId, handoff, requests);
+  if (job.status !== 'waiting_user') return undefined;
+  const chat = botChatForSessionId(bot, job.request?.escalatedSessionId);
+  return chat?.archived === false ? chat : undefined;
+}
+
+/** The waiting work of `bots`; `allBots` leaves out what the chat of a Bot that is not one of them asks. */
 export function collectWaitingBotWork(
   bots: BotView[],
   allRequests: BotRequest[],
   allBotSessions: SessionSummary[],
   hosts: HostSummary[],
+  allBots: BotView[] = [],
 ): WaitingBotWorkItem[] {
   const hostById = new Map<string, HostSummary>();
   for (const h of hosts) hostById.set(h.id, h);
   const summaryByFullId = new Map<string, SessionSummary>();
   for (const s of allBotSessions) summaryByFullId.set(s.id, s);
 
-  const seen = new Set<string>();
+  const seen = askedElsewhere(
+    (bot: BotView): boolean => bots.some((b: BotView): boolean => b.hostId === bot.hostId && b.id === bot.id),
+    allBots, allRequests);
   const out: WaitingBotWorkItem[] = [];
 
   for (const bot of bots) {

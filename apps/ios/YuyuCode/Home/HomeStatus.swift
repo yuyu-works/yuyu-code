@@ -56,7 +56,7 @@ enum RowEnding {
     guard !summary.working else { return nil }
     switch summary.lastTurn?.reason {
     case .limit?: self = .limit(summary.lastTurn?.limit)
-    case .failed?: self = .failed(summary.lastTurn?.error)
+    case .failed?: self = .failed(summary.lastTurn?.shownError)
     case .cancelled?: self = .cancelled
     case nil where summary.attention == .error || summary.status == .failed: self = .failed(nil)
     default: return nil

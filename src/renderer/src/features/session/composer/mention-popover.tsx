@@ -28,6 +28,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { addressText } from '@renderer/features/browser/address'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { PluginMark } from '@renderer/features/plugin-views/plugin-mark'
+import { nameWords } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -392,7 +393,7 @@ export function DelegateAgentMentionItem({
             ? { label: t('delegation.statusFailed'), tone: 'text-danger' }
             : agent.inheritedMode
               ? {
-                  label: agent.inheritedMode.name,
+                  label: nameWords(agent.inheritedMode),
                   tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
                 }
               : null

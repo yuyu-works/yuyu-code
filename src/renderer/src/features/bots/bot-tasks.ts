@@ -22,6 +22,7 @@ import {
   BOT_TERMINAL_STATUSES,
   compareBotQueue,
   groupBotAttempts,
+  holdsBotSlot,
   isBotRequestAwaitingApproval,
   type BotChat,
   type BotRequest,
@@ -52,6 +53,14 @@ export function isInterruptedWaitingRequest(request: BotRequest): boolean {
     !request.waitingTitle &&
     request.waitingUserSince === undefined &&
     request.askedAt === undefined
+  )
+}
+
+/** Work that waits for the user with nothing left to answer, since a restart took its card. */
+export function isCutOffRequest(request: BotRequest): boolean {
+  return (
+    isInterruptedWaitingRequest(request) ||
+    (request.status === 'approval_timeout' && !request.escalatedEntryId)
   )
 }
 
@@ -320,6 +329,26 @@ export function approvalMinutesLeft(request: BotRequest, now: number): number | 
   return Math.max(0, Math.ceil(left / 60_000))
 }
 
+/** How many of its Bot's jobs go before a queued one: those at work and those ahead in line. */
+export function jobsAhead(request: BotRequest, requests: Iterable<BotRequest>): number {
+  let ahead = 0
+  for (const other of requests) {
+    if (other.botId !== request.botId || other.id === request.id) continue
+    if (other.archivedAt !== null || other.supersededBy || other.reassignedTo) continue
+    const first =
+      other.status === 'queued' &&
+      (compareBotQueue(other, request) || other.id.localeCompare(request.id)) < 0
+    if (first || holdsBotSlot(other)) ahead++
+  }
+  return ahead
+}
+
+/** When work waiting for its computer expires; null when it waits for none. */
+export function hostWaitEnds(request: BotRequest): number | null {
+  if (request.status !== 'waiting_host' || request.waitingSince === undefined) return null
+  return request.waitingSince + HOST_WAIT_MS
+}
+
 /** Hours until work that gave its slot up expires, or work waiting for its computer does. */
 export function expiryHoursLeft(request: BotRequest, now: number): number | null {
   const since =
@@ -330,7 +359,8 @@ export function expiryHoursLeft(request: BotRequest, now: number): number | null
         : undefined
   if (since === undefined) return null
   const span = request.status === 'waiting_host' ? HOST_WAIT_MS : BOT_APPROVAL_EXPIRE_MS
-  return Math.max(0, Math.ceil((since + span - now) / 3_600_000))
+  // The page's clock ticks by the minute, so a wait that just began may start after it.
+  return Math.max(0, Math.ceil((since + span - Math.max(now, since)) / 3_600_000))
 }
 
 /** Where a delivered change stands, for the outcome a row shows. */

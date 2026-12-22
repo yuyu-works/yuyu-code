@@ -52,6 +52,7 @@ import {
   EmptyTitle,
 } from '@renderer/components/ui/empty'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { PillDock } from '@renderer/components/control/pill-dock'
 import { SurfacePill } from '@renderer/components/control/surface-pill'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
@@ -396,7 +397,7 @@ function Stage({
             <SurfacePill
               key="pill"
               control={control}
-              agent={agent}
+              mark={agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} />}
               agentName={agentName}
               scope={tc('scope.device')}
               nudge={nudge}

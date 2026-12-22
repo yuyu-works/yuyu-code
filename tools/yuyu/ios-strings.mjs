@@ -13,9 +13,11 @@
 // catalogs. Our own text is in YuyuCode/Resources/Yuyu.xcstrings, which this leaves alone.
 //
 //   node tools/yuyu/ios-strings.mjs           # write them
-//   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one says Kettu or lacks our Chinese
+//   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one says Kettu or lacks our Chinese,
+//                                             # or two keys of a table would stop Xcode's build
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -160,6 +162,48 @@ const STALE_APP_KEYS = [
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
 ]
 
+// What macOS calls the permission to control the computer, by version, as mac-permissions.ts has it
+// for the desktop. A phone does not say which version a computer runs, so it gives every name.
+export const MAC_CONTROL = {
+  en: 'Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)',
+  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+}
+export const MAC_SCREEN = { en: 'Screen & System Audio Recording', zh: '录屏与系统录音' }
+
+/**
+ * Upstream's keys about the two permissions, with our English and Chinese, for iOS and Android.
+ * macOS lists the app under them, and not Remote Desktop's helper.
+ */
+export const MAC_PERMISSION_TEXT = [
+  [
+    'Lets Kettu read apps’ windows and click and type in them.',
+    `Lets Yuyu Code read apps’ windows and click and type in them. In System Settings: ${MAC_CONTROL.en}.`,
+    `让鱼鱼 Code 读取应用的窗口，并在里面点击和输入。系统设置里的名称：${MAC_CONTROL.zh}。`,
+  ],
+  [
+    'Allow Kettu Remote Desktop to capture the screen on %@.',
+    `Allow Yuyu Code to capture the screen on %@. In System Settings: ${MAC_SCREEN.en}.`,
+    `允许鱼鱼 Code 在 %@ 上采集屏幕画面。系统设置里的名称：${MAC_SCREEN.zh}。`,
+  ],
+  [
+    'Allow Kettu Remote Desktop to move the pointer and type on %@.',
+    `Allow Yuyu Code to move the pointer and type on %@. In System Settings: ${MAC_CONTROL.en}.`,
+    `允许鱼鱼 Code 在 %@ 上移动光标与输入内容。系统设置里的名称：${MAC_CONTROL.zh}。`,
+  ],
+  ['Allow Accessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
+  ['Allow Screen Recording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
+  [
+    'Grant screen and input permissions locally on %@.',
+    'Grant screen and input permissions locally on %@.',
+    '请在 %@ 上本地授予录屏和控制电脑的权限。',
+  ],
+  [
+    'Screen Recording or Accessibility permission was revoked on %@.',
+    'Permission to record the screen or control the computer was revoked on %@.',
+    '%@ 上的录屏或控制电脑权限已被撤销。',
+  ],
+]
+
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
   ['%lldh (compact)', '%lldh'],
@@ -173,6 +217,7 @@ const OWN_IOS_EN = new Map([
     "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
     "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
   ],
+  ...MAC_PERMISSION_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
 ])
 
 // brand-text.ts's rules, with the addresses of brand.ts and the relay's program.
@@ -198,7 +243,7 @@ const ADDRESSES = [
 ]
 
 // Whole texts Yuyu Code says otherwise, beyond the name, as src/shared/yuyu/strings.ts does for the
-// desktop: the app icon, a fish where Kettu's is a fox, and publishing, which has no address of
+// desktop: the app icon, a fish where Kettu's is a fox, publishing, which has no address of
 // Kettu's.
 const OWN_TEXT = new Map([
   [
@@ -500,6 +545,9 @@ export function brandCatalogs({ check = false } = {}) {
       }
     }
     const own = new Map(Object.entries(OWN_ZH[path] ?? {}))
+    if (path === CATALOGS[0]) {
+      for (const [key, , zh] of MAC_PERMISSION_TEXT) own.set(key, zh)
+    }
     for (const key of own.keys()) catalog.strings[key] ??= {}
     for (const [key, entry] of Object.entries(catalog.strings)) {
       const branded = brandEntry(key, entry, own.get(key))
@@ -512,15 +560,63 @@ export function brandCatalogs({ check = false } = {}) {
   return changed
 }
 
+const PLACEHOLDER = /%(?:%|(?:\d+\$)?[\d.]*l*([@dif]))/g
+
+/**
+ * The keys of a table that Xcode would give one Swift symbol, which stops the build: those with the
+ * same words and placeholders, whatever their case and punctuation. Only a middle dot counts, as a
+ * Swift name may have one. Keys that Xcode took from the code itself get no symbol.
+ */
+export function sameSymbolKeys(catalog) {
+  const bySymbol = new Map()
+  for (const [key, { extractionState }] of Object.entries(catalog.strings)) {
+    if (extractionState !== 'manual') continue
+    const values = []
+    const text = key.replace(PLACEHOLDER, (_, kind) => {
+      if (kind) values.push(kind)
+      return ' '
+    })
+    const words = text
+      .replace(/['’]/g, '')
+      .toLowerCase()
+      .match(/[\p{L}\p{N}·]+/gu)
+    if (!words) continue
+    const symbol = `${words.join(' ')}(${values})`
+    bySymbol.set(symbol, [...(bySymbol.get(symbol) ?? []), key])
+  }
+  return [...bySymbol.values()].filter((keys) => keys.length > 1)
+}
+
+/** What `sameSymbolKeys` finds in every table under apps/ios, upstream's and ours. */
+function symbolClashes() {
+  const listed = execFileSync(
+    'git',
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.xcstrings'],
+    { cwd: IOS, encoding: 'utf8' },
+  )
+  return listed.split('\0').flatMap((path) => {
+    const file = join(IOS, path)
+    if (!path || !existsSync(file)) return []
+    const clashes = sameSymbolKeys(JSON.parse(readFileSync(file, 'utf8')))
+    return clashes.map((keys) => `${path}: ${keys.map((key) => JSON.stringify(key)).join(', ')}`)
+  })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandCatalogs({ check })
+  const clashes = check ? symbolClashes() : []
   if (check && changed) {
     console.error(
       `${changed} strings in the iOS catalogs say Kettu or lack our Chinese: run node tools/yuyu/ios-strings.mjs`,
     )
-    process.exit(1)
   }
+  if (clashes.length) {
+    console.error(
+      `Xcode stops at keys it would give the same symbol. Word one of them another way:\n  ${clashes.join('\n  ')}`,
+    )
+  }
+  if (check && (changed || clashes.length)) process.exit(1)
   console.log(
     check ? 'The iOS catalogs say Yuyu Code.' : `Branded ${changed} strings in the iOS catalogs.`,
   )

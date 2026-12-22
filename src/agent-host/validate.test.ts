@@ -38,6 +38,24 @@ describe('createValidators', () => {
     }
   })
 
+  it('takes a letter only by the name of one, and nothing about where to ask', () => {
+    const id = 'letter-2030'
+    const other = { url: 'https://relay.example.test', apiKey: 'sk-test' }
+    expect(posix['letter.state']({ ...other })).toEqual({})
+    expect(posix['letter.state']({ providerId: 'p1', ...other })).toEqual({ providerId: 'p1' })
+    rejects(() => posix['letter.state']({ providerId: '../p' }))
+    expect(posix['letter.claim']({ id, ...other })).toEqual({ id })
+    expect(posix['letter.year']({ id, ...other })).toEqual({ id })
+    expect(posix['letter.mark']({ id, mark: 'hidden', ...other })).toEqual({ id, mark: 'hidden' })
+    rejects(() => posix['letter.mark']({ id, mark: 'gone' }))
+    for (const wrong of [undefined, 1, 'letter', 'letter-20300', 'letter-2030"}', 'card-2030']) {
+      for (const method of ['letter.claim', 'letter.year'] as const) {
+        rejects(() => posix[method]({ id: wrong }))
+      }
+      rejects(() => posix['letter.mark']({ id: wrong, mark: 'read' }))
+    }
+  })
+
   it('keeps a sign-in attempt id for matching and cancellation without taking a URL', () => {
     const target = { agentId: 'codex', signInId: 'test-attempt' }
     const start = { ...target, methodId: 'chat-gpt-device-code' }
@@ -7054,6 +7072,15 @@ describe('static model provider requests', () => {
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: -1 }))
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 4 }))
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 1.5 }))
+    expect(posix['plugins.jobImage']({ pluginId, job, index: 3, extra: 1 })).toEqual({
+      pluginId,
+      job,
+      index: 3,
+    })
+    rejects(() => posix['plugins.jobImage']({ pluginId, job }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: 4 }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: '0' }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job: '../x', index: 0 }))
     expect(posix['plugins.jobCheckStatus']({ pluginId, job })).toEqual({ pluginId, job })
     rejects(() => posix['plugins.jobCheckStatus']({ pluginId, job: '../x' }))
   })
@@ -7174,6 +7201,20 @@ describe('static model provider requests', () => {
     rejects(() => posixV1['artifacts.read']({ id, sessionId: '' }))
     rejects(() => posixV1['artifacts.read']({ id, sessionId: 'bad\0sess' }))
     rejects(() => posixV1['artifacts.versions']({ id, hostId: 123 }))
+  })
+
+  it('takes an order of Bot IDs, each once', () => {
+    const setOrder = posix['bots.setOrder']
+    const [a, b] = ['bot-aabbcc112233', 'bot-ddeeff445566']
+    expect(setOrder({ order: [b, a, b] })).toEqual({ order: [b, a] })
+    expect(setOrder({ order: [a], ifUnset: true })).toEqual({ order: [a], ifUnset: true })
+    rejects(() => setOrder({}))
+    rejects(() => setOrder({ order: [] }))
+    rejects(() => setOrder({ order: a }))
+    rejects(() => setOrder({ order: [a, 7] }))
+    rejects(() => setOrder({ order: [a, `kettu-host:${'0'.repeat(32)}:${b}`] }))
+    rejects(() => setOrder({ order: [a], ifUnset: 'yes' }))
+    rejects(() => setOrder({ order: Array.from({ length: 501 }, () => a) }))
   })
 
   it('validates bots.setPersonal, bots.reassign, and Bot.routing patches when enabled', () => {

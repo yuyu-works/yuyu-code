@@ -323,6 +323,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.export': AGENT_MS,
   'bots.setPaused': HOST_MS,
   'bots.setPersonal': HOST_MS,
+  'bots.setOrder': HOST_MS,
   'bots.reassign': AGENT_MS,
   'bots.sendMain': AGENT_MS,
   'bots.resetMain': HOST_MS,
@@ -419,6 +420,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.jobCancel': HOST_MS,
   'plugins.jobRetryDownload': AGENT_MS,
   'plugins.jobCheckStatus': AGENT_MS,
+  'plugins.jobImage': HOST_MS,
   'plugins.refs': HOST_MS,
   'plugins.mentionSearch': HOST_MS,
   'plugins.linkCard': HOST_MS,
@@ -519,6 +521,10 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'star.add': AGENT_MS,
   'star.dismiss': HOST_MS,
   'star.opened': HOST_MS,
+  'letter.state': HOST_MS, // yuyu: ours
+  'letter.claim': AGENT_MS, // yuyu: ours
+  'letter.mark': HOST_MS, // yuyu: ours
+  'letter.year': HOST_MS, // yuyu: ours
   'attachments.add': AGENT_MS,
   'attachments.read': HOST_MS,
   'attachments.update': HOST_MS,

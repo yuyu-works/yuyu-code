@@ -216,9 +216,10 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
   ]
 
   if (hasOther) {
+    const { qrPayload } = request
     const copy = async () => {
       try {
-        await navigator.clipboard.writeText(request.qrPayload)
+        await navigator.clipboard.writeText(qrPayload ?? '')
         setCopied(true)
         window.setTimeout(() => setCopied(false), 1800)
       } catch {
@@ -229,22 +230,28 @@ export function OwnDeviceCard({ detail, blocked, onRequest, onReveal }: OwnDevic
       <Step
         icon={Clock01Icon}
         title={t('teamWorkspace.devices.waitOwnTitle')}
-        body={t('teamWorkspace.devices.waitOwnBody', { team: summary.name })}
+        body={
+          qrPayload
+            ? t('teamWorkspace.devices.waitOwnBody', { team: summary.name })
+            : t('teamWorkspace.devices.waitOwnCodeBody')
+        }
         facts={facts}
         action={askAgain}
       >
-        <div className="yy-team-qr-wrap">
-          <div className="yy-team-qr-box">
-            <QrCode text={request.qrPayload} label={t('teamWorkspace.devices.qrAriaLabel')} />
+        {qrPayload && (
+          <div className="yy-team-qr-wrap">
+            <div className="yy-team-qr-box">
+              <QrCode text={qrPayload} label={t('teamWorkspace.devices.qrAriaLabel')} />
+            </div>
+            <Button
+              size="md"
+              icon={<TeamIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+              onClick={() => void copy()}
+            >
+              {copied ? t('teamWorkspace.common.copied') : t('teamWorkspace.devices.copyCode')}
+            </Button>
           </div>
-          <Button
-            size="md"
-            icon={<TeamIcon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
-            onClick={() => void copy()}
-          >
-            {copied ? t('teamWorkspace.common.copied') : t('teamWorkspace.devices.copyCode')}
-          </Button>
-        </div>
+        )}
         <p className="yy-team-status-hero__sub">
           {isOwner ? t('teamWorkspace.devices.lostOwnOwner') : t('teamWorkspace.devices.lostOwn')}
         </p>

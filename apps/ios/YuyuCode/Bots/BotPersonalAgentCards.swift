@@ -6,10 +6,11 @@ import YuyuKit
 // Personal Agent (#408) views:
 // - PersonalAgentBadgePill: the "Assistant" tag in Bot lists, profile headers and empty states.
 // - OfflineBotSharesBanner: what was shared to a Bot and still waits on this iPhone.
+// - AskingBotLine, AskingBotAnswers: which Bot's job asks the user, and what they said.
 // - BotRoutingReceiptCard: who has a job, how it is going and what the user can do about it.
 // - BotReassignSheet: gives a job to another Bot or to the assistant itself, with Undo.
 // - BotDeliverableCard: what a job handed back, or why it did not finish.
-// - BotSendBackSheet: shares a result's files with other apps, or copies its summary.
+// - BotSendBackSheet: shares a result's files with other apps, or copies the words to send with them.
 
 // MARK: - Assistant Badge Pill
 
@@ -66,6 +67,123 @@ private func jobStateWords(_ status: BotRequestStatus, stopped: Bool = false) ->
   case .cancelled:
     stopped ? String(localized: "Stopped") : String(localized: "Cancelled")
   case .other: nil
+  }
+}
+
+// MARK: - Another Bot's Request
+
+extension BotWorkRequestEntry {
+  /// The Bot whose job asks, by its name now; nil for a request of the chat's own Bot.
+  @MainActor
+  func askerName(on host: HostModel) -> String? {
+    askedBy.map { host.bot($0.botId)?.name ?? $0.botName }
+  }
+
+  /// That it asks, and about which job.
+  @MainActor
+  func asksYou(on host: HostModel) -> Text? {
+    guard let asker = askerName(on: host) else { return nil }
+    let name = Text(verbatim: asker).fontWeight(.semibold)
+    guard !workSessionTitle.isEmpty else { return Text("\(name) asks you", tableName: "Yuyu") }
+    let job = Text(verbatim: workSessionTitle).foregroundStyle(Palette.ink2)
+    return Text("\(name) asks you: \(job)", tableName: "Yuyu")
+  }
+}
+
+struct AskingBotAvatar: View {
+  let entry: BotWorkRequestEntry
+  let host: HostModel
+  var size: CGFloat = 24
+
+  var body: some View {
+    if let bot = entry.askedBy.flatMap({ host.bot($0.botId) }) {
+      BotAvatarView(
+        avatar: bot.avatar, size: size, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.card,
+        showStatusDot: false)
+    } else {
+      AgentMark(entry.workAgentId, size: size)
+    }
+  }
+}
+
+/// Who asks and about which job, over what it asks; opens the session that does the job.
+struct AskingBotLine: View {
+  let entry: BotWorkRequestEntry
+  let host: HostModel
+
+  @Environment(AppModel.self) private var app
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
+
+  var body: some View {
+    Button {
+      let workHost = entry.workHostId.flatMap { app.host($0) } ?? host
+      app.open(SessionRef(hostId: workHost.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
+    } label: {
+      HStack(spacing: 8) {
+        AskingBotAvatar(entry: entry, host: host)
+        HStack(spacing: 4) {
+          entry.asksYou(on: host)
+            .font(Typography.scaled(14, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+          Image(icon: .chevronRight)
+            .font(Typography.icon(12, .semibold))
+            .foregroundStyle(Palette.ink3)
+            .accessibilityHidden(true)
+        }
+      }
+      .contentShape(Rectangle().inset(by: -8))
+    }
+    .buttonStyle(.plain)
+  }
+}
+
+/// Another Bot's questions once the user has settled them: what it asked and what they said.
+struct AskingBotAnswers: View {
+  let entry: BotWorkRequestEntry
+  let questions: [AnsweredQuestion]
+  let host: HostModel
+
+  var body: some View {
+    let asker = entry.askerName(on: host) ?? ""
+    HStack(alignment: .top, spacing: 8) {
+      AskingBotAvatar(entry: entry, host: host, size: 20)
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(Array(AnsweredQuestionSummary(questions: questions).rows.enumerated()), id: \.offset) { _, row in
+          VStack(alignment: .leading, spacing: 2) {
+            Text("\(asker) asked: \(row.question)", tableName: "Yuyu")
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+              if row.answer != .skipped {
+                Image(icon: .check)
+                  .font(Typography.icon(12, .semibold))
+                  .foregroundStyle(Palette.ok)
+                  .accessibilityHidden(true)
+              }
+              said(row.answer)
+                .font(Typography.scaled(13.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink2)
+            }
+          }
+          .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.horizontal, 11)
+    .padding(.vertical, 9)
+    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .accessibilityElement(children: .combine)
+  }
+
+  private func said(_ answer: AnsweredQuestionRow.DisplayAnswer) -> Text {
+    switch answer {
+    case .text(let words): Text("You answered: \(words)", tableName: "Yuyu")
+    case .secret: Text("Answered")
+    case .skipped: Text("You skipped it", tableName: "Yuyu")
+    }
   }
 }
 
@@ -535,7 +653,7 @@ struct BotRoutingReceiptCard: View {
     if job.handedOff, let toName = job.toBotName, !toName.isEmpty {
       return String(localized: "Handed to \(toName)", table: "Yuyu")
     }
-    return String(localized: "Handling myself", table: "Yuyu")
+    return String(localized: "Doing it itself", table: "Yuyu")
   }
 
   @ViewBuilder
@@ -588,9 +706,7 @@ struct BotRoutingReceiptCard: View {
   private func answerStrip(_ job: JobPresentation, route: BotChatRoute) -> some View {
     strip(
       icon: .bell, ink: Palette.att, tint: Palette.attTint,
-      text: job.request?.waitingTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        .map(YuyuBrand.toolTitle)
-        ?? String(localized: "Waiting for your answer", table: "Yuyu")
+      text: job.request?.shownWaitingTitle ?? String(localized: "Waiting for your answer", table: "Yuyu")
     ) {
       Button {
         app.open(.botChat(route))
@@ -842,9 +958,9 @@ struct BotRoutingReceiptCard: View {
   /// its foot already.
   private func answerRoute(for job: JobPresentation) -> BotChatRoute? {
     guard job.waitsForUser, let request = job.request, let bot = model.host.bot(request.botId) else { return nil }
-    let target = BotWorkApprovalTarget.resolve(bot: bot, request: request)
+    let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: model.host.bots)
     guard target.chatSessionId != nil, target.chatSessionId != model.id else { return nil }
-    return BotChatRoute(hostId: model.host.id, botId: bot.id, chatId: target.chatId)
+    return BotChatRoute(hostId: model.host.id, botId: target.botId, chatId: target.chatId)
   }
 
   private func canAct(on job: JobPresentation) -> Bool {
@@ -1038,7 +1154,7 @@ struct BotReassignSheet: View {
 
   private var candidates: [BotView] {
     PersonalAgentHelpers.reassignCandidates(
-      from: host.bots,
+      from: HomeBotOrder.bots(on: host),
       originatingBotId: job.originatingBotId,
       currentTargetBotId: job.toBotId
     )
@@ -1672,6 +1788,8 @@ struct BotDeliverableCard: View {
     let title: String
     /// What it said, in Markdown; nil when it left no words of its own.
     var summary: String?
+    /// The words the user can send on as they are, which the summary then leaves out.
+    var reply: (label: String?, text: String)?
     var tookMs: Double?
     var status = BotRequestStatus.delivered
     /// Why it did not finish.
@@ -1686,7 +1804,7 @@ struct BotDeliverableCard: View {
   let model: SessionModel
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var copiedSummary = false
+  @State private var copied = false
   @State private var sendBackOpen = false
   @State private var reassigning: BotRoutingReceiptCard.JobPresentation?
   @State private var retrying = false
@@ -1739,7 +1857,10 @@ struct BotDeliverableCard: View {
     // The result only knows that it failed; the job behind it says whether it expired or was stopped.
     let job =
       handoff.status == .failed ? BotRoutingReceiptCard.JobPresentation(result: handoff, model: model) : nil
-    let words = Self.words(handoff.result, failure: job?.failure)
+    let reply = job == nil ? handoff.replySuggestion : nil
+    let replyText = reply.flatMap { MarkdownBlock.plainText($0.text).nilIfEmpty }
+    let words = Self.words(
+      replyText == nil ? handoff.result : reply?.rest ?? handoff.result, failure: job?.failure)
     self.model = model
     self.data = DataModel(
       entryId: entryId,
@@ -1751,6 +1872,7 @@ struct BotDeliverableCard: View {
       fromBotAvatar: handoff.avatar,
       title: handoff.title,
       summary: words.summary,
+      reply: replyText.map { (reply?.label?.nilIfEmpty, $0) },
       tookMs: handoff.tookMs > 0 ? handoff.tookMs : nil,
       status: job.map { $0.status == .delivered ? .failed : $0.status } ?? .delivered,
       failure: words.failure,
@@ -1771,7 +1893,7 @@ struct BotDeliverableCard: View {
 
   private var finished: Bool { data.status == .delivered }
 
-  private var isEmpty: Bool { data.summary == nil && data.deliverables.isEmpty }
+  private var isEmpty: Bool { data.summary == nil && data.reply == nil && data.deliverables.isEmpty }
 
   private var isHighlighted: Bool {
     model.highlightedEntryId == data.entryId
@@ -1823,7 +1945,7 @@ struct BotDeliverableCard: View {
             )
             .foregroundStyle(Palette.prose)
             .fixedSize(horizontal: false, vertical: true)
-            copyButton(summary)
+            if data.reply == nil { copyButton(summary) }
           }
         } else if finished && isEmpty {
           Text("It left no result.")
@@ -1833,6 +1955,10 @@ struct BotDeliverableCard: View {
 
         if !data.deliverables.isEmpty {
           DeliverableList(items: data.deliverables, ownerBotId: ownerBotId, model: model)
+        }
+
+        if let reply = data.reply {
+          replyBlock(reply.text, label: reply.label)
         }
 
         if finished {
@@ -1852,6 +1978,11 @@ struct BotDeliverableCard: View {
       color: isHighlighted ? Palette.control.opacity(0.14) : .black.opacity(0.03), radius: isHighlighted ? 10 : 5, y: 2
     )
     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHighlighted)
+    .task(id: copied) {
+      guard copied else { return }
+      try? await Task.sleep(for: .seconds(1.8))
+      if !Task.isCancelled { copied = false }
+    }
     .sheet(isPresented: $sendBackOpen) {
       BotSendBackSheet(
         host: model.host,
@@ -1859,7 +1990,8 @@ struct BotDeliverableCard: View {
         botId: ownerBotId,
         title: data.title,
         deliverables: data.deliverables,
-        summary: data.summary
+        summary: data.summary,
+        reply: data.reply?.text
       )
     }
     .sheet(item: $reassigning) { job in
@@ -1928,25 +2060,51 @@ struct BotDeliverableCard: View {
 
   private func copyButton(_ summary: String) -> some View {
     Button {
-      UIPasteboard.general.string = MarkdownBlock.plainText(summary)
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
-      copiedSummary = true
+      copy(MarkdownBlock.plainText(summary))
     } label: {
       HStack(spacing: 4) {
-        Image(icon: copiedSummary ? .check : .copy).font(Typography.icon(12, .semibold))
-        if copiedSummary {
+        Image(icon: copied ? .check : .copy).font(Typography.icon(12, .semibold))
+        if copied {
           Text("Copied")
         } else {
           Text("Copy summary", tableName: "Yuyu")
         }
       }
     }
-    .buttonStyle(CardLinkStyle(ink: copiedSummary ? Palette.success : Palette.primaryInk))
-    .task(id: copiedSummary) {
-      guard copiedSummary else { return }
-      try? await Task.sleep(for: .seconds(1.8))
-      if !Task.isCancelled { copiedSummary = false }
+    .buttonStyle(CardLinkStyle(ink: copied ? Palette.success : Palette.primaryInk))
+  }
+
+  /// The words to send on, apart from the answer, with whom they are for.
+  private func replyBlock(_ words: String, label: String?) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      VStack(alignment: .leading, spacing: 2) {
+        if let label {
+          Text(verbatim: label)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+        }
+        Text(verbatim: words)
+          .font(Typography.scaled(13.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink2)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      Button {
+        copy(words)
+      } label: {
+        Image(icon: copied ? .check : .copy).font(Typography.icon(15))
+      }
+      .buttonStyle(CardLinkStyle(ink: copied ? Palette.success : Palette.ink3))
+      .accessibilityLabel(copied ? Text("Copied") : Text("Copy reply", tableName: "Yuyu"))
     }
+    .padding(.leading, 11)
+    .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
+  }
+
+  private func copy(_ words: String) {
+    UIPasteboard.general.string = words
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    copied = true
   }
 
   private var finishedActions: some View {
@@ -2053,6 +2211,8 @@ struct BotSendBackSheet: View {
   let title: String
   let deliverables: [BotDeliverable]
   let summary: String?
+  /// The words to send on, offered instead of the summary.
+  var reply: String?
 
   private enum Choice {
     case files, pdf
@@ -2133,15 +2293,16 @@ struct BotSendBackSheet: View {
             .disabled(reachable.isEmpty || exporting != nil)
           }
 
-          if let summary {
+          if let reply {
+            row(
+              icon: .copy, title: Text("Copy reply", tableName: "Yuyu"),
+              detail: files.isEmpty ? reply : String(localized: "Paste this after sending the file", table: "Yuyu")
+            ) {
+              copy(reply, saying: String(localized: "Copied reply", table: "Yuyu"))
+            }
+          } else if let summary {
             row(icon: .copy, title: Text("Copy summary", tableName: "Yuyu"), detail: summary) {
-              UIPasteboard.general.string = summary
-              UINotificationFeedbackGenerator().notificationOccurred(.success)
-              app.toast = Toast(
-                message: String(localized: "Copied summary", table: "Yuyu"),
-                action: String(localized: "OK")
-              ) {}
-              dismiss()
+              copy(summary, saying: String(localized: "Copied summary", table: "Yuyu"))
             }
           }
 
@@ -2155,7 +2316,7 @@ struct BotSendBackSheet: View {
             .disabled(exporting != nil)
           }
 
-          if files.isEmpty && summary == nil {
+          if files.isEmpty && summary == nil && reply == nil {
             Text("Nothing to export yet", tableName: "Yuyu")
               .foregroundStyle(Palette.ink3)
           }
@@ -2200,6 +2361,13 @@ struct BotSendBackSheet: View {
       }
     }
     return nil
+  }
+
+  private func copy(_ words: String, saying message: String) {
+    UIPasteboard.general.string = words
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    app.toast = Toast(message: message, action: String(localized: "OK")) {}
+    dismiss()
   }
 
   private func row(

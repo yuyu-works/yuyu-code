@@ -1,6 +1,6 @@
-// Materializes an isolated macOS `.app` bundle for the Tier 3 Remote Desktop helper binary so
-// macOS TCC attributes Screen Recording and Accessibility grants to the helper's own bundle ID
-// instead of the main desktop application. Yuyu Code's ID and names, so Kettu's helper keeps its grants.
+// Materializes an isolated macOS `.app` bundle for the Tier 3 Remote Desktop helper binary, with
+// Yuyu Code's ID and names. macOS TCC still attributes Screen Recording and Accessibility to the
+// main desktop application, which starts the helper, so System Settings lists only that one.
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'

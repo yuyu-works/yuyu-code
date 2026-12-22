@@ -8,7 +8,7 @@ import (
 // rateBurst is how much of a rate may pass at once after a quiet moment.
 const rateBurst = 250 * time.Millisecond
 
-// rate spreads the binary messages of every socket over time. Its zero value lets all through.
+// rate spreads messages over time in the order they come. Its zero value lets all through.
 type rate struct {
 	mu        sync.Mutex
 	perSecond int64
@@ -22,10 +22,6 @@ func (l *rate) set(perSecond int64) {
 	if perSecond != l.perSecond {
 		l.perSecond, l.free = perSecond, time.Time{}
 	}
-}
-
-func (l *rate) reserve(n int, now time.Time) time.Duration {
-	return l.reserveWithin(n, now, -1)
 }
 
 // A reservation beyond the queue deadline must not delay other streams.
@@ -56,12 +52,6 @@ func reserveRate(free *time.Time, perSecond int64, n int, now time.Time, limit t
 	return delay
 }
 
-// wait holds a message of n bytes back until its turn; false when dead closed first.
-func (l *rate) wait(n int, dead <-chan struct{}) bool {
-	d := l.reserve(n, time.Now())
-	return waitForRate(d, dead)
-}
-
 func waitForRate(d time.Duration, dead <-chan struct{}) bool {
 	if d <= 0 {
 		select {
@@ -82,5 +72,6 @@ func waitForRate(d time.Duration, dead <-chan struct{}) bool {
 }
 
 // SetRate caps what the relay passes between its sockets in total, in bytes a second; 0 for no
-// cap. It holds back reading, so waiting messages stay with their senders and not in memory.
+// cap. Computers that want more get equal parts of it, and so do each one's sockets. It holds back
+// reading, so waiting messages stay with their senders and not in memory.
 func (r *Relay) SetRate(bytesPerSecond int64) { r.rate.set(bytesPerSecond) }

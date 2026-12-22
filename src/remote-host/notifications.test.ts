@@ -14,7 +14,7 @@ import {
 } from '@shared/remote/push'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { DeviceStore } from './devices'
-import { DeviceNotifications, parseAttention } from './notifications'
+import { DeviceNotifications, parseAttention, parseHostActivity } from './notifications'
 
 it('keeps a valid template but ignores malformed parameters without losing the legacy body', () => {
   const attention = { kind: 'permission', sessionId: 's1', title: 'Chat', body: 'Asks: Ready?' }
@@ -29,6 +29,29 @@ it('keeps a valid template but ignores malformed parameters without losing the l
   })
   expect(parsed?.bodyTemplate).toBeUndefined()
   expect(parsed?.body).toBe(attention.body)
+})
+
+it('keeps the templates of an activity, one inside another too, unless they are malformed', () => {
+  const failed = (bodyTemplate: unknown) => {
+    const row = { sessionId: 's1', agentId: 'codex', title: 'Chat', endedAt: 1, body: 'Failed' }
+    const snapshot = { ...EMPTY_ACTIVITY, error: [{ ...row, bodyTemplate }] }
+    return parseHostActivity(snapshot)!.error[0]!
+  }
+  const detail = (value: unknown) => ({
+    key: 'joined.detail',
+    params: { title: { key: 'notice.stopped.title', params: { agent: 'Codex' } }, detail: value },
+  })
+  const known = detail({ key: 'notice.stopped.code', params: { code: 1 } })
+  expect(failed(known).bodyTemplate).toEqual(known)
+  for (const bad of [
+    detail({ key: 'claude.mode.plan.name' }),
+    detail({ key: 'notice.stopped.code', params: { code: [1] } }),
+    detail(null),
+    detail(detail(detail(detail('deep')))),
+  ]) {
+    expect(failed(bad), JSON.stringify(bad)).toMatchObject({ body: 'Failed' })
+    expect(failed(bad).bodyTemplate, JSON.stringify(bad)).toBeUndefined()
+  }
 })
 
 const APNS_TOKEN = 'a1'.repeat(32)

@@ -43,8 +43,8 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parseNoticeMessages, parsePermissionRisk,
-  parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
+  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
@@ -94,7 +94,8 @@ import {
   parseBotChangeEntry, parseBotChannelReplyEntry, parseBotChannelTestResult, parseBotChannelView,
   parseBotCheckFolderResult, parseBotDeliveryEntry, parseBotDispatchEntry, parseBotEventEntry, parseBotExportResult,
   parseBotHandoffEntry, parseBotHostTargets, parseBotList, parseBotMemoryProposals, parseBotNewChatResult,
-  parseBotNoticeEntry, parseBotPairingCode, parseBotPersonalState, parseBotReassignResult, parseBotReceiptEntry,
+  parseBotNoticeEntry, parseBotOrder, parseBotPairingCode, parseBotPersonalState, parseBotReassignResult,
+  parseBotReceiptEntry,
   parseBotRequest, parseBotRoutines,
   parseBotSendMainResult, parseBotSessionRef, parseBotSpaceList, parseBotSshAccessEntry, parseBotTargetAccessEntry,
   parseBotView, parseBotWebhookSecretResult, parseBotWorkRequestEntry, parseBotWorkspaceEntry,
@@ -524,6 +525,7 @@ export interface LiveSessionUpdate {
   botChanged?: BotView;
   botRemovedId?: string;
   botPersonalState?: BotPersonalState;
+  botOrder?: string[];
   botReassignResult?: BotReassignResult;
   botRequest?: BotRequest;
   botRequests?: BotRequest[];
@@ -1850,9 +1852,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const output = contentText(raw.content);
     const locations = Array.isArray(raw.locations) ? raw.locations : [];
     const command = text(params?.command) || text(params?.cmd) || text(raw.command);
-    const sshBuiltIn = parseSshBuiltInTool(text(raw.title), input);
-    const target = (sshBuiltIn !== null && sshBuiltIn.summary.length > 0 ? sshBuiltIn.summary : '') ||
-      command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
+    const sshSummary = parseSshBuiltInTool(text(raw.title), input)?.summary ?? '';
+    const target = sshSummary || command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
       text(params?.path) || text(params?.query) || text(params?.pattern) || text(params?.url) || text(raw.description) ||
       (category === 'execute' && params === undefined ? input : '');
     const detail = diffs(raw.content);
@@ -1945,12 +1946,14 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
           sessionId,
           toolKind: category,
           title: text(raw.title),
+          titleMessage: parseHostMessage(raw.titleTemplate),
           summary: pendingPlan?.markdown || text(raw.question) || text(raw.description),
           risk: parsePermissionRisk(permission?.risk),
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
-          command: category === 'execute' ? target || undefined : undefined,
+          // Only what would run: the agent's description of it is no command to allow.
+          command: category === 'execute' ? sshSummary || command || input || undefined : undefined,
           filePath: text(optionalObject(locations[0])?.path) || undefined,
           rawInput: input || undefined,
           description: text(raw.description) || undefined,
@@ -1976,11 +1979,14 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
               tone: kind.startsWith('reject') ? 'danger' : kind === 'allow_once' || option.preferred === true ? 'primary' : 'secondary',
               takesNote: option.note === true,
               ruleMeta: parsePermissionRuleMeta(option.ruleMeta),
+              labelMessage: parseHostMessage(option.nameTemplate),
+              descriptionMessage: parseHostMessage(option.descriptionTemplate),
             };
           }),
           resolvedOptionId,
           resultKind,
           resultLabel: text(answered?.name) || undefined,
+          resultMessage: parseHostMessage(answered?.nameTemplate),
           answeredNote,
           answeredDevice,
           answeredFields,
@@ -2210,7 +2216,12 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
   }
   if (raw.kind === 'bot_work_request') {
     const botWorkRequest = parseBotWorkRequestEntry(raw);
-    if (botWorkRequest !== undefined) return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
+    if (botWorkRequest !== undefined) {
+      botWorkRequest.step = mapEntry({
+        ...raw, kind: 'tool', title: raw.toolTitle, titleTemplate: raw.toolTitleTemplate, description: raw.reason,
+      }, sessionId) ?? undefined;
+      return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
+    }
   }
   if (raw.kind === 'routine_change') {
     const routineChange = parseRoutineChangeEntry(raw);
@@ -2284,7 +2295,8 @@ function configOptions(value: unknown): SessionConfig[] {
       choices: array(option.choices ?? []).map((choice: unknown): ConfigChoice => {
         const item = object(choice);
         return { value: text(item.value), name: text(item.name), group: text(item.group) || undefined,
-          description: text(item.description) || undefined, modelId: text(item.modelId) || undefined };
+          description: text(item.description) || undefined, modelId: text(item.modelId) || undefined,
+          nameMessage: parseHostMessage(item.nameTemplate), descriptionMessage: parseHostMessage(item.descriptionTemplate) };
       }) };
   });
 }
@@ -2760,6 +2772,12 @@ export class LiveSessions {
     const cleanId = botId !== null ? identifier(botId) : null;
     return this.request('bots.setPersonal', encodeBotSetPersonalParams(cleanId, routingMode));
   }
+  /** With `ifUnset` it hands over this device's own order, and the host keeps the one it has. */
+  setBotOrder(order: string[], ifUnset: boolean): LiveSessionRequest {
+    const params: WireObject = { order };
+    if (ifUnset) params.ifUnset = true;
+    return this.request('bots.setOrder', params);
+  }
   reassignBot(params: BotReassignParams): LiveSessionRequest {
     return this.request('bots.reassign', encodeBotReassignParams(params));
   }
@@ -2979,8 +2997,10 @@ export class LiveSessions {
       webhookId: identifier(webhookId),
     });
   }
-  readBotAvatar(botId: string): LiveSessionRequest {
-    return this.request('bots.readAvatar', { botId: identifier(botId) });
+  readBotAvatar(botId: string, file?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (file !== undefined) params.file = file;
+    return this.request('bots.readAvatar', params);
   }
   getSshVault(): LiveSessionRequest {
     return this.request('sshVault.get');
@@ -4426,6 +4446,10 @@ export class LiveSessions {
         const state = parseBotPersonalState(event);
         return state !== undefined ? { botPersonalState: state } : {};
       }
+      if (event.type === 'bot.orderChanged') {
+        const order = parseBotOrder(event.order);
+        return order !== undefined ? { botOrder: order } : {};
+      }
       if (event.type === 'bot.request') {
         const req = parseBotRequest(event.request, this.hostId);
         return req !== undefined ? { botRequest: req } : {};
@@ -5009,6 +5033,11 @@ export class LiveSessions {
     if (request.method === 'bots.setPersonal') {
       const state = parseBotPersonalState(result);
       return state !== undefined ? { botPersonalState: state } : {};
+    }
+    if (request.method === 'bots.setOrder') {
+      const order = parseBotOrder(object(result).order);
+      if (order === undefined) throw new Error('Missing Bot order in host response');
+      return { botOrder: order };
     }
     if (request.method === 'bots.reassign') {
       const reassigned = parseBotReassignResult(result, this.hostId);
@@ -6102,6 +6131,10 @@ function mapProject(value: unknown): Project | undefined {
   if (customName !== undefined) out.customName = customName;
   if (icon !== undefined) out.icon = icon;
   if (folders !== undefined) out.folders = folders;
+  if (Array.isArray(project.ignoreRepositories)) {
+    out.ignoreRepositories = project.ignoreRepositories
+      .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0);
+  }
   if (pinnedAt !== undefined) out.pinnedAt = pinnedAt;
   if (archivedAt !== undefined) out.archivedAt = archivedAt;
   if (order !== undefined) out.order = order;

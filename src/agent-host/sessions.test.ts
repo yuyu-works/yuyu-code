@@ -20,9 +20,11 @@ import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, DEFAULT_BOT_LIMITS } from '@shared/bots'
+import type { ContextBreakdown, ContextReport } from '@shared/context'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
+import { noticeTemplateText, templateText } from '@shared/template-text'
 import {
   harnessOf,
   type AgentId,
@@ -18076,6 +18078,170 @@ describe('compaction and context synchronization', () => {
       size: 1_048_576,
       autoCompactWindow: 160_000,
       pending: true,
+    })
+  })
+
+  describe('context reports sent to viewers', () => {
+    const REPORT = [
+      '## Context Usage',
+      '**Model:** sonnet',
+      '**Tokens:** 50k / 200k (25%)',
+      '### Estimated usage by category',
+      '| Category | Tokens | Percentage |',
+      '| --- | --- | --- |',
+      '| Messages | 50k | 25% |',
+    ].join('\n')
+    const breakdownOf = (
+      observedAt: number,
+      { skill = '1.2k', size = 200_000 } = {},
+    ): ContextBreakdown => ({
+      model: 'sonnet',
+      used: 50_000,
+      size,
+      categories: [{ name: 'Messages', tokens: 50_000, share: 0.25 }],
+      lists: [{ name: 'Skills', items: [{ name: 'review', detail: null, tokens: skill }] }],
+      observedAt,
+    })
+
+    /** A session a phone has in front, and every context report the phone is sent. */
+    const inFrontOfPhone = async (connection: Record<string, unknown>, prompt?: string) => {
+      const repo = path.join(dir, 'repo-context-reports')
+      await mkdir(repo, { recursive: true })
+      const runtime = {
+        init: {
+          capabilities: {
+            resumeSession: false,
+            loadSession: false,
+            forkSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: {
+          isClosed: false,
+          register: () => {},
+          unregister: () => {},
+          reopen: () => {},
+          cancel: async () => {},
+          closeSession: async () => {},
+          close: () => {},
+          newSession: async () => ({ sessionId: 'acp-reports', config: [] }),
+          ...connection,
+        },
+      }
+      const sent: ContextReport[] = []
+      const { sessions } = manager(
+        {},
+        {
+          timings: { flushMs: 0, contextDebounceMs: 1, contextRefreshMs: 5 },
+          events: {
+            patches: (batch) => {
+              for (const patch of batch.patches) {
+                if (patch.op === 'session.update' && patch.changes.context) {
+                  sent.push(patch.changes.context)
+                }
+              }
+            },
+          },
+          agents: {
+            name: () => 'Claude Code',
+            hasContext: () => true,
+            status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            environmentConfig: () => null,
+            signedIn: () => {},
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        ...(prompt ? { prompt: [{ type: 'text', text: prompt }] } : {}),
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe(prompt ? 'running' : 'ready'))
+      sessions.watch(id, 'phone')
+      sessions.show([id], 'phone')
+      return { sessions, id, sent }
+    }
+
+    it('sends the report of a running session again only when it shows something new', async () => {
+      let reads = 0
+      let skill = '1.2k'
+      let failure: string | null = null
+      const { sent } = await inFrontOfPhone(
+        {
+          prompt: () => new Promise(() => {}),
+          readContext: async () => {
+            reads++
+            if (failure) throw new Error(failure)
+            return breakdownOf(reads, { skill })
+          },
+        },
+        'hello',
+      )
+      const report = (error: string | null = null) => ({
+        key: '50000/200000',
+        breakdown: breakdownOf(expect.any(Number), { skill }),
+        loading: false,
+        error,
+      })
+
+      // Twenty more reads of the same differ only in their time.
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(20), { timeout: 5_000 })
+      expect(sent).toEqual([report()])
+
+      // One row of a list is enough to be new.
+      skill = '1.3k'
+      await vi.waitFor(() => expect(sent).toHaveLength(2))
+      expect(sent[1]).toEqual(report())
+
+      // A failed read shows at once, and so does the next that works, though the rows are the same.
+      failure = 'context not ready'
+      await vi.waitFor(() => expect(sent).toHaveLength(3))
+      expect(sent[2]).toEqual(report(expect.stringContaining('context not ready')))
+      failure = null
+      await vi.waitFor(() => expect(sent).toHaveLength(4))
+      expect(sent[3]).toEqual(report())
+    })
+
+    it.each([
+      ['its connection finds the same', false, 200_000],
+      ['its connection knows no window size', false, 0],
+      ['a report in a fork finds the same', true, 200_000],
+    ])('ends the reading state of an idle session when %s', async (_name, fork, size) => {
+      let hold: Promise<void> | null = null
+      const read = async () => {
+        const later = hold !== null
+        await hold
+        return breakdownOf(later ? 2 : 1, later ? { size } : {})
+      }
+      const { sessions, id, sent } = await inFrontOfPhone(
+        fork
+          ? {
+              hiddenSessions: true,
+              forkSession: async () => ({ sessionId: 'acp-fork' }),
+              collect: async () => {
+                await read()
+                return [REPORT]
+              },
+              removeHidden: async () => {},
+            }
+          : { readContext: read },
+      )
+      await sessions.context(id, true)
+      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ loading: false, error: null }))
+      const { breakdown } = sent.at(-1)!
+      expect(breakdown?.used).toBe(50_000)
+
+      const gate = Promise.withResolvers<void>()
+      hold = gate.promise
+      const again = sessions.context(id, true)
+      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ loading: true, breakdown }))
+      gate.resolve()
+      await again
+      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ loading: false, error: null }))
+      expect(sent.at(-1)!.breakdown?.used).toBe(50_000)
     })
   })
 })
@@ -45653,6 +45819,116 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
 
     await sessions.shutdown()
   })
+})
+
+it('sends what it says itself for viewers in another language too', async () => {
+  const targets: SessionTarget[] = []
+  const runtime = {
+    agentId: 'codex',
+    init: { capabilities: { resumeSession: true, prompt: {} } },
+    connection: {
+      isClosed: false,
+      register: (_acpId: string, target: SessionTarget) => targets.push(target),
+      unregister: () => {},
+      newSession: async () => ({ sessionId: 'acp-words', config: [] }),
+      prompt: () => new Promise<never>(() => {}),
+      cancel: async () => {},
+    },
+  }
+  const role = { ref: 'reviewer', title: 'Reviewer', instructions: 'Review it.', suggests: {} }
+  const { sessions, agents } = manager(
+    {},
+    {
+      agents: {
+        name: () => 'Codex',
+        signedIn: () => {},
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+      },
+      commands: {
+        expand: async () => ({
+          needs: { skills: ['lint'], mcp: ['docs', 'issues'] },
+          run: { name: 'review', origin: { kind: 'user' }, sent: 'Review it.' },
+        }),
+        extra: (_agentId: AgentId, needs: unknown) => needs,
+      } as unknown as SessionManagerDeps['commands'],
+      roles: {
+        resolve: async () => ({ ...role, needs: { skills: ['style'], mcp: [] } }),
+        find: async () => null,
+      },
+    },
+  )
+  await sessions.load()
+  const { id } = await sessions.create({
+    agentId: 'codex',
+    projectPath: dir,
+    role: 'reviewer',
+    prompt: [{ type: 'text', text: '/review' }],
+  })
+  await vi.waitFor(() => expect(sessions.summary(id).status).toBe('running'))
+
+  // What a command and a role added to it.
+  const notices = (await sessions.snapshot(id)).entries.filter((e) => e.kind === 'notice')
+  expect(notices.map((notice) => noticeTemplateText(notice, 'zh-CN'))).toEqual([
+    { title: '为 /review 加上了', description: '技能 lint、MCP 服务器 docs和MCP 服务器 issues' },
+    { title: '以角色 Reviewer 开始', description: '技能 style' },
+  ])
+  expect(notices.map((notice) => noticeTemplateText(notice, 'en'))).toEqual(
+    notices.map(({ title, description }) => ({ title, description })),
+  )
+
+  // The mode a plan was approved in.
+  const nameTemplate = { key: 'claude.mode.auto.name' } as const
+  void targets[0]!.requestPermission(
+    {
+      toolCallId: 'plan',
+      toolEntryId: 'plan',
+      plan: '1. Edit',
+      options: [{ id: 'auto', name: 'Auto', nameTemplate, kind: 'allow_always' }],
+      output: {
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'tool',
+              id: 'plan',
+              title: 'Plan',
+              toolKind: 'switch_mode',
+              status: 'pending',
+              content: [],
+              locations: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    },
+    new AbortController().signal,
+  )
+  const plan = async () => {
+    const entry = (await sessions.snapshot(id)).entries.find((e) => e.id === 'plan')
+    return entry?.kind === 'tool' ? entry : null
+  }
+  const requestId = (await plan())!.permission!.requestId
+  await sessions.respond(id, requestId, { optionId: 'auto' })
+  expect((await plan())!.permissionResult).toEqual({
+    optionId: 'auto',
+    kind: 'allow_always',
+    name: 'Auto',
+    nameTemplate,
+  })
+
+  // The one line of a turn its agent cut short.
+  agents.hooks.agentExited('codex', { code: 1, signal: null })
+  const { lastTurn } = sessions.summary(id)
+  expect(lastTurn?.error).toBe('Codex exited before finishing this turn: Exited with code 1.')
+  expect(templateText(lastTurn?.errorTemplate, 'en')).toBe(lastTurn?.error)
+  expect(templateText(lastTurn?.errorTemplate, 'zh-CN')).toBe(
+    'Codex 在本轮对话完成前退出了：进程已退出，退出码 1。',
+  )
 })
 
 describe('SessionView.role and mid-conversation role switching', () => {

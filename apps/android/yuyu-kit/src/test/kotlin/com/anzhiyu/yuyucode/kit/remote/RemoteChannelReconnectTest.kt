@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -39,6 +40,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -385,11 +387,14 @@ class RemoteChannelReconnectTest {
         }
     }
 
-    @Test
-    fun `AsideConnection promote keeps HandoffTransport open and preserves frame order`(): Unit = runBlocking {
+    /** A connection that the host has made the standby, and calls [onStanding] as it reads that. */
+    private suspend fun standby(
+        clientMem: MemoryTransport,
+        serverMem: MemoryTransport,
+        onStanding: () -> Unit = {},
+    ): Pair<AsideConnection, NoiseChannel> = coroutineScope {
         val hostKey = NoiseKeyPair.generate()
         val deviceKey = NoiseKeyPair.generate()
-        val (clientMem, serverMem) = MemoryTransport.pair()
         val handoff = HandoffTransport(clientMem)
 
         val serverDeferred = async(Dispatchers.Default) {
@@ -415,12 +420,40 @@ class RemoteChannelReconnectTest {
         ) { _, event ->
             if (event is AsideConnection.Event.StandingBy) {
                 standing.complete(Unit)
+                onStanding()
             }
         }
 
         sendJson(serverMem, serverChannel, jsonObj("type" to "standby"))
         withTimeout(15_000L) { standing.await() }
         assertTrue(aside.isStanding)
+        aside to serverChannel
+    }
+
+    @Test
+    fun `AsideConnection promote does not wait for the host while its reader is busy`(): Unit = runBlocking {
+        val (clientMem, serverMem) = MemoryTransport.pair()
+        val goOn = CountDownLatch(1)
+        val (aside, serverChannel) = standby(clientMem, serverMem) { goOn.await() }
+
+        // Undispatched, so it has let the reader go by the time the reader looks for the next message.
+        val promoting = async(start = CoroutineStart.UNDISPATCHED) { aside.promote(received = 3) }
+        goOn.countDown()
+        val (transport, channel) = withTimeout(5_000L) { promoting.await() }!!
+
+        // And the next message goes to whoever took the connection over.
+        sendJson(serverMem, serverChannel, welcomeJson(resumeToken = "resume_tok_2", resumedRequest = 0))
+        val message = channel.open(withTimeout(15_000L) { transport.receive() }) as NoiseChannel.Message.Json
+        assertEquals("welcome", message.value.str("type"))
+
+        transport.close()
+        serverMem.close()
+    }
+
+    @Test
+    fun `AsideConnection promote keeps HandoffTransport open and preserves frame order`(): Unit = runBlocking {
+        val (clientMem, serverMem) = MemoryTransport.pair()
+        val (aside, serverChannel) = standby(clientMem, serverMem)
 
         val promoted = aside.promote(received = 3)
         assertNotNull(promoted, "promote() must return the live HandoffTransport and NoiseChannel")
@@ -638,6 +671,7 @@ class RemoteChannelReconnectTest {
         val answerMs = 150L
         val connectionCount = AtomicInteger(0)
         val answerPings = AtomicBoolean(true)
+        val answeredOnFirst = AtomicInteger(0)
         val healthyProbeAnswered = CompletableDeferred<Unit>()
         val staleDozePingReceived = CompletableDeferred<Unit>()
         val briefPingReceived = CompletableDeferred<Unit>()
@@ -673,12 +707,14 @@ class RemoteChannelReconnectTest {
                                 "ping" -> {
                                     if (idx == 1 && answerPings.get()) {
                                         sendJson(sMem, ch, pongMessage())
-                                        healthyProbeAnswered.complete(Unit)
+                                        // The first ping only checks the handshake.
+                                        if (answeredOnFirst.incrementAndGet() == 2) healthyProbeAnswered.complete(Unit)
                                     } else if (idx == 1 && !answerPings.get()) {
                                         staleDozePingReceived.complete(Unit)
-                                    } else {
-                                        if (idx == 2) briefPingReceived.complete(Unit)
-                                        if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                                    } else if (answerPings.get()) {
+                                        sendJson(sMem, ch, pongMessage())
+                                    } else if (idx == 2) {
+                                        briefPingReceived.complete(Unit)
                                     }
                                 }
                                 "request" -> {
@@ -1429,9 +1465,10 @@ class RemoteChannelReconnectTest {
                             when (msg.value.str("type")) {
                                 "ping" -> {
                                     sendJson(sMem, ch, pongMessage())
-                                    if (idx == 1 && backgroundPingsOnFirst.incrementAndGet() >= 1) {
+                                    // The first ping of each connection only checks the handshake.
+                                    if (idx == 1 && backgroundPingsOnFirst.incrementAndGet() >= 2) {
                                         firstBgPingSeen.complete(Unit)
-                                    } else if (idx == 2 && backgroundPingsOnSecond.incrementAndGet() >= 1) {
+                                    } else if (idx == 2 && backgroundPingsOnSecond.incrementAndGet() >= 2) {
                                         secondBgPingSeen.complete(Unit)
                                     }
                                 }
@@ -1651,7 +1688,8 @@ class RemoteChannelReconnectTest {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             when (msg.value.str("type")) {
                                 "ping" -> {
-                                    val n = pingCount.incrementAndGet()
+                                    // Not counting the one that only checks the handshake.
+                                    val n = pingCount.getAndIncrement()
                                     if (n == 1) {
                                         firstPingSeen.complete(Unit)
                                     }

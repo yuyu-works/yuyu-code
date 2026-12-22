@@ -13,7 +13,6 @@ import {
   botMemoryScope,
   botRequestAwaitsDeliveryAction,
   botSpaceTotalFileCount,
-  botTotalWaitingCount,
   buildBotTaskSections,
   canWriteMemoryLayer,
   defaultBotChat,
@@ -31,6 +30,7 @@ import type {
   BotChannelView,
   BotChat,
   BotGrantAsk,
+  BotHandoffView,
   BotMemoryProposal,
   BotRequest,
   BotSpaceList,
@@ -44,6 +44,8 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
+import { botHandoffAskedIn } from '../state/BotHelpers';
+import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
@@ -97,11 +99,11 @@ export struct BotAVProfileHeader {
   }
 
   private waitingCount(): number {
-    return Math.max(botTotalWaitingCount(this.bot), this.store.waitingBotWorkCount(this.bot.id));
+    return this.store.botPageWaitingCount(this.bot);
   }
 
   private activeCount(): number {
-    return this.bot.activeCount;
+    return this.store.botPageActiveCount(this.bot);
   }
 
   private statusInfo(): BotAVStatusInfo {
@@ -317,6 +319,7 @@ export struct BotAVSegmentPreview {
 
   onOpenAll: (tab: BotPanelTab) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onInspectRequest: (req: BotRequest) => void = () => {};
   onOpenPausedCalls: () => void = () => {};
@@ -365,6 +368,20 @@ export struct BotAVSegmentPreview {
 
   private taskSections(): BotTaskSections {
     return buildBotTaskSections(this.requests());
+  }
+
+  private handoffs(): BotHandoffTasks {
+    return this.store.botHandoffTasks(this.bot);
+  }
+
+  /** Opens the chat of this Bot that asks for the job, or else the Bot doing it. */
+  private openHandoff(ho: BotHandoffView): void {
+    const chat = botHandoffAskedIn(this.bot, ho, this.store.botRequests);
+    if (chat !== undefined) {
+      this.onOpenChat(this.hostId, this.bot.id, chat.id);
+    } else {
+      this.onOpenBot(this.hostId, ho.toBotId);
+    }
   }
 
   private grantAsks(): BotGrantAsk[] {
@@ -432,6 +449,51 @@ export struct BotAVSegmentPreview {
     .margin({ top: 6 });
   }
 
+  /** A job another Bot has, as the rows of the group it is in look. */
+  @Builder
+  private HandoffRow(ho: BotHandoffView, group: 'needsYou' | 'running' | 'todayDone') {
+    Row({ space: 8 }) {
+      if (group === 'needsYou') {
+        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+      } else if (group === 'running') {
+        TurnDots({
+          phase: 'chase',
+          color: this.palette.online,
+          dotGridSize: 11,
+          reduceMotion: this.store.reduceMotion,
+        });
+      } else {
+        YuyuIcon({ icon: 'check-circle', iconSize: 13, tint: this.palette.ok });
+      }
+      Text(ho.title)
+        .fontSize(scaledFont(group === 'todayDone' ? 13 : 13.5, this.store.textSizeIndex))
+        .fontWeight(group === 'todayDone' ? FontWeight.Normal : FontWeight.Medium)
+        .fontColor(this.palette.ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+      Text(relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
+        .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink3);
+      if (group !== 'todayDone') {
+        YuyuIcon({
+          icon: 'chevron-right',
+          iconSize: 11,
+          tint: group === 'needsYou' ? this.palette.att : this.palette.faint,
+        });
+      }
+    }
+    .width('100%')
+    .padding(group === 'needsYou'
+      ? { left: 10, right: 10, top: 8, bottom: 8 }
+      : (group === 'running' ? { left: 8, right: 8, top: 7, bottom: 7 } : { left: 4, right: 4, top: 5, bottom: 5 }))
+    .backgroundColor(group === 'needsYou'
+      ? this.palette.attTint
+      : (group === 'running' ? this.palette.subtle : Color.Transparent))
+    .borderRadius(10)
+    .onClick((): void => this.openHandoff(ho));
+  }
+
   @Builder
   private TasksPreview() {
     Column({ space: 6 }) {
@@ -452,8 +514,9 @@ export struct BotAVSegmentPreview {
         .onClick((): void => this.onOpenPausedCalls());
       }
 
-      // Waiting for you (grants + channel replies + waiting requests)
-      if (this.grantAsks().length > 0 || this.channelReplies().length > 0 || this.taskSections().needsYou.length > 0) {
+      // Waiting for you (grants + channel replies + waiting requests + jobs handed out)
+      if (this.grantAsks().length > 0 || this.channelReplies().length > 0 ||
+        this.taskSections().needsYou.length + this.handoffs().needsYou.length > 0) {
         this.SubHeader(botV2Strings(this.lang).waitingForYou, true);
 
         ForEach(this.grantAsks().slice(0, 2), (ask: BotGrantAsk) => {
@@ -530,10 +593,14 @@ export struct BotAVSegmentPreview {
           .borderRadius(10)
           .onClick((): void => this.onInspectRequest(req));
         }, (req: BotRequest): string => `pv-ny-${req.id}-${req.updatedAt}`);
+
+        ForEach(this.handoffs().needsYou.slice(0, 2), (ho: BotHandoffView) => {
+          this.HandoffRow(ho, 'needsYou');
+        }, (ho: BotHandoffView): string => `pv-ny-ho-${ho.id}`);
       }
 
       // Working (top 2)
-      if (this.taskSections().running.length > 0) {
+      if (this.taskSections().running.length + this.handoffs().running.length > 0) {
         this.SubHeader(botV2Strings(this.lang).workingHeader, false);
         ForEach(this.taskSections().running.slice(0, 2), (req: BotRequest) => {
           Row({ space: 8 }) {
@@ -573,13 +640,18 @@ export struct BotAVSegmentPreview {
             }
           });
         }, (req: BotRequest): string => `pv-rn-${req.id}-${req.updatedAt}`);
+
+        ForEach(this.handoffs().running.slice(0, Math.max(0, 2 - this.taskSections().running.length)),
+          (ho: BotHandoffView) => {
+            this.HandoffRow(ho, 'running');
+          }, (ho: BotHandoffView): string => `pv-rn-ho-${ho.id}`);
       }
 
       // Idle card when nothing waiting or working
       if (this.grantAsks().length === 0 &&
           this.channelReplies().length === 0 &&
-          this.taskSections().needsYou.length === 0 &&
-          this.taskSections().running.length === 0) {
+          this.taskSections().needsYou.length + this.handoffs().needsYou.length === 0 &&
+          this.taskSections().running.length + this.handoffs().running.length === 0) {
         Column({ space: 3 }) {
           Text(botV2Strings(this.lang).nothingWaitingOrRunning)
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -597,7 +669,7 @@ export struct BotAVSegmentPreview {
       }
 
       // Today (top 2)
-      if (this.taskSections().todayDone.length > 0) {
+      if (this.taskSections().todayDone.length + this.handoffs().todayDone.length > 0) {
         this.SubHeader(botV2Strings(this.lang).todayHeader, false);
         ForEach(this.taskSections().todayDone.slice(0, 2), (req: BotRequest) => {
           Row({ space: 8 }) {
@@ -616,12 +688,17 @@ export struct BotAVSegmentPreview {
           .padding({ left: 4, right: 4, top: 5, bottom: 5 })
           .onClick((): void => this.onInspectRequest(req));
         }, (req: BotRequest): string => `pv-td-${req.id}-${req.updatedAt}`);
+
+        ForEach(this.handoffs().todayDone.slice(0, Math.max(0, 2 - this.taskSections().todayDone.length)),
+          (ho: BotHandoffView) => {
+            this.HandoffRow(ho, 'todayDone');
+          }, (ho: BotHandoffView): string => `pv-td-ho-${ho.id}`);
       }
 
       this.FooterAllRow(
         botV2Strings(this.lang).todayAndWorkingSummary
-          .replace('{today}', String(this.bot.todayCount))
-          .replace('{working}', String(this.bot.activeCount)),
+          .replace('{today}', String(this.bot.todayCount + this.handoffs().todayDone.length))
+          .replace('{working}', String(this.store.botPageActiveCount(this.bot))),
         'tasks',
       );
     }
@@ -1533,6 +1610,7 @@ export struct BotColumnSheet {
   onOpenPanel: (tab: BotPanelTab) => void = () => {};
   onOpenSettings: (tab: BotSettingsTab) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (chatId: string) => void = () => {};
   onQuickDispatch: () => void = () => {};
   onOpenPausedCalls: () => void = () => {};
@@ -1570,7 +1648,7 @@ export struct BotColumnSheet {
   }
 
   private tasksWaitingCount(): number {
-    return Math.max(botTotalWaitingCount(this.bot), this.store.waitingBotWorkCount(this.bot.id));
+    return this.store.botPageWaitingCount(this.bot);
   }
 
   private proposalCount(): number {
@@ -1668,6 +1746,10 @@ export struct BotColumnSheet {
               onOpenSession: (fid: string): void => {
                 this.onDismiss();
                 this.onOpenSession(fid);
+              },
+              onOpenBot: (hId: string, bId: string): void => {
+                this.onDismiss();
+                this.onOpenBot(hId, bId);
               },
               onOpenChat: (_h: string, _b: string, cId: string): void => {
                 this.onDismiss();

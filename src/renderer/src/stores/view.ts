@@ -558,8 +558,8 @@ interface ViewStore {
    */
   hostOrder: string[]
   /**
-   * The order the user dragged each host's Bots into, by the host's id or `THIS_COMPUTER`; kept on
-   * this device, like the hosts' order.
+   * The user's order of each host's Bots, by the host's id or `THIS_COMPUTER`: the one the host
+   * keeps as last read, or this device's own for a host from before it kept one (`bot-order.ts`).
    */
   botOrder: Record<string, string[]>
   /**

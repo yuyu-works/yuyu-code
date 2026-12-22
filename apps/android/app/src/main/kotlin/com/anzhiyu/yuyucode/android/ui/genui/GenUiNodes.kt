@@ -66,7 +66,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -485,7 +484,7 @@ private fun TextNodeView(node: GenUiNode.Text, ctx: GenUiRenderContext) {
         GenUiNode.TextSize.MD -> YuyuType.body.copy(fontSize = 14.sp, lineHeight = 20.sp)
         GenUiNode.TextSize.LG -> YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
-    val style = if (node.mono) base.copy(fontFamily = YuyuMonoFont) else base
+    val style = if (node.mono) base.copy(fontFamily = YuyuType.code.fontFamily ?: YuyuMonoFont) else base
     val textColor = if (node.tone != null) toneForeground(node.tone, colors) else colors.ink
     Text(
         text = interpolateGenUiText(node.content, ctx.state),
@@ -1109,9 +1108,9 @@ private fun BarChartCanvas(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val maxVal = remember(data) { max(1.0, data.maxOf { abs(it.value) }) }
-    val valueStyle = TextStyle(fontSize = 10.sp, color = colors.ink2)
-    val labelStyle = TextStyle(fontSize = 10.sp, color = colors.ink3)
-    val selectedLabelStyle = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
+    val valueStyle = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal, color = colors.ink2)
+    val labelStyle = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal, color = colors.ink3)
+    val selectedLabelStyle = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
 
     Canvas(
         modifier = Modifier
@@ -1192,9 +1191,9 @@ private fun LineChartCanvas(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val maxVal = remember(data) { max(1.0, data.maxOf { abs(it.value) }) }
-    val valueStyle = TextStyle(fontSize = 10.sp, color = colors.ink2)
-    val labelStyle = TextStyle(fontSize = 10.sp, color = colors.ink3)
-    val selectedLabelStyle = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
+    val valueStyle = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal, color = colors.ink2)
+    val labelStyle = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal, color = colors.ink3)
+    val selectedLabelStyle = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
 
     Canvas(
         modifier = Modifier

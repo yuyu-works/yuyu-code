@@ -23,6 +23,7 @@ import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { PAGE_TITLE_BAR_HEIGHT } from './PageTitleBar';
 import { ThemeBackgroundLayer } from './ThemeBackgroundLayer';
 
 export type AdaptiveWorkbenchContextKind = 'none' | 'session' | 'bot' | 'overview';
@@ -530,9 +531,9 @@ export struct TabletWorkbenchColumn {
       });
     }
     .width('100%')
-    .height(52)
+    .height(this.floating ? 52 : PAGE_TITLE_BAR_HEIGHT)
     .padding({ left: 14, right: 14 })
-    .backgroundColor(this.palette.card)
+    .backgroundColor(this.floating ? this.palette.card : this.palette.app)
     .alignItems(VerticalAlign.Center);
   }
 
@@ -713,7 +714,7 @@ export struct TabletWorkbenchColumn {
   build() {
     Column({ space: 0 }) {
       this.HeaderBar();
-      Divider().color(this.palette.line).strokeWidth(0.5);
+      Divider().color(this.floating ? this.palette.line : this.palette.lineSubtle).strokeWidth(0.5);
 
       if (this.contextKind === 'bot') {
         this.BotSegmentBar();

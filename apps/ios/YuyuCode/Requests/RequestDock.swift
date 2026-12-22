@@ -10,6 +10,8 @@ struct RequestDock: View {
   let answerer: RequestAnswerer
   /// The agent that asks, by its name.
   let agentName: String
+  /// Another Bot whose job asks, by its name.
+  var askedBy: String?
   /// The computer the session runs on.
   let computer: String
   /// The session's folder, which files are named within.
@@ -51,11 +53,22 @@ struct RequestDock: View {
       default:
         AnswerDock(waiting: !request.calm) {
           DockHead(icon: icon) {
-            headline
+            if let askedBy {
+              Text("\(askedBy) asks you", tableName: "Yuyu")
+            } else {
+              headline
+            }
           } trail: {
             trail
           }
         } content: {
+          if askedBy != nil {
+            headline
+              .font(Typography.scaled(15, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(3)
+              .padding(.horizontal, 4)
+          }
           content
         } actions: {
           actions
@@ -327,7 +340,7 @@ enum PermissionSubject {
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
     case .search, .fetch, .think:
       let subject = tool.semanticSubject
-      return subject.isEmpty ? tool.title : subject
+      return subject.isEmpty ? tool.displayTitle : subject
     default:
       return tool.rawInput ?? tool.displayTitle
     }

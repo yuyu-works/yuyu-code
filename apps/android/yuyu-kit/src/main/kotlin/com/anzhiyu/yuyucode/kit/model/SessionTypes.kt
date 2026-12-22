@@ -458,7 +458,7 @@ data class Project(
     val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
     val customName: Boolean? = null,
-    /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
+    /** Custom sidebar icon (built-in icon with optional preset color, emoji, or custom image); null uses the default folder mark. */
     val icon: ProjectIcon? = null,
     /** Every source folder (`path` first) when the project spans multiple folders. */
     val folders: List<String>? = null,
@@ -883,6 +883,8 @@ data class LastTurn(
     /** Scheduled auto-continue timestamp (epoch ms) after a rate-limit reset; null when not scheduled. */
     val continuesAt: Double? = null,
     val switchAgentNoticeId: String? = null,
+    /** What [error] says when Kettu wrote it, for `shownError`. */
+    val errorTemplate: HostMessage? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
     enum class Reason(val rawValue: String) {
@@ -1587,6 +1589,8 @@ data class ConfigOption(
     val defaultValue: Boolean? = null,
     /** Scheduled value change waiting on the current turn, background work, or process restart. */
     val pending: Pending? = null,
+    /** What Kettu wrote, for `shownName`; an agent's own words have none. */
+    val nameTemplate: HostMessage? = null,
 ) {
     @Serializable(with = PendingConfigWaitSerializer::class)
     enum class PendingWait(val rawValue: String) {
@@ -1638,6 +1642,9 @@ data class ConfigOption(
         val modelId: String? = null,
         /** Value of the choice this one is shown as: the same model under another name. */
         val shownAs: String? = null,
+        /** What Kettu wrote, for `shownName` and `shownDescription`; an agent's own words have none. */
+        val nameTemplate: HostMessage? = null,
+        val descriptionTemplate: HostMessage? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */
@@ -2680,6 +2687,17 @@ data class FromHandoff(
     val result: String? = null,
     val tookMs: Double = 0.0,
     val files: List<FromHandoffFile>? = null,
+    val replySuggestion: HandoffReply? = null,
+)
+
+/** The words a Bot wrote for the user to send on to someone, apart from the rest of its answer. */
+@Serializable
+data class HandoffReply(
+    /** Whom they are for, in the Bot's words and without the colon. */
+    val label: String = "",
+    val text: String = "",
+    /** The answer without them; empty when it was nothing else. */
+    val rest: String = "",
 )
 
 /** Channel origin metadata attached to a user message received from an external Bot channel. */
@@ -3909,6 +3927,8 @@ sealed class HostEventMessage {
         val personalBotId: String?,
         val routingMode: BotRoutingMode = BotRoutingMode.AUTO,
     ) : HostEventMessage()
+    /** The user's order of the host's Bots changed (`bot.orderChanged`). */
+    data class BotOrderChanged(val order: List<String>) : HostEventMessage()
     /** A dispatched Bot work request or offline pending item changed. */
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
@@ -3985,6 +4005,9 @@ sealed class HostEventMessage {
                 "bot.personalChanged" -> BotPersonalChanged(
                     personalBotId = obj.str("personalBotId")?.trim()?.takeIf { it.isNotEmpty() },
                     routingMode = BotRoutingMode.fromRaw(obj.str("routingMode")),
+                )
+                "bot.orderChanged" -> BotOrderChanged(
+                    ModelJson.decodeFromJsonElement<List<String>>(obj?.get("order") ?: JsonNull),
                 )
                 "bot.request" -> BotRequestUpdated(
                     ModelJson.decodeFromJsonElement<BotRequest>(obj?.get("request") ?: JsonNull),

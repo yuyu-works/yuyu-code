@@ -187,6 +187,24 @@ suspend fun HostClient.setPersonalBot(
     },
 )
 
+/**
+ * Puts the host's Bots in the user's order and returns the one it keeps now (`bots.setOrder`), null
+ * on a host from before it kept one. [ifUnset] hands over the order this device kept itself, which
+ * never replaces one the host has.
+ */
+suspend fun HostClient.setBotOrder(botIds: List<String>, ifUnset: Boolean = false): List<String>? = try {
+    val answer = call<JsonObject>(
+        "bots.setOrder",
+        buildJsonObject {
+            put("order", ModelJson.encodeToJsonElement(botIds))
+            if (ifUnset) put("ifUnset", true)
+        },
+    )
+    ModelJson.decodeFromJsonElement<List<String>>(answer["order"] ?: JsonNull)
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) null else throw e
+}
+
 /** Reassigns a Bot work request or handoff to another Bot or to self work (`bots.reassign`). */
 suspend fun HostClient.reassignBotWork(params: BotReassignParams): BotReassignResult = call(
     "bots.reassign",

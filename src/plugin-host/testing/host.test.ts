@@ -252,11 +252,13 @@ describe('isolated script testing', () => {
     expect(JSON.stringify(sandbox.stats())).not.toContain(value)
   })
 
-  it('advertises only offline-supported capabilities via yuyu.api.info', async () => {
-    const sandbox = makeSandbox()
-    await sandbox.reload(manifest(), source)
-    const info = (await sandbox.call('run', ['yuyu.api.info'])) as { capabilities: string[] }
-    expect(info.capabilities).toEqual(pluginCapabilities(false))
-    expect(info.capabilities).not.toContain('yuyu.profiles@1')
-  })
+  it.each([true, false])(
+    'advertises what it plays via yuyu.api.info (desktop %s)',
+    async (desktop) => {
+      const sandbox = makeSandbox()
+      await sandbox.reload(manifest(), source, { desktop })
+      const info = (await sandbox.call('run', ['yuyu.api.info'])) as { capabilities: string[] }
+      expect(info.capabilities).toEqual(pluginCapabilities(desktop))
+    },
+  )
 })

@@ -48,6 +48,20 @@ describe('what a plugin page sends with an action', () => {
     expect(draft.merge(current, { name: '', note: '' })).toEqual(current)
   })
 
+  it('keeps a half-written prompt while another tab is shown, and no other field', () => {
+    const draft = new PageDraft()
+    draft.edit('prompt')
+    draft.edit('name')
+    const prompts = new Set(['prompt'])
+    const typed = { tab: 'create', prompt: 'a cat', name: 'unsent' }
+    const away = draft.merge(typed, { tab: 'services' }, prompts)
+    expect(draft.merge(away, { tab: 'create', prompt: '', name: '' }, prompts)).toEqual({
+      tab: 'create',
+      prompt: 'a cat',
+      name: '',
+    })
+  })
+
   it('forgets what was typed into a dialog the user closed', () => {
     const draft = new PageDraft()
     draft.edit('key')

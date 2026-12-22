@@ -16,6 +16,7 @@ import {
 } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
+import { withoutAgentPictures } from '@shared/agent-icon'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -161,6 +162,7 @@ import type { Artifacts } from './artifacts'
 import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
+import type { ResultFiles } from './result-files'
 import type { BrowserViews } from './browser/views'
 import type { ExternalBrowserManager } from './browser/external'
 import type { SiteIcons } from './browser/site-icons'
@@ -226,7 +228,7 @@ import type {
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { PluginProfiles } from './plugin-profiles'
 import { isUrlProxyRestricted } from './plugin-job-network'
-import { managedProxy } from './plugin-job-runner'
+import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
@@ -289,6 +291,7 @@ export interface IpcDeps {
   deviceHost: DeviceHost
   connectRemoteDesktop(sender: WebContents): void
   artifacts: Artifacts
+  resultFiles: ResultFiles
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
   externalBrowser: ExternalBrowserManager
@@ -299,6 +302,7 @@ export interface IpcDeps {
   mediaGrants: MediaGrants
   sharing: Sharing
   pluginProfiles: PluginProfiles
+  resolveSystemProxy: PluginJobRunnerDeps['resolveSystemProxy']
   marketKeys: MarketKeys
   sshVault: SshVault
   sshAudit: SshAuditLog
@@ -1061,6 +1065,7 @@ export function registerIpcHandlers({
   deviceHost,
   connectRemoteDesktop,
   artifacts,
+  resultFiles,
   genUiFrames,
   browserViews,
   externalBrowser,
@@ -1071,6 +1076,7 @@ export function registerIpcHandlers({
   mediaGrants,
   sharing,
   pluginProfiles,
+  resolveSystemProxy,
   marketKeys,
   sshVault,
   sshAudit,
@@ -1149,7 +1155,7 @@ export function registerIpcHandlers({
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-    actionLog.info('settings.update', { patch })
+    actionLog.info('settings.update', { patch: withoutAgentPictures(patch) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
@@ -1584,7 +1590,11 @@ export function registerIpcHandlers({
   handle('plugin-profiles:check-address', 1, async (caller, address) => {
     profileOwner(caller)
     if (typeof address !== 'string' || address.length > 2048) return { restricted: true }
-    const { proxyEnv, systemProxy } = await managedProxy(address, settings.get().proxy)
+    const { proxyEnv, systemProxy } = await managedProxy(
+      address,
+      settings.get().proxy,
+      resolveSystemProxy,
+    )
     return {
       restricted: await isUrlProxyRestricted(address, {
         env: () => proxyEnv,
@@ -1667,6 +1677,10 @@ export function registerIpcHandlers({
   handle('artifact:import', 2, ({ window }, project, kind) =>
     artifacts.import(window, project, kind),
   )
+
+  handle('result:copy-files', 1, (_, files) => resultFiles.copy(files))
+  handle('result:ready-drag', 1, ({ event }, file) => resultFiles.readyDrag(event.sender, file))
+  handle('result:drag', 0, ({ event }) => resultFiles.drag(event.sender))
 
   handle('account:status', 0, () => account.status())
   handle('account:check', 0, () => account.check())
@@ -1918,16 +1932,6 @@ export function registerIpcHandlers({
       absolutePath(folderPath),
     ),
   )
-  handle('teams:repo-scan', 3, (_, teamId, projectId, searchRoots) => {
-    if (!Array.isArray(searchRoots) || searchRoots.length > 32) {
-      throw new TypeError('searchRoots must be an array of at most 32 paths')
-    }
-    return requireTeams().scanLocalRepoCandidates(
-      parseUuidField(teamId, 'teamId'),
-      parseUuidField(projectId, 'projectId'),
-      searchRoots.map((root) => absolutePath(root)),
-    )
-  })
   handle('teams:repo-bind', 3, (_, rawTeamId, rawProjectId, rawFolderPath) => {
     const projectId = parseUuidField(rawProjectId, 'projectId')
     const folderPath = absolutePath(rawFolderPath)

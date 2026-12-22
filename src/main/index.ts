@@ -187,6 +187,7 @@ import { configurePageRecovery } from './page-recovery'
 import { hasPageRecoveryFlag } from '@shared/page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
+import { ResultFiles } from './result-files'
 import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
@@ -618,6 +619,7 @@ async function start(): Promise<void> {
       userDataPath,
       cipher: desktopCipher(safeStorage),
       resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+      readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
       listAccounts: () => instances.teamAccounts(),
       changed: (snapshot) => {
         broadcast('teams:changed', snapshot)
@@ -667,6 +669,10 @@ async function start(): Promise<void> {
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
+  const resolveSystemProxy = async (url: string): Promise<string> => {
+    await systemProxyReady
+    return systemProxySession.resolveProxy(url)
+  }
   // Personal cloud services stay enabled on unmanaged machines even while viewing a company
   // server, unless the user turns off cloud in Settings or a managed policy disallows personal space.
   const personalCloudOn = (): boolean =>
@@ -1266,7 +1272,7 @@ async function start(): Promise<void> {
       hostRef.current?.reconcileDeviceLeases(sessionIds) ?? Promise.resolve(null),
   })
   const pluginHost = new PluginHost({
-    handPort: (port) => hostRef.current?.pluginPort(port) ?? false,
+    handPort: (port, hungIn) => hostRef.current?.pluginPort(port, hungIn) ?? false,
   })
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null
@@ -1698,6 +1704,7 @@ async function start(): Promise<void> {
     profiles: pluginProfiles,
     sensitiveDumps,
     proxy: () => settings.get().proxy,
+    resolveSystemProxy,
   })
   const agentHost = new AgentHost({
     profiles: pluginProfiles,
@@ -1946,10 +1953,7 @@ async function start(): Promise<void> {
         themes,
         chosenId: () => settings.get().appearance.colorTheme,
       }),
-    resolveSystemProxy: async (url) => {
-      await systemProxyReady
-      return systemProxySession.resolveProxy(url)
-    },
+    resolveSystemProxy,
     ensureProtocolBridge: async (onProgress) => {
       await nativePluginsReady
       return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
@@ -2996,6 +3000,10 @@ async function start(): Promise<void> {
         : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
     },
   })
+  const resultFiles = new ResultFiles({
+    artifact: (id, version) => artifacts.sendable(id, version),
+    botFile: (botId, path) => agentHost.botFile(botId, path),
+  })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
@@ -3675,6 +3683,7 @@ async function start(): Promise<void> {
 
   registerIpcHandlers({
     pluginProfiles,
+    resolveSystemProxy,
     settings,
     account,
     instances,
@@ -3701,6 +3710,7 @@ async function start(): Promise<void> {
       sender.once('destroyed', () => port1.close())
     },
     artifacts,
+    resultFiles,
     genUiFrames,
     browserViews,
     externalBrowser,

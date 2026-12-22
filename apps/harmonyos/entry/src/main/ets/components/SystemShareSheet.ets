@@ -7,6 +7,7 @@ import {
   composeSharedPrompt,
   orderShareCandidateBots,
   pickDefaultShareBot,
+  recentShareSessions,
 } from '@yuyu/kit';
 import type {
   BotView,
@@ -89,9 +90,7 @@ export struct SystemShareSheet {
   }
 
   private recentSessions(): SessionSummary[] {
-    return this.store.sessions
-      .filter((s: SessionSummary): boolean => s.archivedAt === undefined && s.origin !== 'bot_work')
-      .slice(0, 8);
+    return recentShareSessions(this.store.sessions, this.selectedSessionId);
   }
 
   private botKey(bot: BotView): string {

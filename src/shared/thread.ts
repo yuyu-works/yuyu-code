@@ -32,6 +32,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import type { HandoffReply } from './bot-handoff-reply'
 import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
@@ -910,6 +911,8 @@ export interface FromHandoff {
   title: string
   status: 'completed' | 'failed'
   result: string | null
+  /** The words in `result` that the user may send on; only for jobs of the Personal Agent. */
+  replySuggestion?: HandoffReply
   tookMs: number
   files?: FromHandoffFile[]
   deliverables?: BotDeliverable[]
@@ -937,6 +940,14 @@ function parseFromHandoffFile(value: unknown): FromHandoffFile | undefined {
   return { name: raw.name, path: raw.path, bytes }
 }
 
+function parseHandoffReply(value: unknown): HandoffReply | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { label, text, rest } = value as Record<string, unknown>
+  return typeof label === 'string' && typeof text === 'string' && typeof rest === 'string' && text
+    ? { label, text, rest }
+    : undefined
+}
+
 function parseFromHandoff(value: unknown): FromHandoff | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
@@ -957,6 +968,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
         .slice(0, FROM_HANDOFF_MAX_FILES)
     : []
   const deliverables = normalizeBotDeliverables(raw.deliverables)
+  const replySuggestion = parseHandoffReply(raw.replySuggestion)
   return {
     id: raw.id,
     botId: raw.botId,
@@ -965,6 +977,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
     title: raw.title,
     status: raw.status,
     result: typeof raw.result === 'string' ? raw.result : null,
+    ...(replySuggestion ? { replySuggestion } : {}),
     tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
     ...(files.length > 0 ? { files } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
@@ -1206,6 +1219,9 @@ export interface ConfigOption {
   id: string
   name: string
   description?: string
+  /** What Kettu wrote, for a viewer in another language; an agent's own words have none. */
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
   category: 'mode' | 'model' | 'model_config' | 'thought_level' | 'other'
   type: 'select' | 'boolean'
   value: string | boolean
@@ -1213,6 +1229,8 @@ export interface ConfigOption {
     value: string
     name: string
     description?: string
+    nameTemplate?: MessageTemplate
+    descriptionTemplate?: MessageTemplate
     group?: string
     /** An earlier version the agent still offers, which menus fold under More models. */
     older?: true
@@ -2528,7 +2546,8 @@ export interface BotDispatchEntry {
 
 /**
  * Escalated work-session request (permission, question, plan review, or elicitation) shown inside
- * the owning Bot's main chat so the user answers there and Kettu forwards the answer back.
+ * the owning Bot's main chat so the user answers there and Kettu forwards the answer back. A job
+ * the assistant handed out asks in the assistant's chat instead.
  */
 export interface BotWorkRequestEntry {
   kind: 'bot_work_request'
@@ -2539,14 +2558,18 @@ export interface BotWorkRequestEntry {
   workHostId: string | null
   workHostName: string | null
   toolTitle: string
+  /** For a title Kettu wrote, for a viewer in another language. */
+  toolTitleTemplate?: MessageTemplate
   toolKind: ToolKind
   locations: { path: string; line?: number }[]
   rawInput?: string
-  /** The lists of the access it asks for; absent when it asks for none, or on an older host. */
+  /** The lists of the access it asks for; absent when it asks for none or its host sent no list. */
   content?: ToolContent[]
   permission: PendingPermission | null
   permissionResult: ToolEntry['permissionResult']
   reason?: string
+  /** The Bot whose job asks, when that is not the chat's own Bot. */
+  askedBy?: { botId: string; botName: string }
   after: string | null
 }
 
@@ -2935,6 +2958,8 @@ export interface ToolEntry {
   kind: 'tool'
   id: string
   title: string
+  /** For a title Kettu wrote; null once the agent gave the call one of its own. */
+  titleTemplate?: MessageTemplate | null
   toolKind: ToolKind
   // ACP has no cancelled status: the host sets it when a turn ends before the tool finished.
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
@@ -2954,6 +2979,7 @@ export interface ToolEntry {
         // A plugin relayed the answer, which the user gave where `from` says
         relayed?: { plugin: string; from: string | null }
         name?: string
+        nameTemplate?: MessageTemplate
         questions?: AnsweredQuestion[]
         // The note sent with the answer, such as what to change in a plan
         note?: string
@@ -3052,12 +3078,27 @@ export type ToolContent =
 /** `ToolContent` 中 `type: 'diff'` 分支的类型别名，便于全栈复用。 */
 export type DiffContent = Extract<ToolContent, { type: 'diff' }>
 
+/** Codex's allowing options for a request of access and nothing else, the same from every host. */
+const ACCESS_ALONE_OPTIONS: ReadonlySet<string> = new Set([
+  'allow_permissions_turn',
+  'allow_permissions_session',
+])
+
 /**
- * The lists of the access a call asks for. What answers a request without showing them must not
- * allow it.
+ * The lists of the access a request asks for beyond its title and command: null when it asks for
+ * none, and empty when its host sent no list, which its card must say. What answers a request
+ * without showing them may allow it only when this is null.
  */
-export function askedAccessOf(content: readonly ToolContent[] | undefined): ToolContent[] {
-  return content?.filter((item) => item.type === 'markdown' && item.permissionLines) ?? []
+export function askedAccessOf(request: {
+  permission: Pick<PendingPermission, 'options'> | null
+  content?: readonly ToolContent[] | undefined
+}): ToolContent[] | null {
+  const alone = request.permission?.options.some(({ id }) => ACCESS_ALONE_OPTIONS.has(id)) ?? false
+  const texts = (request.content ?? []).filter((item) => item.type === 'markdown')
+  if (!alone && !texts.some((item) => item.permissionLines)) return null
+  // A host before 0.2.6 lists access in plain text. On a command, that cannot be told from what an
+  // agent says of it.
+  return texts.filter((item) => (alone || item.permissionLines) && item.markdown.trim() !== '')
 }
 
 export interface PendingPermission {
@@ -3091,6 +3132,9 @@ export interface PermissionOption {
   kind: PermissionKind
   // What the option does, or what a question's answer means, in the agent's words
   description?: string
+  // What Kettu wrote, for a viewer in another language
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
   // The option a card that confirms starts with chosen, such as the mode a plan builds in
   preferred?: boolean
   // The option goes with a note the user writes in the card, such as what to change in a plan
@@ -4745,6 +4789,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.permissionResult === 'withdrawn' ||
           isRecord(value.permissionResult)) &&
         (value.reason === undefined || typeof value.reason === 'string') &&
+        (value.askedBy === undefined ||
+          (isRecord(value.askedBy) &&
+            typeof value.askedBy.botId === 'string' &&
+            typeof value.askedBy.botName === 'string')) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_handoff':

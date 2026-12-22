@@ -7,7 +7,9 @@ import type {
   BotAuthorizedProject,
   BotAvatar,
   BotAvatarCrop,
+  BotAvatarPack,
   BotAvatarPalette,
+  BotAvatarStateFiles,
   BotChangeAction,
   BotChangeCardFields,
   BotChangeEntry,
@@ -164,8 +166,10 @@ import {
   isBotId,
   isBotRoutingMode,
   isBotWebhookAuthMode,
+  parseHostMessage,
   parsePermissionRisk,
   parsePermissionRuleMeta,
+  parseRequestTexts,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 function isBotAvatarPalette(value: string): value is BotAvatarPalette {
@@ -280,6 +284,30 @@ export function parseBotAvatar(value: unknown): BotAvatar {
       crop = { x: num(cropRaw.x, 0), y: num(cropRaw.y, 0), scale: num(cropRaw.scale, 1) };
     }
     return { kind: 'image', file: str(raw.file, ''), crop };
+  }
+  if (kind === 'pack') {
+    const pack: BotAvatarPack = {
+      packId: str(raw.packId, ''),
+      avatarId: str(raw.avatarId, ''),
+      mode: raw.mode === 'tinted' ? 'tinted' : 'fullBleed',
+    };
+    const states = asObj(raw.stateFiles);
+    if (states !== undefined) {
+      const files: BotAvatarStateFiles = {};
+      if (typeof states.idle === 'string') files.idle = states.idle;
+      if (typeof states.working === 'string') files.working = states.working;
+      if (typeof states.needs === 'string') files.needs = states.needs;
+      if (typeof states.paused === 'string') files.paused = states.paused;
+      if (typeof states.done === 'string') files.done = states.done;
+      pack.stateFiles = files;
+    }
+    if (typeof raw.rigFile === 'string') pack.rigFile = raw.rigFile;
+    if (Array.isArray(raw.rigAssets)) {
+      pack.rigAssets = raw.rigAssets.filter((file: unknown): boolean => typeof file === 'string') as string[];
+    }
+    const packed: BotAvatar = { kind: 'pack', file: str(raw.file, ''), pack };
+    if (isBotAvatarPalette(rawPal) && raw.palette !== undefined) packed.palette = rawPal;
+    return packed;
   }
   const avatar: BotAvatar = { kind: 'preset', preset: str(raw.preset, 'fox'), palette };
   // One that is not an id is dropped, as the host drops it, rather than the whole avatar.
@@ -787,6 +815,10 @@ export function parseFromHandoff(value: unknown): FromHandoff | undefined {
     deliverables: parseBotDeliverables(raw.deliverables) ?? parseBotDeliverables(files) ?? [],
   };
   if (asObj(raw.avatar) !== undefined) result.avatar = parseBotAvatar(raw.avatar);
+  const reply = asObj(raw.replySuggestion);
+  if (str(reply?.text).length > 0 && typeof reply?.rest === 'string') {
+    result.reply = { label: str(reply?.label), text: str(reply?.text), rest: reply.rest };
+  }
   return result;
 }
 
@@ -800,6 +832,16 @@ export function parseBotPersonalState(value: unknown): BotPersonalState | undefi
   const rawMode = optStr(raw.routingMode);
   const routingMode: BotRoutingMode = isBotRoutingMode(rawMode) ? rawMode : 'auto';
   return { personalBotId, routingMode };
+}
+
+/** The order a host keeps of its Bots, or undefined where it sends none. */
+export function parseBotOrder(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const order: string[] = [];
+  for (const id of value) {
+    if (typeof id === 'string') order.push(id);
+  }
+  return order;
 }
 
 function cleanRoutingReason(value: unknown): string | undefined {
@@ -1568,6 +1610,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
   const botId = str(raw.botId);
   if (id.length === 0 || botId.length === 0) return undefined;
   const rawFolderAccess = optStr(raw.folderAccess);
+  const waitingTitle = optStr(raw.waitingTitle);
   return {
     id,
     hostId,
@@ -1622,7 +1665,8 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     queuedSince: optNum(raw.queuedSince),
     queueAt: optNum(raw.queueAt),
     inPlace: optBool(raw.inPlace),
-    waitingTitle: optStr(raw.waitingTitle),
+    waitingTitle,
+    waitingTitleMessage: waitingTitle !== undefined ? parseHostMessage(raw.waitingTitleTemplate) : undefined,
     escalatedEntryId: optStr(raw.escalatedEntryId),
     escalatedSessionId: optStr(raw.escalatedSessionId),
     delivery: parseBotDelivery(raw.delivery),
@@ -1661,6 +1705,8 @@ export function parseBotList(value: unknown, hostId: string): BotList {
   if (isBotRoutingMode(rawMode)) {
     list.routingMode = rawMode;
   }
+  const order = parseBotOrder(raw.order);
+  if (order !== undefined) list.order = order;
   return list;
 }
 
@@ -2224,6 +2270,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const workSessionId = str(raw.workSessionId);
   const toolKind = parseToolKind(raw.toolKind);
   const toolTitle = str(raw.toolTitle);
+  const toolTitleMessage = parseHostMessage(raw.toolTitleTemplate);
   const locations: BotWorkRequestLocation[] = [];
   for (const item of asArr(raw.locations)) {
     const loc = asObj(item);
@@ -2280,6 +2327,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
         tone: kind.startsWith('reject') ? 'danger' : (kind === 'allow_once' || opt.preferred === true ? 'primary' : 'secondary'),
         takesNote: opt.note === true || opt.takesNote === true,
         ruleMeta: parsePermissionRuleMeta(opt.ruleMeta),
+        labelMessage: parseHostMessage(opt.nameTemplate),
+        descriptionMessage: parseHostMessage(opt.descriptionTemplate),
       });
     }
     permission = {
@@ -2288,12 +2337,15 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       actionKind: toolKind === 'execute' ? 'execute' : (toolKind === 'edit' ? 'edit' : 'review'),
       toolKind,
       title: toolTitle,
+      titleMessage: toolTitleMessage,
+      command: toolKind === 'execute' ? optStr(raw.rawInput) : undefined,
       filePath: locations.length > 0 ? locations[0].path : undefined,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
       reason: optStr(rawPerm.reason),
+      texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       options,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)
@@ -2304,6 +2356,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       answeredDevice: permissionResult?.device,
     };
   }
+  const askedBy = asObj(raw.askedBy);
+  const askingBotId = str(askedBy?.botId);
   return {
     id,
     workSessionId,
@@ -2312,12 +2366,14 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
     workHostId: raw.workHostId === null ? null : optStr(raw.workHostId),
     workHostName: optStr(raw.workHostName),
     toolTitle,
+    toolTitleMessage,
     toolKind,
     locations,
     rawInput: optStr(raw.rawInput),
     permission,
     permissionResult,
     reason: optStr(raw.reason),
+    askedBy: askingBotId.length > 0 ? { botId: askingBotId, botName: str(askedBy?.botName) } : undefined,
     after: optStr(raw.after),
   };
 }
@@ -2393,6 +2449,8 @@ function parseSingleConfigOption(value: unknown): SessionConfig | undefined {
       name: str(item.name),
       group: optStr(item.group),
       description: optStr(item.description),
+      nameMessage: parseHostMessage(item.nameTemplate),
+      descriptionMessage: parseHostMessage(item.descriptionTemplate),
       modelId: optStr(item.modelId),
     });
   }
@@ -2470,6 +2528,29 @@ function encodeAvatar(avatar: BotAvatar): WireObj {
     if (avatar.crop !== undefined) {
       obj.crop = encodeBotAvatarCrop(avatar.crop);
     }
+    return obj;
+  }
+  if (avatar.kind === 'pack' && avatar.pack !== undefined) {
+    const obj: WireObj = {
+      kind: 'pack',
+      packId: avatar.pack.packId,
+      avatarId: avatar.pack.avatarId,
+      mode: avatar.pack.mode,
+      file: avatar.file ?? '',
+    };
+    if (avatar.palette !== undefined) obj.palette = avatar.palette;
+    const files = avatar.pack.stateFiles;
+    if (files !== undefined) {
+      const states: WireObj = {};
+      if (files.idle !== undefined) states.idle = files.idle;
+      if (files.working !== undefined) states.working = files.working;
+      if (files.needs !== undefined) states.needs = files.needs;
+      if (files.paused !== undefined) states.paused = files.paused;
+      if (files.done !== undefined) states.done = files.done;
+      obj.stateFiles = states;
+    }
+    if (avatar.pack.rigFile !== undefined) obj.rigFile = avatar.pack.rigFile;
+    if (avatar.pack.rigAssets !== undefined) obj.rigAssets = avatar.pack.rigAssets;
     return obj;
   }
   const obj: WireObj = {

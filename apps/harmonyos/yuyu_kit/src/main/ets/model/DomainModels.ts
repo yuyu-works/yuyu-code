@@ -174,6 +174,8 @@ export interface Project {
   sessionSort?: SessionSort;
   sessionOrder?: string[];
   repositories?: ProjectRepository[];
+  /** Found repositories left out by the user, relative to `path`. */
+  ignoreRepositories?: string[];
   isRepository: boolean;
 }
 
@@ -451,6 +453,8 @@ export interface PermissionOption {
   takesNote?: boolean;
   /** What an option that is remembered covers; permissionRuleText words it. */
   ruleMeta?: PermissionRuleMeta;
+  labelMessage?: HostMessage;
+  descriptionMessage?: HostMessage;
 }
 
 export type PermissionRisk = 'safe' | 'risky' | 'destructive';
@@ -467,6 +471,8 @@ export interface PermissionRequest {
   actionKind: 'execute' | 'edit' | 'review';
   toolKind?: ToolKind;
   title: string;
+  /** Of a title the computer itself wrote; an agent's own has none. */
+  titleMessage?: HostMessage;
   command?: string;
   filePath?: string;
   rawInput?: string;
@@ -489,6 +495,7 @@ export interface PermissionRequest {
   resolvedOptionId?: string;
   resultKind?: string;
   resultLabel?: string;
+  resultMessage?: HostMessage;
   answeredNote?: string;
   answeredDevice?: FromDevice;
   answeredFields?: AnsweredField[];
@@ -823,6 +830,8 @@ export interface ConfigChoice {
   value: string;
   name: string;
   description?: string;
+  nameMessage?: HostMessage;
+  descriptionMessage?: HostMessage;
   group?: string;
   modelId?: string;
 }

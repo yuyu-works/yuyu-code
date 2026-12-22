@@ -74,6 +74,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -86,6 +87,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.KeyedEach
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -95,10 +97,13 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.home.hostHomeDerivedCache
+import com.anzhiyu.yuyucode.android.ui.instances.conditionOf
+import com.anzhiyu.yuyucode.android.ui.instances.rowStatus
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -280,6 +285,9 @@ fun ComputerScopeCapsule(
         scopeSlice.first?.let { id -> hosts.firstOrNull { it.id == id } }
     }
     val pickedId = pickedHost?.id
+    val companyServer by app.state.collectSliceAsState {
+        it.activeInstance.takeIf { server -> YuyuBrand.TEAM_INSTANCES && server.isSelfHosted }
+    }
 
     var sheetOpen by remember { mutableStateOf(false) }
     var quickMenuOpen by remember { mutableStateOf(false) }
@@ -311,12 +319,23 @@ fun ComputerScopeCapsule(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (pickedHost == null) {
-                    YuyuIconView(icon = YuyuIcon.Layers, size = 16.dp, tint = colors.ink)
+                    val server = companyServer
+                    YuyuIconView(
+                        icon = if (server == null) YuyuIcon.Layers else YuyuIcon.ServerStack,
+                        size = 16.dp,
+                        tint = colors.ink,
+                    )
                     Text(
-                        text = YuyuStrings.t("All"),
+                        text = when {
+                            server == null -> YuyuStrings.t("All")
+                            server.isRecoveryBlocked -> YuyuInstanceStrings.t("Choose a server")
+                            else -> server.name
+                        },
                         style = YuyuType.buttonSmall.copy(fontSize = 14.5.sp),
                         color = colors.ink,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
                     )
                 } else {
                     PickedComputerCapsuleContent(host = pickedHost)
@@ -490,6 +509,40 @@ private fun ComputerQuickMenuHost(
                 onNavigate(AppRoute.Hosts)
             },
         )
+        if (YuyuBrand.TEAM_INSTANCES) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+            DropdownMenuItem(
+                text = {
+                    val activeInst = app.state.value.activeInstance
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = YuyuInstanceStrings.t("Switch server…"),
+                            style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = if (activeInst.isOfficial) YuyuInstanceStrings.t("Official service") else activeInst.name,
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                leadingIcon = {
+                    val activeInst = app.state.value.activeInstance
+                    YuyuIconView(
+                        icon = if (activeInst.isOfficial) YuyuIcon.Globe else YuyuIcon.ServerStack,
+                        size = 16.dp,
+                        tint = colors.ink,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onNavigate(AppRoute.Servers)
+                },
+            )
+        }
     }
 }
 
@@ -690,8 +743,8 @@ internal fun ComputerPickerSheet(
                             }
 
                             val canReorderHosts = orderedHosts.size > 1
-                            orderedHosts.forEachIndexed { index, host ->
-                                val st = hostStates[host.id] ?: return@forEachIndexed
+                            KeyedEach(orderedHosts, keyOf = { it.id }) { index, host ->
+                                val st = hostStates[host.id] ?: return@KeyedEach
                                 val c = countsByHost[host.id] ?: HostHomeCounts(0, 0)
                                 val visual = st.effectiveLinkVisual(nowMs)
                                 val isDragging = draggedHostId == host.id
@@ -907,6 +960,166 @@ internal fun ComputerPickerSheet(
                             color = colors.ink3,
                             modifier = Modifier.padding(horizontal = 6.dp),
                         )
+                    }
+                }
+
+                // Teams & company servers section (gated behind default-off TEAM_INSTANCES flag)
+                if (YuyuBrand.TEAM_INSTANCES) {
+                    val appState by app.state.collectAsState()
+                    val accountStatus by app.account.status.collectAsState()
+                    val serverWatch by app.companyServerWatch.collectAsState()
+                    val activeServer = appState.activeInstance
+                    val companyServers = remember(appState.instances) {
+                        appState.instances.filterNot { it.isOfficial }
+                    }
+                    // When viewing a company server, list personal computers with one-tap switch back.
+                    if (!activeServer.isOfficial && appState.instancePolicy.allowPersonalOfficialInstance) {
+                        val personalNames = remember(activeServer.key) {
+                            app.instanceManager.peekPersonalComputerNames()
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = YuyuInstanceStrings.t("My computers"),
+                                style = YuyuType.section,
+                                color = colors.ink3,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                            YuyuCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = PickerCardRadius,
+                                borderColor = colors.lineSubtle,
+                                padding = PaddingValues(0.dp),
+                            ) {
+                                val rows = personalNames.ifEmpty { listOf(YuyuInstanceStrings.t("Official service")) }
+                                rows.forEachIndexed { idx, name ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = colors.lineSubtle,
+                                            modifier = Modifier.padding(start = PickerDividerStartIndent),
+                                        )
+                                    }
+                                    PickerChoiceRow(
+                                        selected = false,
+                                        needs = 0,
+                                        onClick = {
+                                            app.switchInstance(com.anzhiyu.yuyucode.kit.instance.ServerInstance.OFFICIAL_KEY)
+                                            onDismiss()
+                                        },
+                                        leadingIcon = {
+                                            YuyuIconView(
+                                                icon = if (personalNames.isEmpty()) YuyuIcon.Globe else YuyuIcon.Computer,
+                                                size = 18.dp,
+                                                tint = colors.ink,
+                                            )
+                                        },
+                                    ) {
+                                        Text(
+                                            text = name,
+                                            style = YuyuType.rowTitle.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = YuyuInstanceStrings.t("Switch back to use it"),
+                                            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = YuyuInstanceStrings.t("Teams"),
+                            style = YuyuType.section,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                        YuyuCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = PickerCardRadius,
+                            borderColor = colors.lineSubtle,
+                            padding = PaddingValues(0.dp),
+                        ) {
+                            companyServers.forEachIndexed { idx, inst ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = colors.lineSubtle,
+                                        modifier = Modifier.padding(start = PickerDividerStartIndent),
+                                    )
+                                }
+                                val isActive = activeServer.key == inst.key
+                                val (statusText, isErr) = appState
+                                    .conditionOf(inst, app.instanceManager, serverWatch, accountStatus)
+                                    .rowStatus(inst)
+                                PickerChoiceRow(
+                                    selected = isActive,
+                                    needs = 0,
+                                    onClick = {
+                                        // One in trouble is switched to as well: its home says what is wrong.
+                                        if (app.switchInstance(inst.key)) onDismiss() else onNavigate(AppRoute.Servers)
+                                    },
+                                    leadingIcon = {
+                                        YuyuIconView(
+                                            icon = YuyuIcon.ServerStack,
+                                            size = 18.dp,
+                                            tint = if (isErr) colors.danger else colors.ink,
+                                        )
+                                    },
+                                ) {
+                                    Text(
+                                        text = inst.name,
+                                        style = YuyuType.rowTitle.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                        color = if (isErr) colors.danger else colors.ink3,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (companyServers.isNotEmpty()) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = colors.lineSubtle,
+                                    modifier = Modifier.padding(start = PickerDividerStartIndent),
+                                )
+                            }
+                            PickerActionRow(
+                                icon = YuyuIcon.Plus,
+                                iconTint = colors.primaryInk,
+                                title = YuyuInstanceStrings.t("Add company server…"),
+                                titleColor = colors.primaryInk,
+                                showChevron = false,
+                                onClick = { onNavigate(AppRoute.AddServer()) },
+                            )
+                            if (companyServers.isNotEmpty() || !activeServer.isOfficial) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = colors.lineSubtle,
+                                    modifier = Modifier.padding(start = PickerDividerStartIndent),
+                                )
+                                PickerActionRow(
+                                    icon = YuyuIcon.ServerStack,
+                                    iconTint = colors.iconInk,
+                                    title = YuyuInstanceStrings.t("Manage servers…"),
+                                    titleColor = colors.ink,
+                                    showChevron = true,
+                                    onClick = { onNavigate(AppRoute.Servers) },
+                                )
+                            }
+                        }
                     }
                 }
 

@@ -167,6 +167,177 @@ import Testing
     }
   }
 
+  @Test func wordsAMessageInsideAnother() async throws {
+    func near(_ limit: JSONValue) throws -> PushContent {
+      try push([
+        "kind": "plan-limit", "agentId": "claude-code", "title": "In the computer's words",
+        "titleTemplate": ["key": "planLimitNotice.near", "params": ["limit": limit, "percent": "94"]],
+        "body": "In the computer's words",
+        "bodyTemplate": [
+          "key": "planLimitNotice.resets",
+          "params": [
+            "account": "Claude Max",
+            // Noon on 5 March 2099 in UTC.
+            "time": ["key": "planLimitNotice.resetTime", "params": ["time": 4_076_395_200_000]],
+          ],
+        ],
+      ])
+    }
+    let hours: JSONValue = ["key": "planWindow.hours", "params": ["count": 3]]
+    // What is inside may be newer than this version, or go on without end.
+    let endless = (0..<40).reduce(JSONValue.string("5-hour")) { inner, _ in
+      ["key": "joined.comma", "params": ["first": "5-hour", "rest": inner]]
+    }
+    let limits: [(limit: JSONValue, title: String)] = [
+      (["key": "planWindow.five_hour"], "5 小时限额已用 94%"),
+      (["key": "planWindowInText.scoped", "params": ["scope": "Relay ·", "window": hours]], "Relay · 3 小时限额已用 94%"),
+      ("Credits", "Credits限额已用 94%"),
+      (["key": "planWindow.melted"], "In the computer's words"),
+      (endless, "In the computer's words"),
+    ]
+    try await inChinese {
+      for (limit, title) in limits {
+        let shown = try near(limit)
+        #expect(shown.title == title)
+        #expect(shown.body == "Claude Max · 3月5日 重置")
+      }
+    }
+  }
+
+  @Test func wordsTheModesOfAnAgent() async throws {
+    let mode: ConfigOption = try JSONValue.object([
+      "id": "mode", "name": "Mode", "category": "mode", "type": "select", "value": "acceptEdits",
+      "choices": [
+        [
+          "value": "acceptEdits", "name": "Accept edits", "nameTemplate": ["key": "claude.mode.acceptEdits.name"],
+          "description": "Edits files freely; still asks before commands",
+          "descriptionTemplate": ["key": "claude.mode.acceptEdits.description"],
+        ],
+        // A newer computer's mode, and one that the agent names itself.
+        ["value": "melt", "name": "Melt", "nameTemplate": ["key": "claude.mode.melt.name"]],
+        ["value": "architect", "name": "Architect", "description": "Plans first"],
+      ],
+    ]).decode()
+    try await inChinese {
+      #expect(mode.shownValueName == "接受编辑")
+      #expect(mode.choices?.map(\.shownName) == ["接受编辑", "Melt", "Architect"])
+      #expect(mode.choices?.map(\.shownDescription) == ["可直接修改文件；运行命令前仍会询问", nil, "Plans first"])
+    }
+    try await inEnglish {
+      #expect(mode.choices?.map(\.shownName) == mode.choices?.map(\.name))
+      #expect(mode.choices?.map(\.shownDescription) == mode.choices?.map(\.description))
+    }
+  }
+
+  @Test func wordsWhyATurnFailed() async throws {
+    let stopped: JSONObject = [
+      "reason": "failed", "endedAt": 10, "error": "Codex exited before finishing this turn: Exited with code 1.",
+      "errorTemplate": [
+        "key": "joined.detail",
+        "params": [
+          "title": ["key": "notice.stopped.title", "params": ["agent": "Codex"]],
+          "detail": ["key": "notice.stopped.code", "params": ["code": 1]],
+        ],
+      ],
+    ]
+    let known: LastTurn = try JSONValue.object(stopped).decode()
+    let own: LastTurn = try JSONValue.object(stopped.merging(changes: ["errorTemplate": nil])).decode()
+    try await inChinese {
+      #expect(known.shownError == "Codex 在本轮对话完成前退出了：进程已退出，退出码 1。")
+      #expect(own.shownError == own.error)
+    }
+    try await inEnglish { #expect(known.shownError == known.error) }
+  }
+
+  @Test func wordsTheTitleOfARequest() async throws {
+    let network: JSONObject = [
+      "id": "t:1", "title": "https network access to example.com",
+      "titleTemplate": [
+        "key": "codex.approval.networkTitle", "params": ["protocol": "https", "host": "example.com"],
+      ],
+      "toolKind": "execute", "status": "pending", "content": [], "locations": [],
+    ]
+    let asked: ToolEntry = try JSONValue.object(network).decode()
+    // The agent has named the call since.
+    let named: ToolEntry = try JSONValue.object(
+      network.merging(changes: ["title": "Run curl example.com", "titleTemplate": nil])
+    ).decode()
+    let relayed: BotWorkRequestEntry = try JSONValue.object([
+      "id": "r:1", "toolTitle": "Linear needs some details",
+      "toolTitleTemplate": ["key": "elicitation.formTitle", "params": ["server": "Linear"]],
+    ]).decode()
+    try await inChinese {
+      #expect(asked.displayTitle == "https 网络访问 example.com")
+      #expect(asked.stepTarget() == asked.displayTitle)
+      #expect(named.displayTitle == "Run curl example.com")
+      #expect(relayed.shownToolTitle == "Linear 需要一些信息")
+    }
+    try await inEnglish {
+      #expect(asked.displayTitle == asked.title)
+      #expect(relayed.shownToolTitle == relayed.toolTitle)
+    }
+  }
+
+  @Test func wordsAModeThatAPlanStartsIn() async throws {
+    let option: PendingPermission.Option = try JSONValue.object([
+      "id": "exit-plan-workspace-write", "kind": "allow_once",
+      "name": "Workspace access", "nameTemplate": ["key": "codex.mode.workspace-write.name"],
+      "description": "Ask for outside edits or network access",
+      "descriptionTemplate": ["key": "codex.mode.workspace-write.description"],
+    ]).decode()
+    let result: PermissionResult = try JSONValue.object([
+      "optionId": "exit-plan-workspace-write", "kind": "allow_once",
+      "name": "Workspace access", "nameTemplate": ["key": "codex.mode.workspace-write.name"],
+    ]).decode()
+    guard case .answered(_, _, let details) = result else { throw CancellationError() }
+    try await inChinese {
+      #expect(PermissionOptionCopy.title(for: option) == "工作区访问")
+      #expect(PermissionOptionCopy.description(for: option) == "可改工作区；改外部文件、联网需授权")
+      #expect(details?.shownName == "工作区访问")
+    }
+  }
+
+  @Test func wordsABotThatWaitsForItsComputer() async throws {
+    let request: JSONObject = [
+      "id": "w:1", "botId": "b:1", "status": "waiting_host", "targetHostName": "Studio",
+      "summary": "Studio is offline. It starts once it is back online.",
+    ]
+    let waiting: BotRequest = try JSONValue.object(request).decode()
+    let started: BotRequest = try JSONValue.object(
+      request.merging(changes: ["status": "running", "summary": "Reads the logs"])
+    ).decode()
+    try await inChinese {
+      #expect(waiting.shownSummary == "Studio 不在线，上线后自动开始。")
+      #expect(started.shownSummary == "Reads the logs")
+    }
+  }
+
+  @Test func wordsWhatABotsWorkWaitsOn() async throws {
+    func request(_ title: JSONValue, _ template: JSONValue?) throws -> BotRequest {
+      var json: JSONObject = ["id": "w:1", "botId": "b:1", "status": "waiting_user", "waitingTitle": title]
+      json["waitingTitleTemplate"] = template
+      return try JSONValue.object(json).decode()
+    }
+    let plan: JSONValue = ["key": "bot.work.reviewPlan", "params": ["title": "Cache the rates"]]
+    let form: JSONValue = [
+      "key": "joined.dot",
+      "params": ["first": "Linear", "rest": ["key": "elicitation.formTitle", "params": ["server": "Linear"]]],
+    ]
+    let asksForPlan = try request("Review plan · Cache the rates", plan)
+    let asksForForm = try request("Linear · Linear needs some details", form)
+    let answered = try request(.null, plan)
+    let newer = try request("Something new", ["key": "bot.work.newer"])
+    let own = try request("git push --force", nil)
+    try await inChinese {
+      #expect(asksForPlan.shownWaitingTitle == "审阅计划 · Cache the rates")
+      #expect(asksForForm.shownWaitingTitle == "Linear · Linear 需要一些信息")
+      // The computer clears the title alone.
+      #expect(answered.shownWaitingTitle == nil)
+      #expect(newer.shownWaitingTitle == "Something new")
+      #expect(own.shownWaitingTitle == "git push --force")
+    }
+  }
+
   @Test func namesWhatAnAlwaysAllowRemembers() async throws {
     func option(_ id: String, _ name: String, _ ruleMeta: JSONValue?) throws -> PendingPermission.Option {
       var json: JSONObject = ["id": .string(id), "name": .string(name), "kind": "allow_always"]

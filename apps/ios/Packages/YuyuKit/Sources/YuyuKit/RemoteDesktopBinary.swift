@@ -903,7 +903,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         close()
         return
       }
-      emit(.error(error))
+      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
       close()
       return
     } catch {
@@ -956,7 +956,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
-      emit(.error(error))
+      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
       close()
       return
     } catch {
@@ -999,7 +999,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
-      emit(.error(error))
+      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
       close()
       return
     } catch {
@@ -1043,7 +1043,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       case .closed(let error):
         let hadServerClose = state.withLock { $0.receivedServerClose }
         if !hadServerClose {
-          if let error, error.isOfficialRelayRestricted {
+          if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
             emit(.error(error))
           } else {
             emit(.closed(reason: nil, transportDropped: true, routeKind: routeKind))

@@ -51,7 +51,7 @@ import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
 import { hasQuotaOrRateLimitJsonError } from '../errors'
 import { deleteEnv, getEnv, type Env } from '../find-command'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
   addTokenTotals,
@@ -968,8 +968,7 @@ export function bundledCli(entry: string, platform = process.platform): string |
 /** 判断顶层用户消息是否为 Claude Code 后台任务 / Monitor 回流触发的 `<task-notification>` 唤醒帧。 */
 function isTaskNotificationUser(message: UserMessage): boolean {
   if (message.parent_tool_use_id || message.agent_id) return false
-  const origin = (message as { origin?: { kind?: unknown } }).origin
-  if (origin?.kind === 'task-notification') return true
+  if (message.origin?.kind === 'task-notification') return true
   const { content } = message.message
   if (typeof content === 'string') return /^\s*<task-notification>/.test(content)
   if (Array.isArray(content)) {
@@ -1286,8 +1285,13 @@ export class ClaudeConnection implements AgentConnection {
     const session = await this.open(sessionId, cwd, options, { resume: true })
     this.rememberUuids(session, history)
     for (const delivery of session.mapper.replay(history)) this.deliver(delivery, true)
-    // Each subagent's history is its own, replayed into its session after its parent's.
-    for (const child of session.mapper.replayed) {
+    // Each subagent's history is its own, replayed into its session after its parent's, which adds
+    // the subagents it started to the list.
+    const seen = new Set<string>()
+    const children = session.mapper.replayed.map((child) => ({ ...child, parentId: sessionId }))
+    for (const child of children) {
+      if (seen.has(child.taskId)) continue
+      seen.add(child.taskId)
       this.children.set(child.taskId, sessionId)
       let messages: StoredMessage[] = []
       try {
@@ -1301,8 +1305,10 @@ export class ClaudeConnection implements AgentConnection {
         )
       }
       const mapper = new ClaudeMapper(child.taskId, cwd, undefined, this.plansFolder())
-      const prompter = { parentId: sessionId, messageId: child.toolUseId }
+      const { taskId, parentId, toolUseId } = child
+      const prompter = { parentId, messageId: toolUseId, rootId: sessionId }
       for (const delivery of mapper.replay(messages, prompter)) this.deliver(delivery, true)
+      children.push(...mapper.replayed.map((nested) => ({ ...nested, parentId: taskId })))
     }
     return setupOf(session)
   }
@@ -3014,7 +3020,9 @@ export class ClaudeConnection implements AgentConnection {
   // Routing.
 
   private deliver(delivery: Delivery, replay = false): void {
-    const { sessionId } = delivery
+    const sessionId =
+      [delivery.sessionId, ...(delivery.above ?? [])].find((id) => this.targets.has(id)) ??
+      delivery.sessionId
     const target = this.targets.get(sessionId)
     if (target) {
       const context = target.context()
@@ -4362,11 +4370,11 @@ export class ClaudeConnection implements AgentConnection {
     const entry: ToolEntry = {
       kind: 'tool',
       id: entryId,
-      title:
-        request.title ||
-        t(elicitation.kind === 'url' ? 'elicitation.urlTitle' : 'elicitation.formTitle', {
-          server,
-        }),
+      ...(request.title
+        ? { title: request.title }
+        : titled(elicitation.kind === 'url' ? 'elicitation.urlTitle' : 'elicitation.formTitle', {
+            server,
+          })),
       toolKind: 'other',
       status: 'pending',
       content: request.message ? [{ type: 'markdown', markdown: request.message }] : [],

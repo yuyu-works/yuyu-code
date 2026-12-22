@@ -182,6 +182,7 @@ class PersonalBotOrderingAndPendingShareTest {
         var online = false
         val discarded = mutableListOf<SharedFile>()
         val deliveredIds = mutableListOf<String>()
+        val failedIds = mutableListOf<String>()
         val sendAttempts = AtomicInteger(0)
         val store = PendingBotShareStore(MemoryStorage())
         val dispatcher = PendingBotShareDispatcher(
@@ -198,6 +199,7 @@ class PersonalBotOrderingAndPendingShareTest {
             },
             discardFiles = { discarded += it },
             onDelivered = { item, _ -> deliveredIds += item.id },
+            onFailed = { item, _ -> failedIds += item.id },
             nowMs = { 5_000L },
         )
 
@@ -239,6 +241,14 @@ class PersonalBotOrderingAndPendingShareTest {
         assertEquals(PendingBotShareState.FAILED, failedItem.state)
         assertEquals("Bot not found", failedItem.lastError)
         assertFalse(failFile in discarded)
+
+        // The page that sends a share gets its outcome and tells the user, so the outbox says nothing on top.
+        val sentNow = dispatcher.submit("h1", "MacBook", "bot-assist1", "My Assistant", "Thanks", emptyList())
+        assertTrue(sentNow is SubmitBotShareOutcome.Sent)
+        assertEquals(1, deliveredIds.size)
+        assertTrue(failedIds.isEmpty())
+        dispatcher.retry(failedItem.id)
+        assertEquals(listOf(failedItem.id), failedIds)
 
         // Canceling removes item and cleans up cached file.
         assertTrue(dispatcher.cancel(failedItem.id))
@@ -287,5 +297,19 @@ class PersonalBotOrderingAndPendingShareTest {
         dispatcher.pruneForAccountChange(activeAccountId = null)
         assertTrue(fileB1 in discarded)
         assertTrue(store.snapshot().isEmpty())
+    }
+
+    @Test
+    fun `a share queued with no account signed in stays when one signs in`() = runTest {
+        val dispatcher = PendingBotShareDispatcher(
+            store = PendingBotShareStore(MemoryStorage()),
+            isHostOnline = { false },
+            deliver = { PendingBotShareDeliveryResult.RetryWhenOnline() },
+            discardFiles = {},
+        )
+        dispatcher.submit("h1", "Mac", "bot-1", "Bot 1", "signed out", emptyList())
+        dispatcher.submit("h1", "Mac", "bot-1", "Bot 1", "from another account", emptyList(), accountId = "acct-b")
+        dispatcher.pruneForAccountChange(activeAccountId = "acct-a")
+        assertEquals(listOf("signed out"), dispatcher.store.snapshot().map { it.text })
     }
 }

@@ -27,6 +27,7 @@ export interface YuyuAgentText {
   cacheOneHour: string;
   nextSession: string;
   changeFailed: string;
+  methodNotFound: string;
 }
 
 const EN: YuyuAgentText = {
@@ -55,6 +56,7 @@ const EN: YuyuAgentText = {
   cacheOneHour: '1 hour',
   nextSession: 'Sessions opened later use the change.',
   changeFailed: 'Could not save the change.',
+  methodNotFound: 'Not found',
 };
 
 const ZH: YuyuAgentText = {
@@ -83,6 +85,7 @@ const ZH: YuyuAgentText = {
   cacheOneHour: '1 小时',
   nextSession: '之后打开的会话会按新设置运行。',
   changeFailed: '没有保存成功。',
+  methodNotFound: '未找到',
 };
 
 export function yuyuAgentText(language: string): YuyuAgentText {

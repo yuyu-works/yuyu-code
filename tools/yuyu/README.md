@@ -442,6 +442,48 @@ has nothing in it to sign again when a key changes.
 `kettu-web.tar.gz`, the hosted web client upstream releases, is not made: nothing downloads it while
 `HOSTED_WEB_APP` is off.
 
+##### The list of providers
+
+[`providers-list.mjs`](./providers-list.mjs) makes `D/providers.json` out of the presets this
+checkout bundles, signs it and puts nothing online:
+
+```sh
+(
+  set +x
+  UPDATE_SIGNING_KEY="$(cat <harnesses-current.pem>)" \
+    node tools/yuyu/providers-list.mjs <number> --letter letter.json > providers.json
+)
+```
+
+An app uses the list with the higher number, `sequence`: the one online or the one it bundles. So
+`<number>` has to be above both, and an app whose own list has a higher number than the one online
+reads nothing of that one, such as after a release that raised it, until there is a new one.
+
+`--letter`, which may be left out, names a file with a letter for people who have no key for YUYU.API
+yet. These fields of it, and no others, go into that preset's entry:
+
+```json
+{
+  "id": "letter-2030",
+  "amount": "7.50",
+  "currency": "CNY",
+  "validHours": 48,
+  "startsAt": "2030-05-01T04:00:00Z",
+  "endsAt": "2030-05-03T04:00:00Z"
+}
+```
+
+New session's pet brings it between the two times, in UTC, to those who have no such key and show
+sponsored providers. The script refuses a letter the app would not take, and versions that do not
+know the field use the rest of the list as ever. The bundled `presets.json` never holds one. Before
+putting such a list online:
+
+- Whoever has a key is told by YUYU.API alone, so this has to be the same letter. Under another `id`
+  nobody could take it, and another amount would change once they connect.
+- Everybody can read the list from then on, also before the letter starts.
+- The list does not hear that the credit has run out. To take the letter back before its end, put up
+  the next list without it; apps read the list each hour.
+
 ## Test packages
 
 Use `pnpm package` for an unpacked desktop build. For an installer, run the manual
@@ -578,7 +620,9 @@ Changing the text as the app looks it up, as the desktop does, would miss what t
 up by itself (widgets, controls, Siri, Shortcuts) and what `String(localized:)` and
 `LocalizedStringResource` look up, which never calls `Bundle`'s public methods. So the catalogs
 are upstream's with the tool run over them, written again on every sync (see Syncing with Kettu);
-`--check` exits 1 while one says Kettu or lacks our Chinese. Around it:
+`--check` exits 1 while one says Kettu or lacks our Chinese, or while two keys we wrote into a table
+ourselves would get the same symbol in Xcode, which stops the build: those with the same words and
+placeholders, whatever their case and punctuation. Around it:
 
 - Chinese we word otherwise than upstream, or translate where upstream has not, goes in
   `ios-strings.json` by catalog and key, and the tool writes it over upstream's. To change such a

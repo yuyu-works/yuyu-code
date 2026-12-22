@@ -71,13 +71,14 @@ struct NeedHead: View {
     return Text(verbatim: ago)
   }
 
-  /// A session's own facts, or the row it hangs under, and the computer.
+  /// A session's own facts, the Bot whose job asks or the row it hangs under, and the computer.
   @ViewBuilder private func facts(_ bot: NeedBot?) -> some View {
     let gap: CGFloat = 8
     switch item.kind {
     case .session(let summary) where bot != nil:
+      let asker = item.askerName(asks).map { Text("\($0) asks you", tableName: "Yuyu") }
       HStack(spacing: 0) {
-        HomeFact(icon: .bot, text: Text(verbatim: summary.shownTitle))
+        HomeFact(icon: .bot, text: asker ?? Text(verbatim: summary.shownTitle))
           .layoutPriority(1)
         Spacer(minLength: 0)
           .layoutPriority(-2)

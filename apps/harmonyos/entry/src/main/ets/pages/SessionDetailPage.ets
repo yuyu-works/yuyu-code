@@ -1,6 +1,7 @@
 import type {
   ArtifactSummary,
   BotGrantLevel,
+  BotWorkBackup,
   BotWorkFailureState,
   BoundModelProvider,
   CarriedContentRef,
@@ -48,6 +49,7 @@ import {
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
   findInLoadedEntries,
+  goneWorktreeHidesComposer,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -75,8 +77,11 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
+import { ThreadPlace } from '../state/ThreadPlace';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
+import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
+import type { LimitBackupAccount } from '../state/LimitBackupAccount';
 import {
   isBackupAccountAvailable,
   resolveComposerTightestLimit,
@@ -113,7 +118,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
-import { WorktreeGoneBar } from '../components/WorktreeGoneBar';
+import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -268,6 +273,7 @@ export struct SessionDetailPage {
     this.pendingRev++;
   });
   private scroller: Scroller = new Scroller();
+  private place: ThreadPlace = new ThreadPlace();
   private scrollTimer: number = -1;
   private searchTimer: number = -1;
   private findTimer: number = -1;
@@ -360,6 +366,7 @@ export struct SessionDetailPage {
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
     this.hasNewBelow = false;
+    this.place = new ThreadPlace();
     this.outlineEntries = [];
     this.editFromTargetId = '';
     this.editFromFacts = null;
@@ -666,19 +673,51 @@ export struct SessionDetailPage {
     clearTimeout(this.scrollTimer);
     const generation = this.scrollGeneration;
     this.scrollTimer = setTimeout((): void => {
-      if (generation === this.scrollGeneration && this.followReplies && !this.searching) this.scroller.scrollEdge(Edge.Bottom);
+      if (generation !== this.scrollGeneration || !this.followReplies || this.searching) return;
+      // Not scrollEdge: it glides, which looks like a scroll by hand and stops the following.
+      this.scroller.scrollTo({ xOffset: 0, yOffset: this.contentHeight });
     }, 16);
   }
 
+  private toPlace(offset: number): void {
+    clearTimeout(this.scrollTimer);
+    const generation = this.scrollGeneration;
+    this.scrollTimer = setTimeout((): void => {
+      if (generation === this.scrollGeneration && !this.searching) this.scroller.scrollTo({ xOffset: 0, yOffset: offset });
+    }, 16);
+  }
+
+  private listLaidOut(): void {
+    // The keyboard makes the list lower, which leaves its end out of sight.
+    if (this.followReplies) this.toBottom();
+  }
+
+  private contentLaidOut(old: Area, next: Area): void {
+    const width = Number(next.width);
+    const height = Number(next.height);
+    // Text wrapped anew for another width is not a new reply.
+    const grew = width === Number(old.width) && height > this.contentHeight + 4;
+    this.contentHeight = height;
+    const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
+    if (this.followReplies) {
+      this.toBottom();
+    } else if (back !== undefined) {
+      this.toPlace(back);
+    } else if (grew) {
+      this.hasNewBelow = true;
+    }
+  }
+
   private didScroll(y: number, state: ScrollState): void {
+    const atEnd = this.scroller.isAtEnd();
+    const moved = this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
     if (this.searching) return;
     if (state !== ScrollState.Idle) {
       this.cancelSearch();
       clearTimeout(this.revealTimer);
-      const atEnd = this.scroller.isAtEnd();
       this.followReplies = atEnd;
       if (atEnd) this.hasNewBelow = false;
-    } else if (y < 0) {
+    } else if (y < 0 && moved) {
       this.followReplies = false;
     }
   }
@@ -829,13 +868,14 @@ export struct SessionDetailPage {
     return this.switchAgentChoices().backup?.name ?? '';
   }
 
-  private switchSheetRetriesImmediately(): boolean {
-    if (this.switchAgentSource === 'notice_card' || this.switchAgentSource === 'startup_card') {
-      return true;
-    }
+  /**
+   * The account the limit card can run the stopped turn on right away. Not offered on a computer
+   * whose retry would also send the messages held in a paused queue.
+   */
+  private limitBackup(): LimitBackupAccount | null {
     const summary = this.store.activeSummary;
     const thread = this.store.activeThread;
-    return hasRetryableFailureForSwitch(
+    const retryable = hasRetryableFailureForSwitch(
       thread.entries,
       thread.older !== undefined,
       thread.status ?? summary?.status,
@@ -845,6 +885,22 @@ export struct SessionDetailPage {
       thread.heldOutside === true,
       this.store.isLive(this.sessionId),
     );
+    if (!retryable || this.isLegacyPausedQueueBlocked()) return null;
+    const hId = this.resolvedHostId();
+    return resolveLimitBackupAccount({
+      hosts: this.store.usageLimitHosts,
+      hostId: hId,
+      currentAgentId: this.resolvedAgentId(),
+      config: thread.config,
+      summaryModel: summary?.model ?? '',
+      targets: this.switchAgentChoices().targets,
+      agentOptions: this.store.agentOptionsByHost[hId] ?? [],
+      now: Date.now(),
+    });
+  }
+
+  private switchSheetRetriesImmediately(): boolean {
+    return this.switchAgentSource !== 'limit_card';
   }
 
   private botWorkStartupNoticeEntry(): ThreadEntry {
@@ -940,11 +996,13 @@ export struct SessionDetailPage {
     }
   }
 
-  private async handleRetryWithBackup(): Promise<void> {
+  private async handleRetryWithBackup(
+    backup: BotWorkBackup | null = this.switchAgentChoices().backup,
+  ): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
     const decision = resolveBackupRetryExecution({
-      backup: this.switchAgentChoices().backup,
+      backup,
       language: this.strings.language,
       queuePaused: thread.queuePaused,
       queuedCount: thread.queuedMessages.length,
@@ -965,20 +1023,11 @@ export struct SessionDetailPage {
 
   private async handleSwitchAgentChosen(agentId: string): Promise<void> {
     const choices = this.switchAgentChoices();
-    const summary = this.store.activeSummary;
     const thread = this.store.activeThread;
     const execution = resolveSwitchAgentExecution({
       source: this.switchAgentSource,
       selectedAgentId: agentId,
       choices,
-      entries: thread.entries,
-      hasOlder: thread.older !== undefined,
-      status: thread.status ?? summary?.status,
-      origin: thread.origin ?? summary?.origin,
-      summary,
-      activeAgentId: this.resolvedAgentId(),
-      heldOutside: thread.heldOutside === true,
-      online: this.store.isLive(this.sessionId),
       queuePaused: thread.queuePaused,
       queuedCount: thread.queuedMessages.length,
       hostVersion: this.activeHostVersion(),
@@ -1331,7 +1380,7 @@ export struct SessionDetailPage {
     const rev = this.store.swarmRevision;
     if (rev < 0) return [];
     const fallback = workbenchSwarmCopy(this.strings.language).swarmApprovalFallbackTitle;
-    return this.store.swarmApprovalsFor(this.sessionId, fallback);
+    return this.store.swarmApprovalsFor(this.sessionId, fallback, this.strings.language);
   }
 
   private swarmActivityCounts(): SwarmActivityCounts {
@@ -1687,7 +1736,7 @@ export struct SessionDetailPage {
 
   private shouldShowRequestDock(): boolean {
     if (this.hideComposer || this.isSubAgentSession()) return false;
-    if (this.store.activeSummary !== undefined && isWorktreeGone(this.store.activeSummary.worktree)) return false;
+    if (goneWorktreeHidesComposer(this.store.activeSummary)) return false;
     if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
     if (this.store.activeHost?.signal === 'offline') return false;
     if (this.pendingDockRequests().length === 0) return false;
@@ -2386,6 +2435,7 @@ export struct SessionDetailPage {
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                  reduceMotion: this.store.reduceMotion,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {
@@ -2422,20 +2472,12 @@ export struct SessionDetailPage {
                 top: planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) ? 52 : 16,
                 bottom: 18,
               })
-              .onAreaChange((_old: Area, next: Area): void => {
-                const nextHeight = Number(next.height);
-                const grew = nextHeight > this.contentHeight + 4;
-                this.contentHeight = nextHeight;
-                if (this.followReplies) {
-                  this.toBottom();
-                } else if (grew) {
-                  this.hasNewBelow = true;
-                }
-              });
+              .onAreaChange((old: Area, next: Area): void => this.contentLaidOut(old, next));
           }.id(`transcript:${encodeURIComponent(this.sessionId)}`).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
             .onTouch((event: TouchEvent): void => {
               if (event.type === TouchType.Down) this.cancelSearch();
             })
+            .onAreaChange((_old: Area, _next: Area): void => this.listLaidOut())
             .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
           Column().width('100%').height(18)
             .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
@@ -2742,15 +2784,26 @@ export struct SessionDetailPage {
                 limit: this.reachedPlanLimit()!,
                 continuesAt: this.effectiveLimitContinuesAt(),
                 canSwitchAgent: this.switchAgentChoices().targets.length > 0,
-                backupName: this.switchAgentChoices().backup?.name ?? '',
+                backup: this.limitBackup(),
                 retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
                 onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
-                onRetryWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup); },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
+              });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+          }
+          if (isWorktreeGone(this.store.activeSummary.worktree)) {
+            Column() {
+              WorktreeGoneNote({
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
               });
             }
             .width('100%')
@@ -3082,6 +3135,7 @@ export struct SessionDetailPage {
     .height('100%')
     .bindSheet($$this.sheetOpen, this.ActiveSheet, {
       height: SheetSize.LARGE,
+      preferType: this.activeSheetKind === 'media' ? SheetType.CONTENT_COVER : undefined,
       dragBar: true,
       showClose: false,
       backgroundColor: this.palette.card,
@@ -3195,6 +3249,7 @@ export struct SessionDetailPage {
         initialSourceKey: this.mediaViewerInitialKey,
         zh: this.strings.language === 'zh-CN',
         palette: this.palette,
+        topSafeInset: this.topInset,
         onClose: (): void => { this.sheetOpen = false; },
         onShowInFiles: (_path: string): void => {
           this.activePanel = 'files';

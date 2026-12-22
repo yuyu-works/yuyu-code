@@ -254,7 +254,7 @@ class PathCompareCooldownAndFilterTest {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             if (msg.value.str("type") == "ping") {
                                 val n = pingCount.incrementAndGet()
-                                // 第 1 次 ping 正常（10ms 基准），第 2 次 ping 人为变慢（500ms > 2x 基准）
+                                // 第 1 次是刚连上时核对握手的 ping，正常（10ms 基准）；之后每次都人为变慢（500ms > 2x 基准）
                                 monoClock.addAndGet(if (n == 1) 10L else 500L)
                                 sendJson(sMem, ch, pongMessage())
                             }
@@ -277,16 +277,10 @@ class PathCompareCooldownAndFilterTest {
             val probesAfterFirstCompare = altProbeCount.get()
             assertTrue(probesAfterFirstCompare > probesAfterConnect)
 
-            // 推进时钟触发第 1、2 次保活 ping（第 2 次慢 ping 超过 2 倍中位数），但仍在 60s 冷却期内
+            // 推进时钟触发保活 ping：它变慢后马上再发一次，连着两次都慢，但仍在 60s 冷却期内
             monoClock.addAndGet(80L)
             withTimeout(2_000L) {
-                while (pingCount.get() < 1) delay(10L)
-            }
-            // 留出 pong 读取更新 heardAtMs 的窗口后再推进下一次静默间隔
-            delay(40L)
-            monoClock.addAndGet(80L)
-            withTimeout(2_000L) {
-                while (pingCount.get() < 2) delay(10L)
+                while (pingCount.get() < 3) delay(10L)
             }
             // 给一点异步调度时间：因仍在 60s 冷却期内，不得触发新的 altAddr 探测
             delay(120L)

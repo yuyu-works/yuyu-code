@@ -372,6 +372,7 @@ struct BotAVSegmentPreview: View {
   let onOpenPanel: (BotPanelRoute.Tab) -> Void
   let onOpenTask: (BotRequest) -> Void
   let onOpenChat: (String) -> Void
+  let onOpenRoute: (AppRoute) -> Void
   let onOpenMemoryEntry: (MemoryEntry) -> Void
   let onAddMemory: () -> Void
   let onOpenFile: (BotWorkspaceEntry) -> Void
@@ -389,10 +390,6 @@ struct BotAVSegmentPreview: View {
 
   private var sections: BotTaskSections {
     BotTaskSections.build(from: host.requests(forBot: bot.id))
-  }
-
-  private var runningHandoffs: [BotHandoffView] {
-    (bot.handoffs ?? []).filter { $0.status == .running }
   }
 
   var body: some View {
@@ -421,11 +418,13 @@ struct BotAVSegmentPreview: View {
   @ViewBuilder
   private var tasksPreview: some View {
     let current = sections
+    let handed = host.handedOut(by: bot)
     let grantAsks = bot.grantAsks ?? []
     let replyWaits = bot.channelReplies ?? []
     let pausedCalls = bot.pausedCalls ?? []
-    let hasWaiting = !grantAsks.isEmpty || !replyWaits.isEmpty || !current.needsYou.isEmpty
-    let hasWorking = !current.running.isEmpty || !runningHandoffs.isEmpty
+    let hasWaiting =
+      !grantAsks.isEmpty || !replyWaits.isEmpty || !current.needsYou.isEmpty || !handed.needsYou.isEmpty
+    let hasWorking = !current.running.isEmpty || !handed.running.isEmpty
 
     if bot.paused && !pausedCalls.isEmpty {
       previewCard(tint: Palette.subtle, border: Palette.line) {
@@ -463,8 +462,9 @@ struct BotAVSegmentPreview: View {
     }
 
     if hasWaiting {
-      let totalWaiting = grantAsks.count + replyWaits.count + current.needsYou.count
-      let previewItems = waitingPreviewItems(grants: grantAsks, replies: replyWaits, requests: current.needsYou)
+      let totalWaiting = grantAsks.count + replyWaits.count + current.needsYou.count + handed.needsYou.count
+      let previewItems = waitingPreviewItems(
+        grants: grantAsks, replies: replyWaits, requests: current.needsYou, handed: handed.needsYou)
       previewGroupHeader(
         title: Text("Waiting for you"),
         count: totalWaiting,
@@ -482,10 +482,10 @@ struct BotAVSegmentPreview: View {
 
     if hasWorking {
       let shownRunning = Array(current.running.prefix(2))
-      let shownHandoffs = Array(runningHandoffs.prefix(max(0, 2 - shownRunning.count)))
+      let shownHandoffs = Array(handed.running.prefix(max(0, 2 - shownRunning.count)))
       previewGroupHeader(
         title: Text("Working"),
-        count: current.running.count + runningHandoffs.count
+        count: current.running.count + handed.running.count
       )
       previewCard {
         VStack(spacing: 0) {
@@ -521,24 +521,8 @@ struct BotAVSegmentPreview: View {
             if index + 1 < shownRunning.count || !shownHandoffs.isEmpty { rowDivider }
           }
 
-          ForEach(Array(shownHandoffs.enumerated()), id: \.element.id) { index, handoff in
-            let target = host.bot(handoff.toBotId)
-            HStack(spacing: 10) {
-              DotMatrix(phase: .chase, size: 12, tint: Palette.fox)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: handoff.title.isEmpty ? String(localized: "Handed-off task") : handoff.title)
-                  .font(Typography.scaled(14, .medium, relativeTo: .callout))
-                  .foregroundStyle(Palette.ink)
-                  .lineLimit(1)
-                Text("Handed to \(target?.name ?? handoff.toBotId)")
-                  .font(Typography.scaled(12, relativeTo: .caption))
-                  .foregroundStyle(Palette.ink3)
-                  .lineLimit(1)
-              }
-              Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 10)
+          ForEach(Array(shownHandoffs.enumerated()), id: \.element.id) { index, row in
+            handedOutRow(row)
             if index + 1 < shownHandoffs.count { rowDivider }
           }
         }
@@ -560,9 +544,10 @@ struct BotAVSegmentPreview: View {
         .padding(.vertical, 12)
       }
 
-      if !current.todayDone.isEmpty {
+      if !current.todayDone.isEmpty || !handed.todayDone.isEmpty {
         let shownToday = Array(current.todayDone.prefix(2))
-        previewGroupHeader(title: Text("Today"), count: current.todayDone.count)
+        let shownHandoffs = Array(handed.todayDone.prefix(max(0, 2 - shownToday.count)))
+        previewGroupHeader(title: Text("Today"), count: current.todayDone.count + handed.todayDone.count)
         previewCard {
           VStack(spacing: 0) {
             ForEach(Array(shownToday.enumerated()), id: \.element.id) { index, req in
@@ -594,38 +579,73 @@ struct BotAVSegmentPreview: View {
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
-              if index + 1 < shownToday.count { rowDivider }
+              if index + 1 < shownToday.count || !shownHandoffs.isEmpty { rowDivider }
+            }
+
+            ForEach(Array(shownHandoffs.enumerated()), id: \.element.id) { index, row in
+              handedOutRow(row)
+              if index + 1 < shownHandoffs.count { rowDivider }
             }
           }
         }
       }
     }
 
-    summaryFooterRow(text: tasksSummaryLine(current), action: { onOpenPanel(.tasks) })
+    summaryFooterRow(text: tasksSummaryLine(current, handed: handed), action: { onOpenPanel(.tasks) })
   }
 
   private enum WaitingPreviewItem: Identifiable {
     case grant(BotGrantAsk)
     case reply(BotChannelReplyWait)
     case request(BotRequest)
+    case handedOut(BotHandoffSections.Row)
 
     var id: String {
       switch self {
       case .grant(let ask): "grant:\(ask.id)"
       case .reply(let wait): "reply:\(wait.id)"
       case .request(let req): "req:\(req.id)"
+      case .handedOut(let row): "handoff:\(row.id)"
       }
     }
   }
 
   private func waitingPreviewItems(
-    grants: [BotGrantAsk], replies: [BotChannelReplyWait], requests: [BotRequest]
+    grants: [BotGrantAsk], replies: [BotChannelReplyWait], requests: [BotRequest], handed: [BotHandoffSections.Row]
   ) -> [WaitingPreviewItem] {
     var out: [WaitingPreviewItem] = []
     for ask in grants.prefix(2) { out.append(.grant(ask)) }
     for wait in replies.prefix(max(0, 3 - out.count)) { out.append(.reply(wait)) }
     for req in requests.prefix(max(0, 3 - out.count)) { out.append(.request(req)) }
+    for row in handed.prefix(max(0, 3 - out.count)) { out.append(.handedOut(row)) }
     return out
+  }
+
+  private func handedOutRow(_ row: BotHandoffSections.Row) -> some View {
+    let handoff = row.handoff
+    let target = host.bot(handoff.toBotId)
+    return Button {
+      onOpenRoute(host.route(toHandedOut: row))
+    } label: {
+      HStack(spacing: 10) {
+        HandedOutMark(status: row.state.status)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(verbatim: handoff.title.isEmpty ? String(localized: "Handed-off task") : handoff.title)
+            .font(Typography.scaled(14, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          Text("Handed to \(target?.name ?? handoff.toBotId)")
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 13)
+      .padding(.vertical, 10)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
   }
 
   @ViewBuilder
@@ -703,7 +723,7 @@ struct BotAVSegmentPreview: View {
               .font(Typography.scaled(14, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
-            Text(verbatim: req.waitingTitle.map(YuyuBrand.toolTitle) ?? taskPlaceLine(req))
+            Text(verbatim: req.shownWaitingTitle ?? taskPlaceLine(req))
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink2)
               .lineLimit(1)
@@ -718,18 +738,23 @@ struct BotAVSegmentPreview: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+
+    case .handedOut(let row):
+      handedOutRow(row)
     }
   }
 
-  private func tasksSummaryLine(_ current: BotTaskSections) -> String {
+  private func tasksSummaryLine(_ current: BotTaskSections, handed: BotHandoffSections) -> String {
     var parts: [String] = []
-    if !current.queued.isEmpty {
-      parts.append(String(localized: "Queued \(current.queued.count)"))
+    let queuedCount = current.queued.count + handed.queued.count
+    if queuedCount > 0 {
+      parts.append(String(localized: "Queued \(queuedCount)"))
     }
-    if !current.waitingHost.isEmpty {
-      parts.append(String(localized: "For a computer \(current.waitingHost.count)"))
+    let waitingHostCount = current.waitingHost.count + handed.waitingHost.count
+    if waitingHostCount > 0 {
+      parts.append(String(localized: "For a computer \(waitingHostCount)"))
     }
-    let todayCount = max(current.todayDone.count, bot.todayCount)
+    let todayCount = max(current.todayDone.count, bot.todayCount) + handed.todayDone.count
     if todayCount > 0 {
       parts.append(String(localized: "Today \(todayCount)"))
     }
@@ -1564,6 +1589,7 @@ struct BotColumnSheet: View {
   let onOpenPanel: (BotPanelRoute.Tab) -> Void
   let onOpenChat: (String) -> Void
 
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @AppStorage("botColumnLastSegment") private var storedSegment: String = BotPanelRoute.Tab.tasks.rawValue
   @State private var segment: BotPanelRoute.Tab = .tasks
@@ -1614,6 +1640,14 @@ struct BotColumnSheet: View {
                   dismiss()
                   onOpenChat(chatId)
                 },
+                onOpenRoute: { route in
+                  dismiss()
+                  if case .botChat(let chat) = route, chat.botId == botId {
+                    onOpenChat(chat.chatId)
+                  } else {
+                    app.open(route)
+                  }
+                },
                 onOpenMemoryEntry: { entry in
                   path.append(.memoryEntry(entry.id))
                 },
@@ -1631,7 +1665,8 @@ struct BotColumnSheet: View {
               .padding(.horizontal, 16)
 
               HStack {
-                Text("\(bot.todayCount) today · \(activeCount) working")
+                let today = bot.todayCount + host.handedOut(by: bot).todayDone.count
+                Text("\(today) today · \(activeCount) working")
                   .font(Typography.scaled(12, relativeTo: .caption))
                   .foregroundStyle(Palette.ink3)
                   .monospacedDigit()

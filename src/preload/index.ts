@@ -327,6 +327,7 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
 
 const api: YuyuApi = {
   platform: process.platform,
+  ...(process.platform === 'darwin' && { macVersion: process.getSystemVersion() }),
   client: 'desktop',
   hostPlatform: () => process.platform,
   systemLocale: systemLocale(),
@@ -397,6 +398,11 @@ const api: YuyuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
     onNavigated: onArtifactNavigated,
+  },
+  results: {
+    copyFiles: (files) => invoke('result:copy-files', files),
+    readyDrag: (file) => invoke('result:ready-drag', file),
+    drag: () => invoke('result:drag'),
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
@@ -618,8 +624,6 @@ const api: YuyuApi = {
           registerProjectRepo: (input) => invoke('teams:repo-register', input),
           inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
             invoke('teams:repo-inspect', teamId, projectId, folderPath),
-          scanLocalRepoCandidates: (teamId, projectId, searchRoots) =>
-            invoke('teams:repo-scan', teamId, projectId, searchRoots),
           bindLocalRepoFolder: (teamId, projectId, folderPath) =>
             invoke('teams:repo-bind', teamId, projectId, folderPath),
           unbindLocalRepoFolder: (teamId, projectId) =>

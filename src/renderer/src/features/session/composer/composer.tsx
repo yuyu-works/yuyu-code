@@ -76,6 +76,7 @@ import {
   isAnswerLost,
 } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { choiceWords } from '@renderer/lib/host-words'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
 import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
@@ -191,6 +192,7 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
+import { LetterCredit } from '../letter/letter-credit' // yuyu: ours
 import { PromptStashTrigger } from './prompt-stash-trigger'
 import { removeReturned } from './returned-message'
 import { usePromptStash } from './use-prompt-stash'
@@ -656,10 +658,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
           <ModeSwitchStrip
             key="mode-switch"
             pending={mode.pending}
-            modeName={
-              mode.choices.find((choice) => choice.value === mode.pending?.value)?.name ??
-              mode.pending.value
-            }
+            modeName={choiceWords(mode, mode.pending.value) ?? mode.pending.value}
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
         )}
@@ -3371,6 +3370,7 @@ function ComposerInner({
                   align="end"
                 />
               ))}
+            <LetterCredit hostId={hostId} providerId={shownProviderId} running={activeRunning} />
           </>
         }
         modelSlot={

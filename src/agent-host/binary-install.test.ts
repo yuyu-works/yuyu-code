@@ -3,12 +3,15 @@ import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
+import { COPILOT } from './agents/copilot'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
+import { MINIMAX } from './agents/minimax'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
   brewCaskOf,
+  bunShimTarget,
   decodePnpmNativeShimTarget,
   globalInstallOf,
   installMethodOf,
@@ -85,7 +88,15 @@ describe('installPlans for CLAUDE_CODE', () => {
       available: true,
       run: {
         program: winget,
-        args: ['install', '--id', 'Anthropic.ClaudeCode', '-e', '--disable-interactivity'],
+        args: [
+          'install',
+          '--id',
+          'Anthropic.ClaudeCode',
+          '-e',
+          '--source',
+          'winget',
+          '--disable-interactivity',
+        ],
       },
       tool: winget,
     })
@@ -232,7 +243,15 @@ describe('CLAUDE_CODE install metadata, routeFolder and updatePlan on Windows', 
       command: 'winget upgrade --id Anthropic.ClaudeCode -e',
       run: {
         program: 'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe',
-        args: ['upgrade', '--id', 'Anthropic.ClaudeCode', '-e', '--disable-interactivity'],
+        args: [
+          'upgrade',
+          '--id',
+          'Anthropic.ClaudeCode',
+          '-e',
+          '--source',
+          'winget',
+          '--disable-interactivity',
+        ],
       },
     })
 
@@ -741,7 +760,7 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
       planContext({ platform: 'win32', agentId: 'codex', executables: [pwsh] }),
     )
 
-    expect(plans.map((plan) => plan.id)).toEqual(['script', 'npm'])
+    expect(plans.map((plan) => plan.id)).toEqual(['script', 'winget', 'npm'])
     expect(plans[0]).toMatchObject({
       id: 'script',
       label: 'irm https://chatgpt.com/codex/install.ps1 | iex',
@@ -750,7 +769,8 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
       tool: pwsh,
     })
     expect(plans[0]?.run?.args.at(-1)).toContain('https://chatgpt.com/codex/install.ps1')
-    expect(plans[1]).toMatchObject({
+    expect(plans[1]).toMatchObject({ available: false, run: null })
+    expect(plans[2]).toMatchObject({
       id: 'npm',
       command: "npm install -g '@openai/codex'",
       available: true,
@@ -801,6 +821,12 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
       'C:\\Users\\alice\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
     expect(installMethodOf(installs, yarnWin, winCtx)).toBe('yarn')
 
+    const winget =
+      'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe\\codex-x86_64-pc-windows-msvc.exe'
+    expect(installMethodOf(installs, winget, winCtx)).toBe('winget')
+    const copilot = 'C:\\Users\\alice\\AppData\\Local\\GitHubCopilotCLI\\copilot.exe'
+    expect(installMethodOf(COPILOT.installs!, copilot, winCtx)).toBe('winget')
+
     expect(
       installMethodOf(
         installs,
@@ -808,6 +834,18 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
         winCtx,
       ),
     ).toBeNull()
+  })
+
+  it('tells a Claude Code that bun installed, whose link skips the main package (#774)', () => {
+    const installs = CLAUDE_CODE.installs!
+    for (const [platform, home, build] of [
+      ['darwin', '/Users/alice', 'darwin-arm64'],
+      ['linux', '/home/alice', 'linux-x64'],
+      ['linux', '/home/alice', 'linux-arm64-musl'],
+    ] as const) {
+      const file = `${home}/.bun/install/global/node_modules/@anthropic-ai/claude-code-${build}/claude`
+      expect(installMethodOf(installs, file, { platform, home }), file).toBe('bun')
+    }
   })
 
   it('distinguishes app-managed store/bundle binaries from standalone CLI paths', () => {
@@ -1335,16 +1373,107 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
   })
 })
 
+describe('what package managers leave on Windows (#775)', () => {
+  it('finds the file that a launcher of bun starts', () => {
+    // What bun 1.3.14 writes for a script Node.js runs, and for a program.
+    const script = Buffer.concat([
+      Buffer.from(
+        'install\\global\\node_modules\\@openai\\codex\\bin\\codex.js"\0node ',
+        'utf16le',
+      ),
+      Buffer.from('6c0000000a00000037ab', 'hex'),
+    ])
+    const program = Buffer.concat([
+      Buffer.from('install\\global\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\0', 'utf16le'),
+      Buffer.from('30ab', 'hex'),
+    ])
+    const bun = 'C:\\Users\\alice\\.bun'
+    expect(bunShimTarget(script, `${bun}\\bin\\codex.exe`)).toBe(
+      `${bun}\\install\\global\\node_modules\\@openai\\codex\\bin\\codex.js`,
+    )
+    expect(bunShimTarget(program, `${bun}\\bin\\opencode.exe`)).toBe(
+      `${bun}\\install\\global\\node_modules\\@opencode\\cli\\bin\\opencode.exe`,
+    )
+    expect(bunShimTarget(Buffer.from('not one'), `${bun}\\bin\\codex.exe`)).toBeNull()
+  })
+
+  it("takes no install for npm's that lies in pnpm's store", () => {
+    const link = 'store/v11/links/@openai/codex/0.178.0/abbc191d/node_modules/@openai/codex/bin'
+    expect(
+      globalInstallOf(`/home/alice/.local/share/pnpm/${link}/codex.js`, '@openai/codex', 'linux'),
+    ).toBeNull()
+    expect(
+      globalInstallOf(
+        `C:\\Users\\alice\\AppData\\Local\\pnpm\\${link.replaceAll('/', '\\')}\\codex.js`,
+        '@openai/codex',
+        'win32',
+      ),
+    ).toBeNull()
+  })
+
+  it('updates the native Claude Code that a package manager put there', async () => {
+    const update = (method: 'npm' | 'bun', program: string) =>
+      updatePlan(CLAUDE_CODE.installs!, method, { ...planContext(), program })
+    expect((await update('bun', 'C:\\Users\\alice\\.bun\\bin\\claude.exe'))?.command).toBe(
+      "bun add -g '@anthropic-ai/claude-code@latest'",
+    )
+    expect(await update('npm', 'C:\\Users\\alice\\npm\\claude.cmd')).toBeNull()
+  })
+})
+
+describe('installing a program that does not run again (#776)', () => {
+  const PKG = '@opencode/cli'
+  it.each([
+    ['npm', `npm install -g --allow-scripts=${PKG} ${PKG}@latest`],
+    [
+      'pnpm',
+      `pnpm remove -g --global-dir /g ${PKG}; pnpm add -g --global-dir /g --allow-build=${PKG} ${PKG}@latest`,
+    ],
+    ['bun', `bun remove -g ${PKG}; bun add -g --trust ${PKG}@latest`],
+    [
+      'yarn',
+      `yarn global remove --global-folder /g ${PKG}; yarn global add --global-folder /g ${PKG}@latest`,
+    ],
+    ['brew', 'brew reinstall anomalyco/tap/opencode-v2'],
+    ['script', 'curl -fsSL https://opencode.ai/v2/install | bash'],
+  ] as const)('replaces what %s left', async (method, command) => {
+    const tools = ['npm', 'pnpm', 'bun', 'yarn', 'brew', 'bash', 'curl']
+    const plan = await updatePlan(OPENCODE.installs!, method, {
+      ...planContext({ platform: 'linux', executables: tools.map((name) => `/usr/bin/${name}`) }),
+      program: '/home/alice/bin/opencode',
+      globalDir: '/g',
+      broken: true,
+    })
+    expect(plan?.command).toBe(command)
+    expect(plan?.run).not.toBeNull()
+    const [first, second] = command.split('; ')
+    expect(plan?.first).toEqual(
+      second ? { program: `/usr/bin/${method}`, args: first!.split(' ').slice(1) } : undefined,
+    )
+  })
+
+  it('does not count on WinGet to upgrade to the version that is there', async () => {
+    const plan = await updatePlan(CLAUDE_CODE.installs!, 'winget', {
+      ...planContext(),
+      program: 'C:\\Users\\alice\\claude.exe',
+      broken: true,
+    })
+    expect(plan?.command).toBe('winget install --id Anthropic.ClaudeCode -e --force')
+  })
+})
+
 describe('install scripts that package managers skip unless named (#687)', () => {
+  // What each needs run: its own script, and MiniMax Code's database binding one more (#773).
   const NEED_THEIRS: Record<string, string> = {
     'claude-code': '@anthropic-ai/claude-code',
     opencode: '@opencode/cli',
     deveco: '@deveco/deveco-code',
     doubao: '@bytedance/doubao-cli',
+    minimax: '@minimax-ai/code,better-sqlite3',
   }
 
   it.each(['darwin', 'win32', 'linux'] as const)(
-    'lets npm run the script of the package it installs, and of no other, on %s',
+    'lets npm run the scripts a package needs, and no others, on %s',
     async (platform) => {
       const arch = platform === 'darwin' ? 'arm64' : 'x64'
       const found: Record<string, string> = {}
@@ -1355,9 +1484,9 @@ describe('install scripts that package managers skip unless named (#687)', () =>
         const update = await updatePlan(installs, 'npm', { ...ctx, program: id })
         for (const plan of [install, update]) {
           const allowed = plan?.run?.args.filter((arg) => /allow|trust/.test(arg)) ?? []
-          if (allowed.length > 0) found[id] = installs.npm
+          if (allowed.length > 0) found[id] = NEED_THEIRS[id] ?? installs.npm
           expect(allowed, id).toEqual(
-            plan && id in NEED_THEIRS ? [`--allow-scripts=${installs.npm}`] : [],
+            plan && id in NEED_THEIRS ? [`--allow-scripts=${NEED_THEIRS[id]}`] : [],
           )
         }
       }
@@ -1398,5 +1527,20 @@ describe('install scripts that package managers skip unless named (#687)', () =>
       args: ['global', 'add', '@opencode/cli@latest'],
       asked: [],
     })
+  })
+
+  it('names each package to pnpm in a flag of its own', async () => {
+    const plan = await updatePlan(MINIMAX.installs!, 'pnpm', {
+      ...planContext({ platform: 'linux', executables: ['/usr/bin/pnpm'] }),
+      program: '/home/alice/bin/mcode',
+      versionOf: async () => '12.30.1',
+    })
+    expect(plan?.run?.args).toEqual([
+      'add',
+      '-g',
+      '--allow-build=@minimax-ai/code',
+      '--allow-build=better-sqlite3',
+      '@minimax-ai/code@latest',
+    ])
   })
 })

@@ -27,17 +27,23 @@ private const val STALE_AFTER_MS = 24L * 60 * 60 * 1000
 
 /**
  * Copies what was shared into the cache, one folder each so two files of one name keep it. The
- * grant to read a shared address ends with the share screen, so this runs while it is open.
+ * grant to read a shared address ends with the share screen, so this runs while it is open. What is
+ * not another app's file is never opened and counts as unreadable.
  */
 internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
     val root = File(context.cacheDir, FOLDER)
     removeStaleCopies(root)
     val resolver = context.contentResolver
+    val ownProviders = ownProviderNames(context)
     val files = mutableListOf<SharedFile>()
     val tooLarge = mutableListOf<String>()
     val unreadable = mutableListOf<String>()
     for (uri in uris) {
         var name = uri.lastPathSegment?.substringAfterLast('/')
+        if (!acceptsShareFrom(shareSourceOf(uri, ownProviders))) {
+            unreadable += fileName(name)
+            continue
+        }
         var size: Long? = null
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
@@ -106,25 +112,35 @@ internal fun promoteShareFileToPersistentDir(
     }
 }
 
-/** Copies a cached share copy into persistent filesDir so offline pending shares survive cache eviction. */
-internal fun SharedFile.promoteToPersistentShareCopy(context: Context): SharedFile =
+/**
+ * Copies a cached share copy into [filesRoot], the folder of the server it waits for, so offline pending
+ * shares survive cache eviction.
+ */
+internal fun SharedFile.promoteToPersistentShareCopy(context: Context, filesRoot: File): SharedFile =
     promoteShareFileToPersistentDir(
         sharedFile = this,
         cacheRoot = File(context.cacheDir, FOLDER),
-        persistentRoot = File(context.filesDir, PERSISTENT_FOLDER),
+        persistentRoot = File(filesRoot, PERSISTENT_FOLDER),
     )
 
-private fun isAllowedShareCopy(context: Context, target: File): Boolean {
+private fun isAllowedShareCopy(context: Context, filesRoot: File, target: File): Boolean {
     val canonical = runCatching { target.canonicalPath }.getOrNull() ?: return false
     val cacheRoot = File(context.cacheDir, FOLDER).canonicalPath + File.separator
-    val persistentRoot = File(context.filesDir, PERSISTENT_FOLDER).canonicalPath + File.separator
+    val persistentRoot = File(filesRoot, PERSISTENT_FOLDER).canonicalPath + File.separator
     return canonical.startsWith(cacheRoot) || canonical.startsWith(persistentRoot)
 }
 
-/** 读取已复制的分享文件并执行统一的格式探测与大图压缩，返回规范化后的字节、MIME 与文件名。 */
-internal fun SharedFile.readPrepared(context: Context): Triple<ByteArray, String, String> {
+/**
+ * Reads a shared copy, telling its format and shrinking a large picture, into the bytes, MIME type and
+ * name to upload. [filesRoot] is the folder of the server the share waits for. A copy that is still in
+ * the cache belongs to no server, so any does.
+ */
+internal fun SharedFile.readPrepared(
+    context: Context,
+    filesRoot: File = context.filesDir,
+): Triple<ByteArray, String, String> {
     val file = File(path)
-    require(isAllowedShareCopy(context, file)) { "Not a shared copy" }
+    require(isAllowedShareCopy(context, filesRoot, file)) { "Not a shared copy" }
     val bytes = file.readBytes()
     return preparePickedAttachmentBytes(
         bytes = bytes,
@@ -140,10 +156,10 @@ internal fun SharedFile.read(context: Context): Pair<ByteArray, String> {
     return bytes to resolvedMime
 }
 
-/** Removes a copy with its folder, once it is uploaded or no longer wanted. */
-internal fun SharedFile.discard(context: Context) {
+/** Removes a copy with its folder, once it is uploaded or no longer wanted. See [readPrepared] for [filesRoot]. */
+internal fun SharedFile.discard(context: Context, filesRoot: File = context.filesDir) {
     val folder = File(path).parentFile ?: return
-    if (isAllowedShareCopy(context, folder)) folder.deleteRecursively()
+    if (isAllowedShareCopy(context, filesRoot, folder)) folder.deleteRecursively()
 }
 
 /** A name the copy can take: no folders in it, and "." and ".." name folders. */

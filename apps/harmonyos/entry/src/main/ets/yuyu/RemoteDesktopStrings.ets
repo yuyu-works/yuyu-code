@@ -29,6 +29,7 @@ export interface DesktopStrings {
   permission: string;
   checking: string;
   opening: string;
+  reconnecting: string;
   disconnected: string;
   timeout: string;
   paused: string;
@@ -102,9 +103,10 @@ const EN_DESKTOP: DesktopStrings = {
   unsupported: 'Update %s on the computer to use Remote Desktop.',
   install: 'On the computer, install Remote Desktop in Settings, then turn it on under Remote Access.',
   enable: 'Turn on Remote Desktop in Settings › Remote Access on the computer.',
-  permission: 'On the computer, allow screen recording and accessibility for %s, then retry.',
+  permission: 'In System Settings on the computer, allow %s under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
   checking: 'Checking this computer…',
   opening: 'Connecting…',
+  reconnecting: 'Connection lost. Reconnecting…',
   disconnected: 'The desktop session ended. Check the connection and try again.',
   timeout: 'The computer did not send a picture in time. Check the display and try again.',
   paused: 'The session closed to protect your desktop. Reconnect when you’re ready.',
@@ -178,9 +180,10 @@ const ZH_DESKTOP: DesktopStrings = {
   unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
   install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
   enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
-  permission: '请在电脑上允许 %s 录制屏幕和使用辅助功能，然后重试。',
+  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖），然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
+  reconnecting: '连接中断，正在重新连接…',
   disconnected: '远程桌面已断开，请检查连接后重试。',
   timeout: '未及时收到画面，请检查电脑显示器后重试。',
   paused: '为保护桌面隐私，会话已关闭。需要时可重新连接。',
@@ -321,7 +324,8 @@ const EN_CONTROLS: DesktopControlsStrings = {
 };
 
 const ZH_CONTROLS: DesktopControlsStrings = {
-  windows: '展开所有窗口',
+  // The joiners keep each word on one line.
+  windows: '展\u2060开所\u2060有窗\u2060口',
   desktop: '显示桌面',
   keyboard: '键盘',
   controls: '操作',

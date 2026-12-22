@@ -79,7 +79,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.android.ui.files.buildHighlightedLines
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberStatusIndicator
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
@@ -109,6 +111,7 @@ import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.startValues
+import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,6 +143,7 @@ fun BoardPanelScreen(
     sessionRef: SessionRef,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    embedded: Boolean = false,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -211,40 +215,57 @@ fun BoardPanelScreen(
         if (waitingAgents.isNotEmpty()) add(YuyuStrings.tf("%lld needs you", waitingAgents.size))
     }.joinToString(" · ").ifEmpty { null }
 
+    val refreshBoard: () -> Unit = {
+        sessionModel.reloadSnapshot()
+        scope.launch {
+            host.refreshAll()
+            runCatching {
+                artifacts = host.client.artifacts().filter {
+                    it.sessionId == sessionRef.sessionId && it.deletedAt == null
+                }
+            }
+        }
+    }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = subtitle,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "board_refresh",
+                icon = YuyuIcon.Refresh,
+                contentDescription = YuyuStrings.t("Refresh"),
+                onClick = refreshBoard,
+            ),
+        ),
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.desk)
             .navigationBarsPadding(),
     ) {
-        SecondaryTopBar(
-            title = YuyuStrings.t("Board"),
-            subtitle = subtitle,
-            onBack = onBack,
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable {
-                            sessionModel.reloadSnapshot()
-                            scope.launch {
-                                host.refreshAll()
-                                runCatching {
-                                    artifacts = host.client.artifacts().filter {
-                                        it.sessionId == sessionRef.sessionId && it.deletedAt == null
-                                    }
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
-                }
-            },
-        )
+        if (!embedded) {
+            SecondaryTopBar(
+                title = YuyuStrings.t("Board"),
+                subtitle = subtitle,
+                onBack = onBack,
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable(onClick = refreshBoard),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
+                    }
+                },
+            )
+        }
 
         val isEmpty = subAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
         if (isEmpty) {
@@ -680,6 +701,7 @@ fun SubSessionsPanelScreen(
     sessionRef: SessionRef,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    embedded: Boolean = false,
 ) {
     val colors = Palette.colors
     val hostUi by host.state.collectAsState()
@@ -717,30 +739,45 @@ fun SubSessionsPanelScreen(
         if (runningCount > 0) add(YuyuStrings.tf("%lld running", runningCount))
     }.joinToString(" · ").ifEmpty { null }
 
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = subtitle,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "subsessions_new",
+                icon = YuyuIcon.Plus,
+                contentDescription = YuyuStrings.t("New sub-session"),
+                onClick = { onNavigate(AppRoute.NewSubSession(sessionRef)) },
+            ),
+        ),
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.desk)
             .navigationBarsPadding(),
     ) {
-        SecondaryTopBar(
-            title = YuyuStrings.t("Sub-sessions"),
-            subtitle = subtitle,
-            onBack = onBack,
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable { onNavigate(AppRoute.NewSubSession(sessionRef)) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YuyuIconView(icon = YuyuIcon.Plus, size = 18.dp, tint = colors.ink)
-                }
-            },
-        )
+        if (!embedded) {
+            SecondaryTopBar(
+                title = YuyuStrings.t("Sub-sessions"),
+                subtitle = subtitle,
+                onBack = onBack,
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable { onNavigate(AppRoute.NewSubSession(sessionRef)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Plus, size = 18.dp, tint = colors.ink)
+                    }
+                },
+            )
+        }
 
         if (children.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -1098,7 +1135,7 @@ fun NewSubSessionScreen(
                     Spacer(Modifier.height(12.dp))
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     Spacer(Modifier.height(10.dp))
-                    Text(text = modeOption.name, style = YuyuType.section, color = colors.ink3)
+                    Text(text = modeOption.shownName, style = YuyuType.section, color = colors.ink3)
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
@@ -1123,7 +1160,7 @@ fun NewSubSessionScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = choice.name,
+                                    text = choice.shownName,
                                     style = YuyuType.tag.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
                                     color = if (active) colors.primaryInk else colors.ink,
                                 )
@@ -1243,6 +1280,7 @@ fun ModelRequestsPanelScreen(
     host: HostModel,
     sessionRef: SessionRef,
     onBack: () -> Unit,
+    embedded: Boolean = false,
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
@@ -1327,6 +1365,20 @@ fun ModelRequestsPanelScreen(
     }
 
     val totalCount = overview?.requests ?: turns.sumOf { it.requests.size }
+    val subtitle = if (!loading && !unavailable) YuyuStrings.tf("%lld requests", totalCount) else null
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = subtitle,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "requests_refresh",
+                icon = YuyuIcon.Refresh,
+                contentDescription = YuyuStrings.t("Refresh"),
+                onClick = { scope.launch { loadInitial() } },
+            ),
+        ),
+    )
 
     Column(
         modifier = Modifier
@@ -1334,24 +1386,26 @@ fun ModelRequestsPanelScreen(
             .background(colors.desk)
             .navigationBarsPadding(),
     ) {
-        SecondaryTopBar(
-            title = YuyuStrings.t("Requests"),
-            subtitle = if (!loading && !unavailable) YuyuStrings.tf("%lld requests", totalCount) else null,
-            onBack = onBack,
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable { scope.launch { loadInitial() } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
-                }
-            },
-        )
+        if (!embedded) {
+            SecondaryTopBar(
+                title = YuyuStrings.t("Requests"),
+                subtitle = subtitle,
+                onBack = onBack,
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable { scope.launch { loadInitial() } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
+                    }
+                },
+            )
+        }
 
         when {
             loading -> {

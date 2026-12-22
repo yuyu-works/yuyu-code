@@ -48,6 +48,9 @@ data class PendingBotShare(
 interface PendingBotShareStorage {
     fun read(): List<PendingBotShare>
     fun write(items: List<PendingBotShare>)
+
+    /** Keeps later writes off the disk, as the folder is about to be deleted. */
+    fun close() {}
 }
 
 /** Atomic JSON file storage under the app's private files directory. */
@@ -57,6 +60,13 @@ class FilePendingBotShareStorage(private val file: File) : PendingBotShareStorag
         val version: Int = 1,
         val items: List<PendingBotShare> = emptyList(),
     )
+
+    @Volatile
+    private var closed = false
+
+    override fun close() {
+        closed = true
+    }
 
     override fun read(): List<PendingBotShare> {
         if (!file.isFile) return emptyList()
@@ -68,6 +78,7 @@ class FilePendingBotShareStorage(private val file: File) : PendingBotShareStorag
     }
 
     override fun write(items: List<PendingBotShare>) {
+        if (closed) return
         file.parentFile?.mkdirs()
         val encoded = YuyuJson.encodeToString(Snapshot.serializer(), Snapshot(version = 1, items = items))
         val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -120,6 +131,14 @@ class PendingBotShareStore(
     }
 
     fun snapshot(): List<PendingBotShare> = _items.value
+
+    /**
+     * Ends the outbox with its server, whose folder is deleted next: a send still under way then no
+     * longer writes the share back into it.
+     */
+    fun close() {
+        synchronized(lock) { storage.close() }
+    }
 
     fun forBot(hostId: String, botId: String): List<PendingBotShare> =
         _items.value.filter { it.hostId == hostId && it.botId == botId }
@@ -217,16 +236,16 @@ class PendingBotShareStore(
     }
 
     /**
-     * Removes queued shares that do not belong to [activeAccountId] after sign-out or account switch.
-     * When [activeAccountId] is null (signed out), clears all previously queued shares so nothing
-     * leaks into a subsequent session or account.
+     * Removes the queued shares of any account but [activeAccountId] after sign-out or account switch, and
+     * keeps those queued without one. When [activeAccountId] is null (signed out), clears all previously
+     * queued shares so nothing leaks into a subsequent session or account.
      */
     fun pruneForAccountChange(activeAccountId: String?): List<PendingBotShare> {
         synchronized(lock) {
             val removed = if (activeAccountId == null) {
                 _items.value
             } else {
-                _items.value.filter { it.accountId != activeAccountId }
+                _items.value.filter { it.accountId != null && it.accountId != activeAccountId }
             }
             if (removed.isEmpty()) return emptyList()
             val removedIds = removed.mapTo(HashSet()) { it.id }
@@ -317,7 +336,8 @@ class PendingBotShareDispatcher(
     /**
      * Submits a new share directly when online, or queues it in [store] when offline. Enqueueing
      * and immediate delivery happen inside the per-host mutex so a concurrent [flushHost] cannot
-     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline].
+     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline]. The outcome goes to the
+     * caller, which tells the user, and not to [onDelivered] or [onFailed].
      */
     suspend fun submit(
         hostId: String,
@@ -343,7 +363,7 @@ class PendingBotShareDispatcher(
         if (!isHostOnline(hostId)) {
             return@withLock SubmitBotShareOutcome.QueuedOffline(item)
         }
-        when (val res = deliverOne(item.id)) {
+        when (val res = deliverOne(item.id, announce = false)) {
             is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
             is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
             is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
@@ -476,7 +496,7 @@ class PendingBotShareDispatcher(
         data object Missing : SingleOutcome()
     }
 
-    private suspend fun deliverOne(id: String): SingleOutcome {
+    private suspend fun deliverOne(id: String, announce: Boolean = true): SingleOutcome {
         val current = store.markSending(id) ?: return SingleOutcome.Missing
         val outcome = try {
             deliver(current)
@@ -495,7 +515,7 @@ class PendingBotShareDispatcher(
             is PendingBotShareDeliveryResult.Sent -> {
                 store.remove(id)
                 discardFiles(current.sharedFiles)
-                onDelivered(current, outcome.sessionId)
+                if (announce) onDelivered(current, outcome.sessionId)
                 SingleOutcome.Sent(outcome.sessionId)
             }
             is PendingBotShareDeliveryResult.RetryWhenOnline -> {
@@ -504,7 +524,7 @@ class PendingBotShareDispatcher(
             }
             is PendingBotShareDeliveryResult.PermanentFailure -> {
                 val updated = store.markFailed(id, error = outcome.reason) ?: current
-                onFailed(updated, outcome.reason)
+                if (announce) onFailed(updated, outcome.reason)
                 SingleOutcome.Failed(updated, outcome.reason)
             }
         }

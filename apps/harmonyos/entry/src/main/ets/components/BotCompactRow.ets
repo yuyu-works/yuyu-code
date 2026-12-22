@@ -5,6 +5,7 @@ import {
   botActiveChannels,
   botManagedProjectsSummary,
   botSortTimestamp,
+  isPictureAvatar,
 } from '@yuyu/kit';
 import type { BotChannelView, BotStatus, BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -41,7 +42,7 @@ export struct BotCompactRow {
   onTogglePersonal: () => void = () => {};
 
   aboutToAppear(): void {
-    if (this.bot.avatar.kind === 'image' && (this.bot.avatar.file?.length ?? 0) > 0) {
+    if (isPictureAvatar(this.bot.avatar) && (this.bot.avatar.file?.length ?? 0) > 0) {
       this.store.loadBotAvatar(this.bot.hostId, this.bot.id);
     }
   }

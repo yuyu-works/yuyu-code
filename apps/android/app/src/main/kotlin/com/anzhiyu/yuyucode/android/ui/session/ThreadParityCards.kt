@@ -978,18 +978,12 @@ internal fun RateLimitThreadCard(
                 }
             }
 
+            Text(
+                text = limitCardNote(backup, canSwitchAgent = onSwitchAgent != null),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
             if (backup != null) {
-                Text(
-                    text = if (backup.remainingPercent != null) {
-                        YuyuStrings.tf(
-                            "Same-model account %@ is ready (%lld%% left).", backup.name, backup.remainingPercent,
-                        )
-                    } else {
-                        YuyuStrings.tf("Same-model account %@ is ready.", backup.name)
-                    },
-                    style = YuyuType.facts,
-                    color = colors.ink2,
-                )
                 YuyuButton(
                     text = YuyuStrings.tf("Retry with %@", backup.name),
                     style = YuyuButtonStyle.Primary,
@@ -1038,6 +1032,7 @@ private val StepCheckJson = Json { ignoreUnknownKeys = true; isLenient = true }
 internal fun StepCheckCard(
     tool: ToolEntry,
     modifier: Modifier = Modifier,
+    showSpinner: Boolean = false,
 ) {
     val colors = Palette.colors
     var showFeedback by remember(tool.id) { mutableStateOf(false) }
@@ -1095,13 +1090,17 @@ internal fun StepCheckCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (running) {
+                if (showSpinner) {
                     DotMatrix(size = 12.dp, color = colors.fox, animated = true)
                 } else {
                     YuyuIconView(
                         icon = if (callTool == "pick_step_agents") YuyuIcon.Users else YuyuIcon.Workflow,
                         size = 15.dp,
-                        tint = if (refused) colors.dangerStrong else colors.ok,
+                        tint = when {
+                            running -> colors.threadMuted
+                            refused -> colors.dangerStrong
+                            else -> colors.ok
+                        },
                     )
                 }
                 Text(

@@ -71,6 +71,7 @@ import type {
   Routine,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botHandoffState } from '../state/BotHelpers';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
@@ -585,6 +586,19 @@ export struct BotSettingsPage {
 
   private notify(bot: BotView): BotNotify {
     return bot.notify ?? standardBotNotify();
+  }
+
+  /** The mark of a hand-off, as Tasks has it for the group the job is in. */
+  private handoffInk(ho: BotHandoffView): string {
+    if (ho.reassignedTo !== undefined) return this.palette.ink3;
+    if (ho.status === 'completed') return this.palette.ok;
+    if (ho.status === 'failed') return this.palette.dangerStrong;
+    switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
+      case 'waiting_user': return this.palette.attDot;
+      case 'waiting_host': return this.palette.warning;
+      case 'queued': return this.palette.ink3;
+      default: return this.palette.online;
+    }
   }
 
   private updateCollab(bot: BotView, patchAccept?: boolean, patchPrivate?: boolean, patchExceptions?: string[]): void {
@@ -2334,9 +2348,7 @@ export struct BotSettingsPage {
                 .width(7)
                 .height(7)
                 .borderRadius(3.5)
-                .backgroundColor(ho.status === 'completed'
-                  ? this.palette.ok
-                  : (ho.status === 'failed' ? this.palette.dangerStrong : this.palette.online));
+                .backgroundColor(this.handoffInk(ho));
               Column({ space: 1 }) {
                 Text(ho.title)
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -2350,7 +2362,7 @@ export struct BotSettingsPage {
               .alignItems(HorizontalAlign.Start);
             }
             .width('100%');
-          }, (ho: BotHandoffView): string => ho.id);
+          }, (ho: BotHandoffView): string => `${ho.id}:${this.handoffInk(ho)}`);
         }
         .width('100%')
         .padding(14)

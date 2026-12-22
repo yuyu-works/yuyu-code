@@ -717,7 +717,11 @@ describe('other items', () => {
       content: [{ type: 'markdown', markdown: 'Created' }],
     })
     expect(entries[4]).toMatchObject({ kind: 'compaction', status: 'completed' })
-    expect(entries[5]).toMatchObject({ kind: 'notice', title: 'Codex switched from a to b' })
+    expect(entries[5]).toMatchObject({
+      kind: 'notice',
+      title: 'Codex switched from a to b',
+      titleTemplate: { key: 'codex.notice.rerouted', params: { from: 'a', to: 'b' } },
+    })
   })
 
   it('shows raw reasoning only while the thought has no summary', () => {

@@ -145,6 +145,49 @@ class HomeNeedsYouAggregationTest {
     }
 
     @Test
+    fun `a question the assistant asks for a job it handed out counts once`() {
+        val assistant = botView(id = "bot-pa", name = "My Assistant")
+        val quotes = botView(id = "bot-quotes", name = "Quotes", status = BotStatus.RUNNING, needsYouCount = 0)
+        val chat = botMainSession("s-bot-main-bot-pa", "bot-pa", "My Assistant", 9_600.0)
+        val work = botWorkSession("s-work", "bot-quotes", "Quotes", 9_500.0)
+        val request = BotRequest(
+            id = "job",
+            botId = "bot-quotes",
+            sessionId = work.id,
+            source = BotRequestSource(kind = BotRequestSourceKind.Handoff),
+            status = BotRequestStatus.WaitingUser,
+            escalatedSessionId = chat.id,
+            escalatedEntryId = "card",
+        )
+        val state = HostUiState(
+            id = "host-1",
+            name = "Studio",
+            bots = listOf(assistant, quotes),
+            botRequests = listOf(request),
+            sessions = listOf(chat, work),
+        )
+
+        assertEquals(1, state.waitingCount)
+        assertEquals(0, state.waitingBotWorkCount("bot-quotes"))
+        val rows = HomeNeedsYouAggregator.aggregate(
+            hosts = listOf(
+                HomeNeedsYouHostData(
+                    hostId = state.id,
+                    hostName = state.name,
+                    sessions = state.sessions,
+                    bots = state.bots,
+                    workAskedInChats = state.workAskedInChats,
+                ),
+            ),
+        )
+        assertEquals(listOf("home_needs_bot_host-1_bot-pa"), rows.map { it.key })
+
+        // Once the chat has its answer, a session that still waits is counted by itself again.
+        val answered = state.copy(sessions = listOf(chat.copy(permissionCount = 0, attention = SessionAttention.NONE), work))
+        assertEquals(1, answered.waitingCount)
+    }
+
+    @Test
     fun `waiting Bot main session reported only via bots_list appears in Home Needs you`() {
         val bot = botView(
             id = "bot-ops",

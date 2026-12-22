@@ -4,7 +4,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
-import type { ErrorTemplate } from './message-templates'
+import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -172,6 +172,7 @@ import type {
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
+import type { LetterClaim, LetterMark, LetterState, LetterYear } from './yuyu/letter' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { ProjectGroup } from './project-groups'
@@ -819,6 +820,9 @@ export interface AgentCli {
   update: { version: string; command: string } | null
   // Whether its newer versions can be read, by how it was installed; absent on older hosts.
   checkable?: boolean
+  // yuyu: It is there, does not run, and can be installed again the way it was; absent otherwise,
+  // and on older hosts.
+  canReinstall?: true
   // A newer version found by the last check, even when Kettu cannot run an update command for how
   // the program was installed; null when current or unchecked, absent on older hosts.
   newerVersion?: string | null
@@ -915,7 +919,7 @@ export interface InstallRoute {
    * `copy` is Kettu's own install of the harness's npm or uvx package, which `agents.install` takes
    * without a method; the others are its methods.
    */
-  id: 'copy' | AgentInstallMethod['id']
+  id: 'copy' | ProgramMethod
   /** The command it runs, or the archive's address, quoted for the platform; null for `copy`. */
   command: string | null
   /** The tool it runs with was found on the agent environment's PATH. */
@@ -1791,6 +1795,8 @@ export interface LastTurn {
   exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
+  /** For an error Kettu wrote, for viewers in another language; one line too. */
+  errorTemplate?: MessageTemplate
   /** The full error or its status indicated throttling, which the first line alone can omit. */
   rateLimited?: true
   /** The retryable notice for an account or model refusal on a failed user turn. */
@@ -1891,6 +1897,9 @@ export interface DelegateModeOption {
   id: string
   name: string
   description: string
+  // For a viewer in another language
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
 }
 
 /** An agent on the session's host that the user can manually delegate a task to. */
@@ -1904,7 +1913,7 @@ export interface DelegateTargetAgent {
   /** Permission modes allowed by #2727 for this parent session; empty for unranked harnesses. */
   modes: DelegateModeOption[]
   /** Default mode the delegated child inherits under #2727; null for unranked harnesses. */
-  inheritedMode: { id: string; name: string } | null
+  inheritedMode: Pick<DelegateModeOption, 'id' | 'name' | 'nameTemplate'> | null
 }
 
 /** Available delegation targets and eligibility for a parent session on this host. */
@@ -2211,7 +2220,7 @@ export interface HostContract {
   }
   'agents.clearApiKey': { params: { agentId: AgentId }; result: void }
   'agents.install': {
-    params: { agentId: AgentId; method?: AgentInstallMethod['id'] }
+    params: { agentId: AgentId; method?: ProgramMethod }
     result: void
   }
   // What each way of installing the harness brings, for the install window before it runs.
@@ -2746,6 +2755,11 @@ export interface HostContract {
     params: { botId: string | null; routingMode?: BotRoutingMode }
     result: BotPersonalState
   }
+  /**
+   * Puts the Bots named in the user's order, each in a place one of them held; the others keep
+   * theirs. `ifUnset` hands over the order a device kept itself, for a host that has none yet.
+   */
+  'bots.setOrder': { params: { order: string[]; ifUnset?: boolean }; result: { order: string[] } }
   /** Reassigns a Bot work request or handoff to another Bot or to self work, optionally saving a routing rule. */
   'bots.reassign': {
     params: BotReassignParams
@@ -3196,6 +3210,12 @@ export interface HostContract {
   'plugins.jobCheckStatus': {
     params: { pluginId: string; job: string }
     result: { job: PluginJobCardView | null }
+  }
+  // The full picture of one ready output, for a local user window to open, copy or save; null once
+  // its temporary file is gone.
+  'plugins.jobImage': {
+    params: { pluginId: string; job: string; index: number }
+    result: AttachmentBytes | null
   }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
@@ -4111,6 +4131,14 @@ export interface HostContract {
   'star.dismiss': { params: void; result: void }
   // The repository page opened in place of a star, so the prompts end.
   'star.opened': { params: void; result: void }
+  // yuyu: the letter New session's pet brings, as far as YUYU.API said there is one; `providerId`
+  // is the provider in use, whose key is asked with first. Changes come as `letter.changed`.
+  'letter.state': { params: { providerId?: string }; result: LetterState }
+  // yuyu: takes it with a key the user stored; a repeated call takes nothing twice
+  'letter.claim': { params: { id: string }; result: LetterClaim }
+  'letter.mark': { params: { id: string; mark: LetterMark }; result: void }
+  // yuyu: the letter's year on this computer; null when there is little to look back on
+  'letter.year': { params: { id: string }; result: LetterYear | null }
   // A draft's attachment, kept until it is sent or removed; see attachments in the session model.
   // `grantId`: a file or folder main granted for a pick or a drop. `projectPath` and `path`: one
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
@@ -5314,6 +5342,7 @@ export const HOST_METHODS = [
   'bots.export',
   'bots.setPaused',
   'bots.setPersonal',
+  'bots.setOrder',
   'bots.reassign',
   'bots.sendMain',
   'bots.resetMain',
@@ -5410,6 +5439,7 @@ export const HOST_METHODS = [
   'plugins.jobCancel',
   'plugins.jobRetryDownload',
   'plugins.jobCheckStatus',
+  'plugins.jobImage',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
@@ -5509,6 +5539,10 @@ export const HOST_METHODS = [
   'star.add',
   'star.dismiss',
   'star.opened',
+  'letter.state', // yuyu: ours
+  'letter.claim', // yuyu: ours
+  'letter.mark', // yuyu: ours
+  'letter.year', // yuyu: ours
   'attachments.add',
   'attachments.read',
   'attachments.update',
@@ -5771,6 +5805,7 @@ export type HostEvent =
   // To the ports watching the project's files, by the path each named it: list and read them again.
   | { type: 'files.changed'; projectPath: string }
   | { type: 'star.changed'; state: GitHubStarState }
+  | { type: 'letter.changed'; state: LetterState } // yuyu: ours
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
   | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }
@@ -5857,6 +5892,7 @@ export type HostEvent =
       personalBotId: string | null
       routingMode: BotRoutingMode
     } // Default Personal Agent or routing mode changed
+  | { type: 'bot.orderChanged'; order: string[] } // The user's order of this host's Bots changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user

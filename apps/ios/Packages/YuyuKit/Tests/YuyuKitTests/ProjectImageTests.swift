@@ -13,7 +13,7 @@ struct ProjectImageTests {
         ["path": "/project", "name": "Project", "missing": false, "lastOpenedAt": 1, "icon": icon]
       ]
       let projects = try json.decode(as: [Project].self)
-      #expect(projects.first?.icon?.jsonValue == reference)
+      #expect(projects.first?.icon?.strippingDataUrl.jsonValue == reference)
     }
   }
 

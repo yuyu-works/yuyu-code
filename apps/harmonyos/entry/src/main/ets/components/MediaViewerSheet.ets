@@ -14,14 +14,18 @@ import {
   visibleMediaViewerItems,
 } from '@yuyu/kit';
 import type { MarkdownBlock, MarkdownSpan, MediaItem } from '@yuyu/kit';
+import { SIDE_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
+import { readOrientation, writeOrientation } from '../state/MainWindow';
+import { MEDIA_CONTROLS_TOP, mediaVideoBox } from '../state/MediaViewerLayout';
 import {
   decodeFlexibleBase64,
   mediaBytesToDataUrl,
 } from '../state/MediaProtocol';
 import type { MediaReadResult } from '../state/MediaProtocol';
+import { RemoteDesktopOrientation } from '../state/RemoteDesktopOrientation';
 import type { HostFileContent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -460,6 +464,7 @@ export struct MediaViewerSheet {
   @Prop zh: boolean = false;
   @Prop palette: ThemePalette;
   @Prop topSafeInset: number = 0;
+  @StorageProp(SIDE_INSET_KEY) sideInset: number = 0;
   @Prop allowSave: boolean = true;
   @State private currentSourceKey: string = '';
   @State private goneKeys: string[] = [];
@@ -473,6 +478,13 @@ export struct MediaViewerSheet {
   @State private savingMedia: boolean = false;
   private slotStates: Map<string, LoadedSlotState> = new Map();
   private alive: boolean = false;
+  private orientation: RemoteDesktopOrientation<window.Orientation> = new RemoteDesktopOrientation<window.Orientation>({
+    follow: window.Orientation.AUTO_ROTATION_UNSPECIFIED,
+    portrait: window.Orientation.USER_ROTATION_PORTRAIT,
+    landscape: window.Orientation.AUTO_ROTATION_LANDSCAPE,
+    read: readOrientation,
+    write: writeOrientation,
+  });
   onClose: () => void = () => {};
   onShowInFiles: (path: string) => void = () => {};
   onCurrentKeyChange: (key: string) => void = () => {};
@@ -490,21 +502,13 @@ export struct MediaViewerSheet {
 
   aboutToDisappear(): void {
     this.alive = false;
-    if (this.landscapeMode) {
-      void this.setLandscape(false);
-    }
+    this.orientation.leave();
   }
 
-  private async setLandscape(on: boolean): Promise<void> {
+  private setLandscape(on: boolean): void {
     this.landscapeMode = on;
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (ctx === undefined) return;
-    try {
-      const win = await window.getLastWindow(ctx);
-      await win.setPreferredOrientation(
-        on ? window.Orientation.AUTO_ROTATION_LANDSCAPE : window.Orientation.AUTO_ROTATION_RESTRICTED,
-      );
-    } catch { /* Ignore orientation lock errors. */ }
+    if (on) this.orientation.turn(true);
+    else this.orientation.leave();
   }
 
   private async saveActiveMedia(): Promise<void> {
@@ -560,6 +564,10 @@ export struct MediaViewerSheet {
   private currentItem(): MediaItem | undefined {
     const list = this.visibleItems();
     return list[this.currentIndex()];
+  }
+
+  private hasPager(): boolean {
+    return this.visibleItems().length > 1;
   }
 
   private slotStateOf(key: string): LoadedSlotState {
@@ -789,14 +797,16 @@ export struct MediaViewerSheet {
             } else if (item.mediaKind === 'video' && this.slotStateOf(item.sourceKey).videoFilePath !== undefined) {
               Video({ src: 'file://' + (this.slotStateOf(item.sourceKey).videoFilePath ?? '') })
                 .width('100%')
-                .height('75%')
+                .height(`${mediaVideoBox(this.hasPager()).height}%`)
+                .position({ x: 0, y: `${mediaVideoBox(this.hasPager()).top}%` })
+                .objectFit(ImageFit.Contain)
                 .controls(true)
                 .autoPlay(true);
             } else if (this.slotStateOf(item.sourceKey).dataUrl !== undefined) {
               ZoomableImageSlot({
                 imageSrc: this.slotStateOf(item.sourceKey).dataUrl ?? '',
                 imageAlt: item.name,
-                canSwipe: this.visibleItems().length > 1,
+                canSwipe: this.hasPager(),
                 zoomCommandSeq: this.zoomSeq,
                 zoomCommandKind: this.zoomKind,
                 onScaleChanged: (s: number): void => { this.currentScale = s; },
@@ -846,7 +856,7 @@ export struct MediaViewerSheet {
                 ? sessionStrings(this.lang()).videoExitFullscreen
                 : sessionStrings(this.lang()).videoFullscreen,
             )
-            .onClick((): void => { void this.setLandscape(!this.landscapeMode); });
+            .onClick((): void => this.setLandscape(!this.landscapeMode));
           }
 
           if (this.allowSave && this.currentItem() !== undefined &&
@@ -876,7 +886,7 @@ export struct MediaViewerSheet {
           .onClick((): void => this.onClose());
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 18 + this.topSafeInset, bottom: 12 })
+        .padding({ left: 16 + this.sideInset, right: 16 + this.sideInset, top: 18 + this.topSafeInset, bottom: 12 })
         .backgroundColor('#99000000')
         .alignItems(VerticalAlign.Center);
       }
@@ -901,7 +911,7 @@ export struct MediaViewerSheet {
         }
 
         Row({ space: 8 }) {
-          if (this.visibleItems().length > 1) {
+          if (this.hasPager()) {
             Row() {
               YuyuIcon({ icon: 'back', iconSize: 15, tint: this.currentIndex() > 0 ? VIEWER_INK : '#55FFFFFF' });
             }
@@ -936,7 +946,7 @@ export struct MediaViewerSheet {
           }
 
           if (this.currentItem()?.mediaKind === 'image') {
-            if (this.visibleItems().length > 1) {
+            if (this.hasPager()) {
               Column().width(1).height(18).backgroundColor('#33FFFFFF');
             }
             Text('−')
@@ -972,7 +982,7 @@ export struct MediaViewerSheet {
       .width('100%')
       .alignItems(HorizontalAlign.Center)
       .padding({ bottom: 28 })
-      .position({ x: 0, y: '84%' });
+      .position({ x: 0, y: `${MEDIA_CONTROLS_TOP}%` });
     }
     .width('100%')
     .height('100%')

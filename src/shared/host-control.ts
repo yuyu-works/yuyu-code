@@ -253,6 +253,8 @@ export type MainToHost =
   | { type: 'host:artifact-content-request'; requestId: number; id: string; version: number | null }
   // `artifact.list`: the id of every artifact the host has, Recently deleted included.
   | { type: 'host:artifact-list-request'; requestId: number }
+  // Where a file in a Bot's folder lies, for the user to copy or drag; answered by host:bot-file.
+  | { type: 'host:bot-file-request'; requestId: number; botId: string; path: string }
   // `artifact.import`: a file or folder the user chose in main's dialog, made an artifact in
   // `project`, or in a new scratch folder when `project` is null.
   | {
@@ -359,8 +361,9 @@ export type MainToHost =
   // The user handed back a terminal the session's agent started.
   | { type: 'host:terminal-handed-back'; sessionId: string; durationMs: number }
   // The plugin host is ready. In the desktop app its port travels in the transfer list; under
-  // Node.js `socketPath` names the socket to connect to.
-  | { type: 'host:plugin-port'; socketPath?: string }
+  // Node.js `socketPath` names the socket to connect to. `hungIn` is the plugin whose script the
+  // process before it hung in, which it was killed for.
+  | { type: 'host:plugin-port'; socketPath?: string; hungIn?: string }
   // Result of a cross-computer Bot bridge call returned from main.
   | { type: 'bot-remote-result'; callId: number; answer: BotRemoteAnswer }
   // Remote host online/offline and session state updates forwarded from main to BotManager.
@@ -564,6 +567,10 @@ export type ArtifactContentResult =
   | { kind: 'not_found' }
   | { kind: 'failed' }
 
+/** The host's answer to `host:bot-file-request`: the file's checked absolute path. */
+export type BotFileResult =
+  { kind: 'found'; path: string } | { kind: 'not_found' } | { kind: 'failed' }
+
 /** The host's answer to `host:artifact-export-request`. */
 export type ArtifactExportResult =
   | { kind: 'exported'; title: string; files: ExportedFile[] }
@@ -622,6 +629,8 @@ export interface HostActivityRunning {
   turnStartedAt: number
   project?: string
   body?: string
+  /** For a body Kettu wrote, for viewers in another language. */
+  bodyTemplate?: MessageTemplate
   /** Current running phase (for example thinking, writing, execute, edit). */
   phase?: string
   /** Active tool kind used to pick the semantic icon on the Lock Screen card. */
@@ -636,6 +645,8 @@ export interface HostActivityRecent {
   title: string
   endedAt: number
   body?: string
+  /** For a body Kettu wrote, for viewers in another language. */
+  bodyTemplate?: MessageTemplate
   project?: string
   /** Duration of the finished turn in milliseconds. */
   workedMs?: number
@@ -782,6 +793,7 @@ export type HostToMain =
   | { type: 'host:granted'; requestId: number }
   | { type: 'host:artifact-content'; requestId: number; result: ArtifactContentResult }
   | { type: 'host:artifact-list'; requestId: number; result: ArtifactListResult }
+  | { type: 'host:bot-file'; requestId: number; result: BotFileResult }
   | { type: 'host:artifact-import'; requestId: number; result: NonNullable<ArtifactImportResult> }
   | { type: 'host:artifact-runtime-answer'; requestId: number; answer: RuntimeAnswer }
   | { type: 'host:artifact-export'; requestId: number; result: ArtifactExportResult }

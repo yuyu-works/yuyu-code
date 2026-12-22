@@ -26,7 +26,7 @@ struct BotDispatchCard: View {
 
   private var status: BotRequestStatus { liveRequest?.status ?? entry.status }
   private var sessionId: String? { liveRequest?.sessionId ?? entry.sessionId }
-  private var summaryText: String? { liveRequest?.summary ?? entry.summary }
+  private var summaryText: String? { liveRequest?.shownSummary ?? entry.summary }
   private var errorText: String? {
     let live = liveRequest?.shownError?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let live, !live.isEmpty { return live }

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Sessions by state and then by day. Pushed from a computer's page it lists that computer's;
 /// on iPad and wide foldable screens it is the sidebar, with the sections above the sessions of
@@ -274,7 +274,7 @@ struct SessionListView: View {
         Text("All projects").tag(String?.none)
         ForEach(projects, id: \.path) { project in
           switch project.icon {
-          case nil, .image:
+          case nil:
             Text(verbatim: project.name).tag(Optional(project.path))
           case .icon(let builtIn, _):
             Label {
@@ -285,6 +285,19 @@ struct SessionListView: View {
             .tag(Optional(project.path))
           case .emoji(let emoji):
             Text(verbatim: "\(emoji) \(project.name)").tag(Optional(project.path))
+          case .image(let value, let dataUrl):
+            if let dataUrl,
+              let rendered = ProjectIconImageCache.menuImage(value: value, dataUrl: dataUrl, size: 18)
+            {
+              Label {
+                Text(verbatim: project.name)
+              } icon: {
+                Image(uiImage: rendered)
+              }
+              .tag(Optional(project.path))
+            } else {
+              Text(verbatim: project.name).tag(Optional(project.path))
+            }
           }
         }
       }

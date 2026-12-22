@@ -111,8 +111,22 @@ export struct HarnessLogSheet {
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onCancelTask: () => void = () => {};
-  onRetry?: () => void;
+  onRetry?: () => Promise<void>;
   onClose: () => void = () => {};
+
+  @State errorText: string = '';
+
+  private async retry(): Promise<void> {
+    if (this.onRetry === undefined) return;
+    this.errorText = '';
+    try {
+      await this.onRetry();
+    } catch (err) {
+      this.errorText = rpcFailureWords(err, this.language);
+      // This sheet covers the toast, which is for a retry that fails after the sheet is closed.
+      showAppToast(this.errorText);
+    }
+  }
 
   private copyLog(): void {
     const content = this.task.lines.join('\n').trim();
@@ -176,6 +190,13 @@ export struct HarnessLogSheet {
       .borderRadius(12)
       .border({ width: 0.5, color: this.palette.line });
 
+      if (this.errorText.length > 0 && this.errorText !== this.task.message) {
+        Text(this.errorText)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.dangerStrong)
+          .width('100%');
+      }
+
       Row({ space: 10 }) {
         if (this.task.lines.length > 0) {
           Button(providersThemesStrings(this.language).harnessCopyLog)
@@ -207,9 +228,7 @@ export struct HarnessLogSheet {
             .fontWeight(600)
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.control)
-            .onClick((): void => {
-              if (this.onRetry !== undefined) this.onRetry();
-            });
+            .onClick((): void => { void this.retry(); });
         }
       }
       .width('100%');

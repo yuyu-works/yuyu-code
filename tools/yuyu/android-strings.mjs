@@ -23,7 +23,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { brand } from './ios-strings.mjs'
+import { brand, MAC_CONTROL, MAC_PERMISSION_TEXT, MAC_SCREEN } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
 
@@ -107,7 +107,7 @@ const FORMATTER = [
     }
 
     /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
-    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{sc=Han}) +(?=\\p{sc=Han})""")
 `,
   ],
 ]
@@ -122,6 +122,19 @@ function closeHanGaps(text) {
 }
 
 const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
+
+// Android's own keys about the permissions a Mac asks for, beside those it shares with iOS.
+const ANDROID_MAC_PERMISSION_TEXT = [
+  ['Mac control permission', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['Mac screen permission', MAC_SCREEN.en, MAC_SCREEN.zh],
+  ['Accessibility permission', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['Screen recording permission', MAC_SCREEN.en, MAC_SCREEN.zh],
+  [
+    'Screen Recording or Accessibility permission was revoked on the computer.',
+    'Permission to record the screen or control the computer was revoked.',
+    '电脑上的录屏或控制电脑权限已被撤销。',
+  ],
+]
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
 function brandTable(source) {
@@ -361,6 +374,11 @@ function brandTable(source) {
       '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
     ],
     ['with a code', '需访问密码'],
+    ['Edit access code', '修改访问密码'],
+    [
+      'Leave blank for a random 4-character code, or enter 4–16 letters or numbers.',
+      '留空就随机生成 4 位访问密码，也可以自己定 4–16 位字母或数字。',
+    ],
     ['Always deny', '始终拒绝'],
     [
       'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
@@ -434,15 +452,15 @@ function brandTable(source) {
     ],
     [
       'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.',
-      '请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。',
+      '请在 Mac「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许鱼鱼 Code 录屏。',
     ],
     [
-      'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
-      '当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许鱼鱼 Code。',
+      `View only. To take over, open System Settings → Privacy & Security on the Mac and allow Yuyu Code under ${MAC_CONTROL.en}.`,
+      `当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性」的${MAC_CONTROL.zh}中允许鱼鱼 Code。`,
     ],
     [
-      'Check Screen Recording and Accessibility permissions on the computer, then try again.',
-      '请在电脑上检查屏幕录制和辅助功能权限，再重试。',
+      `In System Settings on the computer, check ${MAC_SCREEN.en} and ${MAC_CONTROL.en}, then try again.`,
+      `请在电脑的系统设置里检查${MAC_SCREEN.zh}和${MAC_CONTROL.zh}，再重试。`,
     ],
     ['Restore the minimized window on the computer.', '窗口已最小化，请在电脑上恢复窗口。'],
     ['The window is hidden or on another desktop.', '窗口已隐藏或不在当前桌面。'],
@@ -513,7 +531,28 @@ function brandTable(source) {
       'The connection dropped before %@ answered. Check the conversation before you send this again.',
       '%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。',
     ],
+    // A session link opened before every computer has sent its session list.
+    [
+      "Can't open this session yet. %@ hasn't sent its list.",
+      '暂时打不开这个会话，还没读到 %@ 的会话列表。',
+    ],
+    [
+      "Can't open this session yet. Some computers haven't sent their lists.",
+      '暂时打不开这个会话，还没读到部分电脑的会话列表。',
+    ],
+    // Any other link opened while computers are still connecting.
+    ['Opening artifact…', '正在打开产物…'],
+    ["Can't open this artifact yet. %@ hasn't answered.", '暂时打不开这个产物，%@ 还没有回应。'],
+    [
+      "Can't open this artifact yet. Some computers haven't answered.",
+      '暂时打不开这个产物，部分电脑还没有回应。',
+    ],
+    [
+      "Can't import this provider yet. %@ hasn't answered.",
+      '暂时不能导入这个供应商，%@ 还没有回应。',
+    ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],
@@ -641,9 +680,23 @@ function brandTable(source) {
     ['Drag to reorder', '拖动调整顺序'],
     ['Move to front', '移到最前'],
     ['Moved to position %lld', '已移到第 %lld 条'],
-    // Limit card: a ready account of the same agent to retry with.
-    ['Same-model account %@ is ready (%lld%% left).', '检测到同模型可用账号 %1$@（剩余 %2$lld%%）'],
-    ['Same-model account %@ is ready.', '检测到同模型可用账号 %@'],
+    // Limit card: what each of its buttons does, and when.
+    [
+      'Same-model account %@ is ready (%lld%% left) and can retry now. Another agent takes over from your next message.',
+      '检测到同模型可用账号 %1$@（剩余 %2$lld%%），可以马上重试。换智能体的话，从你的下一条消息起接手。',
+    ],
+    [
+      'Same-model account %@ is ready and can retry now. Another agent takes over from your next message.',
+      '检测到同模型可用账号 %@，可以马上重试。换智能体的话，从你的下一条消息起接手。',
+    ],
+    [
+      'Another agent can carry on in this session from your next message.',
+      '可以换一个智能体在这个会话里继续，从你的下一条消息起接手。',
+    ],
+    [
+      'Wait for the limit to reset, or view usage across your accounts.',
+      '可等待限额重置，或打开用量查看各账号额度。',
+    ],
     // What a session can still do once its worktree and branch are gone.
     ['Worktree and branch removed', '原工作树和分支已删除'],
     [
@@ -805,6 +858,12 @@ function brandTable(source) {
     ['Plain text without Markdown formatting', '复制纯文本，不带 Markdown 符号'],
     ['Send plain-text summary to another app', '把纯文本总结发到其他应用'],
     ['Handed over to %@', '已交给 %@'],
+    ['%@ asks you', '%@ 问你'],
+    ['%@ asks you: %@', '%1$@ 问你：%2$@'],
+    ['%@ asked: %@', '%1$@ 问：%2$@'],
+    ['You answered: %@', '你答了：%@'],
+    ['You skipped it', '你跳过了'],
+    ['Hand off to Bot', '转交给 Bot'],
     [
       'Queued for %@. It will send next time you open Yuyu Code.',
       '已暂存，下次打开鱼鱼 Code 时发给 %@',
@@ -831,12 +890,76 @@ function brandTable(source) {
       "Couldn't save this to the draft. Check the free space on this phone.",
       '没能存进草稿，看看手机空间还够不够',
     ],
+    // Remote Desktop's toolbar, mouse keys and Controls panel, named as on iPhone and HarmonyOS.
+    ['All windows', '展开所有窗口'],
+    ['Desktop (remote desktop)', '显示桌面'],
+    ['Controls (remote desktop)', '操作'],
+    ['Touch (remote desktop)', '屏幕触控'],
+    ['Pointer (remote desktop)', '鼠标指针'],
+    ['Hide keyboard (remote desktop)', '收起'],
+    ['View only', '仅观看'],
+    ['Voice input', '语音输入'],
+    ['Switch display', '换显示器'],
+    ['Fit screen', '适合屏幕'],
+    ['Show mouse buttons', '显示鼠标按键'],
+    ['Crisp', '清晰'],
+    ['Left mouse button', '鼠标左键'],
+    ['Right mouse button', '鼠标右键'],
+    ['Middle mouse button', '鼠标中键'],
+    ['Scroll wheel', '滚轮'],
+    ['Scroll up', '向上滚动'],
+    ['Scroll down', '向下滚动'],
+    ['Wait until the computer is connected.', '连上电脑后才能用。'],
+    ['View only is on. Turn it off in Controls.', '仅观看已打开，可以在「操作」里关掉。'],
+    ['%@ is controlling. Take over in Controls.', '%@ 正在控制，可以在「操作」里接管。'],
+    ['You are only viewing. Take control in Controls.', '现在只能观看，可以在「操作」里开始控制。'],
+    // Cloud sync on a computer, worded as on HarmonyOS (YuyuCloudSyncText.ts).
+    ['Not synced', '尚未同步'],
+    ['Waiting for you (sync)', '等你处理'],
+    [
+      'The content on this computer was synced with another account. Confirm on the computer whether to merge it.',
+      '这台电脑上的内容之前和另一个账号同步过。要不要合并到现在的账号，请在电脑上确认。',
+    ],
+    [
+      'The synced content in the cloud was reset. Confirm on the computer to go on syncing.',
+      '云端的同步内容被重置过。请在电脑上确认，之后会继续同步。',
+    ],
+    [
+      'The cloud content has a new recovery code. Enter it on the computer.',
+      '云端内容的恢复码换过了。请在电脑上输入新的恢复码。',
+    ],
+    ['The current account plan does not include cloud sync.', '现在的账号套餐不能使用云同步。'],
+    ['Extra content', '扩展内容'],
+    ['Other content', '其他内容'],
+    ['No name', '没有名称'],
+    ['see why on the Cloud sync page of the computer', '原因请到电脑的云同步页查看'],
+    ['%@ asks %@ for the sync key', '%1$@ 向 %2$@ 请求同步密钥'],
+    ['The other computer', '另一台电脑'],
+    ['the other computer', '另一台电脑'],
+    [
+      'Security code %@. Check that %@ shows the same one, and confirm there in Settings › Cloud sync.',
+      '安全码 %1$@。请到 %2$@ 的「设置 › 云同步」核对同一个安全码并确认。',
+    ],
+    [
+      'Security code %@. Check that %@ shows the same one, and confirm on %@ in Settings › Cloud sync.',
+      '安全码 %1$@。请核对 %2$@ 上是同一个安全码，再到 %3$@ 的「设置 › 云同步」确认。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
       chinese.set(key, value)
       changed++
     }
+  }
+  for (const key of [
+    'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
+    'Check Screen Recording and Accessibility permissions on the computer, then try again.',
+  ]) {
+    if (chinese.delete(key)) changed++
+  }
+  for (const [key, en, zh] of [...MAC_PERMISSION_TEXT, ...ANDROID_MAC_PERMISSION_TEXT]) {
+    if (en !== key) english.set(key, ours(english.get(key), en))
+    chinese.set(key, ours(chinese.get(key), zh))
   }
   // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
   for (const key of [
@@ -855,6 +978,12 @@ function brandTable(source) {
       "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
     ],
     ['Try again (pairing)', 'Try again'],
+    ['Desktop (remote desktop)', 'Desktop'],
+    ['Controls (remote desktop)', 'Controls'],
+    ['Touch (remote desktop)', 'Touch'],
+    ['Pointer (remote desktop)', 'Pointer'],
+    ['Hide keyboard (remote desktop)', 'Hide keyboard'],
+    ['Waiting for you (sync)', 'Waiting for you'],
     ['Allow (pairing)', 'Allow'],
     // A third of a phone's width has no room for the full name.
     ['Personal Assistant (tab)', 'Assistant'],

@@ -156,23 +156,32 @@ struct RateLimitCard: View {
     model.host.agents.menuAgents.contains { $0.id != session.agentId }
   }
 
+  /// What the buttons do and when: "Retry with" runs the stopped turn now, while an agent chosen with
+  /// Switch agent waits for the next message.
   private func guidanceText(_ backup: LimitBackupAccount?) -> Text {
     if let backup {
       if let left = backup.remainingPercent {
-        return Text("Same-model account \(backup.name) is ready (\(left)% left).", tableName: "Yuyu")
+        return Text(
+          "Same-model account \(backup.name) is ready (\(left)% left) and can retry now. Another agent takes over from your next message.",
+          tableName: "Yuyu")
       }
-      return Text("Same-model account \(backup.name) is ready.", tableName: "Yuyu")
+      return Text(
+        "Same-model account \(backup.name) is ready and can retry now. Another agent takes over from your next message.",
+        tableName: "Yuyu")
     }
     if !hasOtherAgent {
       return Text("Wait for the limit to reset, or view usage across your accounts.", tableName: "Yuyu")
     }
     if let resets, resets.spendable {
       if resets.count == 1 {
-        return Text("You hold 1 reset, or another agent can carry on in this session.")
+        return Text(
+          "You hold 1 reset, or another agent can carry on in this session from your next message.", tableName: "Yuyu")
       }
-      return Text("You hold \(resets.count) resets, or another agent can carry on in this session.")
+      return Text(
+        "You hold \(resets.count) resets, or another agent can carry on in this session from your next message.",
+        tableName: "Yuyu")
     }
-    return Text("Another agent can carry on in this session.")
+    return Text("Another agent can carry on in this session from your next message.", tableName: "Yuyu")
   }
 
   @ViewBuilder

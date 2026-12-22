@@ -6,15 +6,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { PluginHookReply } from '@shared/plugin-host'
+import { PLUGIN_PAGE_COMPONENTS } from '@shared/plugin-pages'
+import type { PluginInvocationContext } from '../../agent-host/plugin-runtime/call'
+import {
+  PageDataError,
+  parsePageActionResult,
+  parsePageData,
+} from '../../agent-host/plugin-runtime/page-data'
 import { PluginStorage, STORAGE_FILE } from '../../agent-host/plugin-runtime/storage'
 import { parseActionResult, parseViewContent } from '../../agent-host/plugin-runtime/view-data'
 import { pickHookAnswer } from '../../agent-host/plugin-runtime/views'
 import type { PluginManifest } from '../../agent-host/plugins/manifest'
 import { getPlatformIssues } from '../../agent-host/plugins/platform'
+import { isRecord } from '../../agent-host/plugins/platform-fields'
 import { loadEngine, type Engine } from '../engine'
 import { HOST_FUNCTIONS } from '../host-functions'
 import { PluginManager } from '../plugins'
 import { fixtureCalls, type TestFixtures, type TestStats } from './fixtures'
+import type { TestTimeline } from './jobs'
 
 export type { TestFixtures } from './fixtures'
 
@@ -24,7 +33,11 @@ interface Generation {
   manifest: PluginManifest
   manager: PluginManager
   api: ReturnType<typeof fixtureCalls>
+  locale: string
 }
+
+/** An answer the app would refuse. The message names a field and a rule, never what it held. */
+export class InvalidReply extends Error {}
 
 async function engine(wasm?: Uint8Array<ArrayBuffer>) {
   if (wasm) return loadEngine(wasm)
@@ -51,9 +64,42 @@ function viewValidator(manifest: PluginManifest, name: string, payload: unknown)
   }
 }
 
-function dispose(current?: Generation) {
+/** A page event with what the test leaves out, as a wide window gives it. */
+function pageRequest(name: string, payload: unknown, locale: string) {
+  if (!isRecord(payload)) return payload
+  const common = { instance: 'test', revision: 1, locale }
+  if (name === 'yuyu.page.action') return { ...common, values: {}, ...payload }
+  if (name !== 'yuyu.page.data') return payload
+  return {
+    ...common,
+    widthClass: 'wide',
+    features: [...PLUGIN_PAGE_COMPONENTS],
+    params: {},
+    ...payload,
+  }
+}
+
+function pageValidator({ platform }: PluginManifest, name: string, payload: unknown) {
+  if (name !== 'yuyu.page.data' && name !== 'yuyu.page.action') return
+  const pages = new Set(platform?.pages.map((page) => page.id))
+  if (!isRecord(payload) || !pages.has(String(payload.page)))
+    throw new InvalidReply(`${name}: name a page of the manifest.`)
+  return (answers: unknown[]) => {
+    const value = answers.find((item) => item !== null && item !== undefined)
+    try {
+      if (name === 'yuyu.page.data') parsePageData(value)
+      else parsePageActionResult(value, pages)
+    } catch (error) {
+      if (!(error instanceof PageDataError)) throw error
+      throw new InvalidReply(`${name}: ${error.message}.`)
+    }
+  }
+}
+
+async function dispose(current?: Generation) {
   current?.manager.clear()
   current?.api.files.dispose()
+  await current?.api.jobs?.stop()
 }
 
 /** Preflight uses the same policy as activation, before running any of the candidate code. */
@@ -78,6 +124,10 @@ export class PluginTestHost {
     () => {},
   )
   private readonly pending = new Set<Promise<unknown>>()
+  private readonly timeline: TestTimeline = { ahead: 0, jobs: new Map() }
+  /** The page action being played, which alone may submit a job. */
+  private action?: PluginInvocationContext
+  private actions = 0
   private readonly totals: TestStats = {
     calls: 0,
     denied: 0,
@@ -133,24 +183,35 @@ export class PluginTestHost {
     if (this.closed) throw new Error('Test host closed')
     if (!manifest.kettu?.script || manifest.kettu.native)
       throw new Error('Expected a sandbox script')
-    if (manifest.platform && getPlatformIssues(manifest.platform, '').length)
+    const desktop = fixtures.desktop !== false
+    if (manifest.platform && getPlatformIssues(manifest.platform, '', desktop).length)
       throw new Error('Unsupported platform')
     if (this.reviewed) checkReload(this.reviewed, manifest)
     if (fixtures.now !== undefined && !Number.isSafeInteger(fixtures.now))
       throw new Error('Invalid clock')
     this.engine ??= await engine(this.options.wasm)
     this.folder ??= await mkdtemp(join(tmpdir(), 'plugin-test-'))
-    const api = fixtureCalls(manifest, fixtures, this.storage, this.totals)
+    const api = fixtureCalls(manifest, fixtures, this.storage, this.totals, {
+      pluginId: ID,
+      timeline: this.timeline,
+      dir: join(this.folder, 'jobs'),
+      deliver: (event, payload) =>
+        manager.hook(ID, event, payload, 'call').then(
+          ({ errors }) => !errors.length,
+          () => false,
+        ),
+    })
     // A script can issue a call at top level and throw immediately afterwards. Hold such calls
     // until the entire candidate has loaded so failed activations cannot mutate storage.
     const ready = Promise.withResolvers<void>()
     const manager = new PluginManager({
       functions: HOST_FUNCTIONS,
       engine: this.engine,
-      forward: async (id, name, args) => {
+      forward: async (id, name, args, invocation) => {
         await ready.promise
         if (this.current?.api !== api) throw new Error('Inactive test instance')
-        const call = api.invoke(id, name, args)
+        const action = invocation === this.action?.id ? this.action : undefined
+        const call = api.invoke(id, name, args, action)
         this.pending.add(call)
         try {
           return await call
@@ -165,17 +226,18 @@ export class PluginTestHost {
           ? source
           : `'use strict'; Date.now = () => ${fixtures.now};\n${source}`,
     })
-    const next = { manifest, manager, api }
+    const next = { manifest, manager, api, locale: fixtures.locale ?? 'en' }
     try {
       await manager.activate(
         { id: ID, scriptPath: manifest.kettu.script, activation: ['test'] },
         'test',
       )
-      dispose(this.current)
+      await dispose(this.current)
+      await api.jobs?.start()
       this.current = next
       this.reviewed = manifest
     } catch {
-      dispose(next)
+      await dispose(next)
       throw new Error('Script activation failed')
     } finally {
       ready.resolve()
@@ -194,18 +256,42 @@ export class PluginTestHost {
   async hook(name: string, payload: unknown): Promise<PluginHookReply> {
     const active = this.current
     if (!active) throw new Error('No active script')
-    const validate = this.options.host && viewValidator(active.manifest, name, payload)
-    const reply = await active.manager.hook(ID, name, payload, 'call').catch(() => {
-      throw new Error('Script hook failed')
-    })
+    const { manifest, manager, api, locale } = active
+    const validate =
+      this.options.host &&
+      (viewValidator(manifest, name, payload) ?? pageValidator(manifest, name, payload))
+    const request = pageRequest(name, payload, locale)
+    const acting = name === 'yuyu.page.action'
+    if (acting) this.action = this.pageAction()
+    const reply = await manager
+      .hook(ID, name, request, acting ? 'action' : 'call', this.action?.id)
+      .catch(() => {
+        throw new Error('Script hook failed')
+      })
+      .finally(() => (this.action = undefined))
     if (validate) validate(reply.answers)
+    await api.jobs?.settle()
     return { answers: reply.answers, errors: reply.errors.map(() => 'Script hook failed') }
+  }
+
+  private pageAction(): PluginInvocationContext {
+    const id = `action-${++this.actions}`
+    return {
+      id,
+      kind: 'pageAction',
+      pluginId: ID,
+      generation: 0,
+      submissionKey: id,
+      portId: 'offline-window',
+      deviceId: null,
+      pageInstance: 'test',
+    }
   }
 
   async close() {
     this.closed = true
     await this.serial
-    dispose(this.current)
+    await dispose(this.current)
     this.current = undefined
     await Promise.allSettled(this.pending)
     if (this.folder) await rm(this.folder, { recursive: true, force: true })

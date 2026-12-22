@@ -127,7 +127,7 @@ struct AgentPage: View {
         }
         .disabled(admin.settings == nil || busy)
       }
-      if AgentGuide.installKind(agent) == nil && !agent.installsPackage {
+      if agent.installKind == nil && !agent.installsPackage {
         if agent.providers != nil {
           ProvidersSection(
             host: host, agent: agent, adding: $addingProvider, keyFor: $providerKey, failure: $failure)
@@ -387,7 +387,7 @@ struct AgentPage: View {
     guard let stored = admin.settings?.startModes[agent.id] else {
       return String(localized: "Follow \(agent.harnessName ?? agent.name)")
     }
-    return modeChoices.first { $0.value == stored }?.name ?? stored
+    return modeChoices.first { $0.value == stored }?.shownName ?? stored
   }
 
   /// The agent's own modes from its cached options, Full access included.
@@ -889,8 +889,8 @@ private struct StartModeSheet: View {
           ForEach(choices, id: \.value) { choice in
             let full = Self.fullAccess.contains(choice.value)
             row(
-              value: choice.value, title: Text(verbatim: choice.name),
-              note: choice.description.map { Text(verbatim: $0) }, full: full
+              value: choice.value, title: Text(verbatim: choice.shownName),
+              note: choice.shownDescription.map { Text(verbatim: $0) }, full: full
             ) {
               Image(icon: Self.icon(choice.value))
                 .foregroundStyle(

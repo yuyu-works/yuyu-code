@@ -418,15 +418,28 @@ describe('other events', () => {
         message: 'MCP servers need attention:\n  docs: failed',
         notifyType: 'warning',
       },
+      { type: 'extension_error', error: 'boom' },
       { type: 'session_info_changed', name: 'Refactor auth' },
     ])
     expect(entries).toMatchObject([
-      { kind: 'notice', severity: 'warning', description: '529' },
+      {
+        kind: 'notice',
+        severity: 'warning',
+        title: 'The model request failed; retrying (1 of 3)',
+        titleTemplate: { key: 'dsh.notice.retry', params: { retry: 1, max: 3 } },
+        description: '529',
+      },
       {
         kind: 'notice',
         severity: 'warning',
         title: 'MCP servers need attention:',
         description: 'docs: failed',
+      },
+      {
+        kind: 'notice',
+        title: 'An extension of Pi failed',
+        titleTemplate: { key: 'pi.notice.extensionError' },
+        description: 'boom',
       },
     ])
     expect(thread.session.title).toBe('Refactor auth')

@@ -21,7 +21,7 @@ import {
 } from '@shared/thread'
 import { diffHunks, fenced } from '../codex/mapper'
 import type { RewindPoint } from '../connection'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import {
   appendContent,
@@ -789,7 +789,7 @@ export class SessionMapper {
             kind: 'notice',
             id: ctx.nextId(),
             severity: 'warning',
-            title: t('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
+            ...titled('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
             ...(event.errorMessage ? { description: event.errorMessage } : {}),
             noticeCopy: {
               kind: 'model_retry',
@@ -827,7 +827,7 @@ export class SessionMapper {
           kind: 'notice',
           id: ctx.nextId(),
           severity: 'warning',
-          title: t('pi.notice.extensionError'),
+          ...titled('pi.notice.extensionError'),
           ...(event.error ? { description: event.error } : {}),
           noticeCopy: { kind: 'pi_extension_error' },
         })

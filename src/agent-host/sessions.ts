@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import {
+  listTemplate,
   template,
   type NoticeTemplateFields,
   type NoticeTemplates,
@@ -157,7 +158,7 @@ import {
   type FileAccessStatus,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
-import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
+import { CONTEXT_REFRESH_MS, type ContextEstimates, type ContextReport } from '@shared/context'
 import {
   hasAgentOutput,
   isEditablePrompt,
@@ -645,6 +646,7 @@ import {
   MAX_THREAD_NOTICE_ITEMS,
   PROTOCOL_BRIDGE_REASONS,
   type ProtocolBridgeReasonCode,
+  type ThreadNoticeAddedTool,
   type ThreadNoticeCopy,
   type ThreadNoticeWorkItem,
 } from '@shared/yuyu/thread-notices'
@@ -654,7 +656,16 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, isHostError, notFound } from './errors'
-import { currentLocale, listOf, t, tYuyu, translate, type HostMessage, type HostKey } from './i18n'
+import {
+  currentLocale,
+  listOf,
+  t,
+  titled,
+  tYuyu,
+  translate,
+  type HostMessage,
+  type HostKey,
+} from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -769,6 +780,7 @@ import {
   localizeModeChoices,
   modeLabel,
   modeRank,
+  modeWords,
   normalizeModeAlias,
   resolveStartedScope,
   safeUnrankedModeFrom,
@@ -1413,6 +1425,7 @@ export interface BotWorkPermissionSnapshot {
   remoteRequestId?: string
   toolEntryId: string
   toolTitle: string
+  toolTitleTemplate?: MessageTemplate
   toolKind: ToolEntry['toolKind']
   agentId: AgentId
   hostId: string | null
@@ -2983,6 +2996,21 @@ function effectiveRecordTitle(
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
 function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
   return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
+}
+
+/**
+ * The scope Kettu answers a reopened Bot work session within, the one it had before. An agent Kettu
+ * does not gate asks the user about work dispatched to it here, and the stored scope only bounds an
+ * agent that takes the work over, which leaves a permission policy as well.
+ */
+function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
+  const harness = harnessOf(record.agentId)
+  const asksUser =
+    !BOT_GATED_HARNESSES.has(harness) &&
+    !isRanked(harness) &&
+    !record.bot?.homeHostId &&
+    !record.permissionPolicy
+  return asksUser ? null : (record.botWorkScope ?? null)
 }
 
 function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
@@ -16348,7 +16376,7 @@ export class SessionManager {
       routineMode: null,
       routineScope:
         record.origin === 'bot_work' && !record.botModeChosen
-          ? (record.botWorkScope ?? null)
+          ? reopenedWorkScope(record)
           : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
             ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
             : null,
@@ -25614,10 +25642,7 @@ export class SessionManager {
         entry: {
           kind: 'notice',
           id: this.nextId(live),
-          severity: notice.severity,
-          title: notice.title,
-          description: notice.description,
-          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
+          ...notice,
           after: agentEntryBefore(live.thread),
         },
       },
@@ -26313,7 +26338,7 @@ export class SessionManager {
               live,
               `${notice.title}: ${notice.description}`,
               this.now(),
-              { allowLimit: false },
+              { allowLimit: false, template: noticeLine(notice) },
             )
             this.persist(live)
           }
@@ -26338,6 +26363,7 @@ export class SessionManager {
             live,
             notice.description ? `${notice.title}: ${notice.description}` : notice.title,
             now,
+            { template: noticeLine(notice) },
           )
           const cutFailure = classifySessionFailure({
             lastTurn: cutLastTurn,
@@ -30750,7 +30776,10 @@ export class SessionManager {
     }
   }
 
-  /** `session/load` with its replay going nowhere, since the thread is already here. */
+  /**
+   * `session/load` with its replay going nowhere, since the thread is already here. An agent that
+   * still has the session open may go on with it without one.
+   */
   private async loadQuietly(
     live: Live,
     connection: AgentConnection,
@@ -30778,7 +30807,10 @@ export class SessionManager {
     }
     connection.register(record.acpSessionId, quiet)
     try {
-      return await connection.loadSession(record.acpSessionId, workDir(record), attach)
+      return await connection.loadSession(record.acpSessionId, workDir(record), {
+        ...attach,
+        quiet: true,
+      })
     } finally {
       connection.unregister(record.acpSessionId, quiet)
       // Updates after the replay wait for the session, which attaches once its values are set.
@@ -30864,7 +30896,7 @@ export class SessionManager {
         if (live && this.contextCurrent(live)) {
           live.contextFailures++
           const previous = live.thread.session.context
-          this.update(live, {
+          this.showRead(live, {
             context: {
               key: previous?.key ?? '',
               breakdown: previous?.breakdown ?? null,
@@ -30903,7 +30935,13 @@ export class SessionManager {
     if (status === 'starting') throw busyError(status)
     const revision = live?.contextRevision
     const usageVersionAtStart = live?.usageVersion
-    if (live && this.contextCurrent(live)) {
+    // A running session is read every second or two, so what its viewers have stands until an
+    // answer differs from it. Any other read may take a while, and says that it has begun.
+    if (
+      live &&
+      this.contextCurrent(live) &&
+      !(this.contextActive(live) && live.connection?.readContext)
+    ) {
       const previous = live.thread.session.context
       this.update(live, {
         context: {
@@ -30970,11 +31008,11 @@ export class SessionManager {
         )
       }
     }
-    if (breakdown) {
+    if (breakdown && breakdown.size > 0) {
       this.applyContextUsage(live, breakdown, revision, usageVersionAtStart)
     } else if (live && this.contextCurrent(live)) {
       const previous = live.thread.session.context
-      this.update(live, {
+      this.showRead(live, {
         context: {
           key: previous?.key ?? '',
           breakdown: previous?.breakdown ?? null,
@@ -30984,6 +31022,16 @@ export class SessionManager {
       })
     }
     return breakdown
+  }
+
+  /**
+   * Sends the session's viewers what a read of its context found. A report is several kilobytes,
+   * so one that differs from theirs only in when it was read is left out.
+   */
+  private showRead(live: Live, changes: Partial<SessionView>): void {
+    const { context, ...rest } = changes
+    if (!sameContextReport(live.thread.session.context, context)) this.update(live, changes)
+    else if (Object.keys(rest).length > 0) this.update(live, rest)
   }
 
   private assertRegistered(sessionId: string): void {
@@ -31054,7 +31102,7 @@ export class SessionManager {
         ...(usage?.cache ? { cache: usage.cache } : {}),
       }
     }
-    this.update(live, changes)
+    this.showRead(live, changes)
     if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
       observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown)
       if (live.agyAutoCompact.eligibleTurn !== null) {
@@ -31231,8 +31279,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
-          title: t('commands.added.title', { command }),
+          ...titled('commands.added.title', { command }),
           description: listOf(items),
+          descriptionTemplate: addedTemplate(structuredItems),
           ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
             ? { noticeCopy: { kind: 'command_added' as const, command, items: structuredItems } }
             : {}),
@@ -31292,8 +31341,10 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
-          title: t('roles.started', { role: title }),
-          ...(items.length > 0 ? { description: listOf(items) } : {}),
+          ...titled('roles.started', { role: title }),
+          ...(items.length > 0
+            ? { description: listOf(items), descriptionTemplate: addedTemplate(structuredItems) }
+            : {}),
           ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
             ? {
                 noticeCopy: {
@@ -32704,6 +32755,34 @@ export class SessionManager {
       ...(failure.statusCode !== null ? { statusCode: failure.statusCode } : {}),
       ...(bridgeReason ? { bridgeReason } : detail ? { detail } : {}),
     }
+  }
+
+  /** Its title and description as the one line a failed session shows, for viewers in another language. */
+  private conversionFailureLine(failure: {
+    statusCode: number | null
+    detail: string
+    stage: string | null
+  }): MessageTemplate {
+    const { stage, bridgeReason, detail } = this.conversionFailureNoticeCopy(failure)
+    const why = bridgeReason
+      ? template(`notice.protocolBridgeReason.${bridgeReason}`)
+      : detail
+        ? firstLine(detail)
+        : template(
+            stage === 'upstream'
+              ? 'notice.protocolBridgeUpstreamFallback'
+              : 'notice.protocolConversionFallback',
+          )
+    return template('joined.detail', {
+      title: template(this.conversionFailureTitle(failure)),
+      detail:
+        failure.statusCode === null
+          ? why
+          : template('notice.protocolConversionDetailWithStatus', {
+              status: failure.statusCode,
+              detail: why,
+            }),
+    })
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
@@ -38798,10 +38877,20 @@ export class SessionManager {
     live: Live,
     message: string,
     now: number,
-    options: { allowLimit?: boolean; rateLimited?: boolean } = {},
+    options: {
+      allowLimit?: boolean
+      rateLimited?: boolean
+      /** What `message` says, when Kettu wrote it. */
+      template?: MessageTemplate
+    } = {},
   ): LastTurn {
-    const error = firstLine(message)
     const exitCode = extractExitCode(message)
+    const failure = {
+      endedAt: now,
+      error: firstLine(message),
+      ...(options.template ? { errorTemplate: options.template } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    }
     if (
       options.rateLimited ||
       live.record.provider ||
@@ -38811,9 +38900,7 @@ export class SessionManager {
       return {
         reason: 'failed',
         ...(options.rateLimited ? { rateLimited: true } : {}),
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...failure,
       }
     }
     const { agentId } = live.record
@@ -38822,24 +38909,11 @@ export class SessionManager {
     const cachedLimit = reachedLimit(status, model, now)
     const limit =
       cachedLimit ?? (status ? inferredAgentQuotaLimit(status.limits, model, message, now) : null)
-    if (!limit || !status) {
-      return {
-        reason: 'failed',
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      }
-    }
+    if (!limit || !status) return { reason: 'failed', ...failure }
     if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
       void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
-    return {
-      reason: 'limit',
-      endedAt: now,
-      error,
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      limit: lastTurnLimit(status, limit),
-    }
+    return { reason: 'limit', ...failure, limit: lastTurnLimit(status, limit) }
   }
 
   /**
@@ -40290,7 +40364,21 @@ export class SessionManager {
     ) {
       this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
     }
-    const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit, rateLimited })
+    const failureTemplate = conversionFailure
+      ? this.conversionFailureLine(conversionFailure)
+      : cutNotice
+        ? noticeLine(cutNotice)
+        : error instanceof BotReportStallError
+          ? template('joined.detail', {
+              title: template('notice.botReportStalled.title', { agent: agentName }),
+              detail: template('notice.botReportStalled.description'),
+            })
+          : undefined
+    const rawLastTurn = this.failedTurn(live, failureText, now, {
+      allowLimit,
+      rateLimited,
+      template: failureTemplate,
+    })
     const classifiedFailure = classifySessionFailure({
       error,
       mapped,
@@ -40748,6 +40836,7 @@ export class SessionManager {
       live.failure = null
       live.record.lastTurn = this.failedTurn(live, `${title}: ${description}`, now, {
         allowLimit: false,
+        template: this.conversionFailureLine(conversionFailure),
       })
       this.emit(live, [
         {
@@ -44040,7 +44129,7 @@ export class SessionManager {
     const decision =
       live.permissions.get(requestId)?.workDecision ??
       this.classifyBotWorkPermission(live, tool, permission)
-    const access = askedAccessOf(tool?.content)
+    const access = askedAccessOf({ permission, content: tool?.content })
     return {
       workSessionId: live.id,
       botId: bot.botId,
@@ -44048,6 +44137,7 @@ export class SessionManager {
       requestId,
       toolEntryId: tool?.id ?? '',
       toolTitle: tool?.title ?? t('attention.permission'),
+      ...(tool?.titleTemplate ? { toolTitleTemplate: tool.titleTemplate } : {}),
       toolKind: tool?.toolKind ?? 'other',
       agentId: live.record.agentId,
       hostId: this.deps.hostId ?? null,
@@ -44055,7 +44145,7 @@ export class SessionManager {
       projectPath: live.record.projectPath,
       locations: tool?.locations ?? [],
       ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
-      ...(access.length > 0 ? { content: access } : {}),
+      ...(access?.length ? { content: access } : {}),
       permission,
       ...decision,
       ...(mcpTool ? { mcpTool } : {}),
@@ -45300,6 +45390,7 @@ export class SessionManager {
         optionId,
         kind: option.kind,
         ...(named ? { name: option.name } : {}),
+        ...(named && option.nameTemplate ? { nameTemplate: option.nameTemplate } : {}),
         ...(note ? { note } : {}),
         ...(device ? { device } : {}),
         ...(relayed ? { relayed: { plugin: relayed.plugin, from: relayed.from } } : {}),
@@ -48797,7 +48888,8 @@ export class SessionManager {
           defaultId = startedMode(harness, configured, ceiling, { allowFullAccess })
         }
         const allowed = startableModes(harness, ceiling, { allowFullAccess })
-        const modes = allowed.map((id) => ({ id, ...modeLabel(harness, id, t) }))
+        const modes = allowed.map((id) => ({ id, ...modeWords(harness, id) }))
+        const { name, nameTemplate } = modeWords(harness, defaultId)
         return {
           id: status.id,
           name: status.name,
@@ -48806,7 +48898,7 @@ export class SessionManager {
           isCurrent: status.id === record.agentId,
           status: state,
           modes,
-          inheritedMode: { id: defaultId, name: modeLabel(harness, defaultId, t).name },
+          inheritedMode: { id: defaultId, name, nameTemplate },
         }
       }),
     )
@@ -49012,6 +49104,14 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) return [...live.pendingInterSession]
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
+  }
+
+  /** Whether `text` sent to a session still waits for a later turn, so its agent has not read it. */
+  awaitsTurn(sessionId: string, text: string): boolean {
+    const queue = this.live.get(sessionId)?.thread.session.queue ?? []
+    return [...this.pendingInterSessionOf(sessionId), ...queue].some(({ content }) =>
+      content.some((item) => item.type === 'text' && item.text === text),
+    )
   }
 
   /** Projects queued inter-session items into read-only task previews for SessionView. */
@@ -55686,6 +55786,31 @@ function stoppedNotice(
   }
 }
 
+/** A notice as the one line a failed session shows of it, for viewers in another language. */
+function noticeLine(
+  notice: NoticeTemplates & { description?: string },
+): MessageTemplate | undefined {
+  const { titleTemplate: title, description, descriptionTemplate: why } = notice
+  if (!title || description === undefined) return title
+  return template('joined.detail', { title, detail: why ? oneLine(why) : firstLine(description) })
+}
+
+function oneLine({ key, params }: MessageTemplate): MessageTemplate {
+  // What a full disk stopped is on the notice's second line.
+  if (key === 'notice.stopped.diskFullWithDetail') return template('notice.stopped.diskFull')
+  if (!params) return { key }
+  const cut = Object.entries(params).map(([name, value]) => [
+    name,
+    typeof value === 'string' ? firstLine(value) : value,
+  ])
+  return template(key, Object.fromEntries(cut) as MessageTemplate['params'])
+}
+
+/** What a command or a role added to a session, for viewers in another language. */
+function addedTemplate(items: readonly ThreadNoticeAddedTool[]): MessageTemplate {
+  return listTemplate(items.map(({ kind, name }) => template(`commands.added.${kind}`, { name })))
+}
+
 /**
  * Builds the `not_archived_by_agent` busy notice payload, omitting `noticeCopy` when the work list
  * exceeds `MAX_THREAD_NOTICE_ITEMS` so persisted thread pages stay readable with full text intact.
@@ -56103,6 +56228,13 @@ function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean
       category.name === b.categories[index]?.name &&
       category.tokens === b.categories[index]?.tokens,
   )
+}
+
+/** Whether two reports look the same to a viewer, whenever each was read. */
+function sameContextReport(a: ContextReport | undefined, b: ContextReport | undefined): boolean {
+  const untimed = (report: ContextReport | undefined): unknown =>
+    report && { ...report, breakdown: report.breakdown && { ...report.breakdown, observedAt: 0 } }
+  return isDeepStrictEqual(untimed(a), untimed(b))
 }
 
 const preparedImageRefCache = new WeakMap<object, { data: string; hash: string }>()

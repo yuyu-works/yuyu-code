@@ -55,6 +55,7 @@ import {
 import {
   CompareTimer,
   MOVE_RATIO,
+  PathPings,
   PathTimes,
   PROBE_TIMEOUT_MS,
   RECENT_DROP_COOLDOWN_MS,
@@ -555,6 +556,8 @@ export interface HostClientOptions {
   networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
+  /** When paths left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
+  compareAgainMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */
   failbackCooldownMs?: number
   /** Minimum interval (ms) between automatic background relay-discovery heals; null disables it. */
@@ -605,8 +608,9 @@ class HostSession {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** From version 3, notices a host that stopped answering on an open connection. */
   private keepalive: Keepalive | null = null
+  /** Times the path by this connection's pings, once a link has the session. */
+  private pings: PathPings | null = null
   private waitingRequests = false
-  private pingedAt: number | null = null
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
   private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
@@ -621,8 +625,6 @@ class HostSession {
     private readonly timings: KeepaliveTimings = 'relay' in via
       ? DEVICE_RELAY_KEEPALIVE
       : DEVICE_KEEPALIVE,
-    /** A ping's round trip on this connection. */
-    private readonly rtt?: (ms: number) => void,
     /** Early non-destructive path compare callback for waiting relay requests. */
     private readonly earlyCompare?: () => void,
   ) {}
@@ -633,6 +635,17 @@ class HostSession {
 
   get removedOnClose(): boolean {
     return this.over && this.reason === 'removed'
+  }
+
+  /** Has `pings` time the path from the welcome on, or from now when that came before. */
+  timePath(pings: PathPings): void {
+    this.pings = pings
+    if (this.keepalive) pings.begin()
+  }
+
+  /** Resolves once the path's last round trip is not being checked. */
+  async pathChecked(): Promise<void> {
+    await this.pings?.checked()
   }
 
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
@@ -664,9 +677,13 @@ class HostSession {
     this.channel.onMessage((value) => this.receive(value))
     this.channel.onBytes((stream, data) => {
       this.keepalive?.heard()
+      this.pings?.hold()
       this.pass({ kind: 'bytes', stream, data })
     })
-    this.channel.onPart(() => this.keepalive?.coming())
+    this.channel.onPart(() => {
+      this.keepalive?.coming()
+      this.pings?.hold()
+    })
     void this.channel.closed.then(() => this.end())
   }
 
@@ -738,6 +755,10 @@ class HostSession {
     this.channel.close()
   }
 
+  ping(): void {
+    this.send({ type: 'ping' } satisfies Ping)
+  }
+
   /** Pings now, as after the network changed, so a connection that went is noticed soon. */
   pingNow(): void {
     this.keepalive?.pingNow()
@@ -752,6 +773,7 @@ class HostSession {
     this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.pings?.stop()
     this.waiting.length = 0
     this.handlers = IGNORED
     return this.channel
@@ -762,11 +784,11 @@ class HostSession {
     if (this.keepalive) {
       this.keepalive.heard()
       const own = keepaliveMessage(value)
-      if (own === 'ping') this.send({ type: 'pong' } satisfies Pong)
-      if (own === 'pong' && this.pingedAt !== null) {
-        this.rtt?.(Date.now() - this.pingedAt)
-        this.pingedAt = null
+      if (own === 'ping') {
+        this.send({ type: 'pong' } satisfies Pong)
+        this.pings?.hold()
       }
+      if (own === 'pong') this.pings?.pong()
       if (own) return
     }
     const type = (value as { type?: unknown } | null)?.type
@@ -793,11 +815,8 @@ class HostSession {
       if (welcome.protocol >= KEEPALIVE_VERSION) {
         this.keepalive = new Keepalive({
           ...this.timings,
-          ping: () => {
-            this.pingedAt = Date.now()
-            this.send({ type: 'ping' } satisfies Ping)
-          },
-          beat: () => this.send({ type: 'ping' } satisfies Ping),
+          ping: () => (this.pings ? this.pings.ping() : this.ping()),
+          beat: () => this.ping(),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
@@ -807,6 +826,7 @@ class HostSession {
             this.end()
           },
         })
+        this.pings?.begin()
         if (this.waitingRequests) this.keepalive.setWaiting(true)
       }
       return this.handlers.welcomed(welcome)
@@ -864,6 +884,7 @@ class HostSession {
     this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.pings?.stop()
     this.waiting.length = 0
     this.returnCommit?.resolve(false)
     this.returnCommit = null
@@ -946,7 +967,10 @@ class HostLink {
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
   private joining = false
-  private readonly compares = new CompareTimer(() => void this.compare())
+  private readonly compares = new CompareTimer((again) => {
+    // A relay picked meanwhile makes it a comparison like any other.
+    void this.compare(false, undefined, again && !this.asked)
+  })
   private joinTimer: ReturnType<typeof setTimeout> | null = null
   private daemonAttaching = false
   private lastDaemonAttempt?: number
@@ -1295,6 +1319,9 @@ class HostLink {
     const preConsumed = session.consumePreCount()
     // Welcomed first, so what came after the welcome counts on the new session.
     if (session.open) {
+      // Nothing timed its path while it was a pairing's.
+      this.times.sample(pathKey(session.via), session.channel.handshakeMs)
+      this.timePath(session)
       this.welcomed(session, session.welcome!, false)
       if (session.welcome!.protocol >= RESUME_VERSION) {
         for (let i = 0; i < preConsumed; i++) this.acks.counted(0)
@@ -1510,25 +1537,34 @@ class HostLink {
   /** A connection past its handshake, whose pings time its path. */
   private newSession(channel: DeviceChannel, via: Via): HostSession {
     const { options } = this.client
-    const key = pathKey(via)
     const session: HostSession = new HostSession(
       channel,
       via,
       options.log,
       options.keepalive,
-      (ms) => {
-        // A ping far slower than before: another path may do better now.
-        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
-          this.compares.slow()
-        }
-      },
       () => {
         if (this.session === session && session.open && !this.closed) {
           void this.compareEarly(session)
         }
       },
     )
+    this.timePath(session)
     return session
+  }
+
+  /** Has the session's pings time its path, whose last sample is the session's handshake. */
+  private timePath(session: HostSession): void {
+    session.timePath(
+      new PathPings(
+        this.times,
+        pathKey(session.via),
+        () => session.ping(),
+        (since) => {
+          // Far slower than before: another path may do better now.
+          if (this.session === session && !this.closed) this.compares.slow(since)
+        },
+      ),
+    )
   }
 
   /** Server-reported load penalty in ms for an official relay URL, or 0 for own/unknown relays. */
@@ -1551,9 +1587,9 @@ class HostLink {
   }
 
   /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: HostSession): Promise<boolean> {
+  private compare(failing = false, earlySession?: HostSession, again = false): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession).finally(() => {
+    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
@@ -1570,9 +1606,15 @@ class HostLink {
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
    * when it is clearly better by composite score. Respects manual relay preference while always
-   * allowing direct LAN routes to win over relays.
+   * allowing direct LAN routes to win over relays. With `again`, tries only the paths left in doubt.
    */
-  private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
+  private async compareNow(
+    failing: boolean,
+    earlySession: HostSession | undefined,
+    again: boolean,
+  ): Promise<boolean> {
+    const suspect = failing || earlySession !== undefined
+    if (!suspect) await this.session?.pathChecked()
     const session = this.session
     const host = this.host
     if (this.taking) return false
@@ -1581,8 +1623,9 @@ class HostLink {
     if (this.closed || !session?.open || !host || host.ssh || host.wsl) return false
     if (!this.resumable || this.resumeToken === null) return false
     const preferred = this.preferredRelayUrl(host)
-    const suspect = failing || earlySession !== undefined
-    const candidates = this.candidates(host, session.via, suspect, asked)
+    const candidates = this.candidates(host, session.via, suspect, asked).filter(
+      ({ key }) => !again || this.times.inDoubt(key),
+    )
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
@@ -1694,15 +1737,24 @@ class HostLink {
       move = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
       target = opened.find((path) => path === move) ?? null
     }
-    for (const path of opened) if (path !== target) path.channel.close()
+    for (const path of opened) {
+      if (path === target) continue
+      path.channel.close()
+      if (!again && this.times.doubt(path, move ?? current)) {
+        this.compares.again(this.client.options.compareAgainMs)
+      }
+    }
     if (target) {
       this.move(target.channel, target.via)
       return true
     }
     // The standby is the faster path: it takes the session over and the direct path goes.
-    if (!move || !standby || move !== kept[0]) return false
-    this.promote(standby)
-    return true
+    if (move && standby && move === kept[0]) {
+      this.promote(standby)
+      return true
+    }
+    this.times.settled(current.key)
+    return false
   }
 
   /**

@@ -779,6 +779,8 @@ export interface AgentInstallMethod {
   id: string;
   label: string;
   command?: string;
+  /** False when its program is missing. A computer that does not say may still refuse it. */
+  available: boolean;
   recommended?: boolean;
 }
 

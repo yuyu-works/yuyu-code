@@ -110,8 +110,8 @@ Platform `1` remains the default for packages with only the original fields. To 
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
-offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. No release
-includes this trial yet.
+offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. The manifest
+arrived in 0.2.5, profiles in 0.2.6, and pages and jobs in 0.2.7.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -399,6 +399,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 | Host function name                    | 256 characters; a longer one stops the script                                                                                                                                                                 |
 | Console log lines                     | 8 KiB each (truncated); 600 a minute per plugin                                                                                                                                                               |
 | Crash circuit breaker                 | 3 crashes within 60 seconds disable the script: a passed deadline, memory or function name limit, or a throw while loading. Re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets it      |
+| Hang in a slow built-in               | The deadline cannot stop it, so the whole plugin host restarts, up to 25 s later, and every script loads again on use. 3 of these within an hour disable the script, until it is reset as above               |
 | Plugin storage (`storage.*`)          | 256 KiB total JSON, 1,000 keys, 128 chars/key                                                                                                                                                                 |
 | Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                   |
 | Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                             |
@@ -644,6 +645,8 @@ node plugin.cjs pack my-studio
 The `development.reload` policy requires review and reinstallation when a local folder adds a
 script, requests more access or changes a privileged server or native component. The watcher
 accepts only unchanged declarations and uses disposable storage, fake services and QuickJS.
+The kit plays the desktop app: pages, services and paid jobs run against fixtures, and no request
+leaves the computer.
 Review changes with `check --against` and restart the watcher. Optional grants expire with each
 script instance. See the [kit guide](../packages/plugin-api/kit.md) for the replay format and
 the limits of this trial. Packing creates a local bundle and inventory and never publishes it.

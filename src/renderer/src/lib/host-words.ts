@@ -3,10 +3,13 @@
 // it was. Called as the text is shown, so that it follows a switch of language.
 
 import type { AgentStatus } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
+import type { MessageTemplate } from '@shared/message-templates'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import { codedText, listText, marketReason, ruleText, templateText } from '@shared/template-text'
-import type { PermissionOption, ToolContent, TurnWaitState } from '@shared/thread'
+import type { ConfigOption, PermissionOption, ToolContent, TurnWaitState } from '@shared/thread'
 import type { WorkflowProblem } from '@shared/workflow'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from './i18n'
 
 /** A computer's `text`, by the code beside it where this version knows it. */
@@ -38,9 +41,54 @@ export function problemText(problem: WorkflowProblem | undefined): string | null
   return problem ? hostWords(problem.message, problem.code, problem.params) : null
 }
 
+interface Named {
+  name: string
+  nameTemplate?: MessageTemplate
+}
+
+/** What a menu calls an option or one of its choices, such as a permission mode. */
+export function nameWords(item: Named): string
+export function nameWords(item: Partial<Named>): string | undefined
+export function nameWords(item: Partial<Named>): string | undefined {
+  return templateText(item.nameTemplate, currentLocale()) ?? item.name
+}
+
+/** What it says the option or the choice does. */
+export function descriptionWords(item: {
+  description?: string
+  descriptionTemplate?: MessageTemplate
+}): string | undefined {
+  return templateText(item.descriptionTemplate, currentLocale()) ?? item.description
+}
+
+/** What a menu calls `value`, or null for one it does not list. */
+export function choiceWords(
+  option: Pick<ConfigOption, 'choices'> | undefined,
+  value: ConfigOption['value'] | undefined,
+): string | null {
+  const choice = option?.choices?.find((each) => each.value === value)
+  return choice ? nameWords(choice) : null
+}
+
 /** What a permission's option is called: one that is remembered says what it covers. */
-export function optionName(option: Pick<PermissionOption, 'name' | 'ruleMeta'>): string {
-  return ruleText(option.ruleMeta, currentLocale()) ?? option.name
+export function optionName(
+  option: Pick<PermissionOption, 'name' | 'nameTemplate' | 'ruleMeta'>,
+): string {
+  return ruleText(option.ruleMeta, currentLocale()) ?? nameWords(option)
+}
+
+/** What a tool's call is titled, by Kettu's own tools or by the agent. */
+export function toolTitle(tool: { title: string; titleTemplate?: MessageTemplate | null }): string {
+  const locale = currentLocale()
+  return templateText(tool.titleTemplate, locale) ?? displayToolTitle(tool.title, locale)
+}
+
+/** What a Bot's job waits on the user for, or null for one that says nothing. */
+export function waitingWords(
+  request: Pick<BotRequest, 'waitingTitle' | 'waitingTitleTemplate'>,
+): string | null {
+  const { waitingTitle: title, waitingTitleTemplate: titleTemplate } = request
+  return title ? toolTitle({ title, titleTemplate }) : null
 }
 
 /** What a tool's text says: the access an agent asks for is a list, worded here. */

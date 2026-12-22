@@ -2,9 +2,10 @@ import Foundation
 
 /// Tracks the Bot avatar selection inside `BotEditorSheet` across create and edit modes.
 ///
-/// When editing an existing Bot, non-preset avatars (custom uploaded `.image` or `.monogram`)
-/// and untouched preset avatars are preserved by returning `nil` from `avatarForUpdate` so
-/// `bots.update` omits the `"avatar"` field until the user explicitly selects a different avatar.
+/// When editing an existing Bot, non-preset avatars (custom uploaded `.image`, installed `.pack`,
+/// or `.monogram`) and untouched preset avatars are preserved by returning `nil` from
+/// `avatarForUpdate` so `bots.update` omits the `"avatar"` field until the user explicitly selects
+/// a different avatar.
 public struct BotEditorAvatarState: Equatable, Hashable, Sendable {
   /// Default avatar used when creating a blank Bot.
   public static let defaultAvatar: BotAvatar = .preset(preset: .architect, palette: .fox)
@@ -56,7 +57,8 @@ public struct BotEditorAvatarState: Equatable, Hashable, Sendable {
   /// Avatar value to include in `BotChanges` when saving edits to an existing Bot.
   ///
   /// Returns `nil` when the avatar has not changed so `bots.update` omits `"avatar"` and preserves
-  /// custom `.image`, `.monogram`, custom-palette `.preset`, or unknown presets on the host.
+  /// custom `.image`, installed `.pack`, `.monogram`, custom-palette `.preset`, or unknown presets
+  /// on the host.
   public var avatarForUpdate: BotAvatar? {
     guard let originalAvatar else { return currentAvatar }
     return currentAvatar == originalAvatar ? nil : currentAvatar

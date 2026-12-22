@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.limitHomeTreeRows
+import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -57,10 +58,34 @@ internal data class HomeBotItem(
 }
 
 /**
- * Per-device ordering logic for Home's horizontal Bots strip (matches iOS `HomeBotOrder`).
- * Bots placed in [savedOrder] appear first in that order; remaining Bots follow oldest-created first.
+ * Ordering logic for Home's horizontal Bots strip (matches iOS `HomeBotOrder`). Each computer keeps
+ * the order of its own Bots, which every device follows; how several computers' Bots mix is this
+ * device's own, as is the whole order of a computer from before it kept one.
  */
 object HomeBotOrder {
+    /** [items] as [savedOrder] mixes them, each computer's in the order it keeps, personal ones first. */
+    internal fun shown(items: List<HomeBotItem>, savedOrder: List<String>): List<HomeBotItem> {
+        val mixed = ordered(items, savedOrder, { it.key }, { it.bot.createdAt }).toMutableList()
+        for ((hostId, own) in items.groupBy { it.host.id }) {
+            val kept = own.first().hostState.botOrder?.takeIf { it.isNotEmpty() } ?: continue
+            val placed = ordered(own, kept, { it.bot.id }, { it.bot.createdAt }).iterator()
+            for (slot in mixed.indices) {
+                if (mixed[slot].host.id == hostId) mixed[slot] = placed.next()
+            }
+        }
+        return mixed.sortedBy { !it.hostState.isPersonalBot(it.bot.id) }
+    }
+
+    /** Tells the computer whose Bots [savedOrder] puts in another order than the one [shown]. */
+    internal fun send(savedOrder: List<String>, shown: List<HomeBotItem>) {
+        for (own in shown.groupBy { it.host.id }.values) {
+            val host = own.first().host
+            val ids = host.ownBotOrder(savedOrder)
+            if (ids != own.map { it.bot.id }) host.setBotOrder(ids)
+        }
+    }
+
+    /** Items placed in [savedOrder] come first in that order; the rest follow, oldest-created first. */
     fun <T> ordered(
         items: List<T>,
         savedOrder: List<String>,
@@ -429,6 +454,7 @@ internal fun ProjectTile(
             ProjectIconMark(
                 icon = project.icon,
                 size = 19.dp,
+                imageSize = (size * 0.70f).coerceAtLeast(19.dp),
                 isRepository = project.isRepository,
             )
         } else {
@@ -589,7 +615,7 @@ internal fun formatAbnormalTurnLine(
             text to true
         }
         LastTurn.Reason.FAILED -> {
-            val firstLine = lastTurn.error?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
+            val firstLine = lastTurn.shownError?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
                 ?: YuyuStrings.t("The last turn failed")
             firstLine to true
         }

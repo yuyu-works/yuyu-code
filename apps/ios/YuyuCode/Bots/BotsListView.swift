@@ -113,7 +113,7 @@ struct BotsListView: View {
       let homeHost = item.host
       for req in homeHost.requests(forBot: bot.id) where req.isAwaitingApproval {
         let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? homeHost : nil)
-        let target = BotWorkApprovalTarget.resolve(bot: bot, request: req)
+        let target = BotWorkApprovalTarget.resolve(bot: bot, request: req, bots: homeHost.bots)
         let key = target.entryId ?? req.sessionId ?? "req/\(req.id)"
         guard seen.insert(key).inserted else { continue }
         let summary = req.sessionId.flatMap { targetHost?.summary($0) }
@@ -121,7 +121,7 @@ struct BotsListView: View {
         out.append(
           WaitingBotWork(
             id: key,
-            botId: bot.id,
+            botId: target.botId,
             botName: bot.name,
             request: req,
             homeHost: homeHost,

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -28,11 +29,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarFetchResult
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
@@ -40,6 +43,8 @@ import com.anzhiyu.yuyucode.android.ui.common.botAvatarVersionKey
 import com.anzhiyu.yuyucode.android.ui.common.extractBotAvatarDataUrlBytes
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketRouteCache
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
+import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.client.BotScreens
@@ -117,6 +122,7 @@ import com.anzhiyu.yuyucode.kit.client.sshVault
 import com.anzhiyu.yuyucode.kit.client.unarchiveBotRequests
 import com.anzhiyu.yuyucode.kit.client.unbindBotChannelOwner
 import com.anzhiyu.yuyucode.kit.client.updateBotWebhook
+import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
@@ -129,6 +135,7 @@ import com.anzhiyu.yuyucode.kit.client.pluginRefs
 import com.anzhiyu.yuyucode.kit.client.removeProject as rpcRemoveProject
 import com.anzhiyu.yuyucode.kit.client.updateRoutine as rpcUpdateRoutine
 import com.anzhiyu.yuyucode.kit.client.updateTask as rpcUpdateTask
+import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.IssueLookup
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTabsTracker
@@ -139,6 +146,7 @@ import com.anzhiyu.yuyucode.kit.client.restartToUpdate
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
 import com.anzhiyu.yuyucode.kit.client.sendBotMain
 import com.anzhiyu.yuyucode.kit.client.sessionOutputs
+import com.anzhiyu.yuyucode.kit.client.setBotOrder
 import com.anzhiyu.yuyucode.kit.client.setBotPaused
 import com.anzhiyu.yuyucode.kit.client.startBotChannelPairing
 import com.anzhiyu.yuyucode.kit.client.tasks
@@ -350,6 +358,11 @@ data class HostUiState(
     val supportsPersonalAgent: Boolean = false,
     val personalBotId: String? = null,
     val botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO,
+    /**
+     * The order the host keeps of its Bots by ID. Null where this device's own stands: on a host
+     * from before it kept one, and after a move here until the host has taken it.
+     */
+    val botOrder: List<String>? = null,
     val sshServers: List<ManagedSshServer> = emptyList(),
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
@@ -448,6 +461,11 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    /** The computer's Bots in the order it keeps, as Home shows them; oldest first from one that keeps none. */
+    val botsInOrder: List<BotView> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HomeBotOrder.ordered(bots, botOrder.orEmpty(), { it.id }, { it.createdAt })
+    }
 
     /** Configured Personal Agent Bot ID when this host supports `personal-agent-v1`, else null. */
     val effectivePersonalBotId: String?
@@ -586,13 +604,27 @@ data class HostUiState(
     val needsYuyuUpdate: Boolean
         get() = closingReason == ClosingReason.UPDATE_HOST && linkVisual != HostLinkVisual.Online
 
-    /** Active non-archived Bot work sessions waiting for user approval or input. */
+    /**
+     * Bot work whose question a Bot's chat here asks too, as `<computer>/<work session>`: one question,
+     * so it counts once, in that chat.
+     */
+    val workAskedInChats: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val chats = waitingBotMainSessions
+            .filterNot { chat -> bots.any { it.chatForSessionId(chat.id)?.archived == true } }
+            .mapTo(HashSet()) { it.id }
+        botRequests
+            .filter { isBotRequestAwaitingApproval(it) && it.sessionId != null && it.escalatedSessionId in chats }
+            .mapTo(HashSet()) { "${it.targetHostId ?: id}/${it.sessionId}" }
+    }
+
+    /** Active non-archived Bot work sessions waiting for the user, but for those a Bot's chat asks for. */
     val waitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sessions.filter {
             it.isBotWork &&
                 it.prepared == null &&
                 !isSessionArchived(it.id) &&
-                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
+                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION) &&
+                "$id/${it.id}" !in workAskedInChats
         }
     }
 
@@ -610,7 +642,9 @@ data class HostUiState(
     fun waitingBotWorkCount(botId: String): Int =
         maxOf(
             waitingBotWorkSessions.count { it.bot?.botId == botId },
-            botRequests.count { it.botId == botId && isBotRequestAwaitingApproval(it) },
+            botRequests.count {
+                it.botId == botId && isBotRequestAwaitingApproval(it) && !isAskedInAnotherBotsChat(it, bots)
+            },
         )
 
     /**
@@ -733,7 +767,7 @@ data class HostUiState(
     val waitingCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         var total = 0
         for (s in sessions) {
-            if (s.prepared == null && !isSessionArchived(s.id)) {
+            if (s.prepared == null && !isSessionArchived(s.id) && "$id/${s.id}" !in workAskedInChats) {
                 total += s.permissionCount
             }
         }
@@ -897,7 +931,7 @@ class HostModel(
     val remote: RemoteChannel? = channel as? RemoteChannel
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val asking = AskingChannel(channel, scope)
-    val client = HostClient(asking)
+    val client = HostClient(asking, maySharePublicly = { app?.currentInstancePolicy()?.allowPublicSharing != false })
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
@@ -909,6 +943,16 @@ class HostModel(
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
+    /** A move of its Bots here that the host has not taken yet, which outlasts the process. */
+    private var botOrderUnsent = app?.isBotOrderUnsent(id) == true
+        set(value) {
+            if (field == value) return
+            field = value
+            app?.setBotOrderUnsent(id, value)
+            publishCache()
+        }
+    /** The last order on its way to the host; the answer to an earlier one is out of date. */
+    private var botOrderSend: Any? = null
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
@@ -1076,6 +1120,39 @@ class HostModel(
         remote?.setRelayRoutePreference(preference)
     }
 
+    /** Updates this host's device-local display name alias (survives reconnects, re-pairing, and account sign-in). */
+    fun updateLocalDisplayName(alias: String?) {
+        val ch = remote
+        if (ch != null) {
+            ch.setDisplayName(alias)
+        } else {
+            val nextName = KnownHost.normalizeHostDisplayName(alias) ?: knownHost.name
+            _state.update { it.copy(name = nextName) }
+        }
+    }
+
+    /**
+     * Renames this computer. When it is connected the computer takes the name itself, so a refusal throws and
+     * changes nothing, and later names given on the computer show here. When it is not, only this device keeps it.
+     */
+    suspend fun renameComputer(name: String): ComputerRename {
+        if (_state.value.linkVisual != HostLinkVisual.Online) {
+            updateLocalDisplayName(name)
+            return ComputerRename.ThisDevice
+        }
+        // Leaving the page must not stop halfway, with the computer renamed and an old name still kept here.
+        withContext(NonCancellable) {
+            val taken = client.updateHostSettings(HostSettingsPatch().hostName(name)).remote.name ?: name
+            remote?.computerRenamed(taken) ?: _state.update { it.copy(name = taken) }
+        }
+        return ComputerRename.Computer
+    }
+
+    /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
+    fun adoptLocalDeviceNameIfUnset(name: String) {
+        app?.adoptDeviceNameIfUnset(name)
+    }
+
     /** Recomputes effective official-relay eligibility when account sign-in or device relay settings change. */
     fun refreshRelayPolicy() {
         val snapshot = currentRegionSnapshot()
@@ -1091,7 +1168,7 @@ class HostModel(
     private val _state = MutableStateFlow(
         HostUiState(
             id = knownHost.id,
-            name = currentKnownHost.name,
+            name = currentKnownHost.effectiveName,
             platform = currentKnownHost.platform,
             version = currentKnownHost.version,
             deviceName = currentKnownHost.deviceName,
@@ -1192,6 +1269,33 @@ class HostModel(
     /** 本主机是否已完成至少一次远端在线列表同步（用于区分冷启动磁盘离线缓存与实时权威快照）。 */
     val hasLiveListsSnapshot: Boolean
         get() = hasLiveLists
+
+    /** Whether this computer is still being connected to, and so neither online nor known to be offline. */
+    val isConnecting: Boolean
+        get() = when (_state.value.effectiveLinkVisual(nowMs())) {
+            HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> true
+            HostLinkVisual.Online, HostLinkVisual.Failed, HostLinkVisual.Offline -> false
+        }
+
+    /** Whether this computer is known to take no connection now, rather than only not reached so far. */
+    val isOffline: Boolean
+        get() = _state.value.let { state ->
+            when (state.effectiveLinkVisual(nowMs())) {
+                HostLinkVisual.Offline -> true
+                // It may have answered, only to turn this device away.
+                HostLinkVisual.Failed ->
+                    state.closingReason != null || state.failureReason == ConnectionFailure.HANDSHAKE_REFUSED
+                HostLinkVisual.Online, HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> false
+            }
+        }
+
+    /**
+     * Whether this computer may have sessions [state] does not list yet: it is still connecting, or its
+     * session list has not been read since it connected. A session missing until then is not known to be
+     * gone. [hasLiveListsSnapshot] cannot tell, as it also turns true when only the session list failed.
+     */
+    val sessionsPending: Boolean
+        get() = isConnecting || isOnline && sessionsNeedsBaselineSync
 
     /** 最近一次收到本主机实时同步或列表变更事件的时间戳（毫秒）；尚未实时同步时为 0。 */
     val lastLiveSyncTimestampMs: Long
@@ -1378,6 +1482,11 @@ class HostModel(
         }
     }
 
+    /** Reads the lists again, unless that is already under way. */
+    fun refreshIfIdle() {
+        if (refreshJob?.isActive != true) scheduleRefresh()
+    }
+
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
         val visual = when (st) {
             is ConnectionState.Online -> HostLinkVisual.Online
@@ -1484,6 +1593,7 @@ class HostModel(
                 if (!_state.value.hostSettingsLoaded) {
                     scope.launch { refreshHostSettings() }
                 }
+                if (botOrderUnsent) settleBotOrder()
                 resumePendingConflictRetryIfNeeded()
             }
             if (!shouldRefreshIfOnline || shownSessionIds.isNotEmpty()) {
@@ -1553,7 +1663,7 @@ class HostModel(
                 val usesOfficial = usesOfficialRelay(h.relay, main, snapshot)
                 _state.update { cur ->
                     val updated = cur.copy(
-                        name = h.name,
+                        name = h.effectiveName,
                         platform = h.platform ?: cur.platform,
                         version = h.version ?: cur.version,
                         deviceName = h.deviceName ?: cur.deviceName,
@@ -1782,6 +1892,7 @@ class HostModel(
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotPersonalChanged,
+                    is HostEventMessage.BotOrderChanged,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
                     -> listOf(ListDomain.BOTS)
@@ -1881,6 +1992,9 @@ class HostModel(
                     }
                     publishCache()
                     persistLists()
+                }
+                if (parsed is HostEventMessage.BotOrderChanged && botOrderUnsent) {
+                    settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
@@ -2473,6 +2587,7 @@ class HostModel(
                 }
             }
             persistLists()
+            if (botSnapshotReconcile != null) settleBotOrder()
             if (canFinalizeLiveSync) {
                 app?.agentInbox?.scheduleLoad(this)
             }
@@ -2749,6 +2864,7 @@ class HostModel(
                 supportsPersonalAgent = hostCache.supportsPersonalAgent,
                 personalBotId = if (hostCache.supportsPersonalAgent) hostCache.personalBotId else null,
                 botRoutingMode = hostCache.botRoutingMode,
+                botOrder = if (botOrderUnsent) null else hostCache.botOrder,
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
@@ -3431,6 +3547,73 @@ class HostModel(
             }.onFailure {
                 refreshAll()
                 reportActionError(it.message)
+            }
+        }
+    }
+
+    /** The host's Bots by ID in this device's own order. */
+    internal fun ownBotOrder(
+        savedOrder: List<String> = app?.state?.value?.homeBotOrder.orEmpty(),
+    ): List<String> {
+        val current = _state.value
+        return HomeBotOrder.ordered(
+            items = current.bots,
+            savedOrder = savedOrder,
+            keyOf = { "$id/${it.id}" },
+            createdAtOf = { it.createdAt },
+            isPersonalOf = { current.isPersonalBot(it.id) },
+        ).map { it.id }
+    }
+
+    /**
+     * Puts the host's Bots in [ids] order, which Home already shows and this device saved, on the
+     * host, which tells the other devices. A host that is away takes it once it is back.
+     */
+    fun setBotOrder(ids: List<String>) {
+        if (hasSyncedBotList && hostCache.botOrder == null) return
+        botOrderUnsent = true
+        sendBotOrder(ids)
+    }
+
+    /**
+     * Follows the order the host sent with its Bots: sends again a move it has not taken, and hands
+     * over this device's own order while the host has none.
+     */
+    private fun settleBotOrder() {
+        val ids = ownBotOrder()
+        val kept = hostCache.botOrder
+        if (kept == null || ids.isEmpty()) {
+            botOrderUnsent = false
+            return
+        }
+        if (botOrderSend != null) return
+        if (botOrderUnsent) {
+            sendBotOrder(ids)
+        } else if (kept.isEmpty() && ids != ownBotOrder(savedOrder = emptyList())) {
+            sendBotOrder(ids, ifUnset = true)
+        }
+    }
+
+    private fun sendBotOrder(ids: List<String>, ifUnset: Boolean = false) {
+        if (!isOnline) return
+        val send = Any()
+        botOrderSend = send
+        scope.launch {
+            val answer = runCatching { client.setBotOrder(ids, ifUnset) }
+            if (botOrderSend !== send) return@launch
+            botOrderSend = null
+            answer.onSuccess { order ->
+                hostCache.loadBotOrder(order)
+                botOrderUnsent = false
+                publishCache()
+                persistLists()
+            }.onFailure { error ->
+                // Without an answer it stays unsent, and goes again with the host's next list.
+                if (error is CancellationException || isTransientShareError(error, isOnline)) return@launch
+                botOrderUnsent = false
+                if (ifUnset) return@launch
+                reportActionError(error.message)
+                refreshBots()
             }
         }
     }
@@ -4237,6 +4420,7 @@ class HostModel(
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
+        settleBotOrder()
         list
     }
 

@@ -1,19 +1,26 @@
 // Capability gating, ordering, reassignment error classification, and candidate selection helpers
 // for the Personal Agent (#408).
 
+import { useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   BOT_HANDLE_RE,
+  BOT_REASSIGN_PROMPT_CHARS,
+  botChatOfSession,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   normalizeBotCollab,
   slugifyBotHandle,
+  type BotHandoffView,
   type BotHostTarget,
   type BotReassignTarget,
   type BotRequest,
   type BotRoutingMode,
   type BotView,
 } from '@shared/bots'
+import { botDeliveryWaits } from '@shared/bot-delivery'
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
-import type { HostsStatus } from '@shared/remote/hosts'
+import type { HostConnection, HostsStatus } from '@shared/remote/hosts'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -24,7 +31,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { botErrorOneLine } from './bot-tasks'
-import { resolveHandoffEffectiveState } from './personal-deliverables'
+import { resolveHandoffEffectiveState, type HandoffEffectiveTone } from './personal-deliverables'
 
 /** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
 export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
@@ -84,11 +91,41 @@ export function useHostSupportsPersonalAgent(hostId: string | null): boolean {
   return desktopHostSupports
 }
 
-/** Returns the configured Personal Agent Bot ID on `hostId` when supported, else null. */
+/** Whether a connection says its computer has no Personal Agent; one that is out of reach says nothing. */
+function lacksPersonalAgent(connection: HostConnection | undefined): boolean {
+  return connection?.state === 'online' && !connection.features?.includes(PERSONAL_AGENT_V1_FEATURE)
+}
+
+/**
+ * The Personal Agents of `hosts`, in that order. A computer out of reach keeps the one it named
+ * last, so its rows and receipts do not turn into another Bot's each time the connection drops.
+ */
+export function usePersonalBotIds(hosts: readonly (string | null)[]): readonly string[] {
+  const without = useHostsStore(
+    useShallow((s) =>
+      hosts.filter((id) =>
+        id === null
+          ? !isWeb && !selfSupportsPersonalAgent(s.status)
+          : lacksPersonalAgent(s.status?.hosts?.find((host) => host.id === id)?.connection),
+      ),
+    ),
+  )
+  const servedWithout = useWebHostStore((s) => isWeb && lacksPersonalAgent(s.host?.connection))
+  return useBotsStore(
+    useShallow((s) =>
+      hosts.flatMap((id) =>
+        without.includes(id) || (id === null && servedWithout)
+          ? []
+          : (s.personalBotByHost[id ?? ''] ?? []),
+      ),
+    ),
+  )
+}
+
+/** The Personal Agent of `hostId`, or null when it has none; see `usePersonalBotIds`. */
 export function usePersonalBotId(hostId: string | null): string | null {
-  const supported = useHostSupportsPersonalAgent(hostId)
-  const id = useBotsStore((s) => s.personalBotByHost[hostId ?? ''] ?? null)
-  return supported ? id : null
+  const hosts = useMemo(() => [hostId], [hostId])
+  return usePersonalBotIds(hosts)[0] ?? null
 }
 
 /** Returns the configured Personal Agent routing mode on `hostId`. */
@@ -96,11 +133,28 @@ export function usePersonalRoutingMode(hostId: string | null): BotRoutingMode {
   return useBotsStore((s) => s.routingModeByHost[hostId ?? ''] ?? 'auto')
 }
 
-/** Returns whether `botId` is the configured Personal Agent on its home host (and capability is active). */
+/** Returns whether `botId` is the configured Personal Agent on its home host. */
 export function useIsPersonalBot(botId: string | null | undefined): boolean {
   const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : null))
   const personalId = usePersonalBotId(home)
   return Boolean(botId && personalId === botId)
+}
+
+/** Whether the session is one of the Personal Agent's own chats. */
+export function useIsPersonalChat(sessionId: string): boolean {
+  const botId = useBotsStore(
+    (s) => Object.values(s.byId).find((bot) => botChatOfSession(bot, sessionId) !== null)?.id,
+  )
+  return useIsPersonalBot(botId)
+}
+
+/** How long a job has run, in the fewest words: "just now", "6 min", "2 h". */
+export function jobElapsed(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return i18n.t('common:time.justNow')
+  return minutes < 60
+    ? i18n.t('bots:tasks.minutes', { count: minutes })
+    : i18n.t('bots:tasks.hours', { count: Math.floor(minutes / 60) })
 }
 
 export type ReassignErrorKind = 'already_reassigned' | 'quota_or_limit' | 'conflict' | 'rejected'
@@ -314,7 +368,7 @@ function findExactReassignReceiptLead(
 }
 
 /**
- * Picks a sensible element to focus after confirming a reassignment (when the old receipt's
+ * Picks a sensible element to focus after a reassignment (when the old receipt's
  * Reassign button disappears): prefers the newly created receipt, then the message composer,
  * then the latest visible routing receipt.
  */
@@ -333,8 +387,8 @@ export function findPersonalReassignFocusTarget(
 }
 
 /**
- * Moves focus to the newly created receipt (or chat composer fallback) after a confirmed
- * reassignment closes its dialog so keyboard focus never drops to `document.body`.
+ * Moves focus to the newly created receipt (or chat composer fallback) once a job is reassigned, as
+ * the button that did it goes away, so keyboard focus never drops to `document.body`.
  */
 export function scheduleFocusAfterPersonalReassign(ids: {
   nextRequestId?: string
@@ -418,7 +472,8 @@ export interface ReassignBotCandidate {
 }
 
 /**
- * Lists same-host Bots visible to the Personal Agent in the Reassign dialog.
+ * Lists same-host Bots visible to the Personal Agent in the Reassign menu, in the order of `peers`
+ * with the ones that cannot take the job last.
  * Private Bots that did not whitelist `originBotId` are excluded entirely so private Bots stay hidden.
  */
 export function personalAgentReassignCandidates(params: {
@@ -448,9 +503,8 @@ export function personalAgentReassignCandidates(params: {
       disabledReason,
     })
   }
-  return out.sort(
-    (a, b) => Number(b.selectable) - Number(a.selectable) || a.bot.name.localeCompare(b.bot.name),
-  )
+  const blocked = ({ current, selectable }: ReassignBotCandidate) => !current && !selectable
+  return out.sort((a, b) => Number(blocked(a)) - Number(blocked(b)))
 }
 
 /** Generates a valid, non-colliding `@handle` for one-click Personal Agent creation on a host. */
@@ -543,6 +597,15 @@ export function isSameSelfReassignTarget(params: {
   return (params.currentHostId ?? null) === (params.selectedHostId ?? null)
 }
 
+/** A job the sidebar row names. */
+export interface PersonalSidebarJob {
+  /** The Bot it was handed to; null when the assistant does it itself. */
+  botId: string | null
+  title: string
+  /** What it asks the user, as the agent worded the call. */
+  asks?: string | null
+}
+
 export interface PersonalSidebarCounts {
   workingCount: number
   queuedCount: number
@@ -550,7 +613,8 @@ export interface PersonalSidebarCounts {
   needsCount: number
   failedCount: number
   doneToday: number
-  hasRunningOutgoing: boolean
+  /** The one job that needs the user, or else the only one there is; null for several. */
+  only: PersonalSidebarJob | null
 }
 
 function startOfLocalDay(now: number): number {
@@ -559,17 +623,50 @@ function startOfLocalDay(now: number): number {
   return date.getTime()
 }
 
+type PersonalBucket = 'needs' | 'failed' | 'working' | 'host' | 'queued' | 'done'
+
+const BUCKET_OF_TONE: Partial<Record<HandoffEffectiveTone, PersonalBucket>> = {
+  needs_you: 'needs',
+  failed: 'failed',
+  expired: 'failed',
+  running: 'working',
+  waiting_host: 'host',
+  queued: 'queued',
+  done: 'done',
+}
+
+function bucketOfRequest(request: BotRequest): PersonalBucket | undefined {
+  if (isBotRequestAwaitingApproval(request)) return 'needs'
+  switch (request.status) {
+    case 'running':
+    case 'received':
+      return 'working'
+    case 'queued':
+      return 'queued'
+    case 'waiting_host':
+      return 'host'
+    case 'failed':
+    case 'expired':
+      return 'failed'
+    case 'delivered':
+      return botDeliveryWaits(request.delivery) ? 'needs' : 'done'
+    default:
+      return undefined
+  }
+}
+
 /**
  * Aggregates active self-work requests and outgoing handoffs for the Personal Agent sidebar row.
- * - Uses `bot.needsYouCount` directly for self-work approvals (no double counting) and adds
- *   handed-off specialist requests waiting for user approval.
+ * - Takes `bot.needsYouCount`, which holds what its own chats ask, and adds the handed-off jobs that
+ *   wait for the user somewhere else.
  * - Routes handed-off jobs into their true live buckets (`needs_you`, `waiting_host`, `queued`,
  *   `running`, `failed`/`expired`, `done`) rather than labeling every running handoff as working.
  * - Filters `doneToday` and settled handoff failures to the current local day (`startOfLocalDay`)
  *   so 3+ day old records in the 7-day ledger never inflate today's count.
  */
 export function computePersonalSidebarCounts(
-  bot: Pick<BotView, 'id' | 'needsYouCount' | 'handoffs'>,
+  bot: Pick<BotView, 'id' | 'needsYouCount' | 'handoffs'> &
+    Partial<Pick<BotView, 'chats' | 'mainSessionId'>>,
   requests: readonly BotRequest[],
   unread: boolean,
   options?: {
@@ -579,54 +676,59 @@ export function computePersonalSidebarCounts(
 ): PersonalSidebarCounts {
   const dayStart = startOfLocalDay(options?.now ?? Date.now())
   const requestsById = options?.requestsById ?? {}
-  const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
-  const activeReqs = requests.filter(
-    (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
-  )
-
-  let handoffWorking = 0
-  let handoffQueued = 0
-  let handoffWaitingHost = 0
-  let handoffNeedsYou = 0
-  let handoffFailed = 0
-  let handoffDoneToday = 0
-
-  for (const h of outgoing) {
-    const resolved = resolveHandoffEffectiveState({ handoff: h, requestsById })
-    const settledAt = h.endedAt ?? h.createdAt
-    if (resolved.tone === 'needs_you') handoffNeedsYou++
-    else if (resolved.tone === 'waiting_host') handoffWaitingHost++
-    else if (resolved.tone === 'queued') handoffQueued++
-    else if (resolved.tone === 'running') handoffWorking++
-    else if (resolved.tone === 'failed' || resolved.tone === 'expired') {
-      if (settledAt >= dayStart) handoffFailed++
-    } else if (resolved.tone === 'done') {
-      if (settledAt >= dayStart) handoffDoneToday++
-    }
+  const jobs: Record<PersonalBucket, PersonalSidebarJob[]> = {
+    needs: [],
+    failed: [],
+    working: [],
+    host: [],
+    queued: [],
+    done: [],
+  }
+  const add = (bucket: PersonalBucket | undefined, job: PersonalSidebarJob, at: number) => {
+    if (!bucket || ((bucket === 'failed' || bucket === 'done') && at < dayStart)) return
+    jobs[bucket].push(job)
   }
 
+  const ownChats = new Set([bot.mainSessionId, ...(bot.chats ?? []).map((chat) => chat.sessionId)])
+  let needsCount = bot.needsYouCount
+  for (const handoff of bot.handoffs ?? []) {
+    if (handoff.fromBotId !== bot.id || handoff.reassignedTo) continue
+    const { tone, linkedRequest } = resolveHandoffEffectiveState({ handoff, requestsById })
+    const askedIn = linkedRequest?.escalatedSessionId
+    if (tone === 'needs_you' && (!askedIn || !ownChats.has(askedIn))) needsCount++
+    add(
+      BUCKET_OF_TONE[tone],
+      { botId: handoff.toBotId, title: handoff.title, asks: linkedRequest?.waitingTitle },
+      handoff.endedAt ?? handoff.createdAt,
+    )
+  }
+  for (const request of requests) {
+    if (request.archivedAt !== null || request.supersededBy || request.reassignedTo) continue
+    const bucket = bucketOfRequest(request)
+    if (bucket === 'done' && !unread) continue
+    add(
+      bucket,
+      { botId: null, title: request.title, asks: request.waitingTitle },
+      request.endedAt ?? request.updatedAt,
+    )
+  }
+
+  const openCount =
+    needsCount + jobs.failed.length + jobs.working.length + jobs.host.length + jobs.queued.length
+  const named =
+    needsCount > 0
+      ? jobs.needs
+      : openCount > 0
+        ? [...jobs.failed, ...jobs.working, ...jobs.host, ...jobs.queued]
+        : jobs.done
   return {
-    workingCount:
-      activeReqs.filter((r) => r.status === 'running' || r.status === 'received').length +
-      handoffWorking,
-    queuedCount: activeReqs.filter((r) => r.status === 'queued').length + handoffQueued,
-    waitingHostCount:
-      activeReqs.filter((r) => r.status === 'waiting_host').length + handoffWaitingHost,
-    needsCount: bot.needsYouCount + handoffNeedsYou,
-    failedCount:
-      activeReqs.filter(
-        (r) =>
-          (r.status === 'failed' || r.status === 'expired') &&
-          (r.endedAt ?? r.updatedAt) >= dayStart,
-      ).length + handoffFailed,
-    doneToday:
-      handoffDoneToday +
-      (unread
-        ? activeReqs.filter(
-            (r) => r.status === 'delivered' && (r.endedAt ?? r.updatedAt) >= dayStart,
-          ).length
-        : 0),
-    hasRunningOutgoing: handoffWorking > 0,
+    workingCount: jobs.working.length,
+    queuedCount: jobs.queued.length,
+    waitingHostCount: jobs.host.length,
+    needsCount,
+    failedCount: jobs.failed.length,
+    doneToday: jobs.done.length,
+    only: needsCount <= 1 && named.length === 1 ? named[0]! : null,
   }
 }
 
@@ -648,14 +750,13 @@ export function shouldShowPersonalSetupRow(params: {
   return hostId in syncedAt
 }
 
-export type ReassignSelection = { kind: 'bot'; botId: string } | { kind: 'self' }
-
-/** Default "remember routing rule" checkbox state in the Reassign dialog (opt-in only). */
-export const DEFAULT_REASSIGN_REMEMBER_RULE = false
-
-/** Initial target selection when the Reassign dialog opens (explicit user choice required). */
-export function initialReassignSelection(): ReassignSelection | null {
-  return null
+/** The words of an ended job that a host lost in a restart, to go with its reassignment. */
+export function lostPromptOf(
+  handoff: BotHandoffView | undefined,
+  prompt: string | undefined,
+): string | undefined {
+  const fits = prompt !== undefined && prompt.length <= BOT_REASSIGN_PROMPT_CHARS
+  return handoff?.originalPromptUnavailable && fits ? prompt : undefined
 }
 
 /**

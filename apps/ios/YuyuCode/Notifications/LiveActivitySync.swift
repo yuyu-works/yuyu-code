@@ -135,7 +135,7 @@ enum LiveActivityPicker {
           fields["since"] = .double(since)
 
           if let ask = asks.ask(host, latest.id) {
-            if let line = requestLine(ask, folder: latest.folder) {
+            if let line = ask.widgetLine(folder: latest.folder) {
               fields["body"] = .string(line)
             }
             switch ask {
@@ -189,11 +189,32 @@ enum LiveActivityPicker {
         } else {
           fields["redacted"] = .bool(true)
         }
+        let isQuestion = fields["actionKind"]?.stringValue == "question"
+        let alertTitle =
+          showDetails
+          ? latest.shownTitle
+          : (isQuestion ? String(localized: "Agent question") : String(localized: "Needs approval"))
+        let alertBody =
+          showDetails
+          ? (fields["body"]?.stringValue
+            ?? (isQuestion
+              ? String(localized: "A question is waiting for your choice")
+              : String(localized: "A request is waiting for your confirmation")))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .waiting,
+          host: signingId,
+          sessionId: latest.id,
+          agentId: latest.agentId,
+          requestId: fields["requestId"]?.stringValue,
+          waitingCount: max(hostCount, globalWaitingCount),
+          dismissKey: nil,
+          scenario: .approval)
         return makeDraft(
           priority: 1, sortTimestamp: latest.updatedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
-          dismissKey: nil)
+          dismissKey: nil, soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -221,7 +242,7 @@ enum LiveActivityPicker {
         if showDetails {
           fields["agentId"] = .string(latest.agentId)
           fields["title"] = .string(latest.shownTitle)
-          if let err = latest.lastTurn?.error, !err.isEmpty {
+          if let err = latest.lastTurn?.shownError, !err.isEmpty {
             fields["body"] = .string(err)
           }
           if let code = latest.lastTurn?.exitCode {
@@ -233,10 +254,23 @@ enum LiveActivityPicker {
           fields["redacted"] = .bool(true)
         }
         let stale = Date(timeIntervalSince1970: (endedAt / 1000) + errorMaxAge)
+        let alertTitle = showDetails ? latest.shownTitle : String(localized: "Session error")
+        let alertBody =
+          showDetails
+          ? (fields["body"]?.stringValue ?? String(localized: "A session stopped with an error"))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .error,
+          host: signingId,
+          sessionId: latest.id,
+          agentId: latest.agentId,
+          dismissKey: dismissKey,
+          scenario: .error)
         return makeDraft(
           priority: 2, sortTimestamp: endedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
+          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -287,11 +321,17 @@ enum LiveActivityPicker {
       } else {
         fields["redacted"] = .bool(true)
       }
+      let soundState = LiveActivitySoundState(
+        kind: .running,
+        host: signingId,
+        sessionId: active.id,
+        agentId: active.agentId,
+        scenario: nil)
       return makeDraft(
         priority: 3, sortTimestamp: started, isFocused: picked.isFocused,
         hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
         fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
-        dismissKey: nil)
+        dismissKey: nil, soundState: soundState, alertTitle: "", alertBody: "")
     }
 
     // P4: recently finished unread turn within the 2-minute window (outranks plan limits)
@@ -337,10 +377,29 @@ enum LiveActivityPicker {
           fields["redacted"] = .bool(true)
         }
         let stale = Date(timeIntervalSince1970: (last.endedAt / 1000) + endedMaxAge)
+        let scenario =
+          YuyuNotificationSoundScenario.scenario(
+            for: .turnEnded,
+            sessionOrigin: latest.origin,
+            hasParentSession: latest.parentId != nil) ?? .turnEnded
+        fields["soundScenario"] = .string(scenario.rawValue)
+        let alertTitle = showDetails ? latest.shownTitle : String(localized: "Turn finished")
+        let alertBody =
+          showDetails
+          ? (fields["body"]?.stringValue ?? String(localized: "Turn finished"))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .ended,
+          host: signingId,
+          sessionId: latest.id,
+          agentId: latest.agentId,
+          dismissKey: dismissKey,
+          scenario: scenario)
         return makeDraft(
           priority: 4, sortTimestamp: last.endedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
+          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -377,10 +436,22 @@ enum LiveActivityPicker {
         let capDate = Date(timeIntervalSince1970: (pausedAt / 1000) + limitSessionMaxAge)
         let resetsDate = paused.lastTurn?.limit?.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
         let stale = resetsDate.map { min(capDate, $0) } ?? capDate
+        let alertTitle = String(localized: "Plan limit")
+        let alertBody =
+          showDetails
+          ? (fields["label"]?.stringValue ?? String(localized: "A subscription limit needs attention"))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .limit,
+          host: signingId,
+          agentId: paused.agentId,
+          dismissKey: dismissKey,
+          scenario: .error)
         return makeDraft(
           priority: 5, sortTimestamp: pausedAt, isFocused: false,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
+          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -390,7 +461,8 @@ enum LiveActivityPicker {
   private static func makeDraft(
     priority: Int, sortTimestamp: Double, isFocused: Bool,
     hostId: String, signingId: String, hostName: String, platform: String?,
-    fields: [String: JSONValue], nowMs: Double, staleDate: Date?, dismissKey: String?
+    fields: [String: JSONValue], nowMs: Double, staleDate: Date?, dismissKey: String?,
+    soundState: LiveActivitySoundState, alertTitle: String, alertBody: String
   ) -> LocalActivityDraft {
     var fingerprint = fields
     fingerprint["host"] = .string(signingId)
@@ -416,7 +488,8 @@ enum LiveActivityPicker {
       priority: priority, sortTimestamp: sortTimestamp, isFocused: isFocused,
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
       urgentFingerprint: .object(urgent), isRunning: isRunning,
-      payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey)
+      payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey,
+      soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
   }
 
   private static func actionKind(for kind: ToolEntry.Kind) -> String {
@@ -424,21 +497,6 @@ enum LiveActivityPicker {
     case .execute: "execute"
     case .edit, .delete, .move: "edit"
     default: "review"
-    }
-  }
-
-  private static func requestLine(_ ask: OpenRequest, folder: String?) -> String? {
-    guard case .permission(let tool) = ask else { return nil }
-    let subject = PermissionSubject.of(tool, folder: folder)
-    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.displayTitle }
-    switch tool.toolKind {
-    case .execute: return "Run \(subject)"
-    case .edit: return "Edit \(subject)"
-    case .delete: return "Delete \(subject)"
-    case .move: return "Move \(subject)"
-    case .read: return "Read \(subject)"
-    case .fetch: return "Fetch \(subject)"
-    default: return tool.displayTitle
     }
   }
 

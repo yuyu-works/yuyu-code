@@ -1704,6 +1704,8 @@ data class BotRequest(
     val queueAt: Double? = null,
     val inPlace: Boolean? = null,
     val waitingTitle: String? = null,
+    /** What [waitingTitle] says when Kettu wrote it; counts only beside one. See `shownWaitingTitle`. */
+    val waitingTitleTemplate: HostMessage? = null,
     val escalatedEntryId: String? = null,
     val escalatedSessionId: String? = null,
     val delivery: BotDelivery? = null,
@@ -1797,6 +1799,8 @@ data class BotList(
     val channels: List<BotChannelView> = emptyList(),
     val personalBotId: String? = null,
     val routingMode: BotRoutingMode? = null,
+    /** The user's order of these Bots by ID, empty until they set one; null on older hosts. */
+    val order: List<String>? = null,
 ) {
     companion object {
         val EMPTY: BotList = BotList()

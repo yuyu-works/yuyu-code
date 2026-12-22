@@ -1,16 +1,19 @@
 import { harmonyKeyCodeToW3C, RemoteDesktopStickyModifiers } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier } from '@yuyu/kit';
 import { DesktopKeyRepeat, desktopKeyRepeats } from '../state/RemoteDesktopKeyboard';
-import { DESKTOP_KEY_ROW } from '../state/RemoteDesktopLayout';
+import { DESKTOP_KEY_ROW, desktopKeyStep, desktopTextScale } from '../state/RemoteDesktopLayout';
 import {
   toolbarCommit, toolbarIsMac, toolbarKey, toolbarModifier, toolbarText,
 } from '../state/RemoteDesktopToolbarInput';
+import { DesktopTyping } from '../state/RemoteDesktopTyping';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import { YuyuIcon } from './YuyuIcon';
 
-const FIELD: string = 'remote-desktop-ime';
+const FIELD: string = 'remote-desktop-ime-';
+const HIDE_WIDTH: number = 58;
+const KEY_SPACE: number = 6;
 
 // The keys a phone's keyboard does not have, above it. What it types goes straight to the computer.
 @Component
@@ -19,6 +22,7 @@ export struct RemoteDesktopKeyRow {
   @Prop language: string;
   @Prop platform: string;
   @Prop canControl: boolean;
+  @Prop wide: number;
   @Prop side: number;
   // Below the row, when no system keyboard is there.
   @Prop bottom: number;
@@ -26,12 +30,14 @@ export struct RemoteDesktopKeyRow {
   @Link @Watch('refreshModifiers') stickyRevision: number;
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onClose: () => void = () => {};
-  @State private typed: string = '';
+  @State private typed: string[] = ['', ''];
+  @State private word: string = '';
   @State private active: RemoteDesktopModifier[] = [];
   @State private locked: RemoteDesktopModifier[] = [];
   private editing: boolean = false;
   private longPressed: boolean = false;
   private repeat: DesktopKeyRepeat = new DesktopKeyRepeat();
+  private typing: DesktopTyping = new DesktopTyping();
 
   aboutToAppear(): void {
     this.refreshModifiers();
@@ -61,8 +67,37 @@ export struct RemoteDesktopKeyRow {
     if (this.canControl && text.length > 0) this.send(toolbarCommit(text, false, this.sticky));
   }
 
+  private focus(): void {
+    this.getUIContext().getFocusController().requestFocus(FIELD + this.typing.field);
+  }
+
+  private read(field: number, text: string, word: string): void {
+    if (text.length > 0) {
+      // Only a change of state empties the field.
+      this.typed[field] = text;
+      this.typed[field] = '';
+    }
+    this.commit(this.typing.read(field, text, word));
+    this.word = this.typing.word;
+  }
+
+  // Whether the key went to a word that is still being put together.
+  private endWord(code: string): boolean {
+    const text = this.typing.end(code);
+    if (text === undefined) return false;
+    this.word = '';
+    this.focus();
+    this.commit(text);
+    return true;
+  }
+
+  private press(code: string): void {
+    if (!this.endWord(code)) this.sendKey(code);
+  }
+
   private hold(code: string): void {
     this.longPressed = true;
+    if (this.endWord(code)) return;
     if (!desktopKeyRepeats(code)) {
       this.sendKey(code);
       return;
@@ -86,23 +121,34 @@ export struct RemoteDesktopKeyRow {
     return this.active.includes(mod) ? this.copy().active : '';
   }
 
+  private step(): number { return desktopKeyStep(this.wide - 2 * this.side - HIDE_WIDTH - 2); }
+
+  private ink(mod: RemoteDesktopModifier): string {
+    return this.active.includes(mod) ? this.palette.primaryInk : this.palette.ink;
+  }
+
   // The finger gets the space around a key too, so that neighboring keys touch.
   @Builder
   private Modifier(mod: RemoteDesktopModifier) {
     Stack() {
-      Text(toolbarModifier(this.platform, mod)).fontSize(15).maxFontScale(1.3).maxLines(1).fontWeight(FontWeight.Medium)
-        .fontColor(this.active.includes(mod) ? this.palette.primaryInk : this.palette.ink)
-        .width(48).height(44).textAlign(TextAlign.Center).borderRadius(10)
+      Column()
+        .width(this.step() - KEY_SPACE).height(44).borderRadius(10)
         .backgroundColor(this.active.includes(mod) ? this.palette.primaryBg : this.palette.raised)
         .border({
           width: this.locked.includes(mod) ? 1.5 : 0,
           color: this.locked.includes(mod) ? this.palette.control : Color.Transparent,
         });
+      if (toolbarIsMac(this.platform)) {
+        YuyuIcon({ icon: 'mac-' + mod, iconSize: 21, tint: this.ink(mod) });
+      } else {
+        Text(toolbarModifier(this.platform, mod)).fontSize(15).maxFontScale(1.3).maxLines(1)
+          .fontWeight(FontWeight.Medium).fontColor(this.ink(mod));
+      }
       if (this.locked.includes(mod)) {
         Column().width(14).height(3).borderRadius(2).backgroundColor(this.palette.control).translate({ y: 15 });
       }
     }
-    .width(54).height(DESKTOP_KEY_ROW)
+    .width(this.step()).height(DESKTOP_KEY_ROW)
     .accessibilityGroup(true).accessibilityText(toolbarModifier(this.platform, mod) + ' ' + this.modifierState(mod))
     .accessibilityDescription(this.copy().modifierHint)
     .onClick((): void => {
@@ -115,15 +161,16 @@ export struct RemoteDesktopKeyRow {
   @Builder
   private Key(code: string, label: string, name: string) {
     Stack() {
-      Text(label).fontSize(label.length > 1 ? 14 : 18).maxFontScale(1.3).maxLines(1).fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink).width(48).height(44).textAlign(TextAlign.Center)
+      Text(label).fontSize(label.length > 1 ? 14 : 18).maxLines(1).fontWeight(FontWeight.Medium)
+        .maxFontScale(label.length > 1 ? desktopTextScale(this.step() - KEY_SPACE, 14, 2.9) : 1.3)
+        .fontColor(this.palette.ink).width(this.step() - KEY_SPACE).height(44).textAlign(TextAlign.Center)
         .borderRadius(10).backgroundColor(this.palette.raised);
     }
-    .width(54).height(DESKTOP_KEY_ROW)
+    .width(this.step()).height(DESKTOP_KEY_ROW)
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.55) } })
     .accessibilityGroup(true).accessibilityText(name)
     .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) this.longPressed = false; })
-    .onClick((): void => { if (!this.longPressed) this.sendKey(code); })
+    .onClick((): void => { if (!this.longPressed) this.press(code); })
     .gesture(
       LongPressGesture({ fingers: 1, repeat: false, duration: 400 })
         .onAction((): void => this.hold(code))
@@ -139,20 +186,20 @@ export struct RemoteDesktopKeyRow {
 
   // Keeps nothing: every key and every committed word is sent and dropped.
   @Builder
-  private Field() {
-    TextInput({ text: $$this.typed })
-      .id(FIELD).width(1).height(1).padding(0).opacity(0).accessibilityLevel('no')
-      .enterKeyType(EnterKeyType.Send).enablePreviewText(false)
-      .onAppear((): void => { this.getUIContext().getFocusController().requestFocus(FIELD); })
+  private Field(field: number) {
+    TextInput({ text: this.typed[field] })
+      .id(FIELD + field).width(1).height(1).padding(0).opacity(0).accessibilityLevel('no')
+      .enterKeyType(EnterKeyType.Send)
+      .onAppear((): void => { if (field === this.typing.field) this.focus(); })
       .onWillInsert((value: InsertValue): boolean => {
+        // A mark that ends a word goes in behind it, since the word itself is heard of only afterwards.
+        if (this.typing.word.length > 0) return true;
         this.commit(value.insertValue);
         return false;
       })
-      // An external keyboard types without asking first.
-      .onChange((text: string): void => {
-        if (text.length === 0) return;
-        this.typed = '';
-        this.commit(text);
+      // An external keyboard types without asking first, and so does one that told of the word before.
+      .onChange((text: string, word?: PreviewText): void => {
+        this.read(field, text, word === undefined ? '' : word.value);
       })
       .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => {
         event.keepEditableState();
@@ -173,15 +220,28 @@ export struct RemoteDesktopKeyRow {
         if (this.canControl) this.send(toolbarText(text));
       })
       .onEditChange((editing: boolean): void => {
-        if (!editing && this.editing) this.onClose();
+        if (field !== this.typing.field) return;
+        if (!editing && this.editing) {
+          this.typing.leave();
+          this.onClose();
+        }
         this.editing = editing;
       });
   }
 
   build() {
     Column() {
+      if (this.word.length > 0) {
+        Text(this.word).fontSize(17).maxFontScale(1.3).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.START)
+          .constraintSize({ maxWidth: this.wide - 2 * this.side - 16 })
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 }).borderRadius(12).backgroundColor(this.palette.raised)
+          .border({ width: 0.75, color: this.palette.lineStrong }).hitTestBehavior(HitTestMode.None)
+          .position({ x: this.side + 8, y: -8 }).markAnchor({ y: '100%' });
+      }
       Row() {
-        this.Field();
+        this.Field(0);
+        this.Field(1);
         Scroll() {
           Row() {
             ForEach(this.modifiers(), (mod: RemoteDesktopModifier) => {
@@ -211,7 +271,7 @@ export struct RemoteDesktopKeyRow {
           YuyuIcon({ icon: 'keyboard', iconSize: 22, tint: this.palette.ink });
           YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.ink });
         }
-        .width(58).height(DESKTOP_KEY_ROW).justifyContent(FlexAlign.Center)
+        .width(HIDE_WIDTH).height(DESKTOP_KEY_ROW).justifyContent(FlexAlign.Center)
         .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.55) } })
         .accessibilityGroup(true).accessibilityText(this.copy().hide)
         .onClick((): void => this.onClose());

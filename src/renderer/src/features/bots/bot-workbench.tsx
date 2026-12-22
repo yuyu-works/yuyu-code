@@ -1,5 +1,3 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
-import { currentLocale } from '@renderer/lib/i18n'
 import {
   lazy,
   Suspense,
@@ -52,6 +50,7 @@ import {
   isBotRequestAwaitingApproval,
   resolveBotEmptyPermissionMode,
   type BotChat,
+  type BotRequest,
   type BotStatus,
   type BotView,
 } from '@shared/bots'
@@ -142,6 +141,7 @@ import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { botHost, errorMessage, hostOfBotKey } from '@renderer/lib/host'
+import { waitingWords } from '@renderer/lib/host-words'
 import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod, isWeb } from '@renderer/lib/platform'
@@ -1294,8 +1294,8 @@ interface ChatState {
   waiting: boolean
   /** 该对话存在未读回复（由其对应会话的 unread 注意力标记推导）。 */
   unread: boolean
-  /** A request waiting for the user, its title. */
-  waitingTitle: string | null
+  /** A request waiting for the user. */
+  waitsOn: BotRequest | null
   working: number
   queued: number
   at: number
@@ -1328,7 +1328,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
           summary?.status === 'awaiting_permission',
         waiting: summary?.status === 'awaiting_permission' || (summary?.permissionCount ?? 0) > 0,
         unread: summary?.attention === 'unread',
-        waitingTitle: null,
+        waitsOn: null,
         working: 0,
         queued: 0,
         at: Math.max(chat.updatedAt, summary?.updatedAt ?? 0),
@@ -1348,7 +1348,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       if (!state) continue
       if (isBotRequestAwaitingApproval(request)) {
         state.waiting = true
-        state.waitingTitle ??= request.waitingTitle ?? request.title
+        state.waitsOn ??= request
       } else if (request.status === 'queued' || request.status === 'waiting_host') {
         state.queued++
       } else if (BOT_WORKING_STATUSES.has(request.status)) {
@@ -1962,8 +1962,9 @@ function AllChatsMenu({
       })
     }
     if (!state) return t('chats.idle')
-    if (state.waitingTitle)
-      return t('chats.waiting', { title: displayToolTitle(state.waitingTitle, currentLocale()) })
+    if (state.waitsOn) {
+      return t('chats.waiting', { title: waitingWords(state.waitsOn) ?? state.waitsOn.title })
+    }
     if (state.waiting) return t('chats.waitingAny')
     if (state.running || state.working > 0) {
       return state.queued > 0
@@ -2802,10 +2803,10 @@ export function BotEmptyComposer({
               )}
             </div>
             {isPersonal && (
-              <div className="kpa-handsto" data-personal-specialists="">
+              <p className="kpa-handsto" data-personal-specialists="">
                 {autoRouteSpecialists.length > 0 ? (
                   <>
-                    <span>{t('yuyu:personalAgent.empty.handsToLead')}</span>
+                    {t('yuyu:personalAgent.empty.handsToLead')}
                     {autoRouteSpecialists.slice(0, 6).map((peer) => (
                       <button
                         key={peer.id}
@@ -2822,12 +2823,16 @@ export function BotEmptyComposer({
                         <span>{peer.name}</span>
                       </button>
                     ))}
-                    <span>{t('yuyu:personalAgent.empty.handsToTail')}</span>
+                    {autoRouteSpecialists.length > 6 &&
+                      t('yuyu:personalAgent.empty.handsToMore', {
+                        count: autoRouteSpecialists.length - 6,
+                      })}
+                    {t('yuyu:personalAgent.empty.handsToTail')}
                   </>
                 ) : (
-                  <span>{t('yuyu:personalAgent.empty.noSpecialists')}</span>
+                  t('yuyu:personalAgent.empty.noSpecialists')
                 )}
-              </div>
+              </p>
             )}
           </div>
 

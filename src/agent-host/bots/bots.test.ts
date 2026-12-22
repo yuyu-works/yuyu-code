@@ -34,6 +34,7 @@ import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import { HostError } from '../errors'
+import { setLocale } from '../i18n'
 import { MemoryService } from '../memory/service'
 import { RoutinesManager } from '../routines/manager'
 import { routinesFile } from '../storage'
@@ -850,14 +851,18 @@ describe('BotManager & BotTools', () => {
     expect(r2.status).toBe('queued')
 
     // 3. Offline remote host holds work locally as waiting_host.
-    const rOffline = await manager.dispatch({
-      botId: bot.id,
-      targetHostId: 'host-linux',
-      projectPath: '/srv/api',
-      title: '跑集成测试',
-      prompt: 'Run integration tests',
-    })
+    setLocale('zh-CN')
+    const rOffline = await manager
+      .dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: '跑集成测试',
+        prompt: 'Run integration tests',
+      })
+      .finally(() => setLocale('en'))
     expect(rOffline.status).toBe('waiting_host')
+    expect(rOffline.summary).toBe('Linux Build Box 不在线，上线后自动开始。')
 
     // 4. Remote host reconnect starts the waiting work on its own; the slot is taken, so it queues.
     remoteTargets[0]!.online = true
@@ -1703,6 +1708,19 @@ describe('BotManager & BotTools', () => {
     await expect(manager.revealWorkspace(bot.id, '../bot.json', { remote: true })).rejects.toThrow(
       /workspace|"\.\."/i,
     )
+
+    // A file the app copies or drags out is found only inside the workspace.
+    expect(await manager.workspaceFilePath(bot.id, 'inbox/todo.txt')).toBe(
+      path.join(canonicalWorkspace, 'inbox', 'todo.txt'),
+    )
+    await expect(manager.workspaceFilePath(bot.id, 'gone.txt')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    for (const refused of ['', 'inbox', '../bot.json', '/etc/passwd', 'escape-file.txt']) {
+      await expect(manager.workspaceFilePath(bot.id, refused)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+    }
 
     const headlessManager = new BotManager({
       userDataPath: tmpDir,
@@ -6065,6 +6083,33 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
   })
 
+  it('waits another day when work that is over is tried again while its computer is away', async () => {
+    const manager = makeManager({ waitHostMs: 30 })
+    await manager.load()
+    const bot = await makeBot(manager)
+    const { id } = await dispatchRemote(manager, bot.id)
+    const work = async () => (await manager.workOf(bot.id)).find((r) => r.id === id)!
+    clock += 60
+    await vi.waitFor(async () => expect((await work()).status).toBe('expired'))
+
+    // The computer that never came back is most likely still away when the user tries again.
+    const again = { status: 'waiting_host', waitingSince: clock, endedAt: null, error: null }
+    await expect(manager.retryPending(id)).resolves.toMatchObject(again)
+    await manager.cancelRequest(id)
+    expect((await work()).status).toBe('cancelled')
+    await expect(manager.retryPending(id)).resolves.toMatchObject(again)
+    expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
+
+    // Trying it once more changes nothing: it already waits, and says why.
+    await expect(manager.retryPending(id)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await work()).toMatchObject(again)
+
+    online = true
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    await vi.waitFor(async () => expect((await work()).status).toBe('running'))
+    expect(remoteCalls.filter((c) => c.kind === 'dispatch_session')).toHaveLength(1)
+  })
+
   it('resumes work its computer cut off once, and waits for the user when cut off again', async () => {
     online = true
     const manager = makeManager()
@@ -8560,6 +8605,150 @@ describe('Bot work host-restart reconciliation for waitingBackground, waiting_us
     expect(
       sessions.sent.slice(sentBeforeThird).some((s) => s.sessionId === pausedReq.sessionId),
     ).toBe(false)
+  })
+
+  describe('work that waits for the user when a restart cuts it off', () => {
+    let first: BotManager
+
+    beforeEach(async () => {
+      let cards = 0
+      sessions.bridge.addBotWorkRequestEntry = vi.fn(async () => `card-${++cards}`)
+      first = makeManager()
+      await first.load()
+    })
+
+    async function start(handle: string): Promise<BotRequest> {
+      const bot = await first.create({
+        name: handle,
+        handle,
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      return first.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Export the orders',
+        prompt: 'Export the orders',
+      })
+    }
+
+    const ask = (request: BotRequest): Promise<unknown> =>
+      first.onWorkPermissionRequested({
+        botId: request.botId,
+        botRequestId: request.id,
+        workSessionId: request.sessionId!,
+        requestId: `perm-${request.id}`,
+        toolEntryId: 'tool-1',
+        toolTitle: 'python3 export.py',
+        toolKind: 'execute',
+        agentId: 'claude-code',
+        hostId: null,
+        hostName: 'MacBook Pro',
+        projectPath: '/Users/dev/app',
+        locations: [],
+        reason: 'risky',
+        requiresUser: true,
+        permission: {
+          requestId: `perm-${request.id}`,
+          options: [{ id: 'allow', name: 'Allow once', kind: 'allow_once' }],
+        },
+      })
+
+    const read = async (manager: BotManager, request: BotRequest): Promise<BotRequest> =>
+      (await manager.workOf(request.botId))[0]!
+
+    const waitsOnCard = (request: BotRequest): boolean =>
+      Boolean(request.escalatedEntryId || request.waitingTitle) ||
+      request.waitingUserSince !== undefined ||
+      request.askedAt !== undefined
+
+    /** Ends the host and starts it again, with the sessions as it finds them then. */
+    async function restart(
+      how: 'quit' | 'crash',
+      cut: readonly (readonly [BotRequest, { waitingForUser: boolean }])[],
+    ): Promise<BotManager> {
+      await first.dispose()
+      clock += 5_000
+      for (const [request, { waitingForUser }] of cut) {
+        // Quitting stops the agents, so the turn it cuts off is recorded as failed as well.
+        workStates.set(request.sessionId!, {
+          status: 'closed',
+          permissionCount: 0,
+          error: how === 'quit' ? 'Claude Code exited before finishing this turn' : null,
+          lastTurnEndedAt: how === 'quit' ? clock : null,
+          lastTurnReason: how === 'quit' ? 'failed' : null,
+          workPending: false,
+          interrupted: {
+            at: clock - 100,
+            reason: how === 'quit' ? 'restart' : 'crash',
+            waitingForUser,
+          },
+        })
+      }
+      const next = makeManager()
+      await next.load()
+      return next
+    }
+
+    async function expectResumes(manager: BotManager, request: BotRequest): Promise<void> {
+      expect(sessions.sent.some((s) => s.sessionId === request.sessionId)).toBe(false)
+      await manager.retryPending(request.id)
+      expect(await read(manager, request)).toMatchObject({ status: 'running' })
+      expect(sessions.sent.some((s) => s.sessionId === request.sessionId)).toBe(true)
+    }
+
+    it.each(['quit', 'crash'] as const)('keeps waiting after a %s, its card gone', async (how) => {
+      const request = await start('asker')
+      await ask(request)
+      const asking = await read(first, request)
+      expect(asking.status).toBe('waiting_user')
+      expect(waitsOnCard(asking)).toBe(true)
+
+      const second = await restart(how, [[request, { waitingForUser: true }]])
+      await vi.waitFor(async () => {
+        const restored = await read(second, request)
+        expect(restored).toMatchObject({ status: 'waiting_user', error: null })
+        expect(waitsOnCard(restored)).toBe(false)
+      })
+
+      // Opening its session reads the same state again.
+      await second.onLocalSessionUpdate({
+        ...workStates.get(request.sessionId!)!,
+        sessionId: request.sessionId!,
+        status: 'ready',
+      })
+      expect(await read(second, request)).toMatchObject({ status: 'waiting_user', error: null })
+      await expectResumes(second, request)
+    })
+
+    it('is not failed by a quit once it gave its slot up, or while its Bot is paused', async () => {
+      const released = await start('released')
+      await ask(released)
+      clock += 31 * 60_000
+      const running = await start('paused')
+      await first.setPaused(running.botId, true)
+      await vi.waitFor(async () => {
+        expect((await read(first, released)).status).toBe('approval_timeout')
+      })
+
+      const second = await restart('quit', [
+        [released, { waitingForUser: true }],
+        [running, { waitingForUser: false }],
+      ])
+      await vi.waitFor(async () => {
+        expect((await read(second, running)).status).toBe('waiting_user')
+      })
+      await second.list()
+      expect(await read(second, released)).toMatchObject({
+        status: 'approval_timeout',
+        error: null,
+      })
+      expect(await read(second, running)).toMatchObject({ status: 'waiting_user', error: null })
+      await expectResumes(second, released)
+      await second.setPaused(running.botId, false)
+      await expectResumes(second, running)
+    })
   })
 
   it('reconciles orphaned missing local sessions and settled waiting_user requests cleanly on startup', async () => {
@@ -11646,7 +11835,11 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       kind: 'tool',
       id: 'tool-entry-bash',
       toolCallId: 'call-1',
-      title: 'Run shell command',
+      title: 'https network access to example.com',
+      titleTemplate: {
+        key: 'codex.approval.networkTitle',
+        params: { protocol: 'https', host: 'example.com' },
+      },
       toolKind: 'execute',
       status: 'pending',
       locations: [],
@@ -11769,7 +11962,11 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(h.post).toHaveBeenCalledTimes(1)
     expect(h.post).toHaveBeenCalledWith(
       h.mainId,
-      expect.objectContaining({ kind: 'bot_work_request', content: h.entry.content }),
+      expect.objectContaining({
+        kind: 'bot_work_request',
+        toolTitleTemplate: h.entry.titleTemplate,
+        content: h.entry.content,
+      }),
     )
     await expect(
       h.manager.answerWorkRequestFromBot({
@@ -11791,6 +11988,20 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       answer: { optionId: 'allow-once' },
     })
     expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), result]])
+  })
+
+  it('passes on the plain text a computer before 0.2.6 lists access in', async () => {
+    const h = await remoteApproval()
+    const content = [{ type: 'markdown', markdown: '- Network access' }]
+    const options = [
+      { id: 'allow_permissions_turn', name: 'Allow for this turn', kind: 'allow_once' },
+      { id: 'reject_permissions', name: 'Deny, and keep going', kind: 'reject_once' },
+    ]
+    const permission = { ...h.entry.permission, options }
+    const asked = { ...h.entry, title: 'More permissions', toolKind: 'other', content, permission }
+    h.read.mockResolvedValue({ ok: true, data: [asked] })
+    await h.poll()
+    expect(h.post).toHaveBeenCalledWith(h.mainId, expect.objectContaining({ content }))
   })
 
   it.each([

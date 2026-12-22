@@ -333,36 +333,40 @@ struct ComposerArea: View {
           slow: model.host.isSlow ? model.host.slowSentence : nil
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if model.handover == nil, !model.switched, let notice = model.providerSwitchNotice {
-        ProviderSwitchTab(
-          agentId: agentId,
-          notice: notice,
-          undo: model.undoProviderSwitch
-        )
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if model.handover == nil, !model.switched, let agent = model.switchingTo, agent != session.agentId {
-        SwitchTab(
-          agentId: agent, name: model.host.agentName(agent), summarize: $model.switchSummarize,
-          undo: model.cancelSwitch
-        )
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if !running, let limit = RateLimitCard.resolve(model, session) {
-        RateLimitCard(model: model, session: session, resolved: limit)
+      } else {
+        if model.handover == nil, !model.switched, let notice = model.providerSwitchNotice {
+          ProviderSwitchTab(
+            agentId: agentId,
+            notice: notice,
+            undo: model.undoProviderSwitch
+          )
           .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if !displayedQueue.isEmpty {
-        let canTuckUnderTray =
-          model.heldCards.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
-        ComposerQueue(
-          model: model,
-          queue: displayedQueue,
-          paused: session.queuePaused,
-          running: running,
-          open: $queueOpen,
-          composerTopY: trayTop,
-          keyboardFocused: isKeyboardDocked,
-          tuckedUnderTray: canTuckUnderTray
-        )
-        .zIndex(0)
+        } else if model.handover == nil, !model.switched, let agent = model.switchingTo, agent != session.agentId {
+          SwitchTab(
+            agentId: agent, name: model.host.agentName(agent), summarize: $model.switchSummarize,
+            undo: model.cancelSwitch
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if !running, let limit = RateLimitCard.resolve(model, session) {
+          RateLimitCard(model: model, session: session, resolved: limit)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        // Also under those: a limit pauses the queue, and what waits in it goes on with its Resume.
+        if !displayedQueue.isEmpty {
+          let canTuckUnderTray =
+            model.heldCards.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
+          ComposerQueue(
+            model: model,
+            queue: displayedQueue,
+            paused: session.queuePaused,
+            running: running,
+            open: $queueOpen,
+            composerTopY: trayTop,
+            keyboardFocused: isKeyboardDocked,
+            tuckedUnderTray: canTuckUnderTray
+          )
+          .zIndex(0)
+        }
       }
       if !model.heldCards.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
@@ -700,7 +704,7 @@ struct ComposerArea: View {
         .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
         .layoutPriority(1)
         .offline(!connected || model.handover != nil)
-        .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+        .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
       }
       Spacer(minLength: 0)
       Button {

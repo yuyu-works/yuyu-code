@@ -32,6 +32,7 @@ import type {
   HostSummary,
   MarketplaceCategory,
   MarketplaceSpace,
+  OpenRequest,
   PairingQueueNotificationSummary,
   PendingPairingCard,
   QuestionAnswer,
@@ -87,6 +88,7 @@ import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppSt
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
+import { hasPhoneScreen } from '../state/MainWindow';
 import { resolveNotificationPermission } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
@@ -363,6 +365,7 @@ struct Index {
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
+  @State phoneScreen: boolean = false;
   @State viewportWidth: number = 0;
   @State viewportHeight: number = 0;
   @State sidebarOpenWide: boolean = true;
@@ -433,8 +436,10 @@ struct Index {
     return stringsFor(resolveLanguage(this.store.languagePreference, this.systemLanguage));
   }
 
+  // A phone that a video or a desktop turned keeps one column. The split slots would rebuild the page showing it.
   private effectiveViewportWidth(): number {
-    return this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    const width = this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    return this.phoneScreen ? Math.min(width, this.effectiveViewportHeight()) : width;
   }
 
   private effectiveViewportHeight(): number {
@@ -2000,11 +2005,12 @@ struct Index {
       const replyText = (link.replyText ?? '').trim();
       if (replyText.length > 0) {
         const items = this.store.globalNeedItems();
-        const targetItem = items.find((it: NeedItem): boolean =>
-          it.hostId === link.hostId && it.sessionId === fullSessionId &&
-          it.request?.kind === 'questions' && !!link.requestId &&
-          it.request.entry?.question?.requestId === link.requestId);
-        const q = targetItem?.request?.entry?.question;
+        const asked = items
+          .filter((it: NeedItem): boolean => it.hostId === link.hostId && it.sessionId === fullSessionId)
+          .map((it: NeedItem): OpenRequest | undefined => it.request?.asks ?? it.request)
+          .find((req: OpenRequest | undefined): boolean =>
+            req?.kind === 'questions' && !!link.requestId && req.entry?.question?.requestId === link.requestId);
+        const q = asked?.entry?.question;
         if (q !== undefined) {
           const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
           try {
@@ -2779,6 +2785,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -2823,6 +2830,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
         onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
         onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
@@ -3220,6 +3228,7 @@ struct Index {
       .padding(this.store.showsOnboarding || this.isGated() || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
+        this.phoneScreen = hasPhoneScreen();
         if (typeof newArea.width === 'number' && newArea.width > 0) {
           this.viewportWidth = newArea.width;
         }
@@ -3816,6 +3825,7 @@ struct Index {
         showBackButton: false,
         isDark: this.isDark(),
         topInset: 0,
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -3879,6 +3889,7 @@ struct Index {
           lang: this.strings().language,
           isDark: this.isDark(),
           onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+          onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
           onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
           onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
           onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, this.activeBotHostId); },

@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,8 +68,13 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
+import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
+import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
+import com.anzhiyu.yuyucode.android.ui.requests.permissionActionTagKey
 import com.anzhiyu.yuyucode.kit.client.answerBotSshAccess
+import com.anzhiyu.yuyucode.kit.model.AnsweredQuestion
+import com.anzhiyu.yuyucode.kit.model.AskingBot
 import com.anzhiyu.yuyucode.kit.model.BotChannelReplyEntry
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
@@ -99,6 +104,7 @@ import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionResult
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.approvalWords
 import java.util.Locale
 
 // ============================================================================
@@ -1484,6 +1490,7 @@ fun BotWorkRequestCard(
     entry: BotWorkRequestEntry,
     app: AppModel,
     host: HostModel,
+    hostState: HostUiState,
     sessionId: String,
     onOpenWorkSession: (targetHostId: String?, sessionId: String) -> Unit,
     onAnswer: ((decision: String, payload: Map<String, Any?>) -> Unit)? = null,
@@ -1498,11 +1505,19 @@ fun BotWorkRequestCard(
     var busy by remember(entry.id) { mutableStateOf(false) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
 
-    val title = McpCall.displayTitle(entry.toolTitle).ifBlank {
+    val title = entry.displayTitle.ifBlank {
         entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
     }
 
+    val asker = entry.askedBy
+    val askingBot = asker?.let { hostState.bot(it.botId) }
+
     if (!entry.waits) {
+        val answered = (entry.permissionResult as? PermissionResult.Answered)?.details?.questions?.singleOrNull()
+        if (asker != null && answered != null) {
+            BotAnsweredQuestion(asker = asker, askingBot = askingBot, answered = answered, host = host, modifier = modifier)
+            return
+        }
         val (status, tint) = when (val res = entry.permissionResult) {
             is PermissionResult.Answered -> {
                 val allowed = res.kind.allows || res.optionId.lowercase(Locale.ROOT).contains("allow")
@@ -1517,7 +1532,7 @@ fun BotWorkRequestCard(
         }
         BotSettledCardLine(
             icon = YuyuIcon.Shield,
-            title = title,
+            title = listOfNotNull(asker?.botName, title).joinToString(" · "),
             status = status,
             statusTint = tint,
             onClick = if (entry.workSessionId.isNotBlank()) {
@@ -1559,6 +1574,7 @@ fun BotWorkRequestCard(
         }
     }
 
+    val words = remember(entry, title) { entry.approvalWords(title) }
     val shape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier
@@ -1579,16 +1595,39 @@ fun BotWorkRequestCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AgentMark(agentId = entry.workAgentId, size = 18.dp)
+                if (askingBot != null) {
+                    BotAvatarView(
+                        avatar = askingBot.avatar,
+                        name = askingBot.name,
+                        size = 24.dp,
+                        botId = askingBot.id,
+                        host = host,
+                    )
+                } else {
+                    AgentMark(agentId = entry.workAgentId, size = 18.dp)
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    if (asker != null) {
+                        Text(
+                            text = if (entry.workSessionTitle.isBlank()) {
+                                YuyuStrings.tf("%@ asks you", asker.botName)
+                            } else {
+                                YuyuStrings.tf("%@ asks you: %@", asker.botName, entry.workSessionTitle)
+                            },
+                            style = YuyuType.tag,
+                            color = colors.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
-                        text = title,
+                        text = words.heading ?: YuyuStrings.t(permissionActionTagKey(entry.toolKind)),
                         style = YuyuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val meta = listOfNotNull(
+                    val meta = if (asker != null) "" else listOfNotNull(
                         entry.workSessionTitle.takeIf { it.isNotBlank() },
                         entry.workHostName?.takeIf { it.isNotBlank() },
                     ).joinToString(" · ")
@@ -1616,25 +1655,9 @@ fun BotWorkRequestCard(
                 }
             }
 
-            val detail = entry.reason?.takeIf { it.isNotBlank() } ?: entry.rawInput?.takeIf { it.isNotBlank() }
-            if (detail != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(colors.subtle)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = detail,
-                        style = YuyuType.code.copy(fontSize = 12.sp),
-                        color = colors.ink2,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            words.command?.let { RequestCodePreviewBox(text = it, openHeight = 260.dp) }
             AskedAccessRows(syntheticBotWorkToolEntry(entry))
+            words.reason?.let { RequestReasonQuote(it) }
 
             if (!error.isNullOrBlank()) {
                 Text(text = error!!, style = YuyuType.tag, color = colors.dangerStrong)
@@ -1643,7 +1666,7 @@ fun BotWorkRequestCard(
             if (needsComplexInteraction) {
                 if (onFocusPending != null) {
                     YuyuButton(
-                        text = YuyuStrings.t("Review below"),
+                        text = YuyuStrings.t(if (perm.questions.isNullOrEmpty()) "Review below" else "Answer below"),
                         style = YuyuButtonStyle.Primary,
                         compact = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -1712,6 +1735,55 @@ fun BotWorkRequestCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/** An answered question of another Bot: what it asked, and what the user said. */
+@Composable
+private fun BotAnsweredQuestion(
+    asker: AskingBot,
+    askingBot: BotView?,
+    answered: AnsweredQuestion,
+    host: HostModel,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(11.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 3.dp)
+            .clip(shape)
+            .background(colors.subtle)
+            .border(0.5.dp, colors.lineSubtle, shape)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (askingBot != null) {
+            BotAvatarView(
+                avatar = askingBot.avatar,
+                name = askingBot.name,
+                size = 18.dp,
+                botId = askingBot.id,
+                host = host,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = YuyuStrings.tf("%@ asked: %@", asker.botName, answered.question),
+                style = YuyuType.tag,
+                color = colors.ink3,
+            )
+            Text(
+                text = when {
+                    !answered.answered -> YuyuStrings.t("You skipped it")
+                    answered.answer.isNullOrBlank() -> YuyuStrings.t("Answered")
+                    else -> YuyuStrings.tf("You answered: %@", answered.answer)
+                },
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
         }
     }
 }

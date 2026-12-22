@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.terminal
 
 import android.os.SystemClock
+import android.text.InputType
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -519,6 +520,10 @@ internal fun TerminalHiddenImeField(
     clearEpoch: Int,
     onSendBytes: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Off, a keyboard hands over every Latin letter at once instead of the word it belongs to. */
+    suggestions: Boolean = true,
+    /** Called with the text an input method is still composing, which has not been sent. */
+    onComposingChange: (String) -> Unit = {},
 ) {
     var fieldValue by remember(controller, clearEpoch) { mutableStateOf(TextFieldValue("")) }
     var resetGeneration by remember(controller, clearEpoch) {
@@ -538,10 +543,13 @@ internal fun TerminalHiddenImeField(
         }
     }
 
-    val platformInterceptor = remember(controller) {
+    val platformInterceptor = remember(controller, suggestions) {
         PlatformTextInputInterceptor { request, nextHandler ->
             nextHandler.startInputMethod { outAttributes ->
                 val base = request.createInputConnection(outAttributes)
+                if (!suggestions) {
+                    outAttributes.inputType = outAttributes.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                }
                 TerminalImeInputConnectionWrapper(
                     target = base,
                     controller = controller,
@@ -561,6 +569,7 @@ internal fun TerminalHiddenImeField(
                 )
                 fieldValue = result.nextFieldValue
                 resetGeneration = result.resetGeneration
+                onComposingChange(result.nextFieldValue.text)
                 result.bytesToSend?.let { latestOnSendBytes(it) }
             },
             singleLine = true,

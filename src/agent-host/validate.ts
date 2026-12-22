@@ -15,10 +15,10 @@ import {
   MAX_SESSION_ORDER,
   PINNED_NO_PROJECT_KEY,
   THOUGHT_TRANSLATE_MAX_CHARS,
-  type AgentInstallMethod,
   type HostMethod,
   type HostParams,
   type PinnedSessionSortMode,
+  type ProgramMethod,
   type SessionCreateWorktree,
   type SessionPinScope,
   type SideChatImageInput,
@@ -118,6 +118,7 @@ import {
   type BotWebhookInput,
 } from '@shared/bots'
 import { isBotDeliveryAction, parseBotDelivery } from '@shared/bot-delivery'
+import { MAX_BOT_ORDER } from '@shared/bot-order'
 import {
   parseSessionBrowserTabs,
   type BrowserCallAnswer,
@@ -362,6 +363,7 @@ import {
   pageCloseParams,
   pageDataParams,
   pageMediaParams,
+  pluginJobImageParams,
   pluginJobParams,
   pluginJobRetryDownloadParams,
 } from './plugin-runtime/page-requests'
@@ -380,6 +382,7 @@ import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { LETTER_MARKS, letterYear } from '@shared/yuyu/letter' // yuyu: ours
 import {
   validateApiKeyValue,
   validateProviderCreate,
@@ -436,12 +439,15 @@ const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const BUNDLE_VALUE_CHARS = 16_384
 // Attachments the drafts name, checked once at launch.
 const HELD_ATTACHMENTS = 100_000
-const INSTALL_METHODS: ReadonlySet<unknown> = new Set<AgentInstallMethod['id']>([
+const INSTALL_METHODS: ReadonlySet<unknown> = new Set<ProgramMethod>([
   'archive',
   'brew',
   'script',
   'winget',
   'npm',
+  'pnpm',
+  'bun',
+  'yarn',
 ])
 
 type Fields = Record<string, unknown>
@@ -2292,6 +2298,12 @@ function sessionId(o: Fields): string {
   return string(o, 'sessionId', SESSION_ID_CHARS)
 }
 
+/** yuyu: Only a letter this version knows, so no other text reaches YUYU.API. */
+function letterId(o: Fields): string {
+  if (letterYear(o.id) === null) throw invalidParams('id must name a letter')
+  return o.id as string
+}
+
 function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
   const o = fields(params)
   const base = { sessionId: sessionId(o), requestId: string(o, 'requestId', ID_CHARS) }
@@ -3492,11 +3504,11 @@ export function createValidators(
       const o = fields(params)
       const method = o.method
       if (method !== undefined && !INSTALL_METHODS.has(method)) {
-        throw invalidParams('method must be archive, brew, script, winget or npm')
+        throw invalidParams('method must be archive, brew, script, winget, npm, pnpm, bun or yarn')
       }
       return {
         agentId: agentId(o),
-        ...(method !== undefined ? { method: method as AgentInstallMethod['id'] } : {}),
+        ...(method !== undefined ? { method: method as ProgramMethod } : {}),
       }
     },
     'agents.installOffer': agent,
@@ -5759,6 +5771,17 @@ export function createValidators(
         ...(o.routingMode !== undefined ? { routingMode: o.routingMode } : {}),
       }
     },
+    'bots.setOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length === 0 || o.order.length > MAX_BOT_ORDER) {
+        throw invalidParams(`order must be an array of 1 to ${MAX_BOT_ORDER} Bot IDs`)
+      }
+      if (!o.order.every(isBotId)) throw invalidParams('Each order entry must be a valid Bot ID')
+      return {
+        order: [...new Set(o.order)],
+        ...(o.ifUnset === undefined ? {} : { ifUnset: flag(o, 'ifUnset') }),
+      }
+    },
     'bots.reassign': (params): BotReassignParams => {
       if (!personalAgentV1) throw personalAgentV1DisabledError()
       const o = fields(params)
@@ -6474,6 +6497,7 @@ export function createValidators(
     'plugins.jobCancel': pluginJobParams,
     'plugins.jobRetryDownload': pluginJobRetryDownloadParams,
     'plugins.jobCheckStatus': pluginJobParams,
+    'plugins.jobImage': pluginJobImageParams,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)
@@ -7037,6 +7061,19 @@ export function createValidators(
     'star.add': none,
     'star.dismiss': none,
     'star.opened': none,
+    // yuyu: the letter New session's pet brings
+    'letter.state': (params) => {
+      const { providerId } = fields(params)
+      return providerId === undefined ? {} : { providerId: validateProviderId(providerId) }
+    },
+    'letter.claim': (params) => ({ id: letterId(fields(params)) }),
+    'letter.mark': (params) => {
+      const o = fields(params)
+      const mark = LETTER_MARKS.find((known) => known === o.mark)
+      if (!mark) throw invalidParams('mark must be read, hidden or shown')
+      return { id: letterId(o), mark }
+    },
+    'letter.year': (params) => ({ id: letterId(fields(params)) }),
     'media.open': (params) => {
       const o = fields(params)
       return { ...mediaFile(o), sessionId: sessionId(o) }

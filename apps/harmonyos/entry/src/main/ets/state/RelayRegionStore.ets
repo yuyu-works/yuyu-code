@@ -388,9 +388,16 @@ class RelayRegionStore {
     }
   }
 
-  /** Cancels in-flight relay probes on network switches so stale sockets never block retries. */
+  /**
+   * Forgets the relays' failures on the network before, and cancels in-flight relay probes so stale
+   * sockets never block retries.
+   */
   networkChanged(): void {
+    const cleared = this.failureTracker.clearFailures();
     this.cancelMeasurements();
+    if (cleared) {
+      this.publish();
+    }
   }
 
   /** Cancels any pending or active speed test and clears in-flight state immediately. */

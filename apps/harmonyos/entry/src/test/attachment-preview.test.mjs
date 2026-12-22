@@ -331,3 +331,18 @@ test('AttachmentTray reuses MediaViewerSheet with item reconciliation, pinch-swi
   assert.doesNotMatch(appStoreSource, /if \(saved\) box\?\.releaseTiles\(tiles\)/);
   assert.doesNotMatch(appStoreSource, /if \(queued\) box\?\.releaseTiles\(tiles\)/);
 });
+
+test('a video with a pager ends above it, so that the whole bar of the player can be used', async () => {
+  const { MEDIA_CONTROLS_TOP, mediaVideoBox } = await import('../main/ets/state/MediaViewerLayout.ts');
+  const paged = mediaVideoBox(true);
+  assert.ok(paged.top + paged.height < MEDIA_CONTROLS_TOP);
+  const alone = mediaVideoBox(false);
+  assert.ok(alone.height > paged.height);
+  assert.equal(alone.top, paged.top);
+
+  const video = viewerSource.match(/ Video\([\s\S]*?;\n/)[0];
+  assert.match(video, /\.height\(`\$\{mediaVideoBox\(this\.hasPager\(\)\)\.height\}%`\)/);
+  assert.match(video, /\.position\(\{ x: 0, y: `\$\{mediaVideoBox\(this\.hasPager\(\)\)\.top\}%` \}\)/);
+  const controls = viewerSource.slice(viewerSource.indexOf('// Bottom capsule controls'));
+  assert.match(controls, /\.position\(\{ x: 0, y: `\$\{MEDIA_CONTROLS_TOP\}%` \}\)/);
+});

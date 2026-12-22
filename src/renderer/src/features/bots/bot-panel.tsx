@@ -1,5 +1,3 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
-import { currentLocale } from '@renderer/lib/i18n'
 import {
   memo,
   useCallback,
@@ -91,7 +89,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
-import { hostWords } from '@renderer/lib/host-words'
+import { hostWords, waitingWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -132,6 +130,7 @@ import {
 import { refreshBotMemory } from './bot-memory-store'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import {
+  useAskedHere,
   useBotOpenChatSummaries,
   useBotRunningWorkflowTasks,
   useBotTaskExtras,
@@ -160,7 +159,8 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
-import { formatPersonalActionError } from './personal-agent'
+import { openBotChat } from './open-bot-chat'
+import { formatPersonalActionError, useIsPersonalBot } from './personal-agent'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
@@ -333,6 +333,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
+  const askedHere = useAskedHere(bot)
+  const isPersonal = useIsPersonalBot(bot.id)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
   const needsYou = useMemo(
     () =>
@@ -342,8 +344,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         channels,
         sessionsById: chatSummaries,
         workflowTasks,
+        askedHere,
       }),
-    [bot, channels, chatSummaries, requests, workflowTasks],
+    [askedHere, bot, channels, chatSummaries, requests, workflowTasks],
   )
 
   useEffect(() => {
@@ -365,7 +368,13 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const totalWaiting = waitingTasks + waitingMemory
   const dayStart = startOfDay(now)
   const todayDoneExtras = extras.filter((row) => row.group === 'done' && row.at >= dayStart).length
-  const todayTotal = Math.max(bot.todayCount, lists.today.length + todayDoneExtras)
+  // The jobs the assistant hands out are its own to follow, and it lists them.
+  const handedToday = isPersonal
+    ? (bot.handoffs ?? []).filter(
+        (item) => item.fromBotId === bot.id && !item.reassignedTo && item.createdAt >= dayStart,
+      ).length
+    : 0
+  const todayTotal = Math.max(bot.todayCount + handedToday, lists.today.length + todayDoneExtras)
   const previewBot = previewFile ? (byId[previewOwnerBotId] ?? bot) : bot
   const isSubpage =
     (view === 'tasks' && tasksPage.kind !== 'list') || (view === 'space' && previewFile !== null)
@@ -945,7 +954,13 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
       const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || !sessionId) return
+      if (!sessionId) return
+      if (!chat) {
+        if (request.escalatedSessionId) {
+          openBotChat(bot.id, sessionId, request.escalatedEntryId ?? null)
+        }
+        return
+      }
       void revealBotRequest(sessionId, request)
       showChat(bot.id, chat.id)
     },
@@ -1279,6 +1294,27 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
 
 function Sep() {
   return <span className="kbp-sep-dot">·</span>
+}
+
+/** Where a job in a row came from, then `children`. A chat named after the job adds nothing. */
+function RowOrigin({
+  bot,
+  request,
+  children,
+}: {
+  bot: BotView
+  request: BotRequest
+  children: ReactNode
+}) {
+  const { kind, label } = useBotRequestSource(bot, request, 'detail')
+  const named = kind !== 'chat' || label !== request.title
+  return (
+    <>
+      {named && <TaskOrigin bot={bot} request={request} />}
+      {named && children && <Sep />}
+      {children}
+    </>
+  )
 }
 
 function SolidStopIcon({
@@ -1744,8 +1780,7 @@ function TaskRow({
       ? t('tasks.interruptedMeta')
       : choosing
         ? request.delivery?.summary || request.title
-        : displayToolTitle(request.waitingTitle ?? '', currentLocale()) ||
-          t('tasks.approvalWaitingHint')
+        : (waitingWords(request) ?? t('tasks.approvalWaitingHint'))
 
     return (
       <div
@@ -1898,13 +1933,9 @@ function TaskRow({
           </span>
           <span className="kbp-it__d">{t('tasks.hostOffline', { host: targetHostName })}</span>
           <span className="kbp-it__m">
-            <TaskOrigin bot={bot} request={request} />
-            {hours !== null && (
-              <>
-                <Sep />
-                <span>{t('tasks.hoursLeft', { count: hours })}</span>
-              </>
-            )}
+            <RowOrigin bot={bot} request={request}>
+              {hours !== null && <span>{t('tasks.hoursLeft', { count: hours })}</span>}
+            </RowOrigin>
           </span>
           <div className="kbp-ask__acts">
             {!offline && (
@@ -2094,13 +2125,11 @@ function TaskRow({
       : t('tasks.queuedAt', { position: position ?? 1 })
     endNode = <span>{waitText}</span>
     meta = (
-      <>
-        <TaskOrigin bot={bot} request={request} />
-        <Sep />
+      <RowOrigin bot={bot} request={request}>
         <span className="kbp-trow__tail" title={place}>
           {place}
         </span>
-      </>
+      </RowOrigin>
     )
     quickActs = (
       <>
@@ -2542,7 +2571,7 @@ function TaskDetail({
   const workingDetail = interruptedWaiting
     ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
     : approvalWaiting || released
-      ? displayToolTitle(request.waitingTitle ?? t('tasks.steps.waitingAnswer'), currentLocale())
+      ? (waitingWords(request) ?? t('tasks.steps.waitingAnswer'))
       : sessionLost
         ? t('tasks.stepSessionLost')
         : status === 'failed' || status === 'cancelled' || status === 'expired'

@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.util.Locale
 
 // ============================================================================
@@ -1994,13 +1995,25 @@ data class BotWorkRequestEntry(
     val toolKind: ToolEntry.Kind = ToolEntry.Kind.OTHER,
     val locations: List<ToolEntry.Location> = emptyList(),
     val rawInput: String? = null,
+    /** The lists of the access it asks for; empty where it asks for none or its computer sent no list. */
+    val content: List<ToolContent> = emptyList(),
     val permission: PendingPermission? = null,
     val permissionResult: PermissionResult? = null,
     val reason: String? = null,
     val after: String? = null,
+    /** What [toolTitle] says when Kettu wrote it. */
+    val toolTitleTemplate: HostMessage? = null,
+    /** The Bot whose work asks, in the chat of the assistant that handed the work out. */
+    val askedBy: AskingBot? = null,
 ) {
     val waits: Boolean get() = permission != null && permissionResult == null
 }
+
+@Serializable
+data class AskingBot(
+    val botId: String = "",
+    val botName: String = "",
+)
 
 /** External group reply review card or settled status line (`kind: "bot_channel_reply"`). */
 @Serializable
