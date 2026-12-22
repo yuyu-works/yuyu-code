@@ -1485,17 +1485,21 @@ private fun NewSessionBodyList(
                                             app.showToast(YuyuStrings.t("Thank you for starring Kettu!"))
                                         }
                                         .onFailure {
-                                            runCatching {
-                                                selectedHost.client.starOpened()
-                                                CustomTabsIntent.Builder().build()
-                                                    .launchUrl(context, Uri.parse(YuyuBrand.REPOSITORY_URL))
+                                            if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(YuyuBrand.REPOSITORY_URL)) {
+                                                runCatching {
+                                                    selectedHost.client.starOpened()
+                                                    CustomTabsIntent.Builder().build()
+                                                        .launchUrl(context, Uri.parse(YuyuBrand.REPOSITORY_URL))
+                                                }
                                             }
                                         }
                                 } else {
-                                    runCatching { selectedHost.client.starOpened() }
-                                    runCatching {
-                                        CustomTabsIntent.Builder().build()
-                                            .launchUrl(context, Uri.parse(YuyuBrand.REPOSITORY_URL))
+                                    if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(YuyuBrand.REPOSITORY_URL)) {
+                                        runCatching { selectedHost.client.starOpened() }
+                                        runCatching {
+                                            CustomTabsIntent.Builder().build()
+                                                .launchUrl(context, Uri.parse(YuyuBrand.REPOSITORY_URL))
+                                        }
                                     }
                                     app.dismissStar()
                                 }

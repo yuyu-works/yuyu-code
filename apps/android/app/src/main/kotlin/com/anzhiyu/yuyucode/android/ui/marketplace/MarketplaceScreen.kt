@@ -68,6 +68,7 @@ import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
@@ -84,6 +85,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
+import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addSkill
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
@@ -207,8 +209,51 @@ fun MarketplaceScreen(
 ) {
     val _lang = LocalLanguageVersion.current
     val appState by app.state.collectAsState()
-    val accountStatus by app.account.status.collectAsState()
     val colors = Palette.colors
+
+    if (!appState.instancePolicy.allowPublicMarketplace) {
+        SettingsLazyPage(
+            title = YuyuStrings.t("Marketplace"),
+            onBack = onBack,
+        ) {
+            item(key = "marketplace_disabled_policy") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.subtle)
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Shield, size = 28.dp, tint = colors.ink2)
+                    }
+                    Text(
+                        text = YuyuInstanceStrings.t("Marketplace isn’t available here"),
+                        style = YuyuType.navTitle,
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = YuyuInstanceStrings.t(
+                            "Company servers stay off the internet, so the marketplace isn’t available. Ask IT for plugins or skills.",
+                        ),
+                        style = YuyuType.body,
+                        color = colors.ink3,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val accountStatus by app.account.status.collectAsState()
     val scope = rememberCoroutineScope()
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
 

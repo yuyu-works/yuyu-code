@@ -89,7 +89,10 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -229,6 +232,7 @@ fun WelcomeScreen(
     var scannerVisible by remember { mutableStateOf(false) }
     var scannerSubmission by remember { mutableStateOf<String?>(null) }
     var scannerOpens by remember { mutableIntStateOf(0) }
+    var addCompanyServerVisible by remember { mutableStateOf(false) }
 
     // Notifications step preferences (4 switches matching g13-system/notify.html)
     var notifyPermissions by remember { mutableStateOf(true) }
@@ -249,6 +253,7 @@ fun WelcomeScreen(
 
     fun openGitHubStar() {
         app.dismissStar()
+        if (!InstanceExternalLinkPolicy.canOpen(GITHUB_REPO_URL)) return
         runCatching {
             CustomTabsIntent.Builder().setShowTitle(true).build()
                 .launchUrl(activity, Uri.parse(GITHUB_REPO_URL))
@@ -308,12 +313,16 @@ fun WelcomeScreen(
         }
     }
 
-    BackHandler(enabled = scannerVisible) {
+    BackHandler(enabled = addCompanyServerVisible) {
+        addCompanyServerVisible = false
+    }
+
+    BackHandler(enabled = !addCompanyServerVisible && scannerVisible) {
         scannerVisible = false
         scannerSubmission = null
     }
 
-    BackHandler(enabled = !scannerVisible && backStack.size > 1) {
+    BackHandler(enabled = !addCompanyServerVisible && !scannerVisible && backStack.size > 1) {
         pop()
     }
 
@@ -475,6 +484,11 @@ fun WelcomeScreen(
                                 }
                             }
                         },
+                        onAddCompanyServer = if (YuyuBrand.TEAM_INSTANCES) {
+                            { addCompanyServerVisible = true }
+                        } else {
+                            null
+                        },
                     )
 
                     WelcomeStep.SignIn -> WelcomeStepSignIn(
@@ -488,9 +502,11 @@ fun WelcomeScreen(
                         },
                         onManageDevices = {
                             val url = app.account.page("/account/devices/")
-                            runCatching {
-                                CustomTabsIntent.Builder().setShowTitle(true).build()
-                                    .launchUrl(activity, Uri.parse(url))
+                            if (InstanceExternalLinkPolicy.canOpen(url)) {
+                                runCatching {
+                                    CustomTabsIntent.Builder().setShowTitle(true).build()
+                                        .launchUrl(activity, Uri.parse(url))
+                                }
                             }
                         },
                         onUseLocalInstead = {
@@ -634,6 +650,20 @@ fun WelcomeScreen(
                     .align(Alignment.TopEnd)
                     .topSafeInsetPadding()
                     .padding(end = 16.dp, top = 8.dp),
+            )
+        }
+
+        // Full-screen company server setup flow (only reachable when TEAM_INSTANCES is enabled)
+        if (YuyuBrand.TEAM_INSTANCES && addCompanyServerVisible) {
+            AddCompanyServerScreen(
+                app = app,
+                activity = activity,
+                initialOrigin = null,
+                onBack = { addCompanyServerVisible = false },
+                onCompleted = {
+                    addCompanyServerVisible = false
+                    app.finishWelcome()
+                },
             )
         }
 
@@ -1503,6 +1533,7 @@ private fun WelcomeStepChooseMode(
     selected: OnboardingModeChoice,
     onSelect: (OnboardingModeChoice) -> Unit,
     onContinue: () -> Unit,
+    onAddCompanyServer: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val totalSteps = if (selected == OnboardingModeChoice.Local) 3 else 4
@@ -1601,6 +1632,24 @@ private fun WelcomeStepChooseMode(
                 ),
                 footer = null,
             )
+            if (onAddCompanyServer != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = YuyuInstanceStrings.t("Add company server…"),
+                        style = YuyuType.facts,
+                        color = colors.ink3,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onAddCompanyServer)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
             Spacer(Modifier.height(4.dp))
         }
 

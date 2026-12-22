@@ -619,6 +619,7 @@ private fun vibrateConfirm(context: Context) {
 
 /** 在系统浏览器打开链接。 */
 internal fun openExternalUrl(context: Context, url: String) {
+    if (!com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) return
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2160,9 +2161,11 @@ fun AddComputerScreen(
                                     onAction = if (pasteFix == PairingFix.ManageDevices) {
                                         {
                                             val url = app.account.page("/account/devices/")
-                                            runCatching {
-                                                CustomTabsIntent.Builder().setShowTitle(true).build()
-                                                    .launchUrl(context, Uri.parse(url))
+                                            if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) {
+                                                runCatching {
+                                                    CustomTabsIntent.Builder().setShowTitle(true).build()
+                                                        .launchUrl(context, Uri.parse(url))
+                                                }
                                             }
                                         }
                                     } else {
@@ -3488,9 +3491,11 @@ fun PairingScreen(
                         PairingFix.ManageDevices -> {
                             {
                                 val url = app.account.page("/account/devices/")
-                                runCatching {
-                                    CustomTabsIntent.Builder().setShowTitle(true).build()
-                                        .launchUrl(activity, Uri.parse(url))
+                                if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) {
+                                    runCatching {
+                                        CustomTabsIntent.Builder().setShowTitle(true).build()
+                                            .launchUrl(activity, Uri.parse(url))
+                                    }
                                 }
                             }
                         }
@@ -3724,9 +3729,11 @@ fun PairingScreen(
                                 onClick = {
                                     if (fix == PairingFix.ManageDevices) {
                                         val url = app.account.page("/account/devices/")
-                                        runCatching {
-                                            CustomTabsIntent.Builder().setShowTitle(true).build()
-                                                .launchUrl(activity, Uri.parse(url))
+                                        if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(url)) {
+                                            runCatching {
+                                                CustomTabsIntent.Builder().setShowTitle(true).build()
+                                                    .launchUrl(activity, Uri.parse(url))
+                                            }
                                         }
                                     } else {
                                         signIn(fix == PairingFix.SwitchAccount)

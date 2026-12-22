@@ -295,8 +295,10 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Pr, size = 16.dp, tint = colors.ink) },
                 onClick = {
                     onDismiss()
-                    runCatching {
-                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(prUrl))
+                    if (com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy.canOpen(prUrl)) {
+                        runCatching {
+                            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(prUrl))
+                        }
                     }
                 },
             )

@@ -95,6 +95,19 @@ import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
+import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
+import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
+import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
+import com.anzhiyu.yuyucode.kit.instance.EgressCategory
+import com.anzhiyu.yuyucode.kit.instance.EgressDecision
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
+import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateProbe
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
+import com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator
+import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.client.AccountAttachResult
 import com.anzhiyu.yuyucode.kit.client.BenchThread
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -232,6 +245,15 @@ data class AppUiState(
     val scannerRequest: Long? = null,
     val hosts: List<HostModel> = emptyList(),
     val otherAccountHostCount: Int = 0,
+    val activeInstance: ServerInstance = ServerInstance.official(),
+    val instances: List<ServerInstance> = listOf(ServerInstance.official()),
+    val instancePolicy: EffectiveInstancePolicy = InstancePolicyEvaluator.evaluate(
+        instance = ServerInstance.official(),
+        clientVersion = InstanceManager.effectiveClientVersion(),
+        nowMs = 0L,
+    ),
+    val pendingCertificateChange: PendingCertificateChange? = null,
+    val managedInstanceLock: ManagedInstancePolicy? = null,
 ) {
     /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -247,22 +269,6 @@ data class ExternalNavCommand(
 
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
-
-/**
- * 基于 AndroidKeyStore 的 `SecretStore` 适配，对接 `:yuyu-kit` 的设备私钥与账号令牌管理。
- */
-private class KeyStoreSecretBridge(private val vault: AndroidSecureStore) : SecretStore {
-    private val lock = Any()
-    override fun read(account: String): ByteArray? = synchronized(lock) { vault.getBytes(account) }
-    override fun add(secret: ByteArray, account: String): ByteArray = synchronized(lock) {
-        val existing = vault.getBytes(account)
-        if (existing != null) return existing
-        vault.putBytes(account, secret)
-        secret.copyOf()
-    }
-    override fun write(secret: ByteArray, account: String) = synchronized(lock) { vault.putBytes(account, secret) }
-    override fun delete(account: String) = synchronized(lock) { vault.remove(account) }
-}
 
 /**
  * Kettu Android 全局根状态管理器（1:1 复刻 iOS AppModel.swift）。
@@ -318,46 +324,32 @@ class AppModel(val context: Context) {
         },
     )
 
-    val secureStore = AndroidSecureStore(context)
-    private val secretBridge = KeyStoreSecretBridge(secureStore)
-    /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
-    val voiceSecrets = VoiceInputSecretStore(
-        object : SecretStore by secretBridge {
-            override fun delete(account: String) = secureStore.checkedRemove(account)
+    val instanceManager = InstanceManager(
+        context = context,
+        scope = scope,
+        prefs = prefs,
+        chosenDeviceNameProvider = { prefs.getString("chosenDeviceName", null) },
+        initialRelayPreferenceProvider = {
+            RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)).normalizeOfficialOnly()
         },
+        initialOfficialOnlyProvider = { prefs.getBoolean("officialNodesOnly", false) },
+        resetVoiceEngine = { prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) } },
+        onCertificateChanged = { change -> reportCertificateChange(change) },
     )
-    val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretBridge)
-    val deviceKeyStore = DeviceKeyStore(secretBridge)
-    val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
-    val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
-    val drafts = DraftStore(File(context.filesDir, "drafts"))
-    val siteIcons: SiteIconStore = run {
-        val validator: (ByteArray) -> Boolean = { bytes ->
-            runCatching {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                opts.outWidth > 0 && opts.outHeight > 0
-            }.getOrDefault(false)
-        }
-        val httpClient = SiteIconStore.defaultHttpClient()
-        SiteIconStore(
-            folder = File(context.cacheDir, "favicons"),
-            validate = validator,
-            scope = scope,
-            fetch = SiteIconStore.okHttpFetcher(client = httpClient, validate = validator),
-        )
-    }
-    val accountAvatars: AccountAvatarStore = run {
-        val validator: (ByteArray) -> Boolean = ::isDecodableAvatarImage
-        // Stored under filesDir rather than cacheDir so OS cache cleaners or expired third-party
-        // HTTP Cache-Control headers never drop a signed-in user's avatar.
-        AccountAvatarStore(
-            folder = File(context.filesDir, "account_avatars"),
-            validate = validator,
-            scope = scope,
-            fetch = AccountAvatarStore.okHttpFetcher(validate = validator),
-        )
-    }
+
+    @Volatile
+    private var activeScope: InstanceScope = instanceManager.createScope(instanceManager.initialActiveInstance())
+
+    val secureStore: AndroidSecureStore get() = activeScope.secureStore
+    /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
+    val voiceSecrets: VoiceInputSecretStore get() = activeScope.voiceSecrets
+    val ownRelayDiscoveryStore: OwnRelayDiscoveryStore get() = activeScope.ownRelayDiscoveryStore
+    val deviceKeyStore: DeviceKeyStore get() = activeScope.deviceKeyStore
+    val knownHostStore: KnownHostStore get() = activeScope.knownHostStore
+    val deviceCache: DeviceCache get() = activeScope.deviceCache
+    val drafts: DraftStore get() = activeScope.drafts
+    val siteIcons: SiteIconStore get() = activeScope.siteIcons
+    val accountAvatars: AccountAvatarStore get() = activeScope.accountAvatars
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = YuyuNotificationManager(context, soundManager = themeStore.soundManager)
@@ -374,6 +366,7 @@ class AppModel(val context: Context) {
     val updater = AppUpdateController(
         context = context,
         isAppInForeground = { foregroundState.isInForeground() },
+        updatesAllowed = { currentInstancePolicy().allowUpdateChecks },
     )
     val apkInstaller = ApkInstallController(
         context = context,
@@ -401,33 +394,11 @@ class AppModel(val context: Context) {
         },
     )
 
-    private val accountDeviceId by lazy { loadAccountDeviceId(context.noBackupFilesDir) }
-    val accountService = AccountService()
-    val account = YuyuAccount(
-        service = accountService,
-        store = AccountStore(secretBridge, voiceSecrets) {
-            prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) }
-        },
-        clientProvider = {
-            buildAccountClientInfo(
-                chosenDeviceName = prefs.getString("chosenDeviceName", null),
-                deviceId = withContext(Dispatchers.IO) { accountDeviceId },
-            )
-        },
-        language = { if (YuyuStrings.isChinese()) "zh-CN" else "en" },
-    )
-    val regions = RelayRegionService(
-        file = File(context.filesDir, "relay_regions.json"),
-        accessToken = { refused -> account.accessToken(refused) },
-        exchangeRelayToken = { account.relayToken(rd = true) },
-        rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
-        accountSession = { account.sessionGeneration },
-        initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
-            .normalizeOfficialOnly(),
-        initialOfficialOnly = prefs.getBoolean("officialNodesOnly", false),
-    )
+    val accountService: AccountService get() = activeScope.accountService
+    val account: YuyuAccount get() = activeScope.account
+    val regions: RelayRegionService get() = activeScope.regions
     private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
-        regions.stunServers()
+        if (currentInstancePolicy().allowPublicStun) regions.stunServers() else emptyList()
     }
 
     val clientInfo: ClientInfo
@@ -524,9 +495,12 @@ class AppModel(val context: Context) {
     private var pendingWidgetSync: PendingWidgetSync? = null
     private var widgetSyncJob: Job? = null
 
+    private var scopeObserversJob: Job? = null
+
     init {
         YuyuStrings.currentLocale = _state.value.language
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
+        syncExternalLinkPolicy()
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
@@ -535,14 +509,15 @@ class AppModel(val context: Context) {
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
         wireLiveUpdatesHooks()
-        observeRegions()
-        observeAccountAndHosts()
+        attachScopeObservers(activeScope)
         observeNetworkChanges()
-        // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制）
+        // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制；私有实例严禁发官方更新请求）
         scope.launch {
             // A bench build never asks, so no update dialog covers what the benches tap.
             if (BuildConfig.BENCH) return@launch
+            if (!currentInstancePolicy().allowUpdateChecks) return@launch
             delay(2_500L)
+            if (!currentInstancePolicy().allowUpdateChecks) return@launch
             updater.checkForUpdates(manual = false)
         }
     }
@@ -605,6 +580,9 @@ class AppModel(val context: Context) {
                 prefs.getString(RunningSendMode.STORAGE_KEY, null),
             ),
             starDismissed = prefs.getBoolean("starDismissed", false),
+            activeInstance = activeScope.instance,
+            instances = instanceManager.registry.currentState.instances,
+            instancePolicy = currentInstancePolicy(),
         )
     }
 
@@ -753,73 +731,263 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun observeRegions() {
-        scope.launch {
-            _regionSnapshot.value = regions.snapshot()
-            regions.changes().collect {
-                _regionSnapshot.value = regions.snapshot()
+    private fun attachScopeObservers(targetScope: InstanceScope) {
+        scopeObserversJob?.cancel()
+        scopeObserversJob = scope.launch {
+            launch {
+                _regionSnapshot.value = targetScope.regions.snapshot()
+                targetScope.regions.changes().collect {
+                    if (activeScope === targetScope) {
+                        _regionSnapshot.value = targetScope.regions.snapshot()
+                    }
+                }
+            }
+            val initialRegionsReady = CompletableDeferred<Unit>()
+            launch {
+                var lastAccountId: String? = (targetScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+                targetScope.account.status.collect { status ->
+                    if (activeScope !== targetScope) return@collect
+                    val signedIn = status is AccountStatus.SignedIn
+                    val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
+                    externalPairing.invalidateSession()
+                    if (signedIn && _state.value.localMode) {
+                        prefs.edit().putBoolean("localMode", false).apply()
+                        _state.update { it.copy(localMode = false) }
+                    }
+                    val signedOutReason = (status as? AccountStatus.SignedOut)?.reason
+                    if (signedOutReason != null) {
+                        crashReports.log("account", "signed_out reason=${signedOutReason.rawValue}")
+                    }
+                    applyRegionsActive()
+                    initialRegionsReady.complete(Unit)
+                    rebuildVisibleHosts()
+                    if (!signedIn) {
+                        hostModels.values.toList().forEach { it.remote?.relayChanged() }
+                    } else if (newAccountId != lastAccountId) {
+                        hostModels.values.toList().forEach { it.remote?.retry() }
+                    }
+                    if (signedIn && !targetScope.accountService.isSelfHosted) {
+                        scope.launch { targetScope.account.syncClientMetadata() }
+                    }
+                    lastAccountId = newAccountId
+                }
+            }
+            launch {
+                targetScope.account.status
+                    .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
+                    .distinctUntilChanged()
+                    .collectLatest { avatarUrl ->
+                        if (activeScope === targetScope) {
+                            AccountAvatarRegistry.syncForUrl(avatarUrl)
+                        }
+                    }
+            }
+            launch {
+                initialRegionsReady.await()
+                targetScope.knownHostStore.hostsFlow.collect {
+                    if (activeScope === targetScope && !publishingPairing) rebuildVisibleHosts()
+                }
             }
         }
     }
 
-    private fun observeAccountAndHosts() {
-        val initialRegionsReady = CompletableDeferred<Unit>()
-        scope.launch {
-            var lastAccountId: String? = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
-            account.status.collect { status ->
-                val signedIn = status is AccountStatus.SignedIn
-                val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
-                externalPairing.invalidateSession()
-                if (signedIn && _state.value.localMode) {
-                    prefs.edit().putBoolean("localMode", false).apply()
-                    _state.update { it.copy(localMode = false) }
-                }
-                val signedOutReason = (status as? AccountStatus.SignedOut)?.reason
-                if (signedOutReason != null) {
-                    crashReports.log("account", "signed_out reason=${signedOutReason.rawValue}")
-                }
-                // Wait for regions.setActive before rebuilding host channels so initial relay
-                // dials never observe active == false on cold start or sign-in.
-                applyRegionsActive()
-                initialRegionsReady.complete(Unit)
-                rebuildVisibleHosts()
-                // Disconnect remaining channels from official Kettu relays on sign-out while
-                // leaving direct LAN and owner-hosted relay sessions intact.
-                if (!signedIn) {
-                    hostModels.values.toList().forEach { it.remote?.relayChanged() }
-                } else if (newAccountId != lastAccountId) {
-                    // Retry offline/failed hosts immediately once the user signs in or switches accounts.
-                    hostModels.values.toList().forEach { it.remote?.retry() }
-                }
-                // 应用启动恢复登录态、完成登录或切换账号后，按快照去重同步本机最新客户端元数据。
-                if (signedIn) {
-                    scope.launch { account.syncClientMetadata() }
-                }
-                lastAccountId = newAccountId
-            }
+    /** Evaluates the effective security & egress policy for the active server instance. */
+    fun currentInstancePolicy(): EffectiveInstancePolicy =
+        instanceManager.evaluatePolicy(activeScope.instance)
+
+    /** True when opening [url] in an external browser is allowed under the active server policy. */
+    fun canOpenExternalUrl(url: String): Boolean {
+        val decision = InstanceEgressGuard.check(
+            url = url,
+            category = EgressCategory.EXTERNAL_LINK,
+            instance = activeScope.instance,
+            policy = currentInstancePolicy(),
+        )
+        return decision is EgressDecision.Allowed
+    }
+
+    private fun syncExternalLinkPolicy() {
+        InstanceExternalLinkPolicy.isAllowed = { url -> canOpenExternalUrl(url) }
+    }
+
+    /** Probes a server's TLS leaf certificate without sending any HTTP request or credentials. */
+    suspend fun probeServerCertificate(origin: String): CertificateProbeResult =
+        InstanceCertificateProbe.probe(origin)
+
+    /** Fetches and validates `GET /api/v1/instance` using a verified certificate trust record. */
+    suspend fun fetchServerDiscovery(
+        origin: String,
+        trust: CertificateTrustRecord,
+    ): InstanceDiscoveryResult = instanceManager.fetchDiscovery(origin, trust)
+
+    /** Saves a verified company server into the registry and optionally activates it. */
+    fun saveCompanyServer(
+        origin: String,
+        discovery: InstanceDiscovery,
+        trust: CertificateTrustRecord,
+        select: Boolean = true,
+    ): ServerInstance {
+        require(instanceManager.isOriginAllowedByManagedPolicy(origin)) {
+            "Server origin is blocked by managed device policy"
         }
-        scope.launch {
-            account.status
-                .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
-                .distinctUntilChanged()
-                .collectLatest { avatarUrl ->
-                    AccountAvatarRegistry.syncForUrl(avatarUrl)
-                }
+        val now = System.currentTimeMillis()
+        val key = ServerInstance.deriveCompanyKey(origin, discovery.instanceId)
+        val instance = ServerInstance(
+            key = key,
+            instanceId = discovery.instanceId,
+            origin = origin,
+            mode = discovery.mode,
+            name = discovery.name,
+            discovery = discovery,
+            certificateTrust = trust,
+            addedAtMs = now,
+            lastVerifiedAtMs = now,
+            lastPolicyVersion = discovery.policy?.version ?: 0L,
+        )
+        val saved = instanceManager.registry.upsert(instance, select = select)
+        if (select) {
+            activateInstance(saved)
+        } else {
+            syncInstanceRegistryState()
         }
-        scope.launch {
-            initialRegionsReady.await()
-            knownHostStore.hostsFlow.collect {
-                // A synchronous emission during commit is handled by the explicit rebuild below.
-                if (!publishingPairing) rebuildVisibleHosts()
-            }
+        return saved
+    }
+
+    /** Records an updated user-confirmed certificate for an existing server and rebuilds its TLS scope. */
+    fun confirmUpdatedCertificate(
+        instanceKey: String,
+        trust: CertificateTrustRecord,
+    ): ServerInstance? {
+        val updated = instanceManager.registry.updateCertificateTrust(instanceKey, trust) ?: return null
+        if (_state.value.pendingCertificateChange?.instanceKey == instanceKey) {
+            _state.update { it.copy(pendingCertificateChange = null) }
         }
+        if (activeScope.instance.key == instanceKey) {
+            activateInstance(updated)
+        } else {
+            syncInstanceRegistryState()
+        }
+        return updated
+    }
+
+    /** Switches the active server instance, clearing in-memory state and isolating all storage. */
+    fun switchInstance(instanceKey: String): Boolean {
+        if (!YuyuBrand.TEAM_INSTANCES && instanceKey != ServerInstance.OFFICIAL_KEY) return false
+        val target = instanceManager.registry.select(instanceKey) ?: return false
+        if (activeScope.instance.key == target.key) {
+            syncInstanceRegistryState()
+            return true
+        }
+        activateInstance(target)
+        return true
+    }
+
+    /** Removes a company server and destroys its isolated Keystore key, prefs, and caches. */
+    fun removeCompanyServer(instanceKey: String): Boolean {
+        val wasActive = activeScope.instance.key == instanceKey
+        val removed = instanceManager.registry.remove(instanceKey) ?: return false
+        if (wasActive) {
+            // Defer storage destruction until the outgoing scope finishes server-side token revocation.
+            activateInstance(
+                target = instanceManager.registry.activeInstance,
+                onPreviousDeactivated = { instanceManager.destroyCompanyInstanceStorage(removed.key) },
+            )
+        } else {
+            syncInstanceRegistryState()
+            instanceManager.destroyCompanyInstanceStorage(removed.key)
+        }
+        if (_state.value.pendingCertificateChange?.instanceKey == instanceKey) {
+            _state.update { it.copy(pendingCertificateChange = null) }
+        }
+        return true
+    }
+
+    fun reportCertificateChange(change: PendingCertificateChange) {
+        _state.update { it.copy(pendingCertificateChange = change) }
+    }
+
+    fun clearPendingCertificateChange() {
+        _state.update { it.copy(pendingCertificateChange = null) }
+    }
+
+    private fun syncInstanceRegistryState() {
+        val regState = instanceManager.registry.currentState
+        val policy = instanceManager.evaluatePolicy(activeScope.instance)
+        syncExternalLinkPolicy()
+        _state.update { cur ->
+            cur.copy(
+                activeInstance = activeScope.instance,
+                instances = regState.instances,
+                instancePolicy = policy,
+            )
+        }
+    }
+
+    private fun activateInstance(
+        target: ServerInstance,
+        onPreviousDeactivated: (() -> Unit)? = null,
+    ) {
+        val previousScope = activeScope
+        cancelPendingOAuth()
+        externalPairing.clear()
+        incomingLinkJob?.cancel()
+        regionsSyncJob?.cancel()
+        scopeObserversJob?.cancel()
+
+        // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
+        val previousHostIds = hostModels.keys.toList()
+        for (id in previousHostIds) {
+            pairingRequests.onHostDropped(id)
+            clearLiveUpdateStateForHost(id)
+            taskScreenState.clearInMemoryForHost(id)
+            hostModels.remove(id)?.stop()
+        }
+        demoHostIds.clear()
+        demoChannel = null
+        clearAllLiveDigests()
+        liveUpdateReducer.reset()
+        liveUpdates.cancel()
+
+        val nextScope = instanceManager.createScope(target)
+        activeScope = nextScope
+        syncExternalLinkPolicy()
+        SiteIconRegistry.attach(nextScope.siteIcons)
+        AccountAvatarRegistry.attach(nextScope.accountAvatars)
+        nextScope.drafts.warmUpAsync()
+
+        scope.launch {
+            previousScope.deactivateForSwitch(onAfterRevoke = onPreviousDeactivated)
+            AccountAvatarRegistry.clear()
+            SiteIconRegistry.clear()
+            val avatarUrl = (nextScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl
+            AccountAvatarRegistry.syncForUrl(avatarUrl)
+        }
+
+        val regState = instanceManager.registry.currentState
+        val policy = instanceManager.evaluatePolicy(target)
+        _state.update { cur ->
+            cur.copy(
+                activeInstance = target,
+                instances = regState.instances,
+                instancePolicy = policy,
+                hosts = emptyList(),
+                hostFilter = null,
+                otherAccountHostCount = 0,
+                ownRelayDiscovery = nextScope.ownRelayDiscoveryStore.summary(),
+                ownRelayDiscoveries = nextScope.ownRelayDiscoveryStore.summaries(),
+                pendingCertificateChange = cur.pendingCertificateChange?.takeIf { it.instanceKey == target.key },
+            )
+        }
+        attachScopeObservers(nextScope)
+        rebuildVisibleHosts(removedHostIds = previousHostIds)
     }
 
     private var regionsSyncJob: Job? = null
 
     private suspend fun applyRegionsActive() {
+        val policy = currentInstancePolicy()
         val signedIn = account.status.value is AccountStatus.SignedIn
-        val active = signedIn && !_state.value.localMode && _state.value.relayEnabled
+        val active = policy.allowOfficialRelay && signedIn && !_state.value.localMode && _state.value.relayEnabled
         regions.setActive(active)
         hostModels.values.forEach {
             it.refreshRelayPolicy()
@@ -894,7 +1062,7 @@ class AppModel(val context: Context) {
         // instead of sending account access tokens directly to relays.
         token = { refused -> regions.token(refused) },
         regions = regions,
-        allowed = { !_state.value.localMode && _state.value.relayEnabled },
+        allowed = { currentInstancePolicy().allowOfficialRelay && !_state.value.localMode && _state.value.relayEnabled },
         isSignedIn = { account.status.value is AccountStatus.SignedIn },
     )
 
@@ -1346,7 +1514,13 @@ class AppModel(val context: Context) {
 
     /** Clears removed hosts and registers all active paired host own-relay endpoints with the region service. */
     fun syncOwnRelays(removedHostIds: Collection<String> = emptyList()) {
-        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
+        val policy = currentInstancePolicy()
+        val inst = activeScope.instance
+        val endpoints = hostModels.values
+            .flatMap { it.ownRelayEndpoints }
+            .filter { ep ->
+                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
+            }
         val removed = removedHostIds.toList()
         scope.launch {
             for (id in removed) {
@@ -1358,10 +1532,16 @@ class AppModel(val context: Context) {
 
     /** Refreshes latency measurements across all official regions and known own relays. */
     suspend fun refreshRelaySpeeds() {
-        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
+        val policy = currentInstancePolicy()
+        val inst = activeScope.instance
+        val endpoints = hostModels.values
+            .flatMap { it.ownRelayEndpoints }
+            .filter { ep ->
+                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
+            }
         regions.registerOwnRelays(endpoints)
         syncRegionsActive()
-        regions.setForeground(true)
+        regions.setForeground(policy.allowOfficialRelay)
         regions.failed()
         regions.measureAll()
     }
@@ -2205,8 +2385,23 @@ class AppModel(val context: Context) {
             runCatching { knownHostStore.save(host) }.isSuccess
         } == true
 
-    private suspend fun redeemShortCode(shortCode: String): Result<PairingCode> =
-        when (val redeemed = ShortPairingCode.redeem(shortCode, baseUrl = accountService.baseUrl)) {
+    private suspend fun redeemShortCode(shortCode: String): Result<PairingCode> {
+        if (!currentInstancePolicy().allowShortPairingCodes) {
+            return Result.failure(
+                IllegalStateException(
+                    YuyuInstanceStrings.t(
+                        "Short pairing codes aren’t used on company servers. Scan the QR code or paste a pairing link instead.",
+                    ),
+                ),
+            )
+        }
+        return when (
+            val redeemed = ShortPairingCode.redeem(
+                rawCode = shortCode,
+                baseUrl = accountService.baseUrl,
+                fetcher = activeScope.accountFetcher,
+            )
+        ) {
             is ShortPairingCode.RedeemResult.Ok -> Result.success(redeemed.code)
             is ShortPairingCode.RedeemResult.Failed -> Result.failure(
                 when (redeemed.reason) {
@@ -2219,6 +2414,7 @@ class AppModel(val context: Context) {
                 },
             )
         }
+    }
 
     private suspend fun pairComputer(
         parsed: PairingCode,
@@ -2326,6 +2522,9 @@ class AppModel(val context: Context) {
      * at once; null when the account's clients could not be read.
      */
     suspend fun accountComputers(): AccountComputerList? = coroutineScope {
+        if (accountService.isSelfHosted || !currentInstancePolicy().allowOfficialRelay) {
+            return@coroutineScope null
+        }
         val listing = async { accountHosts() }
         val reading = async {
             try {
@@ -2356,7 +2555,9 @@ class AppModel(val context: Context) {
 
     /** The account's computers the relay lists, the ones this device has among them. */
     private suspend fun accountHosts(): AccountHosts {
-        if (_state.value.localMode || !_state.value.relayEnabled) return AccountHosts.Unavailable
+        if (!currentInstancePolicy().allowOfficialRelay || _state.value.localMode || !_state.value.relayEnabled) {
+            return AccountHosts.Unavailable
+        }
         val snapshot = regions.snapshot()
         val mainOrigin = Relay.origin(regions.main) ?: regions.main
         val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
@@ -2429,7 +2630,11 @@ class AppModel(val context: Context) {
      * [OfflineRelayAutoHeal].
      */
     suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
-        val links = ownRelayDiscoveryStore.readAll()
+        val policy = currentInstancePolicy()
+        val inst = activeScope.instance
+        val links = ownRelayDiscoveryStore.readAll().filter { link ->
+            InstanceEgressGuard.check(link.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
+        }
         if (links.isEmpty()) return null
         val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
         return Discovery.ownRelayHostsMany(links = links, pairedPublicKeys = pairedPublicKeys)
@@ -3175,14 +3380,17 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Clears a local cache bucket (only local copies; never affects remote sessions or settings). */
+    /** Clears a local cache bucket for the active instance (never touches other instances). */
     fun clearCache(kind: String) {
+        val layout = activeScope.layout
         when (kind) {
             "sessions" -> deviceCache.removeAll()
-            "artifacts" -> File(context.cacheDir, "artifacts").deleteRecursively()
+            "artifacts" -> layout.artifactsCacheDir.deleteRecursively()
             "favicons" -> {
-                File(context.cacheDir, "image_cache").deleteRecursively()
-                File(context.cacheDir, "favicons").deleteRecursively()
+                if (activeScope.instance.isOfficial) {
+                    File(context.cacheDir, "image_cache").deleteRecursively()
+                }
+                layout.faviconsDir.deleteRecursively()
                 scope.launch { SiteIconRegistry.clear() }
             }
         }
@@ -3190,13 +3398,18 @@ class AppModel(val context: Context) {
     }
 
     fun cacheSizeBytes(kind: String): Long {
+        val layout = activeScope.layout
         if (kind == "favicons") {
-            return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons"))
+            val sharedImg = if (activeScope.instance.isOfficial) {
+                directoryBytes(File(context.cacheDir, "image_cache"))
+            } else {
+                0L
+            }
+            return sharedImg + directoryBytes(layout.faviconsDir)
         }
         val target = when (kind) {
-            "sessions" -> File(context.cacheDir, "kettu_device_cache")
-            "artifacts" -> File(context.cacheDir, "artifacts")
+            "sessions" -> layout.deviceCacheDir
+            "artifacts" -> layout.artifactsCacheDir
             else -> File(context.cacheDir, "image_cache")
         }
         return directoryBytes(target)

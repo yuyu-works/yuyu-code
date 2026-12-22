@@ -95,7 +95,10 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppUiState
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -825,11 +828,27 @@ fun HomeScreen(
 
         if (isEmpty) {
             item(key = "home_empty_state", contentType = "home_empty_state") {
-                HomeEmptyCard(
-                    hasHosts = allHosts.isNotEmpty(),
-                    onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
-                    onAddComputer = { onNavigate(AppRoute.AddComputer) },
-                )
+                val instanceUi by app.state.collectAsState()
+                if (YuyuBrand.TEAM_INSTANCES && instanceUi.activeInstance.isSelfHosted) {
+                    val acctStatus by app.account.status.collectAsState()
+                    CompanyServerHomeEmptyCard(
+                        serverName = instanceUi.activeInstance.name,
+                        signedIn = acctStatus is AccountStatus.SignedIn,
+                        policyBlocked = !instanceUi.instancePolicy.canOperate,
+                        hasCertDrift = instanceUi.pendingCertificateChange?.instanceKey == instanceUi.activeInstance.key,
+                        canSwitchBackToPersonal = instanceUi.instancePolicy.allowPersonalOfficialInstance,
+                        onOpenServers = { onNavigate(AppRoute.Servers) },
+                        onOpenCertReview = { onNavigate(AppRoute.VerifyServerCertificate(instanceUi.activeInstance.key)) },
+                        onOpenYou = { onNavigate(AppRoute.You) },
+                        onBackToMyComputers = { app.switchInstance(ServerInstance.OFFICIAL_KEY) },
+                    )
+                } else {
+                    HomeEmptyCard(
+                        hasHosts = allHosts.isNotEmpty(),
+                        onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
+                        onAddComputer = { onNavigate(AppRoute.AddComputer) },
+                    )
+                }
             }
         } else {
             // 3. Projects header & display configuration menu
@@ -3022,6 +3041,104 @@ private fun HomeEmptyCard(
                 style = YuyuButtonStyle.Primary,
                 onClick = if (hasHosts) onNewSession else onAddComputer,
             )
+        }
+    }
+}
+
+@Composable
+private fun CompanyServerHomeEmptyCard(
+    serverName: String,
+    signedIn: Boolean,
+    policyBlocked: Boolean,
+    hasCertDrift: Boolean,
+    canSwitchBackToPersonal: Boolean,
+    onOpenServers: () -> Unit,
+    onOpenCertReview: () -> Unit,
+    onOpenYou: () -> Unit,
+    onBackToMyComputers: () -> Unit,
+) {
+    val colors = Palette.colors
+    val statusBadge = when {
+        hasCertDrift -> YuyuInstanceStrings.t("Certificate changed · Check again")
+        policyBlocked -> YuyuInstanceStrings.t("Company settings need an update")
+        signedIn -> "${YuyuInstanceStrings.t("Signed in")} · ${YuyuInstanceStrings.t("Internet off")}"
+        else -> YuyuInstanceStrings.t("Not signed in")
+    }
+    val headline = when {
+        hasCertDrift -> YuyuInstanceStrings.tf("%@’s certificate changed", serverName)
+        policyBlocked -> YuyuInstanceStrings.tf("%@’s settings need an update", serverName)
+        !signedIn -> YuyuInstanceStrings.tf("Sign in to %@", serverName)
+        else -> YuyuInstanceStrings.t("No teams here yet")
+    }
+    val body = when {
+        hasCertDrift -> YuyuInstanceStrings.t(
+            "Your company may have replaced it, or someone may be pretending to be the server. Yuyu Code stopped and sent nothing.",
+        )
+        policyBlocked -> YuyuInstanceStrings.t(
+            "To stay safe, team actions are paused. Your own computers and sessions still work. Ask IT to fix it.",
+        )
+        !signedIn -> YuyuInstanceStrings.t("Use your company account, in your browser.")
+        else -> YuyuInstanceStrings.t("When someone sends you an invite link, open it to join.")
+    }
+    YuyuCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        padding = PaddingValues(20.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            YuyuIconView(
+                icon = if (hasCertDrift || policyBlocked) YuyuIcon.Alert else YuyuIcon.ServerStack,
+                size = 28.dp,
+                tint = if (hasCertDrift) colors.danger else colors.ink3,
+            )
+            Text(
+                text = "$serverName · $statusBadge",
+                style = YuyuType.tag,
+                color = if (hasCertDrift) colors.danger else colors.ink3,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = headline,
+                style = YuyuType.rowTitle,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = body,
+                style = YuyuType.facts,
+                color = colors.ink3,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            when {
+                hasCertDrift -> YuyuButton(
+                    text = YuyuInstanceStrings.t("Review certificate"),
+                    style = YuyuButtonStyle.Danger,
+                    onClick = onOpenCertReview,
+                )
+                policyBlocked -> YuyuButton(
+                    text = YuyuInstanceStrings.t("Manage servers…"),
+                    style = YuyuButtonStyle.Primary,
+                    onClick = onOpenServers,
+                )
+                !signedIn -> YuyuButton(
+                    text = YuyuInstanceStrings.t("Sign in"),
+                    style = YuyuButtonStyle.Primary,
+                    onClick = onOpenYou,
+                )
+            }
+            if (canSwitchBackToPersonal) {
+                YuyuButton(
+                    text = YuyuInstanceStrings.t("Back to my computers"),
+                    style = if (signedIn && !hasCertDrift && !policyBlocked) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
+                    onClick = onBackToMyComputers,
+                )
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -38,8 +39,11 @@ class AccountStore(
 ) {
     @Serializable
     internal data class Stored(
-        val refreshToken: String,
+        val refreshToken: String? = null,
         val account: SignedInAccount,
+        /** Stored only for refreshless self-hosted sessions within their short 15-minute lifetime. */
+        val accessToken: String? = null,
+        val accessExpiresAtMs: Long? = null,
     )
 
     internal fun read(): Stored? {
@@ -68,11 +72,12 @@ class AccountStore(
         }
     }
 
-    /** A browser sign-in waiting for its callback: its PKCE verifier and state. */
+    /** A browser sign-in waiting for its callback: its PKCE verifier, state, and owning instance. */
     @Serializable
     internal data class PendingSignIn(
         val verifier: String,
         val state: String,
+        val instanceKey: String? = null,
     )
 
     internal fun readPending(): PendingSignIn? {
@@ -109,6 +114,8 @@ class YuyuAccount(
     private val clientProvider: suspend () -> AccountClientInfo,
     private val language: () -> String = { "en" },
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val instanceKey: String = ServerInstance.OFFICIAL_KEY,
+    private val canSignIn: () -> Boolean = { true },
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
     constructor(
@@ -117,12 +124,16 @@ class YuyuAccount(
         client: AccountClientInfo,
         language: () -> String = { "en" },
         nowMs: () -> Long = System::currentTimeMillis,
+        instanceKey: String = ServerInstance.OFFICIAL_KEY,
+        canSignIn: () -> Boolean = { true },
     ) : this(
         service = service,
         store = store,
         clientProvider = { client },
         language = language,
         nowMs = nowMs,
+        instanceKey = instanceKey,
+        canSignIn = canSignIn,
     )
 
     private data class CachedAccess(val token: String, val expiresAtMs: Long)
@@ -204,12 +215,39 @@ class YuyuAccount(
     fun statuses(): Flow<AccountStatus> = status
 
     init {
-        stored = try {
+        val loaded = try {
             store.read()
         } catch (_: Exception) {
             null
         }
-        val initial = stored?.let { AccountStatus.SignedIn(it.account) } ?: AccountStatus.PlainSignedOut
+        val initial = if (loaded == null) {
+            stored = null
+            AccountStatus.PlainSignedOut
+        } else if (service.isSelfHosted) {
+            val expectedId = service.expectedInstanceId
+            val token = loaded.accessToken?.takeIf { it.isNotEmpty() }
+            val expiresAt = loaded.accessExpiresAtMs ?: 0L
+            val idMatches = expectedId == null || loaded.account.instanceId == expectedId
+            if (!idMatches || token == null || expiresAt <= nowMs()) {
+                stored = null
+                access = null
+                runCatching { store.remove() }
+                AccountStatus.SignedOut(
+                    reason = if (idMatches && token != null) SignedOutReason.EXPIRED else null,
+                    failure = null,
+                )
+            } else {
+                stored = loaded
+                access = CachedAccess(token = token, expiresAtMs = expiresAt)
+                AccountStatus.SignedIn(loaded.account.copy(accessExpiresAtMs = expiresAt))
+            }
+        } else if (loaded.refreshToken.isNullOrEmpty()) {
+            stored = null
+            AccountStatus.PlainSignedOut
+        } else {
+            stored = loaded
+            AccountStatus.SignedIn(loaded.account)
+        }
         _status = MutableStateFlow(initial)
     }
 
@@ -224,6 +262,9 @@ class YuyuAccount(
     suspend fun signIn(openWeb: suspend (url: String) -> String): AccountStatus {
         val (signingGen, pkce, state, signInUrl) = mutex.withLock {
             if (_status.value !is AccountStatus.SignedOut) return _status.value
+            if (!canSignIn()) {
+                return setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.POLICY_BLOCKED))
+            }
             val client = try {
                 clientProvider()
             } catch (_: IOException) {
@@ -238,7 +279,7 @@ class YuyuAccount(
             Quadruple(gen, p, s, url)
         }
         // Kept until its callback is read, so one that comes after Android ended the app still signs in.
-        keepPending(AccountStore.PendingSignIn(verifier = pkce.verifier, state = state))
+        keepPending(AccountStore.PendingSignIn(verifier = pkce.verifier, state = state, instanceKey = instanceKey))
 
         val callbackUrl = try {
             openWeb(signInUrl)
@@ -265,9 +306,11 @@ class YuyuAccount(
      */
     suspend fun completeSignIn(callbackUrl: String): AccountStatus? {
         val pending = withContext(Dispatchers.IO) { runCatching { store.readPending() }.getOrNull() } ?: return null
+        if (pending.instanceKey != null && pending.instanceKey != instanceKey) return null
         dropPending()
         val signingGen = mutex.withLock {
             if (_status.value !is AccountStatus.SignedOut) return null
+            if (!canSignIn()) return null
             advanceSession()
             setStatusLocked(AccountStatus.SigningIn)
             generation
@@ -294,6 +337,9 @@ class YuyuAccount(
                 null -> null
                 "access_denied" -> setStatusLocked(AccountStatus.PlainSignedOut)
                 "device_limit" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.DEVICE_LIMIT))
+                "group_not_allowed" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.NOT_ALLOWED))
+                "account_disabled" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.DISABLED))
+                "client_upgrade_required" -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.UPGRADE_REQUIRED))
                 else -> setStatusLocked(AccountStatus.SignedOut(reason = null, failure = SignInFailure.SERVICE))
             }
         }
@@ -316,9 +362,12 @@ class YuyuAccount(
                 _status.value
             }
         } catch (e: Throwable) {
-            val refreshToRevoke = exchanged?.refreshToken
+            val refreshToRevoke = exchanged?.refreshToken?.takeIf { it.isNotEmpty() }
+            val accessToRevoke = if (service.isSelfHosted) exchanged?.accessToken?.takeIf { it.isNotEmpty() } else null
             if (refreshToRevoke != null) {
                 backgroundScope.launch { runCatching { service.revoke(refreshToRevoke) } }
+            } else if (accessToRevoke != null) {
+                backgroundScope.launch { runCatching { service.revokeAccessToken(accessToRevoke) } }
             }
             mutex.withLock {
                 if (generation != signingGen) return@withLock _status.value
@@ -351,10 +400,19 @@ class YuyuAccount(
                 setStatusLocked(AccountStatus.PlainSignedOut)
                 return@withStoredLock null
             }
-            val currentToken = stored?.refreshToken
+            val currentRefresh = stored?.refreshToken?.takeIf { it.isNotEmpty() }
+            val currentAccess = if (service.isSelfHosted) {
+                (access?.token ?: stored?.accessToken)?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             forgetStateLocked(null)
             // On its own, so leaving the page that signed out does not leave the token valid.
-            currentToken?.let { backgroundScope.launch { runCatching { service.revoke(it) } } }
+            when {
+                currentRefresh != null -> backgroundScope.launch { runCatching { service.revoke(currentRefresh) } }
+                currentAccess != null -> backgroundScope.launch { runCatching { service.revokeAccessToken(currentAccess) } }
+                else -> null
+            }
         }
         revoking?.join()
     }
@@ -379,7 +437,7 @@ class YuyuAccount(
             }
             updateAccount(checkingGen) { mergeCheckedAccount(it, reading) }
             val stillSameGen = mutex.withLock { checkingGen == generation && stored != null }
-            if (stillSameGen) {
+            if (stillSameGen && !service.isSelfHosted) {
                 syncClientMetadata()
             }
             _status.value
@@ -835,11 +893,19 @@ class YuyuAccount(
             if (current != null && current.token != refused && current.expiresAtMs > nowMs()) {
                 return current.token
             }
+            if (service.isSelfHosted) {
+                throw AccountServiceException(
+                    code = "invalid_grant",
+                    message = "Self-hosted sign-in expired",
+                    status = 401,
+                    reason = "expired",
+                )
+            }
             val inFlight = refreshing
             if (inFlight != null) {
                 inFlight
             } else {
-                val rt = stored?.refreshToken ?: throw SignedOutMidflightException()
+                val rt = stored?.refreshToken?.takeIf { it.isNotEmpty() } ?: throw SignedOutMidflightException()
                 val refreshGen = generation
                 val created = CompletableDeferred<String>()
                 refreshing = created
@@ -850,14 +916,16 @@ class YuyuAccount(
                 backgroundScope.launch {
                     try {
                         val tokens = service.refresh(rt)
+                        val rotatedRefresh = tokens.refreshToken?.takeIf { it.isNotEmpty() }
+                            ?: throw AccountServiceException("server_error", "Missing refresh_token", 200, reason = "invalid_response")
                         val newAccess = withContext(NonCancellable) {
                             mutex.withLock {
                                 val kept = stored
                                 if (refreshGen != generation || kept == null) {
-                                    backgroundScope.launch { runCatching { service.revoke(tokens.refreshToken) } }
+                                    backgroundScope.launch { runCatching { service.revoke(rotatedRefresh) } }
                                     throw SignedOutMidflightException()
                                 }
-                                val updated = kept.copy(refreshToken = tokens.refreshToken)
+                                val updated = kept.copy(refreshToken = rotatedRefresh)
                                 stored = updated
                                 access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
                                 val written = writeStoredWithRetry(updated)
@@ -931,14 +999,54 @@ class YuyuAccount(
     }
 
     private fun keepLocked(tokens: TokenSet, account: SignedInAccount) {
-        val kept = AccountStore.Stored(refreshToken = tokens.refreshToken, account = account)
+        val persistedAccount = if (service.isSelfHosted) {
+            account.copy(accessExpiresAtMs = tokens.accessExpiresAtMs)
+        } else {
+            account
+        }
+        val kept = AccountStore.Stored(
+            refreshToken = tokens.refreshToken,
+            account = persistedAccount,
+            accessToken = if (service.isSelfHosted) tokens.accessToken else null,
+            accessExpiresAtMs = if (service.isSelfHosted) tokens.accessExpiresAtMs else null,
+        )
         store.write(kept)
         advanceSession()
         stored = kept
         dirtyStored = false
         access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
         resetClientMetadataSyncLocked()
-        setStatusLocked(AccountStatus.SignedIn(account))
+        setStatusLocked(AccountStatus.SignedIn(persistedAccount))
+    }
+
+    /**
+     * Releases credentials when switching away from this server instance:
+     * - For official hosted accounts, only clears in-memory caches and leaves the persisted
+     *   personal sign-in intact so switching back or restarting never logs out the user.
+     * - For self-hosted company accounts, revokes the short-lived bearer token on the server,
+     *   clears local storage, and transitions status to [SignedOutReason.EXPIRED] so stale
+     *   "Signed in" state never remains.
+     */
+    suspend fun clearInMemoryForSwitch() {
+        val tokenToRevoke = withContext(NonCancellable) {
+            mutex.withLock {
+                if (service.isSelfHosted) {
+                    val hadSession = stored != null || access != null || _status.value is AccountStatus.SignedIn
+                    val currentAccess = (access?.token ?: stored?.accessToken)?.takeIf { it.isNotEmpty() }
+                    forgetStateLocked(if (hadSession) SignedOutReason.EXPIRED else null)
+                    currentAccess
+                } else {
+                    advanceSession(signingOut = false)
+                    access = null
+                    refreshing = null
+                    resetClientMetadataSyncLocked()
+                    null
+                }
+            }
+        }
+        if (tokenToRevoke != null) {
+            backgroundScope.launch { runCatching { service.revokeAccessToken(tokenToRevoke) } }.join()
+        }
     }
 
     /** 仅在错误对应当前 generation 时执行登出，防止旧请求迟到错误误踢刚登录的新账号。 */
@@ -949,7 +1057,16 @@ class YuyuAccount(
             val reason = when (serviceErr.code) {
                 "invalid_grant" -> SignedOutReason.fromServiceReason(serviceErr.reason)
                 "account_disabled" -> SignedOutReason.DISABLED
-                "invalid_token" -> SignedOutReason.INVALID
+                "invalid_token" -> {
+                    if (serviceErr.reason == "account_disabled") SignedOutReason.DISABLED
+                    else if (service.isSelfHosted) SignedOutReason.EXPIRED
+                    else SignedOutReason.INVALID
+                }
+                "unauthorized" -> {
+                    if (!service.isSelfHosted) return@withStoredLock
+                    if (serviceErr.reason == "account_disabled") SignedOutReason.DISABLED
+                    else SignedOutReason.EXPIRED
+                }
                 else -> return@withStoredLock
             }
             forgetStateLocked(reason)

@@ -24,6 +24,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
+import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
+import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -44,13 +47,32 @@ import kotlin.coroutines.resume
  * 基于 AndroidKeyStore 的硬件隔离安全存储（AES-256-GCM 封装设备私钥与 OAuth 刷新令牌）。
  * 密钥永不导出，且 AndroidManifest 已设置 allowBackup="false"，不随云备份流向其他设备。
  */
-class AndroidSecureStore(private val context: Context) {
-    private val alias = "sh.kettu.android.master_key.v1"
-    private val prefs = context.getSharedPreferences(VAULT_NAME, Context.MODE_PRIVATE)
+class AndroidSecureStore(
+    private val context: Context,
+    private val alias: String = DEFAULT_ALIAS,
+    private val vaultName: String = VAULT_NAME,
+) {
+    private val prefs = context.getSharedPreferences(vaultName, Context.MODE_PRIVATE)
     private val lock = Any()
 
     internal companion object {
+        const val DEFAULT_ALIAS = "sh.kettu.android.master_key.v1"
         const val VAULT_NAME = "kettu_secure_vault"
+    }
+
+    /** Destroys a company instance's isolated SharedPreferences file and AndroidKeyStore master key. */
+    fun destroyIsolatedVault() = synchronized(lock) {
+        check(alias != DEFAULT_ALIAS && vaultName != VAULT_NAME) {
+            "Refusing to destroy the default official keystore vault"
+        }
+        runCatching { prefs.edit().clear().commit() }
+        runCatching { context.deleteSharedPreferences(vaultName) }
+        runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias)
+            }
+        }
     }
 
     /**
@@ -221,6 +243,53 @@ class AndroidSecureStore(private val context: Context) {
     fun remove(key: String) = synchronized(lock) {
         prefs.edit().remove(key).commit()
         Unit
+    }
+}
+
+/**
+ * Provides one hardware-backed [AndroidSecureStore] per server instance using distinct
+ * AndroidKeyStore aliases and SharedPreferences vault files so instances never read each other's tokens.
+ */
+class AndroidInstanceSecretStoreFactory(
+    private val context: Context,
+) : InstanceSecretStoreFactory {
+    private val lock = Any()
+    private val stores = HashMap<String, AndroidSecureStore>()
+
+    fun androidStoreFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
+        stores.getOrPut(layout.instanceKey) {
+            AndroidSecureStore(
+                context = context,
+                alias = layout.keystoreAlias,
+                vaultName = layout.secureVaultName,
+            )
+        }
+    }
+
+    override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore {
+        val vault = androidStoreFor(layout)
+        return object : SecretStore {
+            private val opLock = Any()
+            override fun read(account: String): ByteArray? = synchronized(opLock) { vault.getBytes(account) }
+            override fun add(secret: ByteArray, account: String): ByteArray = synchronized(opLock) {
+                val existing = vault.getBytes(account)
+                if (existing != null) return existing
+                vault.putBytes(account, secret)
+                secret.copyOf()
+            }
+            override fun write(secret: ByteArray, account: String) = synchronized(opLock) { vault.putBytes(account, secret) }
+            override fun delete(account: String) = synchronized(opLock) { vault.remove(account) }
+        }
+    }
+
+    override fun destroyVault(layout: InstanceStorageLayout) {
+        val store = synchronized(lock) { stores.remove(layout.instanceKey) }
+            ?: AndroidSecureStore(
+                context = context,
+                alias = layout.keystoreAlias,
+                vaultName = layout.secureVaultName,
+            )
+        store.destroyIsolatedVault()
     }
 }
 
