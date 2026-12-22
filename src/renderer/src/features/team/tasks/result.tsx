@@ -1,0 +1,552 @@
+// What leaves this computer, chosen field by field. Nothing is sent before the member has seen it,
+// and nothing that names a path or a credential of theirs can be.
+
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { Alert02Icon, FileExportIcon, SquareLock02Icon } from '@hugeicons/core-free-icons'
+import {
+  TEAM_TASK_LIMITS,
+  type TeamTaskDeliveryDraft,
+  type TeamTaskDeliveryProblem,
+  type TeamTaskDetail,
+  type TeamTaskErrorCode,
+  type TeamTaskRef,
+  type TeamTaskResult,
+} from '@shared/teams'
+import { Notice, Toggle } from '@renderer/features/routines/kit'
+import { openTeamTasks } from '@renderer/stores/view'
+import {
+  Button,
+  Head,
+  SetInput,
+  TeamCard,
+  TeamIcon,
+  TeamMarks,
+  TeamPageLayout,
+  TeamSideCard,
+} from '../team-parts'
+import { ask, type CopyInspection } from './client'
+import { isMine, isViewOnly, lastAttempt, peopleOf, utf8Bytes, withoutSentence } from './model'
+import {
+  Banner,
+  DockNote,
+  PeopleList,
+  ScopeNotices,
+  TaskNotices,
+  TaskSheet,
+  type TaskScope,
+} from './parts'
+import { viewOnlyText } from './say'
+import {
+  command,
+  keepResultDraft,
+  useRuns,
+  useSending,
+  useTaskStore,
+  type ResultDraft,
+} from './store'
+import { failureText, useTaskText, type TaskTextKey } from './text'
+
+type TextField = 'summary' | 'tests' | 'unfinished'
+type Switched = ResultDraft['off'][number]
+
+const FULL_COMMIT = /^[0-9a-f]{40}$/i
+
+const PROBLEM_TEXT = {
+  local_path: ['deliver.pathTitle', 'deliver.pathBody'],
+  credential: ['deliver.secretTitle', 'deliver.secretBody'],
+  link: ['deliver.linkTitle', 'deliver.linkBody'],
+} as const satisfies Record<TeamTaskDeliveryProblem['kind'], readonly [TaskTextKey, TaskTextKey]>
+
+/** What a run's copy of the code holds. Undefined until looked at, null when there is none. */
+function useCopy(runId: string | null | undefined): CopyInspection | null | undefined {
+  const [copy, setCopy] = useState<{ runId: string; found: CopyInspection | null } | null>(null)
+  useEffect(() => {
+    if (!runId) return
+    let over = false
+    void ask((client) => client.inspectWorktree({ runId })).then((result) => {
+      if (!over) setCopy({ runId, found: result.ok ? result.data : null })
+    })
+    return () => {
+      over = true
+    }
+  }, [runId])
+  if (!runId) return null
+  return copy?.runId === runId ? copy.found : undefined
+}
+
+function textAt(draft: TeamTaskDeliveryDraft, { field, index = 0 }: TeamTaskDeliveryProblem) {
+  return field === 'repositories' ? draft.repositories?.[index]?.pullRequestUrl : draft[field]
+}
+
+const CHECK_AFTER_MS = 400
+
+/** Finds what would have to go first, again whenever the draft has rested for a moment. */
+function useCheck({ teamId, projectId, taskId }: TeamTaskRef, draft: TeamTaskDeliveryDraft) {
+  const wanted = JSON.stringify(draft)
+  const [times, setTimes] = useState(0)
+  const [answer, setAnswer] = useState<{
+    of: string
+    problems: TeamTaskDeliveryProblem[]
+    error: TeamTaskErrorCode | null
+  } | null>(null)
+  useEffect(() => {
+    let over = false
+    const timer = window.setTimeout(async () => {
+      const result = await ask((client) =>
+        client.checkDelivery({
+          teamId,
+          projectId,
+          taskId,
+          draft: JSON.parse(wanted) as TeamTaskDeliveryDraft,
+        }),
+      )
+      if (over) return
+      setAnswer({
+        of: wanted,
+        problems: result.ok ? result.data : [],
+        error: result.ok ? null : result.code,
+      })
+    }, CHECK_AFTER_MS)
+    return () => {
+      over = true
+      window.clearTimeout(timer)
+    }
+  }, [teamId, projectId, taskId, wanted, times])
+
+  const isFresh = answer?.of === wanted
+  const checked = answer && (JSON.parse(answer.of) as TeamTaskDeliveryDraft)
+  return {
+    // Those in a text that has not changed since still hold while the rest is checked again.
+    problems: (answer?.problems ?? []).filter(
+      (problem) => checked && textAt(checked, problem) === textAt(draft, problem),
+    ),
+    error: isFresh ? answer.error : null,
+    checking: !isFresh,
+    again: () => {
+      setAnswer(null)
+      setTimes((n) => n + 1)
+    },
+    /** What the main process found when the draft was already on its way. */
+    found: (problems: TeamTaskDeliveryProblem[]) =>
+      setAnswer({ of: wanted, problems, error: null }),
+  }
+}
+
+export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTaskDetail }) {
+  const t = useTaskText()
+  const { team, project, lead, names } = scope
+  const { task, content, allowed } = detail
+  const { teamId, projectId, taskId } = task
+  const { sending, failure, send } = useSending()
+
+  const drafts = useTaskStore((s) => s.resultDrafts)
+  const isOpen = isMine(task) && ['pending_publish', 'manual_active'].includes(task.status)
+  const attempt = isOpen
+    ? lastAttempt(detail)
+    : (detail.attempts.findLast((one) => one.by.isMe && drafts[one.attemptId]) ?? null)
+  const attemptId = attempt?.attemptId ?? ''
+  const run = useRuns()?.find((one) => one.attemptId === attemptId)
+  const copy = useCopy(run?.runId)
+
+  const repoId = content?.repositories[0]?.repoId ?? project.repo?.repoId ?? null
+  const known = {
+    branch: copy?.branch ?? run?.run?.manifest.repository.branch ?? '',
+    commit: copy?.headCommit ?? '',
+  }
+  const isKnown = known.branch !== '' && known.commit !== ''
+  const draft: ResultDraft = drafts[attemptId] ?? {
+    summary: '',
+    tests: '',
+    unfinished: '',
+    ...known,
+    pullRequest: '',
+    off: isKnown ? [] : ['branch', 'pullRequest'],
+  }
+  const set = (change: Partial<ResultDraft>) => keepResultDraft(attemptId, { ...draft, ...change })
+  const isOn = (field: Switched) => !draft.off.includes(field)
+  const turn = (field: Switched, on: boolean) =>
+    set({
+      off: on ? draft.off.filter((one) => one !== field) : [...draft.off, field],
+      ...(field === 'branch' && on && !draft.branch && !draft.commit ? known : {}),
+    })
+
+  const branch = draft.branch.trim()
+  const commit = draft.commit.trim()
+  const pullRequest = isOn('pullRequest') ? draft.pullRequest.trim() : ''
+  const sendsBranch = repoId !== null && isOn('branch')
+  const isBranchGood = branch !== '' && FULL_COMMIT.test(commit)
+  const toSend: TeamTaskDeliveryDraft = {
+    summary: draft.summary.trimEnd(),
+    tests: (isOn('tests') && draft.tests.trimEnd()) || null,
+    unfinished: (isOn('unfinished') && draft.unfinished.trimEnd()) || null,
+    repositories:
+      sendsBranch && isBranchGood
+        ? [
+            {
+              repoId,
+              branch,
+              commit: commit.toLowerCase(),
+              pullRequestUrl: pullRequest || null,
+            },
+          ]
+        : [],
+  }
+  const { problems, error, checking, again, found } = useCheck(task, toSend)
+
+  const tooLong = (
+    [
+      ['deliver.summary', toSend.summary, TEAM_TASK_LIMITS.summary],
+      ['deliver.tests', toSend.tests, TEAM_TASK_LIMITS.tests],
+      ['deliver.unfinished', toSend.unfinished, TEAM_TASK_LIMITS.unfinished],
+    ] as const
+  ).find(([, text, most]) => text && utf8Bytes(text) > most)
+  const viewOnly = isViewOnly(team.summary, project, detail)
+  const canSend = allowed.includes('deliver') || allowed.includes('finish_manual')
+  const missing =
+    viewOnly || !canSend
+      ? viewOnlyText(t, team, detail)
+      : !toSend.summary.trim()
+        ? t('deliver.needsSummary')
+        : tooLong
+          ? t('make.tooLong', { field: t(tooLong[0]) })
+          : sendsBranch && !isBranchGood
+            ? t('deliver.branchMissing')
+            : !sendsBranch && pullRequest
+              ? t('deliver.prNeedsBranch')
+              : problems.length > 0
+                ? t('deliver.fixFirst', { count: problems.length })
+                : null
+
+  const back = () => openTeamTasks(teamId, { projectId, taskId })
+  const submit = async () => {
+    const result = await send('deliver', async (): Promise<TeamTaskResult<TeamTaskDetail>> => {
+      let current = task
+      if (!allowed.includes('deliver')) {
+        const finished = await command(current, 'finishManual', { attemptId })
+        if (!finished.ok) return finished
+        current = finished.data.task
+      }
+      return command(current, 'deliver', { attemptId, draft: toSend })
+    })
+    if (result.ok) {
+      keepResultDraft(attemptId, null)
+      back()
+    } else if (result.deliveryProblems?.length) found(result.deliveryProblems)
+  }
+
+  const textField = (field: TextField, title: TaskTextKey, hint: TaskTextKey) => (
+    <ResultField
+      title={t(title)}
+      hint={t(hint)}
+      value={draft[field]}
+      problems={problems.filter((problem) => problem.field === field)}
+      on={field === 'summary' || isOn(field)}
+      onTurn={field === 'summary' ? undefined : (on) => turn(field, on)}
+      onChange={(value) => set({ [field]: value })}
+    />
+  )
+  const uncommitted = copy?.dirtyFiles.length ?? 0
+  const readers = peopleOf(team, project).filter((person) => !person.isMe)
+  const roleOf = (accountId: string) =>
+    accountId === task.reviewer?.accountId
+      ? t('deliver.reviewer')
+      : t(
+          project.members.find((m) => m.accountId === accountId)?.role === 'lead'
+            ? 'deliver.lead'
+            : 'deliver.member',
+        )
+
+  return (
+    <TaskSheet>
+      <div className="yy-task-page h-full">
+        <TeamPageLayout
+          backLabel={t('task.facts')}
+          onBack={back}
+          glyph={FileExportIcon}
+          title={t('deliver.title')}
+          state={attempt && t('deliver.state', { no: task.shortNo, n: attempt.attemptNo })}
+          notice={
+            <>
+              <ScopeNotices team={team} project={project} read={detail} />
+              <TaskNotices detail={detail} lead={lead} />
+              {!isOpen && attempt && (
+                <Banner icon={Alert02Icon} tone="warn">
+                  {t('deliver.gone')}
+                </Banner>
+              )}
+            </>
+          }
+          aside={
+            attempt && (
+              <>
+                <TeamSideCard title={t('deliver.seenBy')}>
+                  <PeopleList
+                    items={readers.map((person) => ({
+                      id: person.accountId,
+                      name: names.startName(person),
+                      word: roleOf(person.accountId),
+                    }))}
+                  />
+                </TeamSideCard>
+                <TeamSideCard title={t('deliver.stays')}>
+                  <TeamMarks
+                    items={[
+                      ...(attempt.mode === 'agent'
+                        ? [
+                            {
+                              kind: 'info' as const,
+                              glyph: SquareLock02Icon,
+                              text: t('deliver.staysTalk'),
+                            },
+                          ]
+                        : []),
+                      {
+                        kind: 'info',
+                        glyph: SquareLock02Icon,
+                        text:
+                          uncommitted > 0 && copy?.aheadCommits === 0
+                            ? t('deliver.staysCode', { count: uncommitted })
+                            : t('deliver.staysCodePlain'),
+                      },
+                      { kind: 'info', glyph: SquareLock02Icon, text: t('deliver.staysPaths') },
+                    ]}
+                  />
+                </TeamSideCard>
+              </>
+            )
+          }
+          dock={
+            isOpen && (
+              <>
+                <DockNote failure={failure}>
+                  {missing ?? t(checking ? 'deliver.checking' : 'deliver.ready')}
+                </DockNote>
+                <span className="yy-team-dock-actions">
+                  <Button size="md" variant="secondary" onClick={back}>
+                    {t('deliver.later')}
+                  </Button>
+                  <Button
+                    size="md"
+                    disabled={missing !== null || checking || error !== null}
+                    loading={sending !== null}
+                    onClick={() => void submit()}
+                  >
+                    {t('deliver.send')}
+                  </Button>
+                </span>
+              </>
+            )
+          }
+        >
+          {!attempt && (
+            <div className="yy-task-empty" role="status">
+              <TeamIcon icon={FileExportIcon} size={22} />
+              <b>{t('deliver.notYet')}</b>
+              <Button size="md" variant="secondary" onClick={back}>
+                {t('task.backHere')}
+              </Button>
+            </div>
+          )}
+          {attempt && (
+            <>
+              <Head title={t('deliver.head')} note={t('deliver.headNote')} />
+              {error && (
+                <Banner
+                  icon={Alert02Icon}
+                  tone="warn"
+                  title={t('deliver.checkFailed')}
+                  action={
+                    <Button size="sm" variant="secondary" onClick={again}>
+                      {t('board.retry')}
+                    </Button>
+                  }
+                >
+                  {failureText(t, { code: error })}
+                </Banner>
+              )}
+              <TeamCard className="yy-task-form">
+                {textField('summary', 'deliver.summary', 'deliver.summaryHint')}
+                {textField('tests', 'deliver.tests', 'deliver.testsHint')}
+                {textField('unfinished', 'deliver.unfinished', 'deliver.unfinishedHint')}
+                <FieldFrame
+                  title={t('deliver.branch')}
+                  note={t(repoId ? 'deliver.branchNote' : 'deliver.noRepo')}
+                  on={sendsBranch}
+                  onTurn={repoId ? (on) => turn('branch', on) : undefined}
+                >
+                  <div className="yy-task-pair">
+                    <SetInput
+                      type="text"
+                      className="yy-task-wide font-mono"
+                      spellCheck={false}
+                      aria-label={t('deliver.branchHint')}
+                      placeholder={t('deliver.branchHint')}
+                      value={draft.branch}
+                      onChange={(event) => set({ branch: event.target.value })}
+                    />
+                    <SetInput
+                      type="text"
+                      className="yy-task-wide font-mono"
+                      spellCheck={false}
+                      aria-label={t('deliver.commitHint')}
+                      aria-invalid={commit !== '' && !FULL_COMMIT.test(commit)}
+                      placeholder={t('deliver.commitHint')}
+                      value={draft.commit}
+                      onChange={(event) => set({ commit: event.target.value })}
+                    />
+                  </div>
+                  {commit !== '' && !FULL_COMMIT.test(commit) && (
+                    <p className="yy-team-inline-error">{t('deliver.commitBad')}</p>
+                  )}
+                  {uncommitted > 0 && (
+                    <p className="yy-team-inline-hint">
+                      {t('deliver.uncommitted', { count: uncommitted })}
+                    </p>
+                  )}
+                </FieldFrame>
+                {repoId && (
+                  <FieldFrame
+                    title={t('deliver.pr')}
+                    on={isOn('pullRequest')}
+                    onTurn={(on) => turn('pullRequest', on)}
+                  >
+                    <SetInput
+                      type="url"
+                      className="yy-task-wide font-mono"
+                      spellCheck={false}
+                      aria-label={t('deliver.prHint')}
+                      placeholder={t('deliver.prHint')}
+                      value={draft.pullRequest}
+                      onChange={(event) => set({ pullRequest: event.target.value })}
+                    />
+                    {problems
+                      .filter((problem) => problem.field === 'repositories')
+                      .slice(0, 1)
+                      .map((problem) => (
+                        <ProblemNotice key="link" problem={problem} text={pullRequest} />
+                      ))}
+                  </FieldFrame>
+                )}
+              </TeamCard>
+            </>
+          )}
+        </TeamPageLayout>
+      </div>
+    </TaskSheet>
+  )
+}
+
+/** One thing that can be sent. Switched off, it folds to its name and keeps what was typed. */
+function FieldFrame({
+  title,
+  note,
+  on,
+  labelFor,
+  onTurn,
+  children,
+}: {
+  title: string
+  note?: string
+  on: boolean
+  labelFor?: string
+  /** Left out where there is nothing to choose. */
+  onTurn?: (on: boolean) => void
+  children: ReactNode
+}) {
+  return (
+    <div className="k-prompt" data-off={on ? undefined : ''}>
+      <div className="k-prompt__head">
+        <label htmlFor={labelFor} className="ui-sg-label">
+          <b>{title}</b>
+          {note && <small>{note}</small>}
+        </label>
+        {onTurn && <Toggle on={on} label={title} onChange={onTurn} />}
+      </div>
+      {on && children}
+    </div>
+  )
+}
+
+function ProblemNotice({
+  problem,
+  text,
+  onRemove,
+}: {
+  problem: TeamTaskDeliveryProblem
+  text: string
+  onRemove?: () => void
+}) {
+  const t = useTaskText()
+  const [title, body] = PROBLEM_TEXT[problem.kind]
+  return (
+    <Notice
+      tone="red"
+      mark={<TeamIcon icon={Alert02Icon} size={16} />}
+      title={t(title)}
+      action={
+        onRemove && (
+          <Button size="md" variant="secondary" onClick={onRemove}>
+            {t('deliver.removeSentence')}
+          </Button>
+        )
+      }
+    >
+      {t(body, { text: text.slice(problem.start, problem.end) })}
+    </Notice>
+  )
+}
+
+function ResultField({
+  title,
+  hint,
+  value,
+  problems,
+  on,
+  onTurn,
+  onChange,
+}: {
+  title: string
+  hint: string
+  value: string
+  problems: readonly TeamTaskDeliveryProblem[]
+  on: boolean
+  onTurn?: (on: boolean) => void
+  onChange: (value: string) => void
+}) {
+  const id = useId()
+  const first = problems[0]
+  return (
+    <FieldFrame title={title} on={on} labelFor={id} onTurn={onTurn}>
+      <div className="yy-task-marked">
+        <div aria-hidden>{markedText(value, problems)}</div>
+        <textarea
+          id={id}
+          className="k-prompt__textarea"
+          placeholder={hint}
+          aria-invalid={first ? true : undefined}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </div>
+      {first && (
+        <ProblemNotice
+          problem={first}
+          text={value}
+          onRemove={() => onChange(withoutSentence(value, first.start, first.end))}
+        />
+      )}
+    </FieldFrame>
+  )
+}
+
+/** The text again, to lie under its field, with what cannot be sent lit. */
+function markedText(text: string, problems: readonly TeamTaskDeliveryProblem[]): ReactNode {
+  const parts: ReactNode[] = []
+  let from = 0
+  for (const { start, end } of problems.toSorted((a, b) => a.start - b.start)) {
+    if (start < from) continue
+    parts.push(text.slice(from, start), <mark key={start}>{text.slice(start, end)}</mark>)
+    from = end
+  }
+  return [...parts, text.slice(from)]
+}

@@ -1,0 +1,279 @@
+// What a task is to the member who looks at it: whose turn it is, which group of the list it
+// belongs to, and how far its ring has come. Pure, from what the shared contract gives.
+
+import type { TeamPermissionLevel, TeamToolConfirmationRequest } from '@shared/team-isolation'
+import type {
+  TeamDetailSnapshot,
+  TeamProjectSummary,
+  TeamSummary,
+  TeamTaskAttempt,
+  TeamTaskDetail,
+  TeamTaskList,
+  TeamTaskPermission,
+  TeamTaskPerson,
+  TeamTaskStep,
+  TeamTaskSummary,
+} from '@shared/teams'
+import type { StepState, TaskSummary } from '@shared/workflow'
+
+export type TaskFilter = 'all' | 'mine' | 'review'
+
+/** The list's groups, in their order. */
+export const TASK_GROUPS = [
+  'needs',
+  'running',
+  'assigned',
+  'review',
+  'unclaimed',
+  'stuck',
+  'done',
+] as const
+export type TaskGroup = (typeof TASK_GROUPS)[number]
+
+/** What a task waits for this member to do. */
+export type TaskTurn = 'take' | 'allow' | 'send' | 'review' | 'assign' | 'decide'
+
+export function isClosed({ status }: Pick<TeamTaskSummary, 'status'>): boolean {
+  return status === 'completed' || status === 'canceled'
+}
+
+export function isMine({ assignee }: Pick<TeamTaskSummary, 'assignee'>): boolean {
+  return assignee?.isMe === true
+}
+
+/** Whether somebody's computer or hands are on it, so that taking it away stops something. */
+export function isUnderWay({ status }: Pick<TeamTaskSummary, 'status'>): boolean {
+  return ['running', 'manual_active', 'awaiting_approval', 'pending_publish'].includes(status)
+}
+
+/** The step that turned the task down, if nobody was given it since. */
+export function lastDecline(detail: TeamTaskDetail | null | undefined): TeamTaskStep | null {
+  if (detail?.task.status !== 'unclaimed') return null
+  const last = detail.steps.findLast((s) => s.action !== 'update_content')
+  return last?.action === 'reject' ? last : null
+}
+
+/** The step that gave the task to its assignee. */
+export function lastGiven(detail: TeamTaskDetail | null | undefined): TeamTaskStep | null {
+  const step = detail?.steps.findLast(({ action }) =>
+    ['assign', 'reassign', 'claim', 'create', 'release'].includes(action),
+  )
+  return step?.assignee ? step : null
+}
+
+/** Null when it is somebody else's turn, or nobody's. `detail` tells a declined task from a new one. */
+export function turnOf(
+  task: TeamTaskSummary,
+  lead: boolean,
+  detail?: TeamTaskDetail | null,
+): TaskTurn | null {
+  const mine = isMine(task)
+  switch (task.status) {
+    case 'assigned':
+      return mine ? 'take' : null
+    case 'awaiting_approval':
+      return mine ? 'allow' : null
+    case 'pending_publish':
+      return mine ? 'send' : null
+    case 'pending_review':
+      return (task.reviewer ? task.reviewer.isMe : lead) ? 'review' : null
+    case 'unclaimed':
+      return lead && lastDecline(detail) ? 'assign' : null
+    case 'lost':
+    case 'failed':
+      return lead ? 'decide' : null
+    default:
+      return null
+  }
+}
+
+export function groupOf(task: TeamTaskSummary, turn: TaskTurn | null): TaskGroup {
+  if (turn) return 'needs'
+  switch (task.status) {
+    case 'unclaimed':
+      return 'unclaimed'
+    case 'assigned':
+      return 'assigned'
+    case 'pending_review':
+      return 'review'
+    case 'lost':
+    case 'failed':
+      return 'stuck'
+    case 'completed':
+    case 'canceled':
+      return 'done'
+    default:
+      return 'running'
+  }
+}
+
+export function matchesFilter(task: TeamTaskSummary, filter: TaskFilter, lead: boolean): boolean {
+  if (filter === 'mine') return isMine(task)
+  if (filter === 'review') return task.reviewer ? task.reviewer.isMe : lead
+  return true
+}
+
+/** What is more urgent first, then what moved last. */
+export function byUrgency(a: TeamTaskSummary, b: TeamTaskSummary): number {
+  return a.priority - b.priority || b.updatedAt - a.updatedAt
+}
+
+type Ring = Pick<TaskSummary, 'steps' | 'status'>
+
+/** A task's way as five segments: given out, taken, worked on, sent, accepted. */
+export function taskRing(task: TeamTaskSummary, turn: TaskTurn | null): Ring {
+  const at = (done: number, now: StepState | null): Ring => ({
+    status: 'running',
+    steps: Array.from({ length: 5 }, (_, i) => ({
+      id: String(i),
+      state: i < done ? 'done' : i === done && now ? now : 'waiting',
+    })) as unknown as TaskSummary['steps'],
+  })
+  const mine = turn ? 'needs_you' : null
+  switch (task.status) {
+    case 'unclaimed':
+      return at(0, mine)
+    case 'assigned':
+      return at(1, mine)
+    case 'awaiting_approval':
+      return at(2, mine ?? 'running')
+    case 'pending_publish':
+      return at(3, mine)
+    case 'pending_review':
+      return at(4, mine)
+    case 'lost':
+    case 'failed':
+      return at(2, 'error')
+    case 'completed':
+      return at(5, null)
+    case 'canceled':
+      return { ...at(task.attempt ? 2 : 1, null), status: 'cancelled' }
+    default:
+      return at(2, 'running')
+  }
+}
+
+/** The projects of a team whose tasks its member can see. */
+export function taskProjects(projects: readonly TeamProjectSummary[]): TeamProjectSummary[] {
+  return projects.filter((p) => p.myRole !== null)
+}
+
+/** What a list or a task was read with. */
+type ReadWith = Pick<TeamTaskList, 'access' | 'connection'>
+
+export function isAway(team: Pick<TeamSummary, 'connection'>, read?: ReadWith | null): boolean {
+  return [team.connection, read?.connection].some((c) => c === 'offline' || c === 'signed-out')
+}
+
+/** Whether everything in a project only shows for now, whoever looks at it. */
+export function isViewOnly(
+  team: Pick<TeamSummary, 'connection' | 'lockState'>,
+  project: Pick<TeamProjectSummary, 'rekeyPending' | 'writesPaused' | 'recovering' | 'lockState'>,
+  read?: ReadWith | null,
+): boolean {
+  return (
+    isAway(team, read) ||
+    (read && read.access !== 'ready') ||
+    team.lockState.level !== 'none' ||
+    project.lockState.level !== 'none' ||
+    project.rekeyPending ||
+    project.writesPaused ||
+    project.recovering
+  )
+}
+
+/** The attempt that goes on, or the last one. */
+export function lastAttempt(detail: TeamTaskDetail): TeamTaskAttempt | null {
+  return (
+    detail.task.attempt ??
+    detail.attempts.reduce<TeamTaskAttempt | null>(
+      (last, one) => (last && last.attemptNo > one.attemptNo ? last : one),
+      null,
+    )
+  )
+}
+
+export const PERMISSIONS = ['read', 'write', 'commands'] as const satisfies TeamTaskPermission[]
+
+export function permissionOf(level: TeamPermissionLevel): TeamTaskPermission {
+  return level === 'none' ? 'read' : level
+}
+
+export function isWithin(level: TeamTaskPermission, most: TeamTaskPermission): boolean {
+  return PERMISSIONS.indexOf(level) <= PERMISSIONS.indexOf(most)
+}
+
+/** As much of a commit as people read out to each other. */
+export function shortSha(commit: string): string {
+  return commit.slice(0, 7)
+}
+
+/** The host of an address, such as `models.example.com:8443`. */
+export function hostOf(origin: string): string {
+  try {
+    return new URL(origin).host
+  } catch {
+    return origin
+  }
+}
+
+export function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
+/**
+ * The text without the sentence that holds `start` to `end`. A full stop inside a path or an
+ * address does not end a sentence, only one before a space or a line's end does.
+ */
+export function withoutSentence(text: string, start: number, end: number): string {
+  const ends = /[。！？!?；;]|\.(?=\s|$)|\n/g
+  let from = 0
+  let to = text.length
+  for (const stop of text.matchAll(ends)) {
+    const after = stop.index + 1
+    if (after <= start) from = after
+    else if (stop.index >= end) {
+      to = stop[0] === '\n' ? stop.index : after
+      break
+    }
+  }
+  const before = text.slice(0, from)
+  const rest = text.slice(to)
+  return (/\s$|^$/.test(before) ? before + rest.trimStart() : before + rest).trim()
+}
+
+const SHELL = /(^|[\\/])(ba|z|da|k|fi)?sh(\.exe)?$/
+const PLAIN_WORD = /^[\w@%+=:,./-]+$/
+
+/** What a run wants to do, as it would be typed. Quotes only show where one argument ends. */
+export function commandText({
+  executable,
+  args = [],
+  toolName,
+  targetPaths,
+}: Pick<TeamToolConfirmationRequest, 'executable' | 'args' | 'toolName' | 'targetPaths'>): string {
+  if (!executable) return [toolName, ...targetPaths].join(' ')
+  const [flag, script, ...rest] = args
+  if (SHELL.test(executable) && flag && /^-[a-z]*c$/.test(flag) && script && !rest.length) {
+    return script
+  }
+  return [executable, ...args]
+    .map((word) => (PLAIN_WORD.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`))
+    .join(' ')
+}
+
+/** Whom a project's tasks can go to. */
+export function peopleOf(team: TeamDetailSnapshot, project: TeamProjectSummary): TeamTaskPerson[] {
+  return project.members
+    .filter((member) => !member.blocked)
+    .map(({ accountId, displayName }) => ({
+      accountId,
+      displayName,
+      isMe: accountId === team.summary.myAccountId,
+    }))
+}
+
+/** Whether the page itself asks a lead whom to give the task to, so that its bar need not. */
+export function asksWhom({ task }: TeamTaskDetail): boolean {
+  return ['unclaimed', 'failed', 'lost'].includes(task.status)
+}

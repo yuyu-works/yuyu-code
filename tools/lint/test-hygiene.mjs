@@ -91,6 +91,8 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/session/pet/place.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
+  // Team tasks stay out of reach while their switch is off.
+  'src/renderer/src/features/team/tasks/off.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/features/workflows/step-inspector.test.ts',
 ])

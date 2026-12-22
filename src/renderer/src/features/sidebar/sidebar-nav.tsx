@@ -36,10 +36,12 @@ import {
   openTeamDevices,
   openTeamMembers,
   openTeamResources,
+  openTeamTasks,
   useViewStore,
 } from '@renderer/stores/view'
 import { useTeamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { shownMain } from '@renderer/features/team/team-landing'
+import { useTasksNav } from '@renderer/features/team/tasks/tasks-nav'
 import { teamDevicesAttentionCount } from '@renderer/features/team/team-ui-model'
 import {
   MarketplaceSignalMark,
@@ -191,6 +193,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t } = useTranslation('sidebar')
   const { t: tw } = useTeamWorkspaceText()
   const activeTeam = useActiveTeamDetail()
+  const tasksNav = useTasksNav(activeTeam)
   const mainKind = useViewStore((s) =>
     s.settings.open ? null : shownMain(s.main, activeTeam).kind,
   )
@@ -296,6 +299,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     const pendingApprovals = activeTeam.summary.pendingApprovalsCount
     const deviceAttention = teamDevicesAttentionCount(activeTeam)
     const teamNav: ShellNavItem[] = [
+      ...(tasksNav ? [tasksNav] : []),
       // Someone who is out of the team has nothing left there but the page that says so.
       ...(activeTeam.summary.myDeviceStatus === 'removed'
         ? []
@@ -320,11 +324,14 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
           ? resourcesLabel
           : mainKind === 'team-devices'
             ? devicesLabel
-            : undefined
+            : mainKind === 'team-tasks'
+              ? tasksNav?.label
+              : undefined
     return {
       nav: teamNav,
       active: teamActive,
       onNavigate: (label) => {
+        if (label === tasksNav?.label) return openTeamTasks(teamId)
         if (label === membersLabel) return openTeamMembers(teamId)
         if (label === resourcesLabel) return openTeamResources(teamId)
         if (label === devicesLabel) return openTeamDevices(teamId)

@@ -31,6 +31,8 @@ export const ACCOUNT_EXPORT: boolean = false
 
 /** Company servers, certificate verification, and team invites; kept off until backend release. */
 export const TEAM_INSTANCES: boolean = false
+/** Tasks in a team's projects. They need TEAM_INSTANCES too. */
+export const TEAM_TASKS: boolean = false
 
 /**
  * Personal Agent Phase 1 (`personal-agent-v1`): single host/client dark-launch gate.

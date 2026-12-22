@@ -1,0 +1,860 @@
+/* Team tasks: what the list, a task's page and a run add to the overview's and the team pages'
+   styles. Every color, radius and duration comes from the theme's tokens. */
+
+/* ---------- The list ---------- */
+
+.yy-task-list {
+  container: yy-task-list / inline-size;
+}
+
+.yy-task-notices {
+  display: grid;
+  gap: 8px;
+}
+
+.yy-task-notices:empty {
+  display: none;
+}
+
+.yy-task-notices > .yy-team-banner {
+  margin-bottom: 0;
+}
+
+.yy-task-row {
+  position: relative;
+}
+
+/* The name opens the task, and so does the rest of its row. */
+.yy-task-row__open {
+  min-width: 0;
+  text-align: left;
+  outline: none;
+}
+
+.yy-task-row__open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.yy-task-row:has(.yy-task-row__open:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.yy-task-row:first-child {
+  border-radius: 9px 9px 0 0;
+}
+
+.yy-task-row:last-child {
+  border-radius: 0 0 9px 9px;
+}
+
+.yy-task-row:only-child {
+  border-radius: 9px;
+}
+
+.yy-task-row .k-ov-live-row__ops {
+  position: relative;
+  z-index: 1;
+}
+
+.yy-task-row__say {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yy-task-row__say[data-tone='need'] {
+  color: var(--attention);
+}
+
+.yy-task-row__say[data-tone='bad'] {
+  color: var(--danger);
+}
+
+.yy-task-row__say[data-tone='run'] {
+  color: var(--thread-fox);
+}
+
+.yy-task-row .yy-team-face.ui-as-user__initials {
+  font-size: calc(9px * var(--type-scale-caption));
+}
+
+.yy-task-urgent {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--danger-tint);
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.yy-task-urgent[data-priority='2'] {
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
+  color: var(--attention);
+}
+
+.yy-task-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+}
+
+.yy-task-fold:hover {
+  background: var(--bg-hover);
+}
+
+.yy-task-fold:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.yy-task-turns {
+  display: inline-flex;
+  transition: transform var(--duration-fast) ease;
+}
+
+.yy-task-turns[data-open] {
+  transform: rotate(180deg);
+}
+
+/* The project's name gives way to the three views beside it. Where that is not enough, they get a
+   line of their own. */
+.yy-task-list .k-ov-topbar__left > .app-region-no-drag {
+  min-width: 0;
+}
+
+.yy-task-list .k-ov-topbar__left .ui-as-anchor {
+  max-width: 100%;
+}
+
+.yy-task-list .k-ov-host-btn {
+  min-width: 0;
+}
+
+@container yy-task-list (max-width: 640px) {
+  .yy-task-list > .k-ov-topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    padding-block: 8px;
+  }
+
+  .yy-task-list > .k-ov-topbar > .k-ov-topbar__center {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  /* Only the first line makes room for the window's own buttons. */
+  .yy-task-list > .k-ov-topbar[data-cornered] > .k-ov-topbar__center {
+    margin-left: calc(12px - var(--corner-inset));
+  }
+}
+
+/* A row stays on one line, unless a narrow list leaves its words too little room beside a button. */
+.yy-task-list .yy-task-row {
+  flex-wrap: nowrap;
+}
+
+.yy-task-list .yy-task-row > .k-ov-live-row__right {
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  width: auto;
+  padding-left: 0;
+}
+
+@container yy-task-list (max-width: 640px) {
+  .yy-task-list .yy-task-row:has(.k-ov-live-row__ops) {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .yy-task-list .yy-task-row:has(.k-ov-live-row__ops) > .k-ov-live-row__body {
+    flex: 1 1 auto;
+    max-width: calc(100% - 36px);
+  }
+
+  .yy-task-list .yy-task-row:has(.k-ov-live-row__ops) > .k-ov-live-row__right {
+    flex-grow: 1;
+  }
+}
+
+@media (max-width: 719px) {
+  /* The project stays in reach. */
+  .yy-task-list .k-ov-host-btn {
+    display: inline-flex;
+  }
+
+  .yy-task-list .k-ov-pano-scroll {
+    padding: 16px 12px 36px;
+  }
+}
+
+/* ---------- Empty and failed ---------- */
+
+.yy-task-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 56px 24px;
+  text-align: center;
+  font-size: var(--text-small);
+  line-height: 19px;
+  color: var(--muted);
+}
+
+.yy-task-empty > b {
+  font-size: calc(var(--ui-size) + 1px);
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+
+.yy-task-empty > :is(b, span) {
+  max-width: 420px;
+  text-wrap: balance;
+}
+
+.yy-task-empty > button {
+  margin-top: 8px;
+}
+
+/* ---------- A task's page ---------- */
+
+.yy-task-page :is(b, small) {
+  text-wrap: pretty;
+}
+
+/* In a narrow page the bar's buttons go on a line below, rather than cut the title short. */
+@container k-page (max-width: 720px) {
+  .yy-task-page .k-routine__bar {
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+    align-content: start;
+    padding-block: 12px 8px;
+  }
+
+  .yy-task-page .k-routine__title {
+    max-width: 300px;
+  }
+}
+
+/* So do the choices at its foot. */
+.yy-task-page .yy-team-dock-actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* A row's name wraps. Somebody's own words in it stop at three lines, and are read in full under
+   what happened. */
+.yy-task-page .k-row-title > .k-name {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* A row that nothing can be done to has no gap at its end. */
+.yy-task-page .ui-sg-control:empty {
+  display: none;
+}
+
+/* The column places its cards itself, a loading one too. */
+.yy-task-page .yy-team-aside > .yy-team-skel-card {
+  margin-top: 0;
+}
+
+/* A line under the first heading moves its card down, and the column with it. */
+@container k-page (min-width: 901px) {
+  .yy-task-page .k-routine__form:has(> .ui-sg-head:first-child p) + .yy-team-aside {
+    margin-top: 74px;
+  }
+}
+
+.yy-task-words {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 14px 16px 16px;
+  font-size: var(--ui-size);
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.yy-task-words__part {
+  display: grid;
+  gap: 2px;
+}
+
+.yy-task-words__part > b {
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+}
+
+.yy-task-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.yy-task-facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 16px 6px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+}
+
+.yy-task-facts > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+}
+
+.yy-task-facts dt {
+  color: var(--muted);
+}
+
+.yy-task-facts dd {
+  margin: 0;
+  text-align: right;
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.yy-task-people {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 16px 6px;
+  list-style: none;
+  font-size: var(--ui-size);
+}
+
+.yy-task-people > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.yy-task-people em {
+  flex: none;
+  margin-left: auto;
+  font-style: normal;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
+.yy-task-people em[data-tone='ok'] {
+  color: var(--tone-green);
+}
+
+.yy-task-people em[data-tone='busy'] {
+  color: var(--attention);
+}
+
+.yy-task-steps {
+  overflow: hidden;
+}
+
+/* What people wrote is read in full here, unlike in a list of runs. */
+.yy-task-steps .k-run__line {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.yy-task-steps > .k-run .k-run__top b {
+  flex: 0 1 auto;
+}
+
+/* Somebody's own words, under who said them. */
+.yy-task-quote {
+  display: block;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  quotes: none;
+}
+
+.yy-team-banner .yy-task-quote {
+  margin-block: 2px 4px;
+}
+
+.yy-task-verdict {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+}
+
+.yy-task-earlier > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 11px 16px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.yy-task-earlier > summary::-webkit-details-marker {
+  display: none;
+}
+
+.yy-task-earlier > summary:hover {
+  background: var(--hover);
+}
+
+.yy-task-earlier > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.yy-task-earlier > summary > b {
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+}
+
+.yy-task-earlier + .yy-task-earlier {
+  box-shadow: inset 0 var(--hairline) 0 var(--line);
+}
+
+.yy-task-earlier > .yy-task-quote {
+  margin: 0 16px 8px;
+  font-size: var(--ui-size);
+}
+
+.yy-task-earlier > .ui-sg-card {
+  margin: 0 12px 12px;
+}
+
+.yy-task-ack {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  color: var(--ink);
+}
+
+/* A row about this computer: what it uses, reads or loads. One that stands in the way is red. */
+.yy-task-fact-row[data-tone='bad'] .k-mark,
+.yy-task-fact-row[data-tone='bad'] .k-name {
+  color: var(--tone-red);
+}
+
+.yy-task-page .k-thing > .k-lines > small[data-wrap] {
+  overflow-wrap: anywhere;
+}
+
+.yy-task-loads {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0 16px 12px 52px;
+  list-style: none;
+}
+
+.yy-task-loads > li {
+  display: grid;
+  padding: 4px 0;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.yy-task-loads small {
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--muted);
+}
+
+/* What it costs is read in full first, so the model's field is narrower than other rows' fields. */
+@container ui-as-main (min-width: 601px) {
+  .yy-task-page .ui-sg-control > .ui-as-anchor:only-child > .yy-task-model.k-select.ui-ss-select {
+    width: 200px;
+  }
+}
+
+/* In the page itself a notice stands where a card would. */
+.yy-task-page .k-routine__form > .yy-team-banner {
+  margin-block: 12px 0;
+}
+
+/* A field as wide as its card. */
+.yy-task-wide.k-input.ui-sg-input {
+  width: 100%;
+  height: 34px;
+}
+
+.yy-task-wide-text.k-prompt__textarea {
+  min-height: 92px;
+}
+
+.yy-task-form > .k-prompt + .k-prompt {
+  box-shadow: inset 0 var(--hairline) 0 var(--line);
+}
+
+.yy-task-form .k-prompt__head {
+  flex-wrap: nowrap;
+}
+
+.yy-task-form .k-prompt__head > .ui-ss-switch {
+  flex: none;
+}
+
+@container k-page (max-width: 700px) {
+  .yy-task-form .k-alert {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .yy-task-form .k-alert > .k-alert__body {
+    flex-basis: calc(100% - 16px - var(--space-3));
+  }
+
+  .yy-task-form .k-alert > button {
+    margin-left: calc(16px + var(--space-3));
+  }
+}
+
+/* What is switched off is not sent, and its field folds away. */
+.yy-task-form > .k-prompt[data-off] .ui-sg-label > b {
+  color: var(--muted);
+}
+
+.yy-task-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px;
+}
+
+/* The same text lies under the field, wrapped alike, with what cannot be sent lit. So the field
+   grows with its text and never scrolls inside. */
+.yy-task-marked {
+  display: grid;
+}
+
+.yy-task-marked > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.yy-task-marked > div {
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--bg-subtle);
+  font-size: var(--ui-size);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+}
+
+.yy-task-marked mark {
+  border-radius: 4px;
+  background: var(--tone-red-fill);
+  box-shadow:
+    0 0 0 1.5px var(--tone-red-fill),
+    inset 0 -1.5px 0 var(--tone-red);
+  color: transparent;
+}
+
+.yy-task-marked > textarea.k-prompt__textarea {
+  min-height: 84px;
+  max-height: none;
+  overflow: hidden;
+  background: transparent;
+  resize: none;
+}
+
+@container ui-as-main (max-width: 600px) {
+  .yy-task-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- Dialogs ---------- */
+
+.yy-task-pick {
+  display: grid;
+  max-height: 264px;
+  overflow-y: auto;
+  border-radius: calc(var(--radius) * 5 / 3);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+
+.yy-task-pick > label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: var(--ui-size);
+  color: var(--ink);
+}
+
+.yy-task-pick > label + label {
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
+}
+
+.yy-task-pick > label:hover {
+  background: var(--bg-hover);
+}
+
+/* In a dialog the kit's accent is the color of a hovered row, on which initials do not show. */
+.yy-task-pick .yy-team-face.ui-as-user__initials {
+  background: var(--shell-accent-soft);
+  color: var(--shell-accent);
+}
+
+.yy-task-pick em {
+  flex: none;
+  margin-left: auto;
+  font-style: normal;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
+.yy-task-pick em[data-tone='ok'] {
+  color: var(--tone-green);
+}
+
+.yy-task-pick em[data-tone='busy'] {
+  color: var(--attention);
+}
+
+.yy-task-files {
+  display: grid;
+  gap: 2px;
+  max-height: 180px;
+  margin: 0;
+  padding: 8px 12px;
+  overflow-y: auto;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  list-style: none;
+  font: 12px/18px var(--font-mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.yy-task-files > li[data-more] {
+  font-family: var(--font-sans);
+  color: var(--muted);
+}
+
+/* ---------- A run ---------- */
+
+.yy-task-run {
+  position: relative;
+  display: flex;
+  gap: var(--sheet-gap);
+  height: 100%;
+}
+
+.yy-task-run__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.yy-task-run__pane.kp-pane {
+  flex: none;
+  width: 336px;
+}
+
+.yy-task-run[data-narrow] > .yy-task-run__pane {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 11;
+  width: min(336px, calc(100% - 32px));
+  box-shadow: var(--elevation-popover);
+}
+
+.yy-task-run__scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  border-radius: var(--radius-card);
+  background: var(--scrim);
+  -webkit-app-region: no-drag;
+}
+
+.yy-task-run__place {
+  gap: 6px;
+  min-width: 0;
+}
+
+.yy-task-run__crumb {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 160px;
+  font-size: var(--ui-size);
+  color: var(--shell-muted);
+}
+
+.yy-task-run__crumb > button {
+  min-width: 0;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yy-task-run__crumb > button:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+
+.yy-task-run__crumb > button:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+
+@container top-bar (max-width: 46rem) {
+  .yy-task-run__crumb[data-wide] {
+    display: none;
+  }
+
+  /* Beside the window's own buttons there is room for the title alone. */
+  [data-corner-space] ~ .yy-task-run__place > .yy-task-run__crumb {
+    display: none;
+  }
+}
+
+@container top-bar (max-width: 32rem) {
+  .yy-task-run__crumb {
+    display: none;
+  }
+}
+
+.yy-task-run__only.ks-chip {
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.yy-task-run__scroll {
+  container: ui-as-main / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.yy-task-run__column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 20px 24px 48px;
+}
+
+.yy-task-run__state {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 10px;
+  margin-bottom: 14px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  color: var(--muted);
+}
+
+.yy-task-run__state > b {
+  font-size: calc(var(--ui-size) + 2px);
+  font-weight: var(--weight-semibold);
+  line-height: 24px;
+  color: var(--strong);
+}
+
+.yy-task-run__state > :is(b, span:last-child) {
+  grid-column: 1 / -1;
+}
+
+.yy-task-run__state > [data-turn-dots] + b {
+  grid-column: 2;
+}
+
+.yy-task-ask {
+  margin-block: 4px 12px;
+}
+
+.yy-task-ask > .yy-team-inline-hint {
+  margin-top: 8px;
+}
+
+.yy-task-run__pane-body.kp-body {
+  overflow-y: auto;
+  padding: 6px 0 14px;
+  outline: none;
+}
+
+.yy-task-run__pane-body:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.yy-task-run__promises {
+  padding: 4px 2px 4px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+
+.yy-task-run__pane-body .kb-sec + .kb-sec::before {
+  position: absolute;
+  inset: 0 14px auto;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  content: '';
+}
+
+.yy-task-run__pane-body .kb-sec .yy-team-marks {
+  padding: 0 8px 4px;
+}
+
+.yy-task-run__pane-body .yy-team-marks > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.yy-task-run__count {
+  padding-right: 4px;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+/* ---------- Motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .yy-task-turns {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion='always'] .yy-task-turns {
+  transition: none;
+}

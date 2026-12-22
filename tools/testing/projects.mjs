@@ -173,6 +173,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/settings/agents-section.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
+  'src/renderer/src/features/team/tasks/off.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -65,6 +66,7 @@ const TeamMembersPage = lazy(() => import('@renderer/features/team/team-members-
 const TeamProjectPage = lazy(() => import('@renderer/features/team/team-project-page'))
 const TeamResourcesPage = lazy(() => import('@renderer/features/team/team-resources-page'))
 const TeamDevicesPage = lazy(() => import('@renderer/features/team/team-devices-page'))
+const TeamTasksPage = lazy(() => import('@renderer/features/team/tasks/tasks-page'))
 
 function mainResetKey(main: MainView): string {
   switch (main.kind) {
@@ -110,6 +112,8 @@ function mainResetKey(main: MainView): string {
       return `team-resources:${main.teamId}:${main.projectId ?? 'team'}`
     case 'team-devices':
       return `team-devices:${main.teamId}`
+    case 'team-tasks':
+      return `team-tasks:${main.teamId}:${main.taskId ?? ''}:${main.page ?? ''}`
     default:
       return main.kind
   }
@@ -535,6 +539,14 @@ function MainAreaContent() {
           <TeamDevicesPage key={main.teamId} teamId={main.teamId} />
         </Suspense>
       </PageSheet>
+    )
+  }
+  if (TEAM_TASKS && main.kind === 'team-tasks') {
+    // Lays out its own sheets, since a run has a pane beside it.
+    return (
+      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+        <TeamTasksPage place={main} />
+      </Suspense>
     )
   }
   if (main.kind === 'task') {

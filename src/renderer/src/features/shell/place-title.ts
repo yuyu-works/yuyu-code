@@ -7,6 +7,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
+import { taskText } from '@renderer/features/team/tasks/text'
 import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { providerName, useProvidersStore } from '@renderer/stores/providers'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -84,6 +85,8 @@ export function placeTitle(place: HistoryPlace): string {
       return teamWorkspaceText('teamWorkspace.resources.title')
     case 'team-devices':
       return teamWorkspaceText('teamWorkspace.devices.title')
+    case 'team-tasks':
+      return taskText('board.title')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)
