@@ -3239,17 +3239,25 @@ export class CodexConnection implements AgentConnection {
     this.enqueuePending(threadId, { kind: 'notification', delivery })
   }
 
-  /** Effects for the session a subagent runs under, which Kettu keeps the subagent's state on. */
+  /**
+   * Effects for the session a subagent runs under, which Kettu keeps the subagent's state on.
+   * When the immediate parent was unloaded from memory, deliver to the nearest registered ancestor
+   * so nested subagent turns still wake and persist on an active session.
+   */
   private toParent(childId: string, effects: MapperEffect[]): void {
     if (effects.length === 0) return
-    const parent = this.parents.get(childId)
-    if (!parent) return
-    const target = this.targets.get(parent)
-    if (target) {
-      target.apply({ patches: [], effects } satisfies MapperOutput)
-      return
+    const immediate = this.parents.get(childId)
+    if (!immediate) return
+    let current: string | undefined = immediate
+    for (let depth = 0; depth < 32 && current; depth++) {
+      const target = this.targets.get(current)
+      if (target) {
+        target.apply({ patches: [], effects } satisfies MapperOutput)
+        return
+      }
+      current = this.parents.get(current)
     }
-    this.enqueuePending(parent, { kind: 'effects', effects })
+    this.enqueuePending(immediate, { kind: 'effects', effects })
   }
 
   private recordConfigWarning(warning: ConfigWarningNotification): void {

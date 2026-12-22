@@ -5396,6 +5396,55 @@ describe('limits and subagents', () => {
   })
 })
 
+describe('nested subagents', () => {
+  const activity = (
+    kind: 'started' | 'interacted',
+    id: string,
+    agentThreadId: string,
+    agentPath: string,
+  ) => ({ type: 'subAgentActivity' as const, id, kind, agentThreadId, agentPath })
+
+  it('still shows a grandchild the root gives work to after its parent was unloaded', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    const worker = threadTarget()
+    const helper = threadTarget()
+    const done = (threadId: string, item: unknown) =>
+      server.notify('item/completed', { threadId, turnId: 't', item })
+    connection.register('thread-1', root.target)
+    done('thread-1', activity('started', 'a1', 'worker', '/root/worker'))
+    await until(() => root.effects.some((e) => e.kind === 'subagent'))
+    connection.register('worker', worker.target)
+    done('worker', activity('started', 'a2', 'helper', '/root/worker/helper'))
+    await until(() => worker.effects.some((e) => e.kind === 'subagent'))
+    connection.register('helper', helper.target)
+    // Both finished, and the host dropped them from memory.
+    connection.unregister('helper', helper.target, { unload: true })
+    connection.unregister('worker', worker.target, { unload: true })
+
+    done('thread-1', activity('interacted', 'a3', 'helper', '/root/worker/helper'))
+    server.notify('turn/started', { threadId: 'helper', turn: turn('h2') })
+    // Only an effect on a registered session makes the host load the helper again.
+    await until(() => root.effects.some((e) => e.kind === 'subagent' && e.sessionId === 'helper'))
+    // Completion also reaches the nearest live ancestor so the grandchild does not stay running.
+    server.notify('turn/completed', { threadId: 'helper', turn: turn('h2', 'completed') })
+    await until(() =>
+      root.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === 'helper' && e.state?.kind === 'idle',
+      ),
+    )
+    expect(root.effects.filter((e) => e.kind === 'subagent' && e.sessionId === 'helper')).toEqual([
+      { kind: 'subagent', sessionId: 'helper', state: { kind: 'running' } },
+      {
+        kind: 'subagent',
+        sessionId: 'helper',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+      },
+    ])
+  })
+})
+
 describe('fast mode', () => {
   it('omits serviceTier on turns and settings updates when the model advertises no fast tier', async () => {
     const { server, connection } = await connect()
