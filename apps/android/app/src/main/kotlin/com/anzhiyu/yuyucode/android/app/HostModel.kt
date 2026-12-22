@@ -40,6 +40,8 @@ import com.anzhiyu.yuyucode.android.ui.common.botAvatarVersionKey
 import com.anzhiyu.yuyucode.android.ui.common.extractBotAvatarDataUrlBytes
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketRouteCache
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
+import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.client.BotScreens
@@ -139,6 +141,7 @@ import com.anzhiyu.yuyucode.kit.client.restartToUpdate
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
 import com.anzhiyu.yuyucode.kit.client.sendBotMain
 import com.anzhiyu.yuyucode.kit.client.sessionOutputs
+import com.anzhiyu.yuyucode.kit.client.setBotOrder
 import com.anzhiyu.yuyucode.kit.client.setBotPaused
 import com.anzhiyu.yuyucode.kit.client.startBotChannelPairing
 import com.anzhiyu.yuyucode.kit.client.tasks
@@ -347,6 +350,11 @@ data class HostUiState(
     val supportsPersonalAgent: Boolean = false,
     val personalBotId: String? = null,
     val botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO,
+    /**
+     * The order the host keeps of its Bots by ID. Null where this device's own stands: on a host
+     * from before it kept one, and after a move here until the host has taken it.
+     */
+    val botOrder: List<String>? = null,
     val sshServers: List<ManagedSshServer> = emptyList(),
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
@@ -906,6 +914,16 @@ class HostModel(
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
+    /** A move of its Bots here that the host has not taken yet, which outlasts the process. */
+    private var botOrderUnsent = app?.isBotOrderUnsent(id) == true
+        set(value) {
+            if (field == value) return
+            field = value
+            app?.setBotOrderUnsent(id, value)
+            publishCache()
+        }
+    /** The last order on its way to the host; the answer to an earlier one is out of date. */
+    private var botOrderSend: Any? = null
     private val browserTabsTracker = SessionBrowserTabsTracker()
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
@@ -1480,6 +1498,7 @@ class HostModel(
                 if (!_state.value.hostSettingsLoaded) {
                     scope.launch { refreshHostSettings() }
                 }
+                if (botOrderUnsent) settleBotOrder()
                 resumePendingConflictRetryIfNeeded()
             }
             if (!shouldRefreshIfOnline || shownSessionIds.isNotEmpty()) {
@@ -1774,6 +1793,7 @@ class HostModel(
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotPersonalChanged,
+                    is HostEventMessage.BotOrderChanged,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
                     -> listOf(ListDomain.BOTS)
@@ -1873,6 +1893,9 @@ class HostModel(
                     }
                     publishCache()
                     persistLists()
+                }
+                if (parsed is HostEventMessage.BotOrderChanged && botOrderUnsent) {
+                    settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
@@ -2465,6 +2488,7 @@ class HostModel(
                 }
             }
             persistLists()
+            if (botSnapshotReconcile != null) settleBotOrder()
             if (canFinalizeLiveSync) {
                 app?.agentInbox?.scheduleLoad(this)
             }
@@ -2741,6 +2765,7 @@ class HostModel(
                 supportsPersonalAgent = hostCache.supportsPersonalAgent,
                 personalBotId = if (hostCache.supportsPersonalAgent) hostCache.personalBotId else null,
                 botRoutingMode = hostCache.botRoutingMode,
+                botOrder = if (botOrderUnsent) null else hostCache.botOrder,
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
@@ -3423,6 +3448,73 @@ class HostModel(
             }.onFailure {
                 refreshAll()
                 reportActionError(it.message)
+            }
+        }
+    }
+
+    /** The host's Bots by ID in this device's own order. */
+    internal fun ownBotOrder(
+        savedOrder: List<String> = app?.state?.value?.homeBotOrder.orEmpty(),
+    ): List<String> {
+        val current = _state.value
+        return HomeBotOrder.ordered(
+            items = current.bots,
+            savedOrder = savedOrder,
+            keyOf = { "$id/${it.id}" },
+            createdAtOf = { it.createdAt },
+            isPersonalOf = { current.isPersonalBot(it.id) },
+        ).map { it.id }
+    }
+
+    /**
+     * Puts the host's Bots in [ids] order, which Home already shows and this device saved, on the
+     * host, which tells the other devices. A host that is away takes it once it is back.
+     */
+    fun setBotOrder(ids: List<String>) {
+        if (hasSyncedBotList && hostCache.botOrder == null) return
+        botOrderUnsent = true
+        sendBotOrder(ids)
+    }
+
+    /**
+     * Follows the order the host sent with its Bots: sends again a move it has not taken, and hands
+     * over this device's own order while the host has none.
+     */
+    private fun settleBotOrder() {
+        val ids = ownBotOrder()
+        val kept = hostCache.botOrder
+        if (kept == null || ids.isEmpty()) {
+            botOrderUnsent = false
+            return
+        }
+        if (botOrderSend != null) return
+        if (botOrderUnsent) {
+            sendBotOrder(ids)
+        } else if (kept.isEmpty() && ids != ownBotOrder(savedOrder = emptyList())) {
+            sendBotOrder(ids, ifUnset = true)
+        }
+    }
+
+    private fun sendBotOrder(ids: List<String>, ifUnset: Boolean = false) {
+        if (!isOnline) return
+        val send = Any()
+        botOrderSend = send
+        scope.launch {
+            val answer = runCatching { client.setBotOrder(ids, ifUnset) }
+            if (botOrderSend !== send) return@launch
+            botOrderSend = null
+            answer.onSuccess { order ->
+                hostCache.loadBotOrder(order)
+                botOrderUnsent = false
+                publishCache()
+                persistLists()
+            }.onFailure { error ->
+                // Without an answer it stays unsent, and goes again with the host's next list.
+                if (error is CancellationException || isTransientShareError(error, isOnline)) return@launch
+                botOrderUnsent = false
+                if (ifUnset) return@launch
+                reportActionError(error.message)
+                refreshBots()
             }
         }
     }
@@ -4229,6 +4321,7 @@ class HostModel(
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
+        settleBotOrder()
         list
     }
 

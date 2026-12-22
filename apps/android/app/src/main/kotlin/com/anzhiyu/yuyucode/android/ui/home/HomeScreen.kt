@@ -259,7 +259,7 @@ private fun HomeGreetingHeaderSlot(
  * Home — the Sessions tab root (1:1 parity with iOS `HomeView.swift`, `HomeGreeting.swift`,
  * `HomeBotsSection.swift`, and `HomeProjects.swift`):
  * 1. Greeting header with live status line & scoped offline retry banner.
- * 2. Horizontal scrolling Bots strip in per-device persisted order (`HomeBotOrder`).
+ * 2. Horizontal scrolling Bots strip, each computer's Bots in the order it keeps (`HomeBotOrder`).
  * 3. Stable 2-line Projects list (`No project` first, then each computer's non-archived projects
  *    in desktop sidebar order) with swipe-to-read, context menus, `Edit order` mode, and
  *    `Archived sessions` menu.
@@ -325,13 +325,7 @@ fun HomeScreen(
         val raw = visiblePairs.flatMap { (h, st) ->
             st.bots.map { bot -> HomeBotItem(host = h, hostState = st, bot = bot) }
         }
-        HomeBotOrder.ordered(
-            items = raw,
-            savedOrder = appState.homeBotOrder,
-            keyOf = { it.key },
-            createdAtOf = { it.bot.createdAt },
-            isPersonalOf = { it.hostState.isPersonalBot(it.bot.id) },
-        )
+        HomeBotOrder.shown(raw, savedOrder = appState.homeBotOrder)
     }
 
     // Refresh relative timestamps every 30s while any visible project or Needs you item is active.
@@ -817,7 +811,10 @@ fun HomeScreen(
                             shownKeys = visibleBots.map { it.key },
                             savedOrder = appState.homeBotOrder,
                         )
-                        if (next != null) app.setHomeBotOrder(next)
+                        if (next != null) {
+                            app.setHomeBotOrder(next)
+                            HomeBotOrder.send(next, shown = visibleBots)
+                        }
                     },
                     onReviewIdleBots = { idleCleanupOpen = true },
                     onDismissIdleBots = { items ->
