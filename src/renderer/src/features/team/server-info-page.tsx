@@ -297,43 +297,45 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             >
               {t('teamInstances.info.removeButton')}
             </button>
-          ) : TEAM_TASKS && !isWeb ? (
-            <RemoveServer
-              instanceId={instance.id}
-              name={instance.name}
-              isSignedOut={!session?.account}
-              onCancel={() => setConfirmRemove(false)}
-              onRemove={handleRemove}
-            />
           ) : (
             <TeamCard>
               <div
                 className="yy-team-remove-box"
                 role="alertdialog"
                 aria-labelledby="yy-remove-title"
+                aria-describedby="yy-remove-body"
               >
                 <b id="yy-remove-title">
                   {t('teamInstances.info.removeTitle', { server: instance.name })}
                 </b>
-                <p>{t('teamInstances.info.removeBody')}</p>
-                <div className="yy-team-buttons">
-                  <Button
-                    size="md"
-                    variant="secondary"
-                    disabled={removing}
-                    onClick={() => setConfirmRemove(false)}
-                  >
-                    {t('teamInstances.common.cancel')}
-                  </Button>
-                  <Button
-                    size="md"
-                    variant="destructive"
-                    disabled={removing}
-                    onClick={() => void handleRemove()}
-                  >
-                    {t('teamInstances.info.removeConfirm')}
-                  </Button>
-                </div>
+                <p id="yy-remove-body">{t('teamInstances.info.removeBody')}</p>
+                {TEAM_TASKS && !isWeb ? (
+                  <RemoveServer
+                    instanceId={instance.id}
+                    isSignedOut={!session?.account}
+                    onCancel={() => setConfirmRemove(false)}
+                    onRemove={handleRemove}
+                  />
+                ) : (
+                  <div className="yy-team-buttons">
+                    <Button
+                      size="md"
+                      variant="secondary"
+                      disabled={removing}
+                      onClick={() => setConfirmRemove(false)}
+                    >
+                      {t('teamInstances.common.cancel')}
+                    </Button>
+                    <Button
+                      size="md"
+                      variant="destructive"
+                      disabled={removing}
+                      onClick={() => void handleRemove()}
+                    >
+                      {t('teamInstances.info.removeConfirm')}
+                    </Button>
+                  </div>
+                )}
               </div>
             </TeamCard>
           )}

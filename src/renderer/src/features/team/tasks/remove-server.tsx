@@ -10,7 +10,7 @@ import { platform } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useTeamsForInstance } from '@renderer/stores/teams'
 import { useTeamText } from '../team-i18n'
-import { Button, TeamCard, TeamIcon, TeamItem, TeamMono } from '../team-parts'
+import { Button, TeamIcon, TeamItem, TeamMono } from '../team-parts'
 import { ask } from './client'
 import { OpenCopy } from './copies'
 import { changesText, holdsWork, lookInto, type Look } from './look'
@@ -65,15 +65,14 @@ async function clear(
   return null
 }
 
+/** What follows the text of the question: what is left here, and the answers. */
 export function RemoveServer({
   instanceId,
-  name,
   isSignedOut,
   onCancel,
   onRemove,
 }: {
   instanceId: string
-  name: string
   /** The app then knows neither its teams nor what their tasks left here. */
   isSignedOut: boolean
   onCancel: () => void
@@ -137,93 +136,84 @@ export function RemoveServer({
   }
 
   return (
-    <TeamCard>
-      <div
-        className="yy-team-remove-box"
-        role="alertdialog"
-        aria-labelledby="yy-remove-title"
-        aria-describedby="yy-remove-body"
-      >
-        <b id="yy-remove-title">{tt('teamInstances.info.removeTitle', { server: name })}</b>
-        <p id="yy-remove-body">{tt('teamInstances.info.removeBody')}</p>
-        {mayBeSome && isReading && <p role="status">{t('leave.reading')}</p>}
-        {isAsked && (
-          <div className="yy-task-left">
-            {isUnknown ? (
-              <p role="status">{t(isSignedOut ? 'leave.signedOut' : 'leave.unknown')}</p>
-            ) : (
-              <>
-                <b role="status">{t('leave.title', { count: copies.length })}</b>
-                <p>{t('leave.body')}</p>
-              </>
-            )}
-            <RunsFolder />
-            {copies.map((one) => (
-              <LeftCopy key={one.run.attemptId} {...one} />
-            ))}
-          </div>
-        )}
-        {failure && (
-          <p role="alert" className="yy-task-left__failed">
-            {t(failure)}
-          </p>
-        )}
-        {copies.length > 0 && !isStuck && loses && (
-          <label className="yy-task-ack">
-            <Checkbox
-              checked={knows}
-              disabled={doing !== null}
-              onCheckedChange={(next) => setKnows(next === true)}
-            />
-            {t('copies.deleteAck')}
-          </label>
-        )}
-        <div className="yy-team-buttons">
+    <>
+      {mayBeSome && isReading && <p role="status">{t('leave.reading')}</p>}
+      {isAsked && (
+        <div className="yy-task-left">
+          {isUnknown ? (
+            <p role="status">{t(isSignedOut ? 'leave.signedOut' : 'leave.unknown')}</p>
+          ) : (
+            <>
+              <b role="status">{t('leave.title', { count: copies.length })}</b>
+              <p>{t('leave.body')}</p>
+            </>
+          )}
+          <RunsFolder />
+          {copies.map((one) => (
+            <LeftCopy key={one.run.attemptId} {...one} />
+          ))}
+        </div>
+      )}
+      {failure && (
+        <p role="alert" className="yy-task-left__failed">
+          {t(failure)}
+        </p>
+      )}
+      {copies.length > 0 && !isStuck && loses && (
+        <label className="yy-task-ack">
+          <Checkbox
+            checked={knows}
+            disabled={doing !== null}
+            onCheckedChange={(next) => setKnows(next === true)}
+          />
+          {t('copies.deleteAck')}
+        </label>
+      )}
+      <div className="yy-team-buttons">
+        <Button
+          autoFocus
+          size="md"
+          variant="secondary"
+          disabled={doing !== null}
+          onClick={onCancel}
+        >
+          {tt('teamInstances.common.cancel')}
+        </Button>
+        {isUnknown && !isSignedOut && (
           <Button
-            autoFocus
             size="md"
             variant="secondary"
             disabled={doing !== null}
-            onClick={onCancel}
+            onClick={() => {
+              setLeft(undefined)
+              void read()
+            }}
           >
-            {tt('teamInstances.common.cancel')}
+            {t('leave.again')}
           </Button>
-          {isUnknown && !isSignedOut && (
-            <Button
-              size="md"
-              variant="secondary"
-              disabled={doing !== null}
-              onClick={() => {
-                setLeft(undefined)
-                void read()
-              }}
-            >
-              {t('leave.again')}
-            </Button>
-          )}
+        )}
+        <Button
+          size="md"
+          variant={isAsked ? 'secondary' : 'destructive'}
+          disabled={doing !== null || isReading}
+          loading={doing === 'server'}
+          onClick={() => void remove('server')}
+        >
+          {isAsked ? t('leave.onlyServer') : tt('teamInstances.info.removeConfirm')}
+        </Button>
+        {copies.length > 0 && !isStuck && (
           <Button
             size="md"
-            variant={isAsked ? 'secondary' : 'destructive'}
-            disabled={doing !== null || isReading}
-            loading={doing === 'server'}
-            onClick={() => void remove('server')}
+            variant="destructive"
+            disabled={doing !== null || (loses && !knows)}
+            loading={doing === 'all'}
+            onClick={() => void remove('all')}
           >
-            {isAsked ? t('leave.onlyServer') : tt('teamInstances.info.removeConfirm')}
+            {t('leave.withCopies')}
           </Button>
-          {copies.length > 0 && !isStuck && (
-            <Button
-              size="md"
-              variant="destructive"
-              disabled={doing !== null || (loses && !knows)}
-              loading={doing === 'all'}
-              onClick={() => void remove('all')}
-            >
-              {t('leave.withCopies')}
-            </Button>
-          )}
-        </div>
+        )}
       </div>
-    </TeamCard>
+    </>
   )
 }
 
