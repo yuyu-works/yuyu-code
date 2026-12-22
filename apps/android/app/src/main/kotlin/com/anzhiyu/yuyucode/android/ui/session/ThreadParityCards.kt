@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -82,6 +83,7 @@ import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -1063,7 +1065,7 @@ internal fun StepCheckCard(
     }
     val running = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
 
-    val checkLines = remember(structuredObj, outcome) {
+    val checkLines = remember(structuredObj, outcome, LocalLanguageVersion.current) {
         parseStepCheckLines(structuredObj, outcome)
     }
 
@@ -1217,7 +1219,11 @@ private fun parseStepCheckLines(structured: JsonObject?, outcome: String?): List
 private fun parseOneCheckLine(obj: JsonObject, outcome: String?): Pair<Boolean, String>? {
     val check = (obj["check"] as? JsonPrimitive)?.content ?: return null
     val ok = (obj["ok"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
-    val detail = (obj["detail"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+    val detail = HostMessage.worded(
+        text = (obj["detail"] as? JsonPrimitive)?.content,
+        code = (obj["errorCode"] as? JsonPrimitive)?.content,
+        params = obj["errorParams"] as? JsonObject,
+    )?.takeIf { it.isNotBlank() }
     if (ok && (check == "step_open" || check == "step")) return null
     if (!ok && detail != null) return false to detail
     val label = when (check) {

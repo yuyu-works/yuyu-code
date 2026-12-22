@@ -4,7 +4,8 @@
 // wrappers.
 
 import { create } from 'zustand'
-import type { SessionSummary } from '@shared/agent-host'
+import type { HostResult, SessionSummary } from '@shared/agent-host'
+import { applyPackAvatarAcrossHosts } from '@shared/avatar-packs'
 import {
   authorizedHostsFromGrants,
   grantLevelOfScope,
@@ -16,10 +17,12 @@ import {
   channelModeOf,
   effectiveAuthorizedHosts,
   isBotAvatarPalette,
+  type BotAvatarPalette,
   isBotLimits,
   isBotWorkReadOnly,
   normalizeBotAvatar,
   normalizeBotLimits,
+  resolveShownBotChatSession,
   type BotAvatar,
   type BotAvatarMimeType,
   type BotChannelBindingPatch,
@@ -64,6 +67,7 @@ import type { UserContent } from '@shared/thread'
 import {
   botHost,
   botKey,
+  botRequestHost,
   errorMessage,
   forgetBotHost,
   fromHost,
@@ -72,7 +76,9 @@ import {
   hostAt,
   hostOfBotKey,
   learnBotHost,
+  learnBotRequestHost,
 } from '@renderer/lib/host'
+import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import {
   migratePromptStashScope,
   removeStashedPromptsByScope,
@@ -392,7 +398,7 @@ interface BotsStore {
     botId: string,
     chatId: string,
     text: string,
-    options?: { content?: UserContent[]; start?: BotChatStart },
+    options?: { content?: UserContent[]; start?: BotChatStart; preparedId?: string },
   ): Promise<{ sessionId: string; bot: BotView }>
   archiveChat(botId: string, chatId: string): Promise<BotView>
   restoreChat(botId: string, chatId: string): Promise<BotView>
@@ -408,6 +414,7 @@ interface BotsStore {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     },
   ): Promise<{ sessionId: string; bot: BotView }>
   dispatch(params: {
@@ -460,10 +467,7 @@ interface BotsStore {
   /** Takes a group off a Bot's own bot; a later mention there asks again. */
   removeChannelGroup(botId: string, channelKey: string, chatId: string): Promise<void>
   /** Tests a Bot's own connection on a channel, on the Bot's home host. */
-  testChannel(
-    channelKey: string,
-    botId?: string,
-  ): Promise<{ ok: boolean; label?: string; error?: string; conflict?: boolean }>
+  testChannel(channelKey: string, botId?: string): Promise<HostResult<'bots.channelTest'>>
   /** Makes a pairing code for a Bot's own connection, on the Bot's home host. */
   startPairing(channelKey: string, botId?: string): Promise<BotPairingCode>
   connectChannel(
@@ -492,11 +496,19 @@ interface BotsStore {
     dataBase64: string,
     crop?: { x: number; y: number; scale: number },
   ): Promise<BotView>
+  applyPackAvatar(
+    botId: string,
+    packId: string,
+    avatarId: string,
+    palette?: BotAvatarPalette,
+    options?: { sourceHostId?: string | null },
+  ): Promise<BotView>
   ensureAvatarLoaded(botId: string, fileKey: string): Promise<void>
   handoff(params: {
     botId: string
     sessionId: string
     text: string
+    content?: UserContent[]
     contextSummary?: string
   }): Promise<{ botSessionId: string; entryId: string }>
   listWorkspace(botId: string, path?: string): Promise<BotWorkspaceList>
@@ -507,6 +519,10 @@ interface BotsStore {
   addToSpace(botId: string, file: File): Promise<BotWorkspaceEntry>
   /** When each host last sent its Bots' state, by host id ('' for this computer). */
   syncedAt: Record<string, number>
+  /** Hosts whose full `bots.list` snapshot has been received at least once ('' for this computer). */
+  loadedHosts: Record<string, true>
+  /** Hosts with a `bots.list` load currently in flight ('' for this computer). */
+  loadingHosts: Record<string, true>
   /** Bot memories outside sessions proposed, by Bot, once read or pushed by its host. */
   memoryProposals: Record<string, BotMemoryProposal[]>
   loadMemoryProposals(botId: string): Promise<void>
@@ -532,6 +548,7 @@ interface BotsStore {
 }
 
 const loadingAvatars = new Set<string>()
+const loadingHostCounts = new Map<string, number>()
 let channelGraceTimer: ReturnType<typeof setTimeout> | null = null
 
 function clearChannelGraceTimer(): void {
@@ -727,6 +744,21 @@ function ownsBotOnHost(
   return hasBotOnHost(scopedBotId, hostId) || homes[scopedBotId] === hostId
 }
 
+/** Resolves a Bot's home host from `homes` first so known local Bots never fall through. */
+function botHomeHost(homes: Readonly<Record<string, string | null>>, botId: string): string | null {
+  return botId in homes ? (homes[botId] ?? null) : botHost(botId)
+}
+
+/** Resolves a work request's home host from store state, falling back to `botRequestHost`. */
+function requestHomeHost(
+  state: Pick<BotsStore, 'requestsById' | 'homes'>,
+  requestId: string,
+): string | null {
+  const existing = state.requestsById[requestId]
+  if (existing) return botHomeHost(state.homes, existing.botId)
+  return botRequestHost(requestId)
+}
+
 const FALLBACK_BOT_AVATAR: BotAvatar = { kind: 'preset', preset: 'fox', palette: 'fox' }
 
 function isBotStatus(value: unknown): value is BotStatus {
@@ -762,25 +794,7 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, fallbackLevel)
 }
 
-/**
- * Normalizes an incoming `BotView` payload from local or older paired remote hosts so missing
- * fields (such as `grants` from pre-grant daemons, legacy avatar presets, or partial `limits`)
- * never crash the renderer. Returns `raw` unchanged when already well-formed.
- */
-/** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */
-export function resolveShownBotChatSession(
-  bot: Pick<BotView, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
-  chatShown: Readonly<Record<string, string>> | undefined,
-): string | null {
-  if (!bot) return null
-  const openChats = botChats(bot).filter((item) => !item.archived)
-  const shownId = chatShown?.[bot.id]
-  if (shownId) {
-    const matched = openChats.find((item) => item.id === shownId)
-    if (matched) return matched.sessionId
-  }
-  return (openChats[0] ? openChats[0].sessionId : bot.mainSessionId) ?? null
-}
+export { resolveShownBotChatSession }
 
 /** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
 export function shownBotChatSession(botId: string): string | null {
@@ -938,6 +952,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   homes: {},
   requestsById: {},
   syncedAt: {},
+  loadedHosts: {},
+  loadingHosts: {},
   memoryProposals: {},
   channels: [],
   remoteChannels: {},
@@ -956,6 +972,16 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   remoteErrors: {},
 
   async load(hostId = null) {
+    const hostKey = hostId ?? ''
+    const nextCount = (loadingHostCounts.get(hostKey) ?? 0) + 1
+    loadingHostCounts.set(hostKey, nextCount)
+    if (nextCount === 1) {
+      set((state) =>
+        hostKey in state.loadingHosts
+          ? state
+          : { loadingHosts: { ...state.loadingHosts, [hostKey]: true } },
+      )
+    }
     try {
       const list = await hostAt(hostId, 'bots.list', undefined)
       get().receiveBotList(list, hostId)
@@ -970,6 +996,19 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         }))
       }
       return { ok: false, error: message }
+    } finally {
+      const remaining = (loadingHostCounts.get(hostKey) ?? 1) - 1
+      if (remaining <= 0) {
+        loadingHostCounts.delete(hostKey)
+        set((state) => {
+          if (!(hostKey in state.loadingHosts)) return state
+          const loadingHosts = { ...state.loadingHosts }
+          delete loadingHosts[hostKey]
+          return { loadingHosts }
+        })
+      } else {
+        loadingHostCounts.set(hostKey, remaining)
+      }
     }
   },
 
@@ -993,6 +1032,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       .map((req) => scopeBotRequest(hostId, req))
       .filter((req) => ids.has(req.botId))
       .map((req) => seenFrom(hostId, req))
+    for (const req of requests) learnBotRequestHost(req.id, hostId)
     const prevById = get().byId
     const droppedIds: string[] = []
     set((state) => {
@@ -1031,6 +1071,33 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           emptyStartChanged = true
         }
       }
+      let chatShown = state.chatShown
+      let chatShownChanged = false
+      for (const id of droppedIds) {
+        if (id in chatShown) {
+          if (!chatShownChanged) {
+            chatShown = { ...chatShown }
+            chatShownChanged = true
+          }
+          delete chatShown[id]
+        }
+      }
+      for (const bot of bots) {
+        const prevShownId = chatShown[bot.id]
+        if (prevShownId === undefined) continue
+        const nextChats = botChats(bot)
+        if (nextChats.some((item) => item.id === prevShownId && !item.archived)) continue
+        const open = nextChats.filter((item) => !item.archived)
+        const fallbackId = (open[0] ?? nextChats[0])?.id
+        if (fallbackId !== prevShownId) {
+          if (!chatShownChanged) {
+            chatShown = { ...chatShown }
+            chatShownChanged = true
+          }
+          if (fallbackId !== undefined) chatShown[bot.id] = fallbackId
+          else delete chatShown[bot.id]
+        }
+      }
       const hostKey = hostId ?? ''
       const hasPersonalFields =
         typeof list === 'object' &&
@@ -1052,15 +1119,21 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         [hostKey]: routingMode,
       }
       const syncedAt = { ...state.syncedAt, [hostKey]: Date.now() }
+      const loadedHosts =
+        hostKey in state.loadedHosts
+          ? state.loadedHosts
+          : { ...state.loadedHosts, [hostKey]: true as const }
       if (hostId === null) {
         return {
           byId,
           homes,
           requestsById,
           syncedAt,
+          ...(loadedHosts !== state.loadedHosts ? { loadedHosts } : {}),
           personalBotByHost,
           routingModeByHost,
           ...(emptyStartChanged ? { emptyStart } : {}),
+          ...(chatShownChanged ? { chatShown } : {}),
           loaded: true,
           error: null,
         }
@@ -1073,10 +1146,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         homes,
         requestsById,
         syncedAt,
+        ...(loadedHosts !== state.loadedHosts ? { loadedHosts } : {}),
         personalBotByHost,
         routingModeByHost,
         ...(hasRemoteError ? { remoteErrors } : {}),
         ...(emptyStartChanged ? { emptyStart } : {}),
+        ...(chatShownChanged ? { chatShown } : {}),
       }
     })
     for (const id of droppedIds) {
@@ -1302,6 +1377,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       return get().sendMain(botId, text, {
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
+        ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
       })
     }
     const startingFirst = !chat?.sessionId
@@ -1325,6 +1401,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         text,
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
+        ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
       })
       const scopedBot = scopeBotView(home, res.bot)
       get().receiveBot(scopedBot, home)
@@ -1463,6 +1540,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
               text,
               ...(options.content ? { content: options.content } : {}),
               start: options.start,
+              ...(options.preparedId ? { preparedId: options.preparedId } : {}),
             })
           : await hostAt(home, 'bots.sendMain', {
               botId,
@@ -1472,6 +1550,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
               ...(options?.sourceHostId !== undefined
                 ? { sourceHostId: options.sourceHostId }
                 : {}),
+              ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
             })
       const scopedBot = scopeBotView(home, res.bot)
       get().receiveBot(scopedBot, home)
@@ -1489,39 +1568,47 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   async dispatch(params) {
-    const home = get().homes[params.botId] ?? botHost(params.botId)
+    const home = botHomeHost(get().homes, params.botId)
     const req = scopeBotRequest(home, await hostAt(home, 'bots.dispatch', params))
     get().receiveRequest(req, home)
     return req
   },
 
   async retryPending(requestId) {
-    const req = await host('bots.retryPending', { requestId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.retryPending', { requestId }))
+    get().receiveRequest(req, home)
     return req
   },
 
   async cancelRequest(requestId) {
-    const req = await host('bots.cancelRequest', { requestId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.cancelRequest', { requestId }))
+    get().receiveRequest(req, home)
     return req
   },
 
   async moveToFront(requestId) {
-    const req = await host('bots.moveToFront', { requestId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.moveToFront', { requestId }))
+    get().receiveRequest(req, home)
     return req
   },
 
   async deliveryAction(requestId, action) {
-    const req = await host('bots.deliveryAction', { requestId, action })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(
+      home,
+      await hostAt(home, 'bots.deliveryAction', { requestId, action }),
+    )
+    get().receiveRequest(req, home)
     return req
   },
 
   async moveRequest(requestId, hostId) {
-    const req = await host('bots.moveRequest', { requestId, hostId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.moveRequest', { requestId, hostId }))
+    get().receiveRequest(req, home)
     return req
   },
 
@@ -1776,13 +1863,63 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
+  async applyPackAvatar(botId, packId, avatarId, palette, options) {
+    const home = get().homes[botId] ?? botHost(botId)
+    if (home !== null && !hasBotOnHost(botId, home)) learnBotHost(botId, home)
+    const rawBot = await applyPackAvatarAcrossHosts(
+      {
+        botId,
+        targetHostId: home,
+        packId,
+        avatarId,
+        ...(palette ? { palette } : {}),
+        ...(options?.sourceHostId !== undefined ? { sourceHostId: options.sourceHostId } : {}),
+      },
+      {
+        applyOnHost: (targetHostId, params) => hostAt(targetHostId, 'bots.applyPackAvatar', params),
+        readBundleFromHost: async (sourceHostId, targetPackId, targetAvatarId) => {
+          const res = await hostAt(sourceHostId, 'avatarPacks.readAvatar', {
+            packId: targetPackId,
+            avatarId: targetAvatarId,
+          })
+          return res?.bundle ?? null
+        },
+        listPacksOnHost: async (sourceHostId) => {
+          const store = useAvatarPacksStore.getState()
+          const cached = store.packsByHost[avatarPackHostKey(sourceHostId)]
+          return cached ?? (await store.refresh(sourceHostId))
+        },
+        readAssetDataUrlOnHost: async (sourceHostId, targetPackId, assetPath) => {
+          const res = await hostAt(sourceHostId, 'avatarPacks.asset', {
+            packId: targetPackId,
+            path: assetPath,
+          })
+          return res?.dataUrl ?? null
+        },
+      },
+    )
+    const bot = scopeBotView(home, rawBot)
+    // Clear stale cached avatar data URLs for this Bot before updating its record so freshly
+    // copied state images and rig JSON load cleanly even when filenames match.
+    const prefix = `${bot.id}:`
+    set((state) => {
+      const nextAvatars: Record<string, string> = {}
+      for (const [k, v] of Object.entries(state.avatars)) {
+        if (!k.startsWith(prefix)) nextAvatars[k] = v
+      }
+      return { avatars: nextAvatars }
+    })
+    get().receiveBot(bot, home)
+    return bot
+  },
+
   async ensureAvatarLoaded(botId, fileKey) {
     const cacheKey = `${botId}:${fileKey}`
     if (get().avatars[cacheKey] || loadingAvatars.has(cacheKey)) return
     loadingAvatars.add(cacheKey)
     try {
       const home = get().homes[botId] ?? botHost(botId)
-      const res = await hostAt(home, 'bots.readAvatar', { botId })
+      const res = await hostAt(home, 'bots.readAvatar', { botId, file: fileKey })
       if (res?.dataUrl) {
         set((state) => ({ avatars: { ...state.avatars, [cacheKey]: res.dataUrl } }))
       }
@@ -1874,7 +2011,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const sameHome = state.homes[bot.id] === hostId
       const clearPending = bot.mainSessionId !== null && bot.id in state.pendingMain
       const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
-      if (sameBot && sameHome && !clearPending && !pruned.changed) return state
+      const prevShownId = state.chatShown[bot.id]
+      let nextShownId: string | undefined
+      if (prevShownId !== undefined) {
+        const nextChats = botChats(bot)
+        if (!nextChats.some((item) => item.id === prevShownId && !item.archived)) {
+          const open = nextChats.filter((item) => !item.archived)
+          nextShownId = (open[0] ?? nextChats[0])?.id
+        }
+      }
+      const updateShown = nextShownId !== undefined && nextShownId !== prevShownId
+      if (sameBot && sameHome && !clearPending && !pruned.changed && !updateShown) return state
       const pendingMain = clearPending ? { ...state.pendingMain } : state.pendingMain
       if (clearPending) delete pendingMain[bot.id]
       return {
@@ -1882,6 +2029,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(sameHome ? {} : { homes: { ...state.homes, [bot.id]: hostId } }),
         ...(clearPending ? { pendingMain } : {}),
         ...(pruned.changed ? { emptyStart: pruned.emptyStart } : {}),
+        ...(nextShownId !== undefined && nextShownId !== prevShownId
+          ? { chatShown: { ...state.chatShown, [bot.id]: nextShownId } }
+          : {}),
       }
     })
     if (previous) reconcileBotPromptStash(previous, bot)
@@ -1906,6 +2056,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         scopedId in state.memoryProposals ? { ...state.memoryProposals } : state.memoryProposals
       if (scopedId in state.memoryProposals) delete memoryProposals[scopedId]
       const dropped = dropBotEmptyStarts(state.emptyStart, scopedId)
+      const hasShown = scopedId in state.chatShown
+      const chatShown = hasShown ? { ...state.chatShown } : state.chatShown
+      if (hasShown) delete chatShown[scopedId]
       const requestsById = Object.fromEntries(
         Object.entries(state.requestsById).filter(([, req]) => req.botId !== scopedId),
       )
@@ -1922,6 +2075,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(clearsPersonal ? { personalBotByHost } : {}),
         ...(memoryProposals !== state.memoryProposals ? { memoryProposals } : {}),
         ...(dropped.changed ? { emptyStart: dropped.emptyStart } : {}),
+        ...(hasShown ? { chatShown } : {}),
       }
     })
     cleanupDeletedBotPromptStash(scopedId, removedBot)
@@ -1948,15 +2102,24 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     })
   },
 
-  receiveRequest(rawRequest, hostId = botHost(rawRequest.botId)) {
+  receiveRequest(rawRequest, hostId) {
     const embedded = hostOfBotKey(rawRequest.botId)
-    if (embedded !== null && embedded !== hostId) return
-    const request = scopeBotRequest(hostId, rawRequest)
-    if (!ownsBotOnHost(request.botId, hostId, get().homes)) return
-    const seen = seenFrom(hostId, request)
+    const resolvedHost =
+      hostId !== undefined
+        ? hostId
+        : embedded !== null
+          ? embedded
+          : rawRequest.id in get().requestsById
+            ? requestHomeHost(get(), rawRequest.id)
+            : (botRequestHost(rawRequest.id) ?? botHost(rawRequest.botId))
+    if (embedded !== null && embedded !== resolvedHost) return
+    const request = scopeBotRequest(resolvedHost, rawRequest)
+    if (!ownsBotOnHost(request.botId, resolvedHost, get().homes)) return
+    learnBotRequestHost(request.id, resolvedHost)
+    const seen = seenFrom(resolvedHost, request)
     set((state) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
-      syncedAt: { ...state.syncedAt, [hostId ?? '']: Date.now() },
+      syncedAt: { ...state.syncedAt, [resolvedHost ?? '']: Date.now() },
     }))
   },
 
@@ -2139,9 +2302,17 @@ export function botsHostClosed(hostId: string): void {
     const gone = new Set(Object.keys(state.homes).filter((id) => state.homes[id] === hostId))
     const hasChannels = hostId in state.remoteChannels
     const hasSynced = hostId in state.syncedAt
+    const hasLoaded = hostId in state.loadedHosts
     const hasRemoteError = hostId in state.remoteErrors
     const hasPersonal = hostId in state.personalBotByHost || hostId in state.routingModeByHost
-    if (gone.size === 0 && !hasChannels && !hasSynced && !hasRemoteError && !hasPersonal) {
+    if (
+      gone.size === 0 &&
+      !hasChannels &&
+      !hasSynced &&
+      !hasLoaded &&
+      !hasRemoteError &&
+      !hasPersonal
+    ) {
       return state
     }
     const byId = { ...state.byId }
@@ -2168,6 +2339,8 @@ export function botsHostClosed(hostId: string): void {
     if (hasChannels) delete remoteChannels[hostId]
     const syncedAt = hasSynced ? { ...state.syncedAt } : state.syncedAt
     if (hasSynced) delete syncedAt[hostId]
+    const loadedHosts = hasLoaded ? { ...state.loadedHosts } : state.loadedHosts
+    if (hasLoaded) delete loadedHosts[hostId]
     const remoteErrors = hasRemoteError ? { ...state.remoteErrors } : state.remoteErrors
     if (hasRemoteError) delete remoteErrors[hostId]
     const personalBotByHost = hasPersonal ? { ...state.personalBotByHost } : state.personalBotByHost
@@ -2184,6 +2357,7 @@ export function botsHostClosed(hostId: string): void {
       requestsById,
       ...(hasChannels ? { remoteChannels } : {}),
       ...(hasSynced ? { syncedAt } : {}),
+      ...(hasLoaded ? { loadedHosts } : {}),
       ...(hasRemoteError ? { remoteErrors } : {}),
       ...(hasPersonal ? { personalBotByHost, routingModeByHost } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),

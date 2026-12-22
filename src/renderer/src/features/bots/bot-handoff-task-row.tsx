@@ -127,7 +127,9 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
               <span>
                 {tone === 'done'
                   ? t('yuyu:personalAgent.ticket.status.done')
-                  : t('yuyu:personalAgent.ticket.status.failed')}
+                  : tone === 'cancelled'
+                    ? t('yuyu:personalAgent.ticket.status.cancelled')
+                    : t('yuyu:personalAgent.ticket.status.failed')}
               </span>
               <span className="kbp-sep-dot">·</span>
               <span>{timeText}</span>

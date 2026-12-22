@@ -355,6 +355,8 @@ export interface HostSettings {
   general: HostSettingsGeneral;
   harness: HostSettingsHarness;
   addedAgents: HostAddedAgent[];
+  /** Agents turned off; undefined when the host did not say. */
+  disabledAgents?: string[];
   proxy: HostSettingsProxy;
   terminal: HostSettingsTerminal;
   git: HostSettingsGit;
@@ -451,6 +453,8 @@ export interface HostSettingsDiagnosticsPatch {
 
 export interface HostSettingsPatch {
   general?: HostSettingsGeneralPatch;
+  /** Replaces the host's whole list. */
+  disabledAgents?: string[];
   proxy?: HostSettingsProxyPatch;
   git?: HostSettingsGitPatch;
   mcp?: HostSettingsMcpPatch;
@@ -882,11 +886,10 @@ export interface RichAgentStatus {
   enabled: boolean;
   custom: boolean;
   color?: string;
-  command?: string;
+  /** The program chosen for its harness, if one was. */
   binary?: string;
-  defaultMode?: string;
-  defaultModel?: string;
-  defaultEffort?: string;
+  /** False for a harness that runs no program of its own. */
+  takesBinary: boolean;
   cli?: AgentCliInfo;
   pkg?: AgentPackageInfo;
   apiKey?: AgentApiKeyInfo;
@@ -904,8 +907,7 @@ export interface RichAgentStatus {
   supportsUninstall: boolean;
   supportsApiKey: boolean;
   supportsLogout: boolean;
-  supportsClaudeSettings?: boolean;
-  supportsAutoCompact?: boolean;
+  supportsClaudeSettings: boolean;
   error?: string;
 }
 
@@ -934,30 +936,10 @@ export interface LightAgentChoice {
   models: string[];
 }
 
-export interface ClaudeCompactRow {
-  model: string;
-  tokens?: number;
-  percent?: number;
-}
-
+/** Claude Code's own settings that its agent page changes; auto-compact has its own request. */
 export interface ClaudeSettings {
-  alwaysThinkingEnabled?: boolean;
-  autoCompactPercent?: number;
-  modelOverrides: ClaudeCompactRow[];
-  rawKnown: boolean;
-}
-
-export interface AutoCompactRow {
-  agentId: string;
-  agentName: string;
-  enabled: boolean;
-  thresholdPercent?: number;
-  thresholdTokens?: number;
-}
-
-export interface AutoCompactSettings {
-  enabled: boolean;
-  rows: AutoCompactRow[];
+  /** '5m' or '1h'; undefined when Claude Code picks. */
+  promptCacheTtl?: string;
 }
 
 export interface AgentDotColor {
@@ -965,29 +947,15 @@ export interface AgentDotColor {
   hex: string;
 }
 
+/** The host's own color names (`AGENT_COLORS`): it refuses any other. */
 export const AGENT_DOT_COLORS: AgentDotColor[] = [
-  { id: 'slate', hex: '#64748B' },
-  { id: 'ember', hex: '#D95D39' },
-  { id: 'amber', hex: '#D97706' },
-  { id: 'emerald', hex: '#10B981' },
-  { id: 'teal', hex: '#0D9488' },
-  { id: 'sky', hex: '#0284C7' },
-  { id: 'indigo', hex: '#4F46E5' },
-  { id: 'violet', hex: '#7C3AED' },
-  { id: 'rose', hex: '#E11D48' },
+  { id: 'teal', hex: '#2F8F83' },
+  { id: 'violet', hex: '#7A5CC0' },
+  { id: 'amber', hex: '#B07A12' },
+  { id: 'rose', hex: '#C0466C' },
+  { id: 'green', hex: '#4B8A39' },
+  { id: 'slate', hex: '#66707E' },
 ];
-
-export const COMPACT_PRESETS: number[] = [50, 65, 75, 80, 85, 90];
-
-export function parseCompactInput(text: string): number | undefined {
-  const cleaned = text.trim().replace('%', '');
-  if (cleaned.length === 0) return undefined;
-  const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed)) return undefined;
-  const rounded = Math.round(parsed);
-  if (rounded < 10 || rounded > 99) return undefined;
-  return rounded;
-}
 
 // ---------------------------------------------------------------------------
 // Sharing (`Sharing.swift`)
@@ -1458,26 +1426,21 @@ export interface ProviderPricing {
   currency?: string;
 }
 
-export interface ProviderCapabilities {
-  vision?: boolean;
-  reasoning?: boolean;
-  tools?: boolean;
-  caching?: boolean;
-}
-
 export interface ProviderModel {
   id: string;
   name?: string;
   enabled: boolean;
   contextWindow?: number;
-  maxOutput?: number;
   pricing?: ProviderPricing;
-  capabilities?: ProviderCapabilities;
-  custom?: boolean;
   protocols?: ProviderProtocol[];
   reasoning?: boolean;
   reasoningLevels?: string[];
   missingUpstream?: boolean;
+  /**
+   * The model as the host sent it. A change sends the whole list back, so what this app does not
+   * show, such as the source or a cache price, has to go back with it.
+   */
+  wire?: Object;
 }
 
 export interface ProviderBalance {
@@ -1509,7 +1472,6 @@ export interface HostModelProvider {
   name: string;
   presetId?: string;
   category: ProviderCategory;
-  enabled: boolean;
   hasKey: boolean;
   keyHint?: string;
   endpoints: ProviderEndpoints;
@@ -1519,36 +1481,32 @@ export interface HostModelProvider {
   status?: ProviderStatusInfo;
   createdAt?: number;
   updatedAt?: number;
-  note?: string;
 }
 
 export interface ProviderTestResult {
   ok: boolean;
   latencyMs?: number;
   error?: string;
-  model?: string;
-  endpoint?: string;
   statusCode?: number;
 }
 
 export interface ProviderSyncModelsResult {
   added: ProviderModel[];
-  removed: string[];
-  updated: ProviderModel[];
+  /** Models of the provider that its address no longer lists. */
+  missing: string[];
   unchangedCount: number;
-  error?: string;
 }
 
 export interface DiscoveredConfigProvider {
+  /** Unique within its agent only. */
   id: string;
+  agentId: string;
   name: string;
   source: string;
   endpoint?: string;
   hasKey: boolean;
   keyHint?: string;
-  presetId?: string;
-  models: string[];
-  alreadyImported?: boolean;
+  alreadyImported: boolean;
 }
 
 export interface AgentProviderBinding {

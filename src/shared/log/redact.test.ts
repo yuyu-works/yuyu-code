@@ -92,6 +92,7 @@ describe('createRedactor', () => {
     ['x-goog-api-key: k', `x-goog-api-key: ${REDACTED}`],
     ['password = p', `password = ${REDACTED}`],
     ['inputTokens: 12', 'inputTokens: 12'],
+    [`${'x'.repeat(100)}_token: abcdef123456`, `${'x'.repeat(100)}_token: ${REDACTED}`],
   ])('reads the name in %s', (text, masked) => {
     expect(redact(text)).toBe(masked)
   })
@@ -108,6 +109,7 @@ describe('createRedactor', () => {
     ['a-', 128 * 1024],
     ['token-', 8 * 1024],
     ['eyJ-', 128 * 1024],
+    ['pwd-', 2 * 1024 * 1024],
   ])('is quick on a long run of %s', (part, length) => {
     const text = part.repeat(length / part.length)
     expect(quickly(text)).toBe(text)

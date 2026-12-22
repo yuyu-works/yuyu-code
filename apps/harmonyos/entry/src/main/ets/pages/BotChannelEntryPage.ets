@@ -19,6 +19,7 @@ import {
   pluginSettingIsSecret,
   pluginSettingOptionTitle,
   pluginSettingTitle,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotChannelBinding,
@@ -174,7 +175,7 @@ export struct BotChannelEntryPage {
       this.testResultOk = res.ok;
       this.testResultText = res.ok
         ? (res.label !== undefined && res.label.length > 0 ? res.label : botV2Strings(this.lang()).connectionTestOk)
-        : (res.error ?? botV2Strings(this.lang()).connectionTestFailed);
+        : wordedText(res.errorMessage, res.error ?? botV2Strings(this.lang()).connectionTestFailed, this.lang());
     } catch (error) {
       this.testResultOk = false;
       this.testResultText = (error as Error).message;

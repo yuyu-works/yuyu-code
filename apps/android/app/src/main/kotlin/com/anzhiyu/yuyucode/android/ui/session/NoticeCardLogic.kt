@@ -7,6 +7,8 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 
 /** Machine-readable `NoticeEntry.cause` values from Kettu's thread protocol. */
 internal object NoticeCauses {
@@ -123,8 +125,8 @@ internal fun resolveNoticePresentation(entry: NoticeEntry): NoticePresentation =
  */
 internal fun formatNoticeCopyText(entry: NoticeEntry): String =
     listOfNotNull(
-        entry.title.trim().takeIf { it.isNotEmpty() },
-        entry.description?.trim()?.takeIf { it.isNotEmpty() },
+        entry.shownTitle.trim().takeIf { it.isNotEmpty() },
+        entry.shownDescription?.trim()?.takeIf { it.isNotEmpty() },
     ).joinToString("\n")
 
 /**

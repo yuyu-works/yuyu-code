@@ -39,9 +39,14 @@ export interface HostAgents {
   order: AgentId[]
 }
 
+/** Lifecycle of reading a host's full agent list. */
+export type AgentsLoadStatus = 'idle' | 'loading' | 'loaded' | 'failed'
+
 export interface AgentsStore extends HostAgents {
   /** The agents of each other host this computer connects to, by its id; the rest is this computer's. */
   hosts: Record<string, HostAgents>
+  /** Persisted user-defined agent display order of each connected remote host, by host id. */
+  hostsAgentOrder: Record<string, readonly AgentId[]>
   /** Other hosts whose full agent list has been read since connecting. */
   hostsLoaded: Record<string, true>
   /** Request-level task errors on remote hosts when no failed task explains why. */
@@ -55,7 +60,8 @@ export interface AgentsStore extends HostAgents {
   /** Each agent's page in Settings, read when it shows; kept so it does not flash empty. */
   details: Partial<Record<AgentId, AgentDetails>>
   loaded: boolean
-  /** yuyu: Why the last `refresh` could not read the agents; null while one runs or once read. */
+  loadStatus: AgentsLoadStatus
+  /** Error message from the latest failed `agents.list` call before a list is loaded, else null. */
   loadError: string | null
   /** The update check the user started in Settings › Agents, and its outcome. */
   updateCheck: { running: boolean; finishedAt: number | null; error: string | null }
@@ -68,6 +74,8 @@ export interface AgentsStore extends HostAgents {
   taskErrors: Partial<Record<AgentId, { kind: AgentTask['kind']; message: string }>>
   setAll(statuses: AgentStatus[]): void
   setOne(status: AgentStatus): void
+  /** Re-sorts the stored agent list using the host's persisted `agentOrder`. */
+  setAgentOrder(agentOrder: readonly AgentId[]): void
   /** An added agent the user removed; its sessions stay. */
   remove(agentId: AgentId): void
   refresh(): Promise<void>
@@ -97,26 +105,39 @@ export type AgentsStoreHook = UseBoundStore<StoreApi<AgentsStore>>
 /** The agents of the host `request` reaches: this computer's, or another host's for Settings. */
 export function createAgentsStore(
   request: HostRequest,
-  options?: { onStatuses?: (statuses: AgentStatus[]) => void },
+  options?: {
+    onStatuses?: (statuses: AgentStatus[]) => void
+    getAgentOrder?: () => readonly AgentId[]
+  },
 ): AgentsStoreHook {
   const cancellingTasks = new Map<HarnessId, Promise<void>>()
+  let listGeneration = 0
+  const preferredOrder = (): readonly AgentId[] | undefined => options?.getAgentOrder?.()
   const store: AgentsStoreHook = create<AgentsStore>()((set, get) => ({
     byId: {},
     order: [],
     hosts: {},
+    hostsAgentOrder: {},
     hostsLoaded: {},
     hostsTaskErrors: {},
     hostsUpdated: {},
     environment: null,
     details: {},
     loaded: false,
+    loadStatus: 'idle',
     loadError: null,
     updateCheck: { running: false, finishedAt: null, error: null },
     updated: {},
     taskErrors: {},
     setAll(statuses) {
+      listGeneration += 1
       const valid = filterValidAgentStatuses<AgentStatus>(statuses)
-      set({ ...listOf(valid), loaded: true, loadError: null })
+      set({
+        ...listOf(valid, preferredOrder()),
+        loaded: true,
+        loadStatus: 'loaded',
+        loadError: null,
+      })
       options?.onStatuses?.(valid)
     },
     remove(agentId) {
@@ -129,36 +150,48 @@ export function createAgentsStore(
       if (!hasValidAgentId<AgentStatus>(status)) return
       set((state) => ({
         byId: { ...state.byId, [status.id]: status },
-        // An agent added since takes its place beside its harness's other agents.
+        // A newly discovered agent follows persisted order entries in default catalog order.
         order: state.order.includes(status.id)
           ? state.order
-          : sortAgentIds([...state.order, status.id]),
+          : sortAgentIds([...state.order, status.id], preferredOrder()),
         // A task the host reports says more than a request's error.
         taskErrors: status.task ? without(state.taskErrors, status.id) : state.taskErrors,
       }))
     },
+    setAgentOrder(agentOrder) {
+      set((state) => {
+        const nextOrder = sortAgentIds(Object.keys(state.byId) as AgentId[], agentOrder)
+        return sameAgentOrder(state.order, nextOrder) ? state : { order: nextOrder }
+      })
+    },
     async refresh() {
-      set({ loadError: null })
-      const list = (): Promise<void> =>
-        request('agents.list', undefined).then(
-          (statuses) => {
+      const generation = ++listGeneration
+      set((state) => (state.loaded ? state : { loadStatus: 'loading', loadError: null }))
+      // Request list and environment in parallel and apply each on resolution so a slower
+      // environment read never delays list updates or lets a stale snapshot overwrite newer events.
+      const listPromise = (async () => {
+        for (;;) {
+          try {
+            const statuses = await request('agents.list', undefined)
+            if (generation !== listGeneration) return
             get().setAll(statuses)
-          },
-          (e: unknown) => {
+            return
+          } catch (error) {
+            if (generation !== listGeneration) throw error
             // yuyu: the host answers once it has looked for them all, however long that takes.
-            if (errorCode(e) === 'timeout') return list()
-            set({ loadError: errorMessage(e) })
-            throw e
-          },
-        )
-      // 并行请求列表与环境信息并在各自返回时立即生效，避免等待 environment 期间被新到的
-      // `agent.status` 事件超车后又被旧快照 `setAll` 覆写。
-      await Promise.all([
-        list(),
-        request('agents.environment', undefined).then((environment) => {
-          set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
-        }),
-      ])
+            if (errorCode(error) === 'timeout') continue
+            set((state) =>
+              state.loaded ? state : { loadStatus: 'failed', loadError: errorMessage(error) },
+            )
+            throw error
+          }
+        }
+      })()
+      const environmentPromise = (async () => {
+        const environment = await request('agents.environment', undefined)
+        set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
+      })()
+      await Promise.all([listPromise, environmentPromise])
     },
     async check(agentId) {
       get().setAll(await request('agents.check', agentId ? { agentId } : {}))
@@ -240,13 +273,27 @@ export function createAgentsStore(
   return store
 }
 
-export const useAgentsStore = createAgentsStore(host)
+function sameAgentOrder(a: readonly AgentId[], b: readonly AgentId[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
 
-function listOf(statuses: AgentStatus[]): HostAgents {
+export const useAgentsStore = createAgentsStore(host, {
+  getAgentOrder: () => useSettingsStore.getState().settings.agentOrder,
+})
+
+useSettingsStore.subscribe((state, previous) => {
+  if (sameAgentOrder(state.settings.agentOrder, previous.settings.agentOrder)) return
+  useAgentsStore.getState().setAgentOrder(state.settings.agentOrder)
+})
+
+function listOf(statuses: AgentStatus[], preferredOrder?: readonly AgentId[]): HostAgents {
   const valid = filterValidAgentStatuses<AgentStatus>(statuses)
   return {
     byId: Object.fromEntries(valid.map((s) => [s.id, s])),
-    order: sortAgentIds(valid.map((s) => s.id)),
+    order: sortAgentIds(
+      valid.map((s) => s.id),
+      preferredOrder,
+    ),
   }
 }
 
@@ -327,14 +374,41 @@ function setHost(hostId: string, change: (agents: HostAgents) => HostAgents): vo
 /** Replaces one remote host's full agent list in memory. */
 export function setHostAgents(hostId: string, statuses: AgentStatus[]): void {
   useAgentsStore.setState((state) => ({
-    hosts: { ...state.hosts, [hostId]: listOf(statuses) },
+    hosts: { ...state.hosts, [hostId]: listOf(statuses, state.hostsAgentOrder[hostId]) },
     hostsLoaded: { ...state.hostsLoaded, [hostId]: true },
   }))
 }
 
+/** Updates one remote host's persisted agent order and re-sorts its cached agent list. */
+export function setHostAgentOrder(hostId: string, agentOrder: readonly AgentId[]): void {
+  const copy = [...agentOrder]
+  useAgentsStore.setState((state) => {
+    const prevOrder = state.hostsAgentOrder[hostId]
+    const prevAgents = state.hosts[hostId]
+    const orderChanged = !prevOrder || !sameAgentOrder(prevOrder, copy)
+    if (!prevAgents) {
+      if (!orderChanged) return state
+      return { hostsAgentOrder: { ...state.hostsAgentOrder, [hostId]: copy } }
+    }
+    const nextOrder = sortAgentIds(Object.keys(prevAgents.byId) as AgentId[], copy)
+    const listChanged = !sameAgentOrder(prevAgents.order, nextOrder)
+    if (!orderChanged && !listChanged) return state
+    return {
+      ...(orderChanged ? { hostsAgentOrder: { ...state.hostsAgentOrder, [hostId]: copy } } : {}),
+      ...(listChanged
+        ? { hosts: { ...state.hosts, [hostId]: { ...prevAgents, order: nextOrder } } }
+        : {}),
+    }
+  })
+}
+
 /** Reads another host's agents, as when a connection to it opens. */
-export async function readHostAgents(hostId: string): Promise<void> {
+export async function readHostAgents(
+  hostId: string,
+  options?: { shouldApply?: () => boolean },
+): Promise<void> {
   const statuses = await hostAt(hostId, 'agents.list', undefined)
+  if (options?.shouldApply && !options.shouldApply()) return
   setHostAgents(hostId, statuses)
 }
 
@@ -388,7 +462,7 @@ export function hostAgentChanged(hostId: string, status: AgentStatus): void {
       byId: { ...prevAgents.byId, [status.id]: status },
       order: prevAgents.order.includes(status.id)
         ? prevAgents.order
-        : sortAgentIds([...prevAgents.order, status.id]),
+        : sortAgentIds([...prevAgents.order, status.id], state.hostsAgentOrder[hostId]),
     }
     const prevErrors = state.hostsTaskErrors[hostId]
     if (!status.task || !prevErrors || !(status.id in prevErrors)) {
@@ -428,6 +502,7 @@ export function forgetHostAgents(hostId: string): void {
   useAgentsStore.setState((state) => {
     if (
       !(hostId in state.hosts) &&
+      !(hostId in state.hostsAgentOrder) &&
       !(hostId in state.hostsLoaded) &&
       !(hostId in state.hostsTaskErrors) &&
       !(hostId in state.hostsUpdated)
@@ -435,14 +510,16 @@ export function forgetHostAgents(hostId: string): void {
       return state
     }
     const hosts = { ...state.hosts }
+    const hostsAgentOrder = { ...state.hostsAgentOrder }
     const hostsLoaded = { ...state.hostsLoaded }
     const hostsTaskErrors = { ...state.hostsTaskErrors }
     const hostsUpdated = { ...state.hostsUpdated }
     delete hosts[hostId]
+    delete hostsAgentOrder[hostId]
     delete hostsLoaded[hostId]
     delete hostsTaskErrors[hostId]
     delete hostsUpdated[hostId]
-    return { hosts, hostsLoaded, hostsTaskErrors, hostsUpdated }
+    return { hosts, hostsAgentOrder, hostsLoaded, hostsTaskErrors, hostsUpdated }
   })
 }
 

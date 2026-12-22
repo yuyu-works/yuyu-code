@@ -2,20 +2,47 @@
 // full view of each task a page or card has read. The host sends the full view on every change.
 
 import { create } from 'zustand'
-import type { HostParams, SessionSummary } from '@shared/agent-host'
+import type { HostParams, Project, SessionSummary } from '@shared/agent-host'
+import { normalizeProjectPathKey, pathBelongsToProject } from '@shared/project-ownership'
+import {
+  appendTaskStepDraftAttachments,
+  clearTaskDrafts,
+  clearTaskDraftVersions,
+  clearTaskStepDraft,
+  getTaskStepDraft,
+  getTaskStepDraftVersion,
+  mergeTaskStepDraftAttachments,
+  removeTaskStepDraftAttachment,
+  setTaskStepDraftAttachments,
+  setTaskStepDraftError,
+  setTaskStepDraftText,
+  setTaskStepDraftVersion,
+  type ClearTaskStepDraftOptions,
+  type TaskStepDraftMap,
+  type TaskStepDraftVersionMap,
+} from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from './sessions'
+
+export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
 interface TasksStore {
   summaries: Record<string, TaskSummary>
   views: Record<string, TaskView>
   /** The host each task runs on, null being this computer. */
   hosts: Record<string, string | null>
+  /** Unsent step composer drafts keyed by `(taskId, stepId)`. */
+  stepDrafts: TaskStepDraftMap<TaskStepAttachmentDraft>
+  /** Monotonic per-`(taskId, stepId)` text edit versions for in-flight send/retrigger guards. */
+  stepDraftVersions: TaskStepDraftVersionMap
   /** This computer's list was read. */
   loaded: boolean
+  /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
+  remoteSettled: Record<string, true>
   error: string | null
   /** Reads the tasks of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
@@ -25,6 +52,26 @@ interface TasksStore {
   removed(taskId: string): void
   /** Starts a task on the host of its project. */
   start(params: HostParams<'tasks.start'>, hostId: string | null): Promise<TaskView>
+  setStepDraftText(taskId: string, stepId: string, text: string): void
+  setStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    attachments: readonly TaskStepAttachmentDraft[],
+  ): void
+  mergeStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    updated: readonly TaskStepAttachmentDraft[],
+  ): void
+  appendStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    incoming: readonly TaskStepAttachmentDraft[],
+    maxAttachments: number,
+  ): readonly TaskStepAttachmentDraft[]
+  removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
+  setStepDraftError(taskId: string, stepId: string, error: string | null): void
+  clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
 }
 
 /** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
@@ -84,11 +131,16 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   return true
 }
 
+let nextStepDraftTextVersion = 1
+
 export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
   hosts: {},
+  stepDrafts: {},
+  stepDraftVersions: {},
   loaded: false,
+  remoteSettled: {},
   error: null,
   async load(hostId = null) {
     try {
@@ -109,10 +161,24 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         }
         return hostId === null
           ? { summaries, hosts, loaded: true, error: null }
-          : { summaries, hosts }
+          : {
+              summaries,
+              hosts,
+              remoteSettled: state.remoteSettled[hostId]
+                ? state.remoteSettled
+                : { ...state.remoteSettled, [hostId]: true },
+            }
       })
     } catch (error) {
-      if (hostId === null) set({ loaded: true, error: errorMessage(error) })
+      if (hostId === null) {
+        set({ loaded: true, error: errorMessage(error) })
+      } else {
+        set((state) =>
+          state.remoteSettled[hostId]
+            ? state
+            : { remoteSettled: { ...state.remoteSettled, [hostId]: true } },
+        )
+      }
     }
   },
   async read(taskId) {
@@ -140,7 +206,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       delete summaries[taskId]
       delete views[taskId]
       delete hosts[taskId]
-      return { summaries, views, hosts }
+      const stepDrafts = clearTaskDrafts(state.stepDrafts, taskId)
+      const stepDraftVersions = clearTaskDraftVersions(state.stepDraftVersions, taskId)
+      return { summaries, views, hosts, stepDrafts, stepDraftVersions }
     })
   },
   async start(params, hostId) {
@@ -148,6 +216,84 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     const view = await hostAt(hostId, 'tasks.start', language ? { ...params, language } : params)
     get().receive(view, hostId)
     return view
+  },
+  setStepDraftText(taskId, stepId, text) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftText(state.stepDrafts, taskId, stepId, text)
+      if (stepDrafts === state.stepDrafts) return state
+      const stepDraftVersions = setTaskStepDraftVersion(
+        state.stepDraftVersions,
+        taskId,
+        stepId,
+        nextStepDraftTextVersion++,
+      )
+      return { stepDrafts, stepDraftVersions }
+    })
+  },
+  setStepDraftAttachments(taskId, stepId, attachments) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, attachments)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  mergeStepDraftAttachments(taskId, stepId, updated) {
+    set((state) => {
+      const stepDrafts = mergeTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, updated)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  appendStepDraftAttachments(taskId, stepId, incoming, maxAttachments) {
+    let overflow: readonly TaskStepAttachmentDraft[] = []
+    set((state) => {
+      const result = appendTaskStepDraftAttachments(
+        state.stepDrafts,
+        taskId,
+        stepId,
+        incoming,
+        maxAttachments,
+      )
+      overflow = result.overflow
+      return result.drafts === state.stepDrafts ? state : { stepDrafts: result.drafts }
+    })
+    return overflow
+  },
+  removeStepDraftAttachment(taskId, stepId, attachmentId) {
+    set((state) => {
+      const stepDrafts = removeTaskStepDraftAttachment(
+        state.stepDrafts,
+        taskId,
+        stepId,
+        attachmentId,
+      )
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  setStepDraftError(taskId, stepId, error) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftError(state.stepDrafts, taskId, stepId, error)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  clearStepDraft(taskId, stepId, options) {
+    set((state) => {
+      const currentTextVersion = getTaskStepDraftVersion(state.stepDraftVersions, taskId, stepId)
+      const resolvedOptions: ClearTaskStepDraftOptions | undefined =
+        options && options.onlyIfTextVersion !== undefined
+          ? { ...options, currentTextVersion }
+          : options
+      const prevText = getTaskStepDraft(state.stepDrafts, taskId, stepId).text
+      const stepDrafts = clearTaskStepDraft(state.stepDrafts, taskId, stepId, resolvedOptions)
+      if (stepDrafts === state.stepDrafts) return state
+      const nextText = getTaskStepDraft(stepDrafts, taskId, stepId).text
+      if (nextText === prevText) return { stepDrafts }
+      const stepDraftVersions = setTaskStepDraftVersion(
+        state.stepDraftVersions,
+        taskId,
+        stepId,
+        nextStepDraftTextVersion++,
+      )
+      return { stepDrafts, stepDraftVersions }
+    })
   },
 }))
 
@@ -168,7 +314,10 @@ export function tasksHostClosed(hostId: string): void {
       delete views[id]
       delete hosts[id]
     }
-    return { summaries, views, hosts }
+    if (!(hostId in state.remoteSettled)) return { summaries, views, hosts }
+    const remoteSettled = { ...state.remoteSettled }
+    delete remoteSettled[hostId]
+    return { summaries, views, hosts, remoteSettled }
   })
 }
 
@@ -182,12 +331,35 @@ export function listedTasks(
   summaries: Record<string, TaskSummary>,
   projectPath: string | readonly string[],
 ): TaskSummary[] {
-  const matches =
-    typeof projectPath === 'string'
-      ? (task: TaskSummary) => task.projectPath === projectPath
-      : (task: TaskSummary) => projectPath.includes(task.projectPath)
+  let matches: (task: TaskSummary) => boolean
+  if (typeof projectPath === 'string') {
+    const targetKey = normalizeProjectPathKey(projectPath)
+    matches = (task) => normalizeProjectPathKey(task.projectPath) === targetKey
+  } else {
+    const targetKeys = new Set(projectPath.map(normalizeProjectPathKey))
+    matches = (task) => targetKeys.has(normalizeProjectPathKey(task.projectPath))
+  }
   return Object.values(summaries)
     .filter((task) => matches(task) && !task.pinnedAt && !task.archivedAt)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/**
+ * The tasks belonging to `project` under primary-path precedence: neither pinned nor archived,
+ * excluding tasks whose `projectPath` belongs to another project's primary path.
+ */
+export function listedProjectTasks(
+  summaries: Record<string, TaskSummary>,
+  project: Pick<Project, 'path' | 'folders'>,
+  allProjects?: readonly Pick<Project, 'path' | 'folders'>[],
+): TaskSummary[] {
+  return Object.values(summaries)
+    .filter(
+      (task) =>
+        !task.pinnedAt &&
+        !task.archivedAt &&
+        pathBelongsToProject(task.projectPath, project, allProjects),
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 

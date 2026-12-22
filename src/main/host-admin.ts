@@ -60,7 +60,10 @@ import {
 } from '@shared/config-sync'
 import { parseBotTakeoverFallback, parseTakeoverBotId } from './sync/ipc'
 import {
+  parseArchivedBotWorkRetentionDays,
   parseCleanableCategories,
+  type ArchivedBotWorkPruneOptions,
+  type ArchivedBotWorkPruneResult,
   type CleanableStorageCategoryId,
   type StorageCleanResult,
   type StorageScanResult,
@@ -90,6 +93,7 @@ import {
   type ThemeInstallResult,
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
+import { isRetiredHarness } from '@shared/agents'
 import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
@@ -119,12 +123,18 @@ import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
 import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'
-import { isExecutableFile } from './executable'
+import { isExecutableFile, type ExecutableFileOptions } from './executable'
 import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
+import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
-import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
+import {
+  assertSafeScratchSettingsOnDisk,
+  mergeSettings,
+  SettingsError,
+  validateSettingsPatch,
+} from './settings-schema'
 import {
   parseAddOwnRelayInput,
   parseOwnRelayInput,
@@ -147,6 +157,7 @@ import {
   checkThemeZipBytes,
   zipThemePackageFiles,
   type ThemeReadResult,
+  type ThemeRefreshOptions,
   type ThemeSelect,
 } from './themes'
 
@@ -189,8 +200,12 @@ export function pairingCode(value: unknown): number {
 }
 
 /** A program the host may run, as a dialog picked it or a device typed it; refused otherwise. */
-export async function runnableProgram(file: string, platform: Platform): Promise<string> {
-  if (!(await isExecutableFile(file, platform))) {
+export async function runnableProgram(
+  file: string,
+  platform: Platform,
+  options?: ExecutableFileOptions,
+): Promise<string> {
+  if (!(await isExecutableFile(file, platform, options))) {
     throw invalid(t('hostAdmin.notProgram', { path: file }))
   }
   if (await isDesktopAppBinary(file, platform)) {
@@ -268,9 +283,16 @@ export interface AdminSharing {
   refresh(): Promise<SharingStatus>
   connect(token: unknown, accountId: unknown): Promise<SharingConnectResult>
   remove(): SharingStatus
-  publish(id: unknown, version: unknown, target: unknown, access: unknown): Promise<SharingResult>
+  publish(
+    id: unknown,
+    version: unknown,
+    target: unknown,
+    access: unknown,
+    code?: unknown,
+  ): Promise<SharingResult>
   update(id: unknown, version: unknown): Promise<SharingResult>
-  setAccess(id: unknown, access: unknown): Promise<SharingResult>
+  setAccess(id: unknown, access: unknown, code?: unknown): Promise<SharingResult>
+  setCode(id: unknown, code: unknown): Promise<SharingResult>
   newCode(id: unknown): Promise<SharingResult>
   openLink(id: unknown): Promise<SharingOpenResult>
   visitors(id: unknown): Promise<number | null>
@@ -281,8 +303,8 @@ export interface AdminSharing {
 /** The themes folder, as main's and the daemon's theme stores keep it. */
 export interface AdminThemes {
   hostThemes(): HostThemes
-  /** Reads the folder again, so a file changed by hand shows. */
-  refresh(): Promise<unknown>
+  /** Refreshes the themes index; pass `{ force: true }` to bypass cached fingerprints. */
+  refresh(options?: ThemeRefreshOptions): Promise<unknown>
   add(file: string, read: ThemeReadResult, select: ThemeSelect): Promise<ThemeInstallResult>
   replace(token: unknown): Promise<ThemeInstallResult>
   remove(id: unknown): Promise<void>
@@ -359,6 +381,7 @@ export interface AdminDiagnostics {
 export interface AdminStorage {
   scan(): Promise<StorageScanResult>
   clean(categories: readonly CleanableStorageCategoryId[]): Promise<StorageCleanResult>
+  pruneArchivedBotWork?(options?: ArchivedBotWorkPruneOptions): Promise<ArchivedBotWorkPruneResult>
 }
 
 export interface HostAdminDeps {
@@ -431,7 +454,7 @@ export interface HostAdminDeps {
   /** A page as a PNG; the host's own windows render it, so the daemon has none. */
   png:
     ((id: unknown, version: unknown, page: unknown, size: unknown) => Promise<Buffer | null>) | null
-  /** A typed version's PDF; null where nothing renders artifacts. */
+  /** An artifact version's PDF; null where nothing renders artifacts. */
   printPdf?: ((id: unknown, version: unknown) => Promise<Buffer>) | null
   /** A problem report's bundle for an owner's device, built with the host's own logs. */
   report?: (request: ReportRequest) => Promise<DeviceReport>
@@ -489,12 +512,22 @@ export class HostAdmin {
         return { error: { code: error.code, message: error.message } }
       }
       if (error instanceof PortRequestError) {
-        return { error: { code: error.code, message: error.message } }
+        return {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.log !== undefined ? { log: error.log } : {}),
+            ...(error.data !== undefined ? { data: error.data } : {}),
+          },
+        }
       }
       if (error instanceof SettingsError) {
         return { error: { code: 'invalid_params', message: error.message } }
       }
       if (error instanceof MarketKeysError) {
+        return { error: { code: error.code, message: error.message } }
+      }
+      if (error instanceof SshSecretsError) {
         return { error: { code: error.code, message: error.message } }
       }
       return { error: { code: 'internal', message: (error as Error)?.message ?? String(error) } }
@@ -548,14 +581,25 @@ export class HostAdmin {
         }
       }
     }
+    const prevOnline = this.online
     this.online = onlineSet
-    const pendingConfirmation = this.deps.updates?.getStatus().confirmation
+    const updateStatus = this.deps.updates?.getStatus()
+    const pendingConfirmation = updateStatus?.confirmation
+    const updateOwner = pendingConfirmation?.initiator ?? updateStatus?.initiator ?? null
     if (
+      updateOwner?.kind === 'remote' &&
+      updateOwner.deviceId &&
+      !this.hasUpdatePermission(updateOwner.deviceId, status)
+    ) {
+      this.deps.updates?.revokeRemoteDevice?.(updateOwner.deviceId)
+    } else if (
       pendingConfirmation?.initiator.kind === 'remote' &&
       pendingConfirmation.initiator.deviceId &&
-      !this.hasUpdatePermission(pendingConfirmation.initiator.deviceId, status)
+      (!onlineSet.has(pendingConfirmation.initiator.deviceId) ||
+        prevOnline.has(pendingConfirmation.initiator.deviceId) !==
+          onlineSet.has(pendingConfirmation.initiator.deviceId))
     ) {
-      this.deps.updates?.revokeRemoteDevice?.(pendingConfirmation.initiator.deviceId)
+      void this.deps.updates?.refreshConfirmation?.()
     }
     const sent = JSON.stringify(status)
     if (sent === this.sentRemote) return
@@ -610,7 +654,7 @@ export class HostAdmin {
 
   /** Reads the themes again, as when plugins bring or take away their own. */
   refreshThemes(): void {
-    void this.deps.themes.refresh().catch((error: unknown) => {
+    void this.deps.themes.refresh({ rescan: true }).catch((error: unknown) => {
       log.error('Could not read the themes plugins bring', error)
     })
   }
@@ -666,7 +710,7 @@ export class HostAdmin {
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
-    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
+    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true, marketplaceCatalog: false }
     if (!this.deps.computerStatus) delete part.computerUse
     if (this.deps.remoteDesktopSupported === false) delete part.remoteDesktop
     return part
@@ -788,17 +832,11 @@ export class HostAdmin {
           throw invalid('Remote desktop is not supported on this host')
         }
         assertRemoteSettingsPatchAllowed(settings.get(), record)
-        const generalPatch = record.general
-        if (
-          typeof generalPatch === 'object' &&
-          generalPatch !== null &&
-          !Array.isArray(generalPatch) &&
-          typeof (generalPatch as Record<string, unknown>).scratchRoot === 'string'
-        ) {
-          await assertSafeScratchRootOnDisk(
-            (generalPatch as Record<string, unknown>).scratchRoot as string,
-          )
-        }
+        const validated = validateSettingsPatch(record)
+        const merged = mergeSettings(settings.get(), validated)
+        await assertSafeScratchSettingsOnDisk(merged, validated, {
+          userDataPath: settings.dataPath,
+        })
         settings.update(record)
         return this.hostPart()
       }
@@ -834,8 +872,11 @@ export class HostAdmin {
       }
       case 'settings.setAgentBinary': {
         const { harnessId, path: file } = fields(params)
-        if (!isHarnessId(harnessId)) throw invalid(`Unknown harness "${String(harnessId)}"`)
-        const program = await runnableProgram(typedPath(file, 'path', platform), platform)
+        if (!isHarnessId(harnessId) || isRetiredHarness(harnessId))
+          throw invalid(`Unknown harness "${String(harnessId)}"`)
+        const program = await runnableProgram(typedPath(file, 'path', platform), platform, {
+          allowNodeScripts: true,
+        })
         settings.setAgentBinary(harnessId, program)
         return this.hostPart()
       }
@@ -1048,16 +1089,20 @@ export class HostAdmin {
       case 'sharing.remove':
         return this.sharing().remove()
       case 'sharing.publish': {
-        const { id, version, target, access } = fields(params)
-        return this.sharing().publish(id, version, target, access)
+        const { id, version, target, access, code } = fields(params)
+        return this.sharing().publish(id, version, target, access, code)
       }
       case 'sharing.update': {
         const { id, version } = fields(params)
         return this.sharing().update(id, version)
       }
       case 'sharing.setAccess': {
-        const { id, access } = fields(params)
-        return this.sharing().setAccess(id, access)
+        const { id, access, code } = fields(params)
+        return this.sharing().setAccess(id, access, code)
+      }
+      case 'sharing.setCode': {
+        const { id, code } = fields(params)
+        return this.sharing().setCode(id, code)
       }
       case 'sharing.newCode':
         return this.sharing().newCode(fields(params).id)
@@ -1313,9 +1358,16 @@ export class HostAdmin {
         this.deps.diagnostics.restartNormally()
         return null
       }
-      case 'themes.get':
-        await this.deps.themes.refresh()
+      case 'themes.get': {
+        const force =
+          params !== undefined &&
+          params !== null &&
+          typeof params === 'object' &&
+          !Array.isArray(params) &&
+          (params as { force?: unknown }).force === true
+        await this.deps.themes.refresh(force ? { force: true } : undefined)
         return this.deps.themes.hostThemes()
+      }
       case 'themes.add': {
         const { file, text, zipBase64 } = fields(params)
         if (
@@ -1648,6 +1700,7 @@ export class HostAdmin {
         try {
           return await this.deps.sshVault.upsertCredential(input as SshCredentialUpsertInput)
         } catch (error) {
+          if (error instanceof SshSecretsError) throw error
           throw invalid(error instanceof Error ? error.message : String(error))
         }
       }
@@ -1842,6 +1895,23 @@ export class HostAdmin {
           throw invalid('categories must be a non-empty list of cleanable storage categories')
         }
         return this.deps.storage.clean(categories)
+      }
+      case 'storage.pruneArchivedBotWork': {
+        if (!this.deps.storage?.pruneArchivedBotWork) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        let options: ArchivedBotWorkPruneOptions | undefined
+        if (params !== undefined) {
+          const obj = fields(params)
+          if (obj.retentionDays !== undefined) {
+            const days = parseArchivedBotWorkRetentionDays(obj.retentionDays)
+            if (days === null) {
+              throw invalid('retentionDays must be an integer between 1 and 365')
+            }
+            options = { retentionDays: days }
+          }
+        }
+        return this.deps.storage.pruneArchivedBotWork(options)
       }
     }
   }

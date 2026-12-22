@@ -14,11 +14,19 @@ public struct HostClient: Sendable {
   func call<T: Decodable>(_ method: String, _ params: JSONValue = .null, as type: T.Type = T.self) async throws
     -> T
   {
-    try await channel.request(method, params).decode()
+    try await channel.request(method, Self.inShownLanguage(method, params)).decode()
   }
 
   func send(_ method: String, _ params: JSONValue) async throws {
-    _ = try await channel.request(method, params)
+    _ = try await channel.request(method, Self.inShownLanguage(method, params))
+  }
+
+  /// Asks for the Marketplace's words in the shown language. A request without params stays as it
+  /// is, since an older host takes none with it.
+  private static func inShownLanguage(_ method: String, _ params: JSONValue) -> JSONValue {
+    guard method.hasPrefix("market."), case .object(var object) = params, !object.isEmpty else { return params }
+    object["locale"] = YuyuBrand.showsChinese ? "zh-CN" : "en"
+    return .object(object)
   }
 
   // MARK: Agents and projects

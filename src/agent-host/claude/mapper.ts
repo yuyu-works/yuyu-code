@@ -3,13 +3,15 @@
 // session, which Kettu shows as a session of its own; everything else to the session it came on.
 
 import path from 'node:path'
-import type {
-  BackgroundTaskView,
-  PlanItem,
-  SlashCommand,
-  ToolEntry,
-  UserContent,
+import {
+  cutToolOutput,
+  type BackgroundTaskView,
+  type PlanItem,
+  type SlashCommand,
+  type ToolEntry,
+  type UserContent,
 } from '@shared/thread'
+import { formatHookFailureMarkdown, formatHookFailureTitle } from '@shared/hook-failure'
 import { yuyuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { t } from '../i18n'
@@ -64,6 +66,7 @@ import type {
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
+import type { ResolvedContextWindow } from './compact-window'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
 /** When a main-thread request went out and started its output, and its output tokens. */
@@ -192,6 +195,8 @@ const AGENT_ID = /agentId:\s*([\w-]+)/
 
 /** The ended background tasks the list keeps, besides every running one. */
 const ENDED_TASKS_KEPT = 20
+const ACTIVE_HOOKS_LIMIT = 200
+const FAILED_HOOKS_LIMIT = 100
 const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
@@ -216,6 +221,44 @@ function backgroundKind(
 
 function clip(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}\u2026` : text
+}
+
+interface ActiveHook {
+  hookName: string | null
+  hookEvent: string | null
+  command: string | null
+  source: string | null
+  stdout: string
+  stderr: string
+  output: string
+}
+
+function hookString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed !== '' ? trimmed : null
+}
+
+function appendHookStream(previous: string, incoming: unknown): string {
+  if (typeof incoming !== 'string' || incoming === '') return previous
+  const next = toLf(incoming)
+  if (!previous) return cutToolOutput(next)
+  if (next.startsWith(previous)) return cutToolOutput(next)
+  return cutToolOutput(previous + next)
+}
+
+function sameTurnEntry(
+  order: readonly string[],
+  byId: Readonly<Record<string, unknown>>,
+  entryId: string,
+): boolean {
+  const index = order.indexOf(entryId)
+  if (index < 0) return false
+  for (let i = index + 1; i < order.length; i++) {
+    const entry = byId[order[i]!] as { kind?: string } | undefined
+    if (entry?.kind === 'user') return false
+  }
+  return true
 }
 
 /** One open session's mapping state, across its turns. */
@@ -274,13 +317,20 @@ export class ClaudeMapper {
   private readonly writes = new Map<string, { call: string; tool: string; json: string }>()
   /** Artifact writes waiting for their results, by call, with what their arguments were. */
   private readonly pendingWrites = new Map<string, { tool: string; json: string }>()
+  /** In-flight hooks tracked from `hook_started` / `hook_progress` until `hook_response`. */
+  private readonly activeHooks = new Map<string, ActiveHook>()
+  /** Deduplicated failed hook entries within the current turn, keyed by failure signature. */
+  private readonly failedHooks = new Map<string, { entryId: string; count: number }>()
 
   constructor(
     /** The session's own id, Claude Code's. */
     readonly sessionId: string,
     private readonly cwd: string,
-    /** The context window Claude Code runs a model in, as far as it is known. */
-    private readonly windowOf: (model: string) => number | null = () => null,
+    /** The context window and auto-compact threshold of a model, as far as they are known. */
+    private readonly windowOf: (model: string, main: boolean) => ResolvedContextWindow = () => ({
+      size: null,
+      autoCompactWindow: null,
+    }),
     /** The folder Claude Code keeps its Plan mode plans in, outside the project; null if unknown. */
     private readonly plans: string | null = null,
   ) {}
@@ -371,8 +421,13 @@ export class ClaudeMapper {
         // The first content block arrives with message_start, so it times the first output.
         this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
         const usage = event.message?.usage
+        const model =
+          event.message?.model && event.message.model !== SYNTHETIC_MODEL
+            ? event.message.model
+            : null
+        const window = model ? this.windowOf(model, true) : null
         const sentAt = this.lastSentAt
-        return [{ sessionId, map: (ctx) => this.request(ctx, usage, sentAt) }]
+        return [{ sessionId, map: (ctx) => this.request(ctx, usage, sentAt, window) }]
       }
       case 'content_block_start': {
         const block = event.content_block
@@ -480,6 +535,7 @@ export class ClaudeMapper {
         }
       | undefined,
     sentAt: number | null = null,
+    window: ResolvedContextWindow | null = null,
   ): MapperOutput {
     const out = output()
     if (ctx.replaying) return out
@@ -491,12 +547,15 @@ export class ClaudeMapper {
     const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
+    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used: used ?? previous?.used ?? 0,
-          size: previous?.size ?? DEFAULT_CONTEXT_WINDOW,
+          size,
+          ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
           ...(counts
@@ -594,12 +653,15 @@ export class ClaudeMapper {
     }
     const usage = message.message.usage
     if (!replaying && usage) {
-      // A subagent's own requests fill its own context, in the window of the model it runs on.
-      const model = sessionId === this.sessionId ? null : message.message.model
-      if (model) this.subagentModels.set(sessionId, model)
-      const window = model ? this.windowOf(model) : null
+      const isMain = sessionId === this.sessionId
+      const model =
+        message.message.model && message.message.model !== SYNTHETIC_MODEL
+          ? message.message.model
+          : null
+      if (!isMain && model) this.subagentModels.set(sessionId, model)
+      const window = model ? this.windowOf(model, isMain) : null
       deliveries.push({ sessionId, map: (ctx) => this.contextUsed(ctx, usage, window) })
-      if (sessionId === this.sessionId) {
+      if (isMain) {
         deliveries.push({ sessionId, map: (ctx) => this.lastRequestInput(ctx, usage) })
       }
     }
@@ -613,15 +675,23 @@ export class ClaudeMapper {
   resized(): Delivery[] {
     const deliveries: Delivery[] = []
     for (const [sessionId, model] of this.subagentModels) {
-      const size = this.windowOf(model)
-      if (size === null) continue
+      const resolved = this.windowOf(model, false)
       deliveries.push({
         sessionId,
         map: (ctx) => {
           const out = output()
           const usage = ctx.thread.session.usage
-          if (usage && usage.size !== size) {
-            out.patches.push({ op: 'session.update', changes: { usage: { ...usage, size } } })
+          if (!usage) return out
+          const size = resolved.size ?? usage.size
+          const autoCompactWindow = effectiveAutoCompact(resolved, usage, size)
+          if (usage.size !== size || usage.autoCompactWindow !== autoCompactWindow) {
+            const nextUsage = { ...usage, size }
+            if (autoCompactWindow !== undefined) nextUsage.autoCompactWindow = autoCompactWindow
+            else delete nextUsage.autoCompactWindow
+            out.patches.push({
+              op: 'session.update',
+              changes: { usage: nextUsage },
+            })
           }
           return out
         },
@@ -696,7 +766,7 @@ export class ClaudeMapper {
   private contextUsed(
     ctx: MapperContext,
     usage: NonNullable<AssistantMessage['message']['usage']>,
-    window: number | null = null,
+    window: ResolvedContextWindow | null = null,
   ): MapperOutput {
     const out = output()
     const previous = ctx.thread.session.usage
@@ -704,14 +774,22 @@ export class ClaudeMapper {
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
     if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return out
     const used = counted + (usage.output_tokens ?? 0)
-    const size = window ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
-    if (previous?.used === used && previous.size === size) return out
+    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
+    if (
+      previous?.used === used &&
+      previous.size === size &&
+      previous.autoCompactWindow === autoCompactWindow
+    ) {
+      return out
+    }
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used,
           size,
+          ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
           ...(previous?.cache ? { cache: previous.cache } : {}),
@@ -1209,10 +1287,13 @@ export class ClaudeMapper {
         this.lastSentAt = Date.now()
         return []
       case 'session_state_changed':
-      case 'hook_started':
-      case 'hook_progress':
-      case 'hook_response':
         return []
+      case 'hook_started':
+        return this.hookStarted(message)
+      case 'hook_progress':
+        return this.hookProgress(message)
+      case 'hook_response':
+        return this.hookResponse(message)
       case 'status': {
         const status = message.status
         const mode = message.permissionMode
@@ -1304,6 +1385,173 @@ export class ClaudeMapper {
       default:
         return null
     }
+  }
+
+  private trackHook(hookId: string, hook: ActiveHook): void {
+    this.activeHooks.delete(hookId)
+    this.activeHooks.set(hookId, hook)
+    while (this.activeHooks.size > ACTIVE_HOOKS_LIMIT) {
+      const oldest = this.activeHooks.keys().next().value
+      if (oldest === undefined) break
+      this.activeHooks.delete(oldest)
+    }
+  }
+
+  private hookStarted(message: SystemMessage): Delivery[] {
+    const hookId = hookString(message.hook_id)
+    if (!hookId) return []
+    const existing = this.activeHooks.get(hookId)
+    this.trackHook(hookId, {
+      hookName: hookString(message.hook_name) ?? existing?.hookName ?? null,
+      hookEvent: hookString(message.hook_event) ?? existing?.hookEvent ?? null,
+      command: hookString(message.command) ?? existing?.command ?? null,
+      source: hookString(message.source) ?? existing?.source ?? null,
+      stdout: existing?.stdout ?? '',
+      stderr: existing?.stderr ?? '',
+      output: existing?.output ?? '',
+    })
+    return []
+  }
+
+  private hookProgress(message: SystemMessage): Delivery[] {
+    const hookId = hookString(message.hook_id)
+    if (!hookId) return []
+    const existing = this.activeHooks.get(hookId)
+    this.trackHook(hookId, {
+      hookName: hookString(message.hook_name) ?? existing?.hookName ?? null,
+      hookEvent: hookString(message.hook_event) ?? existing?.hookEvent ?? null,
+      command: hookString(message.command) ?? existing?.command ?? null,
+      source: hookString(message.source) ?? existing?.source ?? null,
+      stdout: appendHookStream(existing?.stdout ?? '', message.stdout),
+      stderr: appendHookStream(existing?.stderr ?? '', message.stderr),
+      output: appendHookStream(existing?.output ?? '', message.output),
+    })
+    return []
+  }
+
+  private hookResponse(message: SystemMessage): Delivery[] {
+    const hookId = hookString(message.hook_id)
+    const tracked = hookId ? this.activeHooks.get(hookId) : undefined
+    if (hookId) this.activeHooks.delete(hookId)
+
+    const outcome = hookString(message.outcome)
+    const exitCode =
+      typeof message.exit_code === 'number' && Number.isFinite(message.exit_code)
+        ? message.exit_code
+        : null
+    const failed =
+      outcome === 'error' || (outcome !== 'cancelled' && exitCode !== null && exitCode !== 0)
+    if (!failed) return []
+
+    const hookEvent = hookString(message.hook_event) ?? tracked?.hookEvent ?? null
+    const hookName = hookString(message.hook_name) ?? tracked?.hookName ?? null
+    let command = hookString(message.command) ?? tracked?.command ?? null
+    if (!command && hookName) {
+      if (hookEvent && hookName.startsWith(`${hookEvent}:`)) {
+        command = hookString(hookName.slice(hookEvent.length + 1)) ?? hookName
+      } else {
+        command = hookName
+      }
+    }
+    const source = hookString(message.source) ?? tracked?.source ?? null
+    const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
+    const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)
+    const outputText =
+      hookString(message.output) ?? (tracked?.output.trim() ? tracked.output : null)
+    const error = hookString(message.error)
+
+    const targetSession = this.route(
+      message as { agent_id?: string; parent_tool_use_id?: string | null },
+    )
+    const dedupeKey = JSON.stringify([
+      targetSession,
+      hookEvent ?? '',
+      command ?? hookName ?? '',
+      exitCode,
+      stderr?.trim() ?? '',
+      error?.trim() ?? '',
+    ])
+
+    return [
+      {
+        sessionId: targetSession,
+        map: (ctx) => {
+          const out = output()
+          const previous = this.failedHooks.get(dedupeKey)
+          if (
+            previous &&
+            ctx.thread.byId[previous.entryId]?.kind === 'tool' &&
+            sameTurnEntry(ctx.thread.order, ctx.thread.byId, previous.entryId)
+          ) {
+            previous.count += 1
+            const title = formatHookFailureTitle({
+              hookEvent,
+              hookName,
+              command,
+              repeatCount: previous.count,
+            })
+            const markdown = formatHookFailureMarkdown({
+              hookEvent,
+              hookName,
+              command,
+              source,
+              exitCode,
+              stderr,
+              stdout,
+              output: outputText,
+              error,
+              outcome,
+              repeatCount: previous.count,
+            })
+            out.patches.push({
+              op: 'entry.update',
+              id: previous.entryId,
+              changes: {
+                title,
+                ...(markdown ? { content: [{ type: 'markdown', markdown }] } : {}),
+              },
+            })
+            return out
+          }
+
+          const id = ctx.nextId()
+          const title = formatHookFailureTitle({ hookEvent, hookName, command })
+          const markdown = formatHookFailureMarkdown({
+            hookEvent,
+            hookName,
+            command,
+            source,
+            exitCode,
+            stderr,
+            stdout,
+            output: outputText,
+            error,
+            outcome,
+          })
+          const entry: ToolEntry = {
+            kind: 'tool',
+            id,
+            title,
+            toolKind: 'other',
+            status: 'failed',
+            content: markdown ? [{ type: 'markdown', markdown }] : [],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+            ...(command ? { rawInput: toLf(command) } : {}),
+          }
+          this.failedHooks.delete(dedupeKey)
+          this.failedHooks.set(dedupeKey, { entryId: id, count: 1 })
+          while (this.failedHooks.size > FAILED_HOOKS_LIMIT) {
+            const oldest = this.failedHooks.keys().next().value
+            if (oldest === undefined) break
+            this.failedHooks.delete(oldest)
+          }
+          addEntry(ctx, out, entry)
+          return out
+        },
+      },
+    ]
   }
 
   /** Syncs a title update pushed by Claude Code (hooks, `/rename`, or CLI auto-titling). */
@@ -1879,6 +2127,16 @@ function planning(ctx: MapperContext): boolean {
 
 /** The context window Claude Code's models have unless it says otherwise. */
 export const DEFAULT_CONTEXT_WINDOW = 200_000
+
+function effectiveAutoCompact(
+  window: ResolvedContextWindow | null,
+  previous: { autoCompactWindow?: number } | null | undefined,
+  size: number,
+): number | undefined {
+  const candidate =
+    window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
+  return candidate !== null && candidate > 0 && candidate < size ? candidate : undefined
+}
 
 /** Names the model a subagent's request ran on, on the subagent's own session. */
 function subagentModel(ctx: MapperContext, model: string): MapperOutput {

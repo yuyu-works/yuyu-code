@@ -22,13 +22,20 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { shortDuration } from '@renderer/lib/format'
 import { formatShortcut } from '@renderer/lib/platform'
 import { revealMessage } from '@renderer/stores/reveal'
+import {
+  deriveEarlierBarState,
+  findLineMatchRanges,
+  projectMatchesToRuns,
+  type LogMatchRange,
+} from '@shared/board-run-log'
+import { createImeCompositionGuard, resolveSearchEnterNavigationDelta } from '@shared/ime-guard'
 import { lastLine } from './board-model'
 import {
   classifyLogLine,
@@ -95,75 +102,59 @@ function safeDownloadFilename(run: SessionCommandRun): string {
   return `${slug || run.id}.log`
 }
 
+const EMPTY_MATCH_RANGES: readonly LogMatchRange[] = []
+
 /** Renders a single ANSI-parsed log line with optional search highlighting and match index. */
 const LogLineRow = memo(function LogLineRow({
   lineNumber,
   level,
   runs,
-  query,
-  lowerQuery,
+  matchRanges,
   matchStartIndex,
   activeMatchIndex,
 }: {
   lineNumber: number
   level: LogLineLevel
   runs: readonly AnsiRun[]
-  query: string
-  lowerQuery: string
+  matchRanges: readonly LogMatchRange[]
   matchStartIndex: number
   activeMatchIndex: number
 }) {
   let textContent: React.ReactNode
-  if (!query) {
-    textContent =
-      runs.length === 0
-        ? ' '
-        : runs.map((run, idx) =>
-            run.tone ? (
-              <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
-                {run.text}
-              </span>
-            ) : (
-              run.text
-            ),
-          )
+  if (runs.length === 0) {
+    textContent = ' '
+  } else if (matchRanges.length === 0) {
+    textContent = runs.map((run, idx) =>
+      run.tone ? (
+        <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
+          {run.text}
+        </span>
+      ) : (
+        run.text
+      ),
+    )
   } else {
-    const qLen = query.length
-    let cursor = matchStartIndex
-
-    const renderHighlighted = (segment: string, keyPrefix: string) => {
-      const lower = segment.toLowerCase()
-      const parts: React.ReactNode[] = []
-      let pos = 0
-      let hit = lower.indexOf(lowerQuery, pos)
-      while (hit !== -1) {
-        if (hit > pos) parts.push(segment.slice(pos, hit))
-        const idx = cursor++
-        const isCur = idx === activeMatchIndex
-        parts.push(
+    const highlighted = projectMatchesToRuns(runs, matchRanges, matchStartIndex)
+    textContent = highlighted.map((run, runIdx) => {
+      const content = run.fragments.map((fragment, fragIdx) => {
+        if (fragment.matchIndex === null) return fragment.text
+        const isCur = fragment.matchIndex === activeMatchIndex
+        return (
           <mark
-            key={`${keyPrefix}-m-${idx}`}
-            data-match-idx={idx}
+            key={`${runIdx}-m-${fragment.matchIndex}-${fragIdx}`}
+            data-match-idx={fragment.matchIndex}
             className={isCur ? 'kl-hit kl-hit--cur' : 'kl-hit'}
           >
-            {segment.slice(hit, hit + qLen)}
-          </mark>,
+            {fragment.text}
+          </mark>
         )
-        pos = hit + qLen
-        hit = lower.indexOf(lowerQuery, pos)
-      }
-      if (pos < segment.length) parts.push(segment.slice(pos))
-      return parts
-    }
-
-    textContent = runs.map((run, idx) => {
-      const content = renderHighlighted(run.text, String(idx))
+      })
       return run.tone ? (
-        <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
+        <span key={runIdx} className={ANSI_TONE_CLASS[run.tone]}>
           {content}
         </span>
       ) : (
-        <span key={idx}>{content}</span>
+        <span key={runIdx}>{content}</span>
       )
     })
   }
@@ -232,17 +223,6 @@ const RunListItem = memo(function RunListItem({
   )
 })
 
-function countOccurrences(haystackLower: string, needleLower: string): number {
-  if (!needleLower) return 0
-  let count = 0
-  let pos = haystackLower.indexOf(needleLower, 0)
-  while (pos !== -1) {
-    count++
-    pos = haystackLower.indexOf(needleLower, pos + needleLower.length)
-  }
-  return count
-}
-
 /**
  * 居中两栏完整运行记录弹窗（Layer 2）：
  * - 左栏（可折叠）：聚合当前会话全部命令运行记录（含后台任务与对话流内所有 shell 命令），支持 All/Live/Failed 与 ↑↓ 切换；
@@ -276,6 +256,7 @@ export function CommandLogsDialog({
   const [pausedAtLineCount, setPausedAtLineCount] = useState<number | null>(null)
   const [copiedKey, setCopiedKey] = useState<'cmd' | 'log' | 'path' | null>(null)
   const [seenRunId, setSeenRunId] = useState<string | null>(openRunId)
+  const [searchIme] = useState(createImeCompositionGuard)
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -313,6 +294,10 @@ export function CommandLogsDialog({
     setFollowLive(true)
     setPausedAtLineCount(null)
   }
+
+  useEffect(() => {
+    searchIme.reset()
+  }, [open, selectedId, selectedRun?.isSchedule, searchIme])
 
   useEffect(() => {
     if (!copiedKey) return
@@ -357,15 +342,24 @@ export function CommandLogsDialog({
 
   const trimmedQuery = searchQuery.trim()
   const lowerQuery = trimmedQuery.toLowerCase()
-  const { lineMatchOffsets, totalMatches } = useMemo(() => {
-    if (!lowerQuery) return { lineMatchOffsets: [] as number[], totalMatches: 0 }
+  const { lineMatches, lineMatchOffsets, totalMatches } = useMemo(() => {
+    if (!lowerQuery) {
+      return {
+        lineMatches: [] as readonly (readonly LogMatchRange[])[],
+        lineMatchOffsets: [] as number[],
+        totalMatches: 0,
+      }
+    }
+    const matches: (readonly LogMatchRange[])[] = []
     const offsets: number[] = []
     let total = 0
     for (const line of visibleLines) {
       offsets.push(total)
-      total += countOccurrences(line.plainLower, lowerQuery)
+      const ranges = findLineMatchRanges(line.plain, line.plainLower, lowerQuery)
+      matches.push(ranges)
+      total += ranges.length
     }
-    return { lineMatchOffsets: offsets, totalMatches: total }
+    return { lineMatches: matches, lineMatchOffsets: offsets, totalMatches: total }
   }, [visibleLines, lowerQuery])
 
   const clampedMatch = totalMatches > 0 ? activeMatch % totalMatches : 0
@@ -513,16 +507,20 @@ export function CommandLogsDialog({
     selectedRun.stopCapability !== 'none'
   const isAskAgent = selectedRun?.stopCapability === 'ask_agent'
   const hasLogContent = parsedLines.length > 0
+  const earlierBar = deriveEarlierBarState(log)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="kl-dialog">
+      <DialogContent size="viewer" showCloseButton className="kl-dialog">
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{t('logs.title')}</DialogTitle>
+        </DialogHeader>
         <div className="kl-modal">
           {/* 左栏：当前会话全部命令运行记录 */}
           <aside className="kl-rail" data-collapsed={railCollapsed || undefined}>
             <div className="kl-rail-head">
               <div className="kl-rail-title">
-                <DialogTitle className="kl-dialog-title">{t('logs.title')}</DialogTitle>
+                <span className="kl-rail-label">{t('logs.filterAll')}</span>
                 <span className="kl-count-pill tabular">{runs.length}</span>
               </div>
               <Button
@@ -636,14 +634,6 @@ export function CommandLogsDialog({
                               : t('actions.stop')}
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t('logs.keyClose')}
-                        onClick={() => onOpenChange(false)}
-                      >
-                        <PaneIcon icon={Cancel01Icon} size={15} />
-                      </Button>
                     </div>
                   </div>
 
@@ -671,19 +661,19 @@ export function CommandLogsDialog({
                   {/* 元信息条 */}
                   <div className="kl-meta-strip">
                     <span className="kl-meta-kv">
-                      <span>{t('logs.metaSource')}:</span>
+                      <span>{t('logs.metaSource')}</span>
                       <code>{runSourceLabel(selectedRun)}</code>
                     </span>
                     {formatClockTime(selectedRun.startedAt) && (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaStarted')}:</span>
+                        <span>{t('logs.metaStarted')}</span>
                         <code className="tabular">{formatClockTime(selectedRun.startedAt)}</code>
                       </span>
                     )}
                     {(selectedRun.status === 'running' && selectedRun.startedAt !== null) ||
                     selectedRun.durationMs !== null ? (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaDuration')}:</span>
+                        <span>{t('logs.metaDuration')}</span>
                         <code className="tabular">
                           {selectedRun.status === 'running' && selectedRun.startedAt !== null ? (
                             <Clock since={selectedRun.startedAt} />
@@ -695,7 +685,7 @@ export function CommandLogsDialog({
                     ) : null}
                     {!selectedRun.isSchedule && (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaSize')}:</span>
+                        <span>{t('logs.metaSize')}</span>
                         <code className="tabular">
                           {t('detail.linesCount', { count: parsedLines.length })} ·{' '}
                           {formatByteSize(log.totalBytes)}
@@ -726,10 +716,16 @@ export function CommandLogsDialog({
                           setSearchQuery(event.target.value)
                           setActiveMatch(0)
                         }}
+                        onBlur={() => searchIme.reset()}
+                        onCompositionStart={() => searchIme.onCompositionStart()}
+                        onCompositionEnd={() => searchIme.onCompositionEnd()}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
+                          const delta = resolveSearchEnterNavigationDelta(event, {
+                            imeGuard: searchIme,
+                          })
+                          if (delta !== 0) {
                             event.preventDefault()
-                            stepMatch(event.shiftKey ? -1 : 1)
+                            stepMatch(delta)
                           }
                         }}
                       />
@@ -763,6 +759,7 @@ export function CommandLogsDialog({
                               title={t('logs.clearSearch')}
                               aria-label={t('logs.clearSearch')}
                               onClick={() => {
+                                searchIme.reset()
                                 setSearchQuery('')
                                 setActiveMatch(0)
                               }}
@@ -940,43 +937,70 @@ export function CommandLogsDialog({
                       </div>
                     ) : (
                       <>
-                        {log.hasEarlier && (
-                          <div className="kl-earlier-bar">
-                            <span>
-                              {log.startOffset > 0
-                                ? t('logs.showingRange', {
-                                    shown: formatByteSize(
-                                      Math.max(0, log.totalBytes - log.startOffset),
-                                    ),
-                                    total: formatByteSize(log.totalBytes),
-                                  })
-                                : t('logs.showingTailOnly')}
+                        {log.error && (
+                          <div className="kl-earlier-bar kl-earlier-bar--error" role="alert">
+                            <span className="kl-earlier-bar__err">
+                              {t('detail.readFailed', { error: log.error })}
                             </span>
-                            {log.startOffset > 0 && (
+                          </div>
+                        )}
+                        {earlierBar.visible && (
+                          <div
+                            className={
+                              earlierBar.error
+                                ? 'kl-earlier-bar kl-earlier-bar--error'
+                                : 'kl-earlier-bar'
+                            }
+                          >
+                            <div className="kl-earlier-bar__info">
+                              {log.hasEarlier && (
+                                <span>
+                                  {earlierBar.canLoadEarlier
+                                    ? t('logs.showingRange', {
+                                        shown: formatByteSize(log.shownBytes),
+                                        total: formatByteSize(log.totalBytes),
+                                      })
+                                    : t('logs.showingTailOnly')}
+                                </span>
+                              )}
+                              {earlierBar.error && (
+                                <p role="alert" className="kl-earlier-bar__err">
+                                  {t('logs.loadEarlierFailed', { error: earlierBar.error })}
+                                </p>
+                              )}
+                            </div>
+                            {earlierBar.canLoadEarlier && (
                               <Button
                                 variant="outline"
                                 size="xs"
-                                disabled={log.loadingEarlier}
+                                disabled={earlierBar.loading}
                                 onClick={log.loadEarlier}
                               >
-                                {log.loadingEarlier ? (
+                                {earlierBar.loading ? (
                                   <TurnDots phase="working" className="kl-inline-dots" />
                                 ) : (
                                   <PaneIcon icon={RefreshIcon} size={11} />
                                 )}
-                                {t(log.loadingEarlier ? 'logs.loadingEarlier' : 'logs.loadEarlier')}
+                                {t(
+                                  earlierBar.buttonAction === 'loading'
+                                    ? 'logs.loadingEarlier'
+                                    : earlierBar.buttonAction === 'retry'
+                                      ? 'logs.retryLoadEarlier'
+                                      : 'logs.loadEarlier',
+                                )}
                               </Button>
                             )}
                           </div>
                         )}
                         <div className="kl-log-table">
                           {visibleLines.map((line, idx) => {
+                            const matchRanges =
+                              trimmedQuery.length > 0
+                                ? (lineMatches[idx] ?? EMPTY_MATCH_RANGES)
+                                : EMPTY_MATCH_RANGES
                             const matchStart = lineMatchOffsets[idx] ?? 0
-                            const matchEnd =
-                              idx + 1 < lineMatchOffsets.length
-                                ? lineMatchOffsets[idx + 1]!
-                                : totalMatches
-                            const hasMatches = trimmedQuery.length > 0 && matchEnd > matchStart
+                            const hasMatches = matchRanges.length > 0
+                            const matchEnd = matchStart + matchRanges.length
                             const rowActiveMatch =
                               hasMatches && clampedMatch >= matchStart && clampedMatch < matchEnd
                                 ? clampedMatch
@@ -987,8 +1011,7 @@ export function CommandLogsDialog({
                                 lineNumber={line.lineNumber}
                                 level={line.level}
                                 runs={line.runs}
-                                query={hasMatches ? trimmedQuery : ''}
-                                lowerQuery={hasMatches ? lowerQuery : ''}
+                                matchRanges={hasMatches ? matchRanges : EMPTY_MATCH_RANGES}
                                 matchStartIndex={hasMatches ? matchStart : 0}
                                 activeMatchIndex={rowActiveMatch}
                               />

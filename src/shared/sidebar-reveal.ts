@@ -2,6 +2,12 @@
 
 import type { NoProject, Project, ProjectGroup, SessionSummary } from './agent-host'
 import { botWorkBotId, botWorkGroupKey, botWorkGroups } from './bot-work-groups'
+import {
+  findProjectForPath as findCanonicalProjectForPath,
+  findProjectForSession as findCanonicalProjectForSession,
+  pathBelongsToProject,
+  sessionBelongsToProject as sessionOwnedByProject,
+} from './project-ownership'
 import { projectGroupCollapseKey } from './project-groups'
 import {
   compareSortableSidebarRows,
@@ -9,6 +15,12 @@ import {
   isProjectPinned,
   type SortableSidebarRow,
 } from './session-pin'
+import {
+  matchesSidebarStatusFilters,
+  shouldBypassSidebarRowLimit,
+  type SidebarStatusFilter,
+  type SidebarViewSessionNode,
+} from './sidebar-view'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import type { TaskSummary } from './workflow'
 import { allTaskStepSessionIds } from './workflow-step-rows'
@@ -43,7 +55,7 @@ export function noProjectStoreKey(hostId: string | null): string {
 }
 
 export type SidebarRevealUnavailableReason =
-  'not-found' | 'archived' | 'archived-project' | 'host-filtered' | 'unlisted'
+  'not-found' | 'archived' | 'archived-project' | 'host-filtered' | 'status-filtered' | 'unlisted'
 
 export type SidebarRevealAvailability = 'ok' | SidebarRevealUnavailableReason
 
@@ -61,6 +73,8 @@ export interface SidebarRevealPlan {
   expandParentIds: string[]
   /** Group key to mark `true` in `allRowsShown` when the target row falls past `rowsShown`. */
   showAllRowsKey: string | null
+  /** Group key to mark `true` in `expandedSettled` when the target session is settled. */
+  expandSettledKey?: string
 }
 
 export interface SidebarRevealUnavailable {
@@ -97,6 +111,10 @@ export interface SidebarRevealInput {
    * sort below project-pinned rows in non-`custom` modes.
    */
   draftedIds?: ReadonlySet<string>
+  /** Hosts currently offline (`away`); used when checking live status filter matches. */
+  away?: readonly string[]
+  /** Active sidebar status filters (multi-select OR); sessions not matching report `'status-filtered'`. */
+  sessionStatusFilters?: readonly SidebarStatusFilter[]
   /** Bot IDs whose project work sessions default to visible in the project sidebar (`showWorkInProjects === true`). */
   shownBotIds?: ReadonlySet<string>
   rowsShown?: number
@@ -110,6 +128,7 @@ export interface SidebarRevealViewState {
   collapsedProjects: Readonly<Record<string, true>>
   expandedParents: Readonly<Record<string, boolean>>
   allRowsShown: Readonly<Record<string, true>>
+  expandedSettled?: Readonly<Record<string, true>>
 }
 
 export interface SidebarRevealViewPatch {
@@ -117,6 +136,7 @@ export interface SidebarRevealViewPatch {
   collapsedProjects?: Record<string, true>
   expandedParents?: Record<string, boolean>
   allRowsShown?: Record<string, true>
+  expandedSettled?: Record<string, true>
 }
 
 function isListedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
@@ -154,34 +174,15 @@ function isSessionArchived(
   return false
 }
 
-function projectFoldersOf(project: Pick<Project, 'path' | 'folders'>): readonly string[] {
-  return project.folders && project.folders.length > 0 ? project.folders : [project.path]
-}
-
-function projectOwnsFolder(
-  project: Pick<Project, 'path' | 'folders'>,
-  folderPath: string,
-): boolean {
-  return project.path === folderPath || (project.folders?.includes(folderPath) ?? false)
-}
-
 function findProjectForPath(projects: readonly Project[], folderPath: string): Project | undefined {
-  return (
-    projects.find((project) => project.path === folderPath) ??
-    projects.find((project) => project.folders?.includes(folderPath))
-  )
+  return findCanonicalProjectForPath(projects, folderPath)
 }
 
 function findProjectForSession(
   projects: readonly Project[],
-  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+  session: Pick<SessionSummary, 'projectPath' | 'projectOwner' | 'scratch'>,
 ): Project | undefined {
-  return (
-    findProjectForPath(projects, session.projectPath) ??
-    (session.projectOwner
-      ? projects.find((project) => project.path === session.projectOwner)
-      : undefined)
-  )
+  return findCanonicalProjectForSession(projects, session)
 }
 
 function isProjectArchived(project: Pick<Project, 'archivedAt'>): boolean {
@@ -229,10 +230,13 @@ function findAdoptingTask(
 function listedTasksForProject(
   tasks: Readonly<Record<string, TaskSummary>>,
   project: Project,
+  allProjects: readonly Project[],
 ): TaskSummary[] {
-  const folders = projectFoldersOf(project)
   return Object.values(tasks).filter(
-    (task) => task.archivedAt == null && !task.pinnedAt && folders.includes(task.projectPath),
+    (task) =>
+      task.archivedAt == null &&
+      !task.pinnedAt &&
+      pathBelongsToProject(task.projectPath, project, allProjects),
   )
 }
 
@@ -391,7 +395,7 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     return { ok: false, reason: 'host-filtered' }
   }
 
-  if (isGloballyPinned(rootSession)) {
+  if (isGloballyPinned(rootSession) && rootSession.settledAt == null) {
     if (!isListedOrigin(rootSession) || !isListedOrigin(displaySession)) {
       return { ok: false, reason: 'unlisted' }
     }
@@ -440,7 +444,10 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
   if (!project) return { ok: false, reason: 'unlisted' }
   if (isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
 
-  const adoptingTask = findAdoptingTask(listedTasksForProject(tasks, project), rootSession.id)
+  const adoptingTask = findAdoptingTask(
+    listedTasksForProject(tasks, project, projects),
+    rootSession.id,
+  )
   return {
     ok: true,
     kind: 'project-session',
@@ -461,11 +468,7 @@ function sessionBelongsToProject(
   shownBotIds?: ReadonlySet<string>,
 ): boolean {
   if (session.scratch || !isProjectListedSession(session, shownBotIds)) return false
-  if (projectOwnsFolder(project, session.projectPath)) return true
-  if (session.projectOwner !== project.path) return false
-  return (
-    (findProjectForPath(allProjects, session.projectPath)?.path ?? project.path) === project.path
-  )
+  return sessionOwnedByProject(session, project, allProjects)
 }
 
 function collectDraftedRootIds(
@@ -533,14 +536,14 @@ function projectRevealRows(params: {
     params
   const roots = new Map<string, SessionSummary>()
   for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null) continue
+    if (summary.archivedAt != null || summary.settledAt != null) continue
     if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (summary.origin === 'subagent') continue
     roots.set(summary.id, summary)
   }
 
-  const groupTasks = listedTasksForProject(tasks, project)
+  const groupTasks = listedTasksForProject(tasks, project, allProjects)
   const origins = new Map<string, SessionSummary>()
   const taken = new Set<string>()
   for (const task of [...groupTasks].sort((a, b) => b.createdAt - a.createdAt)) {
@@ -670,11 +673,11 @@ function isTopRowTruncatedInNoProject(params: {
   const draftedRowIds = new Set<string>()
   const rows: SortableSidebarRow[] = []
   for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null) continue
+    if (summary.archivedAt != null || summary.settledAt != null) continue
     if (!summary.scratch || !isListedOrigin(summary)) continue
     if (hostOfPath(summary.projectPath) !== hostId) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (summary.origin === 'subagent') continue
     if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,
@@ -709,11 +712,105 @@ function pushUnique(target: string[], key: string): void {
  * sidebar "Locate current session" button) so streaming ticks on unrelated sessions never scan
  * sibling rows or cause re-renders.
  */
+function buildRevealSessionNode(
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  rootId: string,
+): SidebarViewSessionNode | null {
+  const root = sessionsById[rootId]
+  if (!root || root.archivedAt != null) return null
+  const childrenByParent = new Map<string, SessionSummary[]>()
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt != null || !summary.parentId) continue
+    let list = childrenByParent.get(summary.parentId)
+    if (!list) childrenByParent.set(summary.parentId, (list = []))
+    list.push(summary)
+  }
+  const seen = new Set<string>()
+  const build = (summary: SessionSummary): SidebarViewSessionNode => {
+    seen.add(summary.id)
+    const direct = childrenByParent.get(summary.id) ?? []
+    const subagents: SessionSummary[] = []
+    const children: SidebarViewSessionNode[] = []
+    const walkChildren = (parentId: string) => {
+      for (const child of childrenByParent.get(parentId) ?? []) {
+        if (seen.has(child.id)) continue
+        if (child.origin === 'subagent') {
+          subagents.push(child)
+          seen.add(child.id)
+          walkChildren(child.id)
+        } else {
+          children.push(build(child))
+        }
+      }
+    }
+    for (const child of direct) {
+      if (seen.has(child.id)) continue
+      if (child.origin === 'subagent') {
+        subagents.push(child)
+        seen.add(child.id)
+        walkChildren(child.id)
+      } else {
+        children.push(build(child))
+      }
+    }
+    const ownPermissionCount =
+      summary.permissionCount + subagents.reduce((sum, a) => sum + a.permissionCount, 0)
+    const ownRunning =
+      summary.status === 'awaiting_permission' ||
+      (summary.status === 'running' && summary.phase !== 'waiting_background')
+    return {
+      summary,
+      children,
+      subagents,
+      permissionCount: ownPermissionCount + children.reduce((sum, c) => sum + c.permissionCount, 0),
+      running: ownRunning || children.some((c) => c.running),
+      own: { permissionCount: ownPermissionCount, running: ownRunning },
+    }
+  }
+  return build(root)
+}
+
+function matchesRevealStatusFilters(
+  resolved: Exclude<ResolvedRevealContext, SidebarRevealUnavailable>,
+  input: SidebarRevealInput,
+): boolean {
+  const filters = input.sessionStatusFilters
+  if (!filters || filters.length === 0) return true
+  const away = resolved.hostId !== null && Boolean(input.away?.includes(resolved.hostId))
+  if (resolved.kind === 'task-step') {
+    const originId = resolved.task.from?.sessionId
+    const origin = originId
+      ? (buildRevealSessionNode(input.sessionsById, originId) ?? undefined)
+      : undefined
+    return matchesSidebarStatusFilters(
+      { kind: 'task', id: resolved.task.id, task: resolved.task, origin },
+      filters,
+      { away },
+    )
+  }
+  const rootNode = buildRevealSessionNode(input.sessionsById, resolved.rootSession.id)
+  if (!rootNode) return false
+  if ('adoptingTask' in resolved && resolved.adoptingTask) {
+    return matchesSidebarStatusFilters(
+      { kind: 'task', id: resolved.adoptingTask.id, task: resolved.adoptingTask, origin: rootNode },
+      filters,
+      { away },
+    )
+  }
+  return matchesSidebarStatusFilters(
+    { kind: 'session', id: rootNode.summary.id, node: rootNode },
+    filters,
+    { away },
+  )
+}
+
 export function checkSessionRevealAvailability(
   input: SidebarRevealInput,
 ): SidebarRevealAvailability {
   const resolved = resolveRevealContext(input)
-  return resolved.ok ? 'ok' : resolved.reason
+  if (!resolved.ok) return resolved.reason
+  if (!matchesRevealStatusFilters(resolved, input)) return 'status-filtered'
+  return 'ok'
 }
 
 /**
@@ -726,6 +823,11 @@ export function checkSessionRevealAvailability(
 export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarRevealResult {
   const resolved = resolveRevealContext(input)
   if (!resolved.ok) return resolved
+  if (!matchesRevealStatusFilters(resolved, input)) {
+    return { ok: false, reason: 'status-filtered' }
+  }
+
+  const bypassLimit = shouldBypassSidebarRowLimit(input.sessionStatusFilters ?? [])
 
   const tasks = input.tasks ?? {}
   const noProjects = input.noProjects ?? {}
@@ -743,6 +845,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const expandCollapsedKeys: string[] = []
   const expandParentIds: string[] = []
   let showAllRowsKey: string | null = null
+  let expandSettledKey: string | null = null
 
   const openHost = (hostId: string | null) => {
     if (hasHostHeadings) pushUnique(expandCollapsedKeys, getHostGroup(hostId))
@@ -775,6 +878,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       } else if (resolved.project) {
         expandProjectFolder(resolved.project, resolved.hostId)
         if (
+          !bypassLimit &&
           isTopRowTruncatedInProject({
             topRowId: resolved.task.id,
             project: resolved.project,
@@ -809,7 +913,10 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       else openHost(resolved.hostId)
       pushUnique(expandCollapsedKeys, groupKey)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
-      if (
+      if (resolved.rootSession.settledAt != null) {
+        expandSettledKey = groupKey
+      } else if (
+        !bypassLimit &&
         isTopRowTruncatedInNoProject({
           topRowId: resolved.rootSession.id,
           hostId: resolved.hostId,
@@ -830,29 +937,34 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       expandProjectFolder(resolved.project, resolved.hostId)
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
-      const revealRows = projectRevealRows({
-        project: resolved.project,
-        allProjects: input.projects,
-        sessionsById: input.sessionsById,
-        tasks,
-        draftedIds: input.draftedIds,
-        shownBotIds: input.shownBotIds,
-        fallbackTitle,
-      })
-      // A Bot's work folded into its row shows once that row opens, and the row stands for it.
-      const botWorkRow = revealRows.botWorkRowOf.get(resolved.rootSession.id)
-      if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow)
-      const topRowId = resolved.adoptingTask?.id ?? botWorkRow ?? resolved.rootSession.id
-      if (
-        isTopRowTruncatedInProject({
-          topRowId,
+      if (resolved.rootSession.settledAt != null) {
+        expandSettledKey = resolved.project.path
+      } else {
+        const revealRows = projectRevealRows({
           project: resolved.project,
-          revealRows,
-          rowsShown,
-          locale: input.locale,
+          allProjects: input.projects,
+          sessionsById: input.sessionsById,
+          tasks,
+          draftedIds: input.draftedIds,
+          shownBotIds: input.shownBotIds,
+          fallbackTitle,
         })
-      ) {
-        showAllRowsKey = resolved.project.path
+        // A Bot's work folded into its row shows once that row opens, and the row stands for it.
+        const botWorkRow = revealRows.botWorkRowOf.get(resolved.rootSession.id)
+        if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow)
+        const topRowId = resolved.adoptingTask?.id ?? botWorkRow ?? resolved.rootSession.id
+        if (
+          !bypassLimit &&
+          isTopRowTruncatedInProject({
+            topRowId,
+            project: resolved.project,
+            revealRows,
+            rowsShown,
+            locale: input.locale,
+          })
+        ) {
+          showAllRowsKey = resolved.project.path
+        }
       }
       break
     }
@@ -866,7 +978,32 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     expandCollapsedKeys,
     expandParentIds,
     showAllRowsKey,
+    ...(expandSettledKey !== null ? { expandSettledKey } : {}),
   }
+}
+
+export interface SidebarRevealRowCandidate {
+  /** True when the row sits inside the Pinned rows list (`[data-pinned-rows]`). */
+  inPinnedRows: boolean
+  /** True when the row sits inside Needs you (`[data-needs-you-group]`). */
+  inNeedsYou: boolean
+}
+
+/**
+ * Picks the canonical sidebar row index to scroll to and pulse when multiple `[data-session-id]`
+ * elements exist for the same session (Needs you shortcut, Pinned row, and project duplicate):
+ * 1. Prefer the row inside Pinned rows, even if a pinned project folder above it holds a duplicate.
+ * 2. Otherwise prefer a row outside Needs you.
+ * 3. Fall back to the first matching row.
+ */
+export function pickPreferredRevealRowIndex(
+  candidates: readonly SidebarRevealRowCandidate[],
+): number {
+  if (candidates.length === 0) return -1
+  const pinnedIndex = candidates.findIndex((candidate) => candidate.inPinnedRows)
+  if (pinnedIndex >= 0) return pinnedIndex
+  const canonicalIndex = candidates.findIndex((candidate) => !candidate.inNeedsYou)
+  return canonicalIndex >= 0 ? canonicalIndex : 0
 }
 
 /**
@@ -896,13 +1033,22 @@ export function applyRevealPlanToViewState(
     allRowsShown = { ...state.allRowsShown, [plan.showAllRowsKey]: true }
   }
 
+  let expandedSettled: Record<string, true> | undefined
+  if (plan.expandSettledKey && !state.expandedSettled?.[plan.expandSettledKey]) {
+    expandedSettled = { ...(state.expandedSettled ?? {}), [plan.expandSettledKey]: true }
+  }
+
   const changed =
-    collapsedProjects !== undefined || expandedParents !== undefined || allRowsShown !== undefined
+    collapsedProjects !== undefined ||
+    expandedParents !== undefined ||
+    allRowsShown !== undefined ||
+    expandedSettled !== undefined
 
   return {
     changed,
     ...(collapsedProjects !== undefined ? { collapsedProjects } : {}),
     ...(expandedParents !== undefined ? { expandedParents } : {}),
     ...(allRowsShown !== undefined ? { allRowsShown } : {}),
+    ...(expandedSettled !== undefined ? { expandedSettled } : {}),
   }
 }

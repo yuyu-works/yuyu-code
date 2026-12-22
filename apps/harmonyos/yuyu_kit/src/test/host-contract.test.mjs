@@ -41,26 +41,21 @@ const ALLOWED = new Map([
   ['sessions.show', 'sends unknown patchResync'],
   // The host fills in its default for clients older than the setting.
   ['routines.create', 'never sends required keptRunSessions'],
+  // All three callers pass `leaseId` or `all`; the builder's optional arguments cannot show it.
+  ['ssh.revokeLease', 'may omit required leaseId'],
 ]);
 
 // Known to fail, by the issue that tracks them. Remove a method here once its requests are right.
 const KNOWN_GAPS = new Map(Object.entries({
-  670: [
-    'settings.setAgentEnabled', 'settings.setAgentMode', 'settings.setAgentModel', 'settings.setAgentBinary',
-    'settings.addAgent', 'settings.removeAgent', 'agents.claudeSettings', 'agents.setClaudeSetting',
-    'agents.autoCompact', 'agents.setAutoCompact',
-  ],
   671: [
     'remote.renameHost', 'remote.checkOwnRelay', 'remote.useOwnRelay', 'remote.closePairing',
     'remote.answerPairing', 'remote.activity',
   ],
-  673: ['providers.applyModelSync', 'providers.import'],
   674: [
     'browser.takeOver', 'browser.navigate', 'browser.newTab', 'browser.closeTab', 'browser.reload',
     'browser.goBack', 'browser.goForward', 'browser.resize', 'browser.screenshot', 'browser.revokeAccess',
     'sync.resolveGateItems',
   ],
-  675: ['computer.stop', 'computer.handBack'],
 }).flatMap(([issue, methods]) => methods.map((method) => [method, `#${issue}`])));
 
 const problems = requests.flatMap(({ file, line, method, shapes }) => {
