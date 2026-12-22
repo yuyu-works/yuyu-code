@@ -98,6 +98,14 @@ function desktop(shares = true) {
       own.text = '';
       changed(at);
     },
+    // One press of Backspace on an external keyboard, or one repeat of it while it is held.
+    erase(heard, type = 'Down') {
+      const { set } = field(at);
+      for (const by of heard) {
+        if (by === 'delete') set.onWillDelete[0]({ deleteOffset: 0, direction: 'TextDeleteDirection.BACKWARD', deleteValue: '' });
+        else set.onKeyEvent[0]({ keyCode: 2055, type: `KeyType.${type}` });
+      }
+    },
     hide() {
       leave(at);
       at = undefined;
@@ -204,4 +212,79 @@ test('keys go to the computer when the keyboard does not tell about its word', (
     pinyin.key(label).press();
     assert.deepEqual(pinyin.sent(), [press(code)]);
   }
+});
+
+test('one Backspace on an external keyboard deletes once, however the field hears of it', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const heard of [['delete', 'key'], ['key', 'delete'], ['delete'], ['key']]) {
+    const keyboard = desktop();
+    for (const times of [1, 1, 12]) {
+      // Held, it repeats without going up.
+      for (let i = 0; i < times; i++) {
+        keyboard.erase(heard);
+        t.mock.timers.tick(1);
+      }
+      keyboard.erase(['key'], 'Up');
+      assert.deepEqual(keyboard.sent(), Array(times).fill(press('Backspace')), `${heard} ${times}`);
+    }
+  }
+});
+
+test('repeats that arrive together each delete', () => {
+  for (const heard of [['delete', 'key'], ['key', 'delete'], ['delete'], ['key']]) {
+    const keyboard = desktop();
+    for (let i = 0; i < 3; i++) keyboard.erase(heard);
+    assert.deepEqual(keyboard.sent(), Array(3).fill(press('Backspace')), `${heard}`);
+  }
+});
+
+test('Backspace on the phone does not hide the next one on an external keyboard', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keyboard = desktop();
+  for (const heard of [['delete'], ['key'], ['delete'], ['delete', 'key']]) {
+    keyboard.erase(heard);
+    if (heard.includes('key')) keyboard.erase(['key'], 'Up');
+    t.mock.timers.tick(1);
+    assert.deepEqual(keyboard.sent(), [press('Backspace')], `${heard}`);
+  }
+});
+
+test('Backspace on an external keyboard ends an unfinished word and deletes nothing on the computer', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const heard of [['key', 'delete'], ['key']]) {
+    const pinyin = desktop();
+    pinyin.type("ni'hao");
+    // Held, it repeats, and each deletion comes some milliseconds behind its key.
+    for (let i = 0; i < 5; i++) {
+      for (const by of heard) {
+        pinyin.erase([by]);
+        t.mock.timers.tick(5);
+      }
+    }
+    pinyin.erase(['key'], 'Up');
+    assert.deepEqual(pinyin.sent(), [], `${heard}`);
+    assert.equal(pinyin.letters(), '');
+    assert.equal(pinyin.closed(), 0);
+    pinyin.erase(heard);
+    pinyin.erase(['key'], 'Up');
+    assert.deepEqual(pinyin.sent(), [press('Backspace')], `${heard}`);
+  }
+  const alone = desktop();
+  alone.type('ni');
+  alone.erase(['delete']);
+  assert.deepEqual(alone.sent(), []);
+  assert.equal(alone.letters(), '');
+});
+
+test('a deletion some milliseconds behind its key does not delete again', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keyboard = desktop();
+  for (let i = 0; i < 3; i++) {
+    keyboard.erase(['key']);
+    t.mock.timers.tick(5);
+    keyboard.erase(['delete']);
+    t.mock.timers.tick(5);
+  }
+  keyboard.erase(['key'], 'Up');
+  assert.deepEqual(keyboard.sent(), Array(3).fill(press('Backspace')));
 });
