@@ -14,11 +14,14 @@ import {
   type TeamTasksChange,
 } from '@shared/teams'
 import type { TeamProjectScope } from '../teams/manager'
+import { failureOf } from './failures'
 import { TeamTasks, type TeamTasksOptions } from './service'
-import { TaskWorld } from './testing'
+import { refusal, TaskWorld } from './testing'
 
 // Every step here is signed, receipted and checked for real.
 vi.setConfig({ testTimeout: 30_000 })
+/** Windows hear of what was read ahead after a while, and a busy machine takes its time. */
+const LOADED = { timeout: 10_000 }
 
 const content: TeamTaskContent = {
   title: 'Fix the sign-in',
@@ -648,7 +651,7 @@ describe('lists', () => {
       ['unread', null],
       ['unread', null],
     ])
-    await vi.waitFor(() => expect(ann.changes).not.toEqual([]))
+    await vi.waitFor(() => expect(ann.changes).not.toEqual([]), LOADED)
     expect(ann.changes).toEqual([{ ...project(), taskIds: expect.any(Array) }])
     expect(new Set(ann.changes[0]!.taskIds)).toEqual(new Set(world.tasks.keys()))
     world.requests.length = 0
@@ -660,6 +663,59 @@ describe('lists', () => {
     const urgent = { ...project(), priority: 1 as const }
     expect(titles(done(await ann.tasks.list(urgent)))).toEqual(['Three'])
     expect(titles(done(await ann.tasks.list({ ...project(), statuses: ['running'] })))).toEqual([])
+  })
+
+  const reads = () => world.requests.filter((request) => request.startsWith('GET /tasks/'))
+  /** Time that does not pass until it is let. */
+  const held = () => {
+    const waits: number[] = []
+    let passed = () => {}
+    const time = new Promise<void>((resolve) => (passed = resolve))
+    const wait = (ms: number) => {
+      waits.push(ms)
+      return time
+    }
+    return { waits, wait, passed }
+  }
+
+  it('reads titles on once the server has had enough for a while', async () => {
+    const lead = computer('lead')
+    for (const title of ['One', 'Two']) await created(lead, { content: { ...content, title } })
+    const { waits, wait, passed } = held()
+    const ann = computer('ann', undefined, { wait })
+    let left = 1
+    world.requests.length = 0
+    world.network = (request) =>
+      request.startsWith('GET /tasks/') && left-- <= 0
+        ? refusal(429, 'rate_limited', { retryAfter: 7 })
+        : 'ok'
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(ann.changes).toHaveLength(1), LOADED)
+    expect(new Set(waits)).toEqual(new Set([7_000]))
+    expect(reads()).toHaveLength(2)
+    world.network = () => 'ok'
+    passed()
+    const known = () => new Set(ann.changes.flatMap(({ taskIds }) => taskIds))
+    await vi.waitFor(() => expect(known()).toEqual(new Set(world.tasks.keys())), LOADED)
+    expect(titles(done(await ann.tasks.list(project())))).toEqual(['One', 'Two'])
+  })
+
+  it('leaves requests to its member while it reads many titles', async () => {
+    await created(computer('lead'))
+    world.tamper = (request, answer) => {
+      if (request !== 'POST /tasks/query') return answer
+      const [task] = answer.tasks as object[]
+      return { tasks: Array.from({ length: 70 }, () => ({ ...task, id: generateUuidV4() })) }
+    }
+    const { waits, wait, passed } = held()
+    const ann = computer('ann', undefined, { wait })
+    world.requests.length = 0
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(waits).not.toEqual([]))
+    await vi.waitFor(() => expect(reads()).toHaveLength(60))
+    expect(new Set(waits)).toEqual(new Set([60_000]))
+    passed()
+    await vi.waitFor(() => expect(reads()).toHaveLength(70))
   })
 
   it('does not take a filtered list for all there is', async () => {
@@ -711,12 +767,49 @@ describe('lists', () => {
     expect(world.tasks.get(change.taskId)!.steps).toHaveLength(2)
   })
 
-  it('reads the team again once its changes are not for the member any more', async () => {
-    const gone = Response.json({ error: 'not_found' }, { status: 404 })
-    world.poll = async () => gone
-    const ann = computer('ann', undefined, online('ann'))
+  it.each([
+    ['its changes are not for the member any more', 404, 'not_found'],
+    ['it has shut this computer out', 403, 'device_not_allowed'],
+  ])('reads a team again, and follows it no longer, once %s', async (_, status, error) => {
+    world.poll = async () => refusal(status, error)
+    const waited = vi.fn(() => new Promise<void>(() => {}))
+    const ann = computer('ann', undefined, { ...online('ann'), wait: waited })
     done(await ann.tasks.list(project()))
     await vi.waitFor(() => expect(ann.renewed).toEqual([world.teamId]))
+    expect(waited).not.toHaveBeenCalled()
+  })
+
+  it('does not ask at once for what the server tells everybody', async () => {
+    const answers: Array<(answer: object) => void> = []
+    world.poll = () => new Promise((resolve) => answers.push(resolve as (answer: object) => void))
+    const { waits, wait, passed } = held()
+    const ann = computer('ann', undefined, { ...online('ann'), wait })
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    answers[0]!({ cursor: 1, changes: [{ ...project(), taskId: generateUuidV4() }] })
+    await vi.waitFor(() => expect(waits).toHaveLength(1))
+    expect(waits[0]).toBeLessThanOrEqual(2_000)
+    expect(answers).toHaveLength(1)
+    passed()
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    await vi.waitFor(() => expect(ann.changes).toHaveLength(1))
+  })
+
+  it('names the limit that was reached, if it knows it', () => {
+    const refused = (body: object) =>
+      failureOf({
+        ...{ ok: false, status: 429, errorCode: 'quota_exceeded', fromServer: true },
+        body: { error: 'quota_exceeded', ...body },
+      })
+    const perPerson = { quota: 'open_tasks_per_person', limit: 100 }
+    expect(refused(perPerson).quota).toEqual({ name: 'open_tasks_per_person', limit: 100 })
+    for (const body of [{}, { ...perPerson, quota: 'moons' }, { ...perPerson, limit: '100' }]) {
+      expect(refused(body)).toEqual({
+        ok: false,
+        code: 'quota_exceeded',
+        message: '429 quota_exceeded',
+      })
+    }
   })
 
   it('waits longer each time a server does not answer a poll', async () => {
@@ -762,5 +855,10 @@ describe('lists', () => {
     const later = done(await ann.tasks.inbox())
     expect(later.items).toEqual(inbox.items)
     expect(later.servers).toMatchObject([{ connection: 'offline', syncedAt: world.now }])
+
+    world.network = () => refusal(403, 'device_not_allowed')
+    expect(done(await ann.tasks.inbox())).toMatchObject({
+      ...{ items: [], servers: [{ connection: 'online' }] },
+    })
   })
 })

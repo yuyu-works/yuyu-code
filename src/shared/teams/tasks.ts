@@ -173,12 +173,24 @@ export const TEAM_TASK_ERROR_CODES = [
   'attempt_ended',
   /** The company wants the member to sign in again. */
   'reauth_required',
+  /** The team has shut this computer out, which has to ask to be let in again. */
   'device_not_allowed',
+  /** Waiting does not help, closing tasks may; see `quota`. */
   'quota_exceeded',
   'too_many_requests',
   'service',
 ] as const
 export type TeamTaskErrorCode = (typeof TEAM_TASK_ERROR_CODES)[number]
+
+export const TEAM_TASK_QUOTAS = [
+  'events_per_task',
+  'attempts_per_task',
+  'deliveries_per_task',
+  'open_tasks_per_person',
+  'open_tasks_per_project',
+  'open_tasks_per_team',
+] as const
+export type TeamTaskQuota = (typeof TEAM_TASK_QUOTAS)[number]
 
 export interface TeamTaskFailure {
   ok: false
@@ -189,6 +201,8 @@ export interface TeamTaskFailure {
   current?: { status: TeamTaskStatus; revision: number }
   /** With `too_many_requests`: how long to wait. */
   retryAfterMs?: number
+  /** With `quota_exceeded`, when the server says which one it was. */
+  quota?: { name: TeamTaskQuota; limit: number }
   /** With `task_locked`. */
   lock?: TeamTaskLock
   /** With `run_blocked`. */

@@ -145,12 +145,18 @@ type Outcome = TeamTaskResult<TeamTaskDetail>
 
 const PAGE_SIZE = 100
 const LOADERS = 4
+/** A sign-in may send 120 requests a minute. Reading ahead leaves half of them to its member. */
+const LOADS_PER_MINUTE = 60
 const CACHED_TASKS = 500
 /** After this long a request that the server does not know of did not arrive. */
 const LOST_AFTER_MS = 10 * 60_000
 /** Tasks that were closed leave the server after this long, and with it this computer. */
 const CLOSED_KEPT_MS = 90 * 24 * 60 * 60_000
 const CHANGE_DELAY_MS = 150
+/** A window lists the tasks again whenever it is told, so what was read ahead is told together. */
+const LOADED_DELAY_MS = 500
+/** A change answers everybody who follows the project at once. They do not all ask at once. */
+const SPREAD_MS = 1_500
 const MAX_BACKOFF_MS = 60_000
 /** The server forgets a computer that it has not heard of for 75 seconds. */
 const PRESENCE_MS = 45_000
@@ -177,8 +183,13 @@ export class TeamTasks {
   private readonly asked = new Once<TeamTaskDetail>()
   private readonly toLoad = new Map<string, TeamTaskRef>()
   private loaders = 0
+  /** When the last tasks were read ahead, or will be. */
+  private readonly loads: number[] = []
+  /** Until then the server has had enough. */
+  private loadsFrom = 0
   private readonly changes = new Map<string, TeamTasksChange>()
-  private changeTimer: ReturnType<typeof setTimeout> | null = null
+  /** By how long they wait. */
+  private readonly changeTimers = new Map<number, ReturnType<typeof setTimeout>>()
   private readonly polls = new Map<string, AbortController>()
   private readonly inboxes = new Map<
     string,
@@ -194,7 +205,7 @@ export class TeamTasks {
   stop(): void {
     this.stopped = true
     for (const poll of this.polls.values()) poll.abort()
-    if (this.changeTimer) clearTimeout(this.changeTimer)
+    for (const timer of this.changeTimers.values()) clearTimeout(timer)
   }
 
   // -------------------------------------------------------------------------------------------
@@ -317,14 +328,14 @@ export class TeamTasks {
     const { instanceId, accountId, access } = account
     const ctx = access === 'open' ? await this.options.resolveTransport(instanceId) : null
     const answer = ctx && (await clientOf(ctx).inbox(PAGE_SIZE))
-    if (answer?.ok) {
-      this.inboxes.set(instanceId, { accountId, rows: answer.data, syncedAt: this.now() })
-    } else if (answer && failureOf(answer).code === 'unsupported') {
-      return null
-    }
+    const refusal = answer && !answer.ok ? failureOf(answer).code : null
+    if (refusal === 'unsupported') return null
+    // Teams that shut this computer out are left out, and this says that there is no other.
+    const rows = answer?.ok ? answer.data : refusal === 'device_not_allowed' ? [] : null
+    if (rows) this.inboxes.set(instanceId, { accountId, rows, syncedAt: this.now() })
     const kept = this.inboxes.get(instanceId)
     const last = kept?.accountId === accountId ? kept : null
-    const connection: TeamConnection = answer?.ok
+    const connection: TeamConnection = rows
       ? 'online'
       : access === 'signed-out'
         ? 'signed-out'
@@ -698,7 +709,7 @@ export class TeamTasks {
       const answer = await opened.http.getTask(ref)
       if (!answer.ok) return failureOf(answer)
       const found = await this.check(opened, ref, before, answer.data, how)
-      if (found.ok) return ok(await this.keep(opened, ref, before, found.data))
+      if (found.ok) return ok(await this.keep(opened, ref, before, found.data, how.contentOnly))
       if (again) {
         if (!found.lock) return fail('service', found.message)
         return ok(await this.lock(opened, ref, before, found.lock, found.step))
@@ -796,12 +807,13 @@ export class TeamTasks {
     ref: TeamTaskRef,
     before: SavedTask | null,
     now: SavedTask,
+    ahead = false,
   ): Promise<SavedTask> {
     const facts = ({ steps, lock, server }: StoredTask) => JSON.stringify([steps, lock, server])
     const changed = !before || facts(before.stored) !== facts(now.stored)
     if (changed) await store.writeTask(ref, now.stored)
     this.remember(`${scope.teamDir}|${taskKey(ref)}`, now)
-    if (changed) this.touch(ref)
+    if (changed) this.touch(ref, ahead ? LOADED_DELAY_MS : CHANGE_DELAY_MS)
     await this.settle(store, ref, now.history)
     return now
   }
@@ -868,7 +880,12 @@ export class TeamTasks {
     void this.loadNext().finally(() => this.loaders--)
   }
   private async loadNext(): Promise<void> {
-    for (;;) {
+    while (this.toLoad.size) {
+      const now = this.now()
+      const free = this.loads.length < LOADS_PER_MINUTE ? 0 : this.loads.shift()! + 60_000
+      const from = Math.max(now, free, this.loadsFrom)
+      this.loads.push(from)
+      if (from > now) await this.wait(Math.min(from - now, 60_000))
       const next = this.toLoad.entries().next().value
       if (!next || this.stopped) return
       const [key, ref] = next
@@ -876,7 +893,12 @@ export class TeamTasks {
       try {
         const opening = await this.open(ref.teamId, ref.projectId)
         if (!opening.ok || !opening.data.http) continue
-        await this.queued(ref, () => this.read(opening.data, ref, { contentOnly: true }))
+        const read = await this.queued(ref, () =>
+          this.read(opening.data, ref, { contentOnly: true }),
+        )
+        if (read.ok || read.code !== 'too_many_requests') continue
+        this.toLoad.set(key, ref)
+        this.loadsFrom = this.now() + (read.retryAfterMs ?? MAX_BACKOFF_MS)
       } catch (error) {
         this.options.log.warn('A team task could not be read', error)
       }
@@ -1013,16 +1035,20 @@ export class TeamTasks {
       const answer = ctx && (await clientOf(ctx).poll(teamId, cursor, signal))
       if (signal.aborted) return
       if (!answer?.ok) {
-        const failure = answer && failureOf(answer)
-        if (failure?.code === 'not_found') this.renewTeam(account, teamId)
-        if (failure && ['unsupported', 'not_found', 'not_allowed'].includes(failure.code)) return
+        const { code, retryAfterMs = 0 } = answer ? failureOf(answer) : fail('offline')
+        // The member or this computer is out of it, or the team is gone. Its history tells.
+        const isOut = code === 'not_found' || code === 'device_not_allowed'
+        if (isOut) this.renewTeam(account, teamId)
+        if (isOut || code === 'unsupported' || code === 'not_allowed') return
         if (++failures === 1) this.touchTeam(teamId)
         const backoff = Math.min(1_000 * 2 ** (failures - 1), MAX_BACKOFF_MS)
         const jitter = 0.5 + Math.random() / 2
-        await this.wait(Math.max(failure?.retryAfterMs ?? 0, backoff * jitter))
+        await this.wait(Math.max(retryAfterMs, backoff * jitter))
         continue
       }
       const { reset, changes } = answer.data
+      if (changes.length) await this.wait(Math.random() * SPREAD_MS)
+      if (signal.aborted) return
       if (reset || failures) this.touchTeam(teamId)
       for (const { projectId, taskId } of changes) this.touch({ teamId, projectId, taskId })
       cursor = answer.data.cursor
@@ -1049,22 +1075,23 @@ export class TeamTasks {
     for (const { projectId } of projects) this.touch({ teamId, projectId, taskId: null })
   }
   /** Tells the windows soon, and once for what changes together. */
-  private touch({
-    teamId,
-    projectId,
-    taskId,
-  }: Omit<TeamTaskRef, 'taskId'> & { taskId: string | null }) {
+  private touch(
+    { teamId, projectId, taskId }: Omit<TeamTaskRef, 'taskId'> & { taskId: string | null },
+    delay = CHANGE_DELAY_MS,
+  ) {
     if (this.stopped) return
     const before = this.changes.get(projectId)
     const known = before ? before.taskIds : []
     const taskIds = taskId && known ? [...new Set([...known, taskId])] : null
     this.changes.set(projectId, { teamId, projectId, taskIds })
-    this.changeTimer ??= setTimeout(() => {
-      this.changeTimer = null
+    if (this.changeTimers.has(delay)) return
+    const tell = () => {
+      this.changeTimers.delete(delay)
       const changes = [...this.changes.values()]
       this.changes.clear()
       for (const change of changes) this.options.changed(change)
-    }, CHANGE_DELAY_MS)
+    }
+    this.changeTimers.set(delay, setTimeout(tell, delay))
   }
 
   /** One request after another for the same task, so that each begins where the last one ended. */

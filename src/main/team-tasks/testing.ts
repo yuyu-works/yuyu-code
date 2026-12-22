@@ -180,6 +180,9 @@ class Refusal extends Error {
 const refuse = (status: number, code: string, extra?: Json): never => {
   throw new Refusal(status, code, extra)
 }
+/** An answer for `network` and `poll`. */
+export const refusal = (status: number, error: string, more: Json = {}): Response =>
+  Response.json({ error, ...more }, { status })
 
 export class TaskWorld {
   readonly instanceId = generateUuidV4()
@@ -207,8 +210,8 @@ export class TaskWorld {
   readonly bodies: string[] = []
   /** What computers have said of themselves, by device. */
   readonly standing = new Map<string, Json>()
-  /** Decides how the next requests fare: no answer before or after the server did its part. */
-  network: (request: string) => 'ok' | 'lost' | 'answer lost' = () => 'ok'
+  /** Decides how the next requests fare: lost before or after the server did its part, or refused. */
+  network: (request: string) => 'ok' | 'lost' | 'answer lost' | Response = () => 'ok'
   /** Runs before the server takes a request, for what others do meanwhile. */
   before: (request: string) => Promise<void> = async () => {}
   /** Runs while its answer is on the way. */
@@ -355,7 +358,6 @@ export class TaskWorld {
   renewReceiptKey(): void {
     this.receiptSeeds.push(randomBytes(32))
   }
-  /** The server takes this person's sign-in no more, and ends what runs with it. */
   private tokenOf(name: string): string {
     return `token-${name}${'+'.repeat(this.renewals.get(name) ?? 0)}`
   }
@@ -363,6 +365,7 @@ export class TaskWorld {
   renewSignIn(name: string): void {
     this.renewals.set(name, (this.renewals.get(name) ?? 0) + 1)
   }
+  /** The server takes this person's sign-in no more, and ends what runs with it. */
   signOut(name: string): void {
     this.signedOut.add(name)
   }
@@ -458,6 +461,7 @@ export class TaskWorld {
       init?.signal?.throwIfAborted()
       const fate = this.network(request)
       if (fate === 'lost') throw new Error('socket hang up')
+      if (fate instanceof Response) return fate
       await this.before(request)
       const body = typeof init?.body === 'string' ? init.body : ''
       this.bodies.push(body)
