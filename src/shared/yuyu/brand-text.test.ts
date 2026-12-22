@@ -329,6 +329,23 @@ describe('YUYU_STRINGS', () => {
     }
   })
 
+  it('says to allow the app for Remote Desktop, since macOS does not list the helper', () => {
+    for (const [locale, ...names] of [
+      ['en', 'Yuyu Code', 'Screen & System Audio Recording', 'Accessibility'],
+      ['zh-CN', '鱼鱼 Code', '录屏与系统录音', '辅助功能'],
+    ] as const) {
+      const resources = {
+        [locale]: { marketplace: upstream(locale, 'marketplace') },
+      } as Parameters<typeof brandResources>[0]
+      const guide = at(
+        brandResources(resources)[locale].marketplace,
+        'nativePlugins.remoteDesktop.permissionsCardDesc',
+      )
+      for (const name of names) expect(guide).toContain(name)
+      expect(guide).not.toMatch(/Remote Desktop|helper|辅助程序/)
+    }
+  })
+
   it('replaces only strings upstream still has', () => {
     for (const [locale, namespaces] of Object.entries(YUYU_STRINGS)) {
       for (const [namespace, strings] of Object.entries(namespaces)) {

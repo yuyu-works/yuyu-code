@@ -104,6 +104,9 @@ export const YUYU_STRINGS: Strings = {
         'Live for your own computers. If you make it public, the review will look at these:',
       'redesign.publish.themeCheck.channelDirect':
         'Style only, reviewed like any other listing before it appears',
+      // macOS lists the app, which starts the helper, and not the helper.
+      'nativePlugins.remoteDesktop.permissionsCardDesc':
+        'In System Settings, turn on Yuyu Code under Screen & System Audio Recording and under Accessibility, so your paired devices can see this screen and control it.',
       ...(!CLOUD_SYNC && {
         'builtin.marketTools.marketplace_delete':
           'Permanently deletes one of your private listings.',
@@ -324,7 +327,7 @@ export const YUYU_STRINGS: Strings = {
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
       'nativePlugins.remoteDesktop.permissionsCardDesc':
-        '请在系统设置中为“Yuyu Code Remote Desktop”开启屏幕录制和辅助功能，以便共享屏幕并接收键鼠操作。',
+        '请在系统设置的“录屏与系统录音”和“辅助功能”里打开“鱼鱼 Code”，以便共享屏幕并接收键鼠操作。',
       'redesign.smartAdd.devHint': '修改代码后可在已安装页一键重载',
       'redesign.listing.visUnlistedDesc':
         '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',

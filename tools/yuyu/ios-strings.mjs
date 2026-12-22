@@ -198,9 +198,22 @@ const ADDRESSES = [
 ]
 
 // Whole texts Yuyu Code says otherwise, beyond the name, as src/shared/yuyu/strings.ts does for the
-// desktop: the app icon, a fish where Kettu's is a fox, and publishing, which has no address of
-// Kettu's.
+// desktop: the app icon, a fish where Kettu's is a fox, publishing, which has no address of
+// Kettu's, and Remote Desktop's permissions, which macOS lists under the app and not its helper.
 const OWN_TEXT = new Map([
+  [
+    'Allow Yuyu Code Remote Desktop to capture the screen on %@.',
+    'Allow Yuyu Code to capture the screen on %@.',
+  ],
+  ['允许鱼鱼 Code Remote Desktop 在 %@ 上采集屏幕画面。', '允许鱼鱼 Code 在 %@ 上采集屏幕画面。'],
+  [
+    'Allow Yuyu Code Remote Desktop to move the pointer and type on %@.',
+    'Allow Yuyu Code to move the pointer and type on %@.',
+  ],
+  [
+    '允许鱼鱼 Code Remote Desktop 在 %@ 上移动光标与输入内容。',
+    '允许鱼鱼 Code 在 %@ 上移动光标与输入内容。',
+  ],
   [
     'Includes production servers. Production commands require approval outside Full access mode.',
     'Includes production servers. Every production command requires approval, even in Full access.',
