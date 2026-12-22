@@ -3,6 +3,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   Add01Icon,
   Book02Icon,
+  Building03Icon,
   ComputerIcon,
   HelpCircleIcon,
   KeyboardIcon,
@@ -11,11 +12,13 @@ import {
   Moon02Icon,
   News01Icon,
   PaintBoardIcon,
+  ServerStack01Icon,
   Settings01Icon,
   Sun03Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useTeamText } from '@renderer/features/team/team-i18n'
 import { RELEASES_URL } from '@shared/updates'
 import { siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -26,10 +29,18 @@ import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
+import {
+  cancelInstanceSignIn,
+  signInInstance,
+  signOutInstance,
+  useActiveCompanyInstance,
+  useActiveInstanceSession,
+  useEffectiveInstancePolicy,
+} from '@renderer/stores/instances'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
-import { openSettings, showShortcuts } from '@renderer/stores/view'
+import { openSettings, openTeamServerInfo, showShortcuts } from '@renderer/stores/view'
 import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
 import { useThisComputerName } from './use-account'
@@ -47,18 +58,106 @@ function openPage(url: string): void {
  */
 export function AccountMenu({ identity, close }: { identity: Identity; close: () => void }) {
   const { t } = useTranslation('sidebar')
+  const { t: ty } = useTeamText()
   const status = useAccountStore((s) => s.status)
+  const activeCompany = useActiveCompanyInstance()
+  const companySession = useActiveInstanceSession()
+  const policy = useEffectiveInstancePolicy()
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const cloudOff = useCloudOff()
   const selfName = useThisComputerName()
   const info = useAppInfo()
-  const help = useHelpItems(close)
+  const help = useHelpItems(close, policy.allowPublicEgress)
   useOverlayPresence(true, { dismissible: true })
   useMenuClose(close)
 
   const then = (run: () => void) => () => {
     close()
     run()
+  }
+  const settingsShortcut = useFormattedShortcut('settings')
+
+  if (activeCompany) {
+    const companySignedIn = companySession?.state === 'signed-in'
+    const companySigningIn = companySession?.state === 'signing-in'
+    const displayName = companySignedIn
+      ? hidden
+        ? '•'.repeat(8)
+        : companySession.account?.name?.trim() || ty('teamInstances.account.companyAccount')
+      : ty('teamInstances.account.companyAccount')
+    const subtitle = ty('teamInstances.account.menuSubtitle', { server: activeCompany.name })
+    const companyItems: ProfileMenuItem[] = [
+      {
+        id: 'server-info',
+        label: ty('teamInstances.account.serverInfo', { server: activeCompany.name }),
+        icon: <MenuIcon icon={ServerStack01Icon} />,
+        onSelect: then(() => openTeamServerInfo(activeCompany.id)),
+      },
+      {
+        id: 'mode',
+        label: t('account.theme'),
+        control: <ColorMode />,
+        divider: true,
+      },
+      {
+        id: 'settings',
+        label: t('account.settings'),
+        icon: <MenuIcon icon={Settings01Icon} />,
+        shortcut: settingsShortcut,
+        divider: true,
+        onSelect: then(() => openSettings()),
+      },
+      {
+        id: 'help',
+        label: t('account.help'),
+        icon: <MenuIcon icon={HelpCircleIcon} />,
+        submenu: help,
+      },
+      ...(companySignedIn
+        ? [
+            {
+              id: 'company-sign-out',
+              label: ty('teamInstances.account.signOut'),
+              icon: <MenuIcon icon={Logout01Icon} />,
+              divider: true,
+              onSelect: then(() => void signOutInstance(activeCompany.id)),
+            },
+          ]
+        : !isWeb
+          ? [
+              {
+                id: 'company-sign-in',
+                label: companySigningIn
+                  ? ty('teamInstances.account.cancelSignIn')
+                  : ty('teamInstances.account.signIn'),
+                icon: <MenuIcon icon={Login01Icon} />,
+                divider: true,
+                onSelect: then(
+                  () =>
+                    void (companySigningIn
+                      ? cancelInstanceSignIn(activeCompany.id)
+                      : signInInstance(activeCompany.id)),
+                ),
+              },
+            ]
+          : []),
+    ]
+    return (
+      <div role="presentation" className="kettu-account">
+        <ProfileMenu
+          className="kettu-account__card"
+          name={displayName}
+          email={subtitle}
+          avatar={
+            <span className="kettu-account__avatar">
+              <Icon icon={Building03Icon} size={18} />
+            </span>
+          }
+          items={companyItems}
+          labels={{ menu: t('account.menuLabel') }}
+        />
+      </div>
+    )
   }
   const manageUrl = status?.state === 'signed-in' ? status.manageUrl : null
   // The header edits the profile; not while signed out, self-hosted or with the account hidden.
@@ -103,7 +202,6 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
         },
       ]
 
-  const settingsShortcut = useFormattedShortcut('settings')
   const items: ProfileMenuItem[] = [
     ...addHost,
     {
@@ -182,7 +280,7 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
 }
 
 /** Help's card: the keyboard shortcuts, what's new, the docs, and the version and computer. */
-function useHelpItems(close: () => void): ProfileMenuItem[] {
+function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuItem[] {
   const { t, i18n } = useTranslation('sidebar')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
@@ -237,16 +335,20 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
         }
       },
     },
-    {
-      id: 'docs',
-      label: t('account.docs'),
-      icon: <MenuIcon icon={Book02Icon} />,
-      onSelect: () => {
-        close()
-        openPage(siteUrl('/docs/', i18n.language))
-      },
-    },
-    star,
+    ...(allowPublicEgress
+      ? [
+          {
+            id: 'docs',
+            label: t('account.docs'),
+            icon: <MenuIcon icon={Book02Icon} />,
+            onSelect: () => {
+              close()
+              openPage(siteUrl('/docs/', i18n.language))
+            },
+          },
+          star,
+        ]
+      : []),
     ...(info
       ? [
           {

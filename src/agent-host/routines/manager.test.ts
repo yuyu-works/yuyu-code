@@ -1034,10 +1034,18 @@ describe('RoutinesManager', () => {
       const created = await first.manager.create({ ...ROUTINE, botId: 'bot-a', scope })
       expect(created.botFullAccess).toBeUndefined()
       await first.manager.update(created.id, { botFullAccess: true })
+      await first.manager.update(created.id, { name: 'Daily review' })
+      await first.manager.update(created.id, { prompt: 'Review changes' })
+      await first.manager.update(created.id, { scope: { ...scope, web: true } })
       await file.flush()
       const reloaded = routinesFile(dir, () => {})
       const { manager } = setup({ file: reloaded })
-      expect((await manager.list()).routines[0]?.botFullAccess).toBe(true)
+      expect((await manager.list()).routines[0]).toMatchObject({
+        name: 'Daily review',
+        prompt: 'Review changes',
+        scope: { ...scope, web: true },
+        botFullAccess: true,
+      })
       await manager.update(created.id, { scope: { level: 'read', web: false } })
       expect((await manager.update(created.id, { scope })).botFullAccess).toBeUndefined()
       await manager.update(created.id, { botFullAccess: true })

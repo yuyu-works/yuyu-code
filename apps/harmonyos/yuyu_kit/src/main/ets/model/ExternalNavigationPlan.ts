@@ -1,6 +1,7 @@
 // Pure external navigation stack planner & waiting-elsewhere count helper,
 // ported 1:1 from Kettu for iOS ExternalNavigationPlan.swift.
 
+import { formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
@@ -372,9 +373,12 @@ export function unifiedWaitingCount(waitingItemsCount: number, pendingPairingCou
 
 export type NotificationActionKind = 'open' | 'allow' | 'deny' | 'reply' | 'mute';
 
+export type TeamUnsupportedTarget = 'team' | 'invite' | 'project';
+
 export type ExternalDeepLinkKind =
   | 'pairing_link'
   | 'pairing_requests'
+  | 'artifact'
   | 'session'
   | 'task'
   | 'bot'
@@ -383,12 +387,15 @@ export type ExternalDeepLinkKind =
   | 'usage'
   | 'overview'
   | 'new_session'
-  | 'notification_action';
+  | 'notification_action'
+  | 'team_unsupported';
 
 export interface ExternalDeepLink {
   kind: ExternalDeepLinkKind;
   rawUri?: string;
   hostId?: string;
+  artifactId?: string;
+  artifactPlace?: string;
   sessionId?: string;
   entryId?: string;
   taskId?: string;
@@ -404,10 +411,11 @@ export interface ExternalDeepLink {
   action?: NotificationActionKind;
   replyText?: string;
   optionIndex?: number;
+  teamTarget?: TeamUnsupportedTarget;
 }
 
 export interface NotificationDeepLinkParams {
-  kind: Exclude<ExternalDeepLinkKind, 'pairing_link'>;
+  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported'>;
   hostId?: string;
   sessionId?: string;
   entryId?: string;
@@ -518,15 +526,84 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
     : `${CUSTOM_SCHEME_PREFIX}${hostSegment}`;
 }
 
+function classifyTeamPath(routeHost: string, subPath: string): TeamUnsupportedTarget | null {
+  const segments: string[] = [];
+  if (subPath.length > 0) {
+    const rawParts = subPath.split('/');
+    for (let i = 0; i < rawParts.length; i++) {
+      const part = rawParts[i].trim().toLowerCase();
+      if (part.length > 0) {
+        segments.push(part);
+      }
+    }
+  }
+  if (routeHost === 'project' || routeHost === 'projects') {
+    return 'project';
+  }
+  if (routeHost === 'team' || routeHost === 'teams' || routeHost === 'org' || routeHost === 'orgs') {
+    if (segments.length > 0 && (segments[0] === 'invite' || segments[0] === 'invites')) {
+      return 'invite';
+    }
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i] === 'project' || segments[i] === 'projects') {
+        return 'project';
+      }
+    }
+    return 'team';
+  }
+  return null;
+}
+
+function classifyHttpTeamInvite(uri: string): TeamUnsupportedTarget | null {
+  const lower = uri.toLowerCase();
+  let prefixLen = 0;
+  if (lower.startsWith('https://')) {
+    prefixLen = 8;
+  } else if (lower.startsWith('http://')) {
+    prefixLen = 7;
+  } else {
+    return null;
+  }
+  const rest = uri.substring(prefixLen);
+  const hashIdx = rest.indexOf('#');
+  const withoutHash = hashIdx >= 0 ? rest.substring(0, hashIdx) : rest;
+  const qIdx = withoutHash.indexOf('?');
+  const hostAndPath = qIdx >= 0 ? withoutHash.substring(0, qIdx) : withoutHash;
+  const slashIdx = hostAndPath.indexOf('/');
+  if (slashIdx < 0) {
+    return null;
+  }
+  const path = hostAndPath.substring(slashIdx).toLowerCase();
+  if (path === '/team/invite' || path.startsWith('/team/invite/')) {
+    return 'invite';
+  }
+  return null;
+}
+
 // A URI can restore a destination, including for old notification links. Only
 // the app's notification button registry can supply an action.
 export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepLink | null {
   const uri = (rawUri ?? '').trim();
-  if (uri.includes('/pair#')) {
-    return { kind: 'pairing_link', rawUri: uri };
+
+  const httpTeamTarget = classifyHttpTeamInvite(uri);
+  if (httpTeamTarget !== null) {
+    // Do not retain rawUri or fragment secrets for unsupported team links.
+    return { kind: 'team_unsupported', teamTarget: httpTeamTarget };
+  }
+  const artifact = parseArtifactLink(uri);
+  if (artifact !== null) {
+    const link: ExternalDeepLink = {
+      kind: 'artifact',
+      rawUri: uri,
+      artifactId: artifact.artifactId,
+    };
+    const placePath = formatArtifactPlace(artifact.place);
+    if (placePath.length > 0) link.artifactPlace = placePath;
+    return link;
   }
 
   let routeHost = '';
+  let subPath = '';
   let query: Record<string, string> = {};
   const lowerUri = uri.toLowerCase();
   const matchedPrefix = lowerUri.startsWith(CUSTOM_SCHEME_PREFIX)
@@ -534,12 +611,25 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
     : (lowerUri.startsWith(ALT_SCHEME_PREFIX) ? ALT_SCHEME_PREFIX : '');
   if (matchedPrefix.length > 0) {
     const rest = uri.substring(matchedPrefix.length);
-    const qIdx = rest.indexOf('?');
-    const pathPart = qIdx >= 0 ? rest.substring(0, qIdx) : rest;
-    const queryPart = qIdx >= 0 ? rest.substring(qIdx + 1) : '';
+    const hashIdx = rest.indexOf('#');
+    const withoutHash = hashIdx >= 0 ? rest.substring(0, hashIdx) : rest;
+    const qIdx = withoutHash.indexOf('?');
+    const pathPart = qIdx >= 0 ? withoutHash.substring(0, qIdx) : withoutHash;
+    const queryPart = qIdx >= 0 ? withoutHash.substring(qIdx + 1) : '';
     const slashIdx = pathPart.indexOf('/');
     routeHost = (slashIdx >= 0 ? pathPart.substring(0, slashIdx) : pathPart).toLowerCase();
+    subPath = slashIdx >= 0 ? pathPart.substring(slashIdx + 1) : '';
     query = parseQueryString(queryPart);
+  }
+
+  const teamTarget = classifyTeamPath(routeHost, subPath);
+  if (teamTarget !== null) {
+    // Strip rawUri and fragment so invite verification secrets never enter AppStorage or UI state.
+    return { kind: 'team_unsupported', teamTarget };
+  }
+
+  if (uri.includes('/pair#')) {
+    return { kind: 'pairing_link', rawUri: uri };
   }
 
   const read = (key: string, fallbackKey: string): string | undefined => {

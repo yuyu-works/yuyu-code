@@ -22,6 +22,7 @@ import {
   type PublishableKind,
 } from '@shared/market-publish'
 import type { ConvertFrom } from '@shared/plugin-convert'
+import type { PlatformSecret } from '@shared/plugin-platform'
 import {
   PLUGIN_NAMESPACE,
   type PluginContents,
@@ -41,6 +42,7 @@ import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
 import { MANIFEST_FILE, readPackage, type PackageFile } from '../plugins/package'
+import { getPlatformIssues } from '../plugins/platform'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
 import { discoverLocalPublishCandidates, inflateZipEntry } from './inspect'
@@ -559,13 +561,70 @@ const PLUGIN_GROUPS = [
   ['templates', 'templates'],
 ] as const
 
-/** What an install adds, as the service lists it: the items by kind, then a script's permissions. */
-function pluginAdds(contents: PluginContents): PublishAdds[] {
+export function publicationPermissions(contents: PluginContents): string[] {
+  return [...new Set([...contents.permissions, ...(contents.platform?.permissions ?? [])])]
+}
+
+function secretPolicy(secret: PlatformSecret): string {
+  return `${secret.key} (${secret.access}, ${secret.sync ? 'sync enabled' : 'local only'})`
+}
+
+/** Only the review dialog gets free-form tool descriptions from an unreviewed package. */
+export function pluginAdds(
+  contents: PluginContents,
+  audience: 'review' | 'summary',
+): PublishAdds[] {
   const adds: PublishAdds[] = PLUGIN_GROUPS.map(([label, key]) => ({
     label,
     items: contents[key].map((item) => item.name),
   })).filter((group) => group.items.length > 0)
-  if (contents.script) adds.push({ label: 'script', items: contents.permissions })
+  const required = publicationPermissions(contents)
+  if (contents.script) adds.push({ label: 'script', items: required })
+  const platform = contents.platform
+  if (!platform) return adds
+  const add = (label: string, items: string[]) => {
+    if (items.length) adds.push({ label, items })
+  }
+  // The script row can only describe classic permissions.
+  add('Required platform permissions', platform.permissions)
+  add('Optional permissions', platform.optionalPermissions)
+  add('Required capabilities', platform.requires)
+  add('Optional capabilities', platform.optional)
+  add(
+    'Pages',
+    platform.pages.map((page) => page.id),
+  )
+  add(
+    'Sidebar',
+    platform.sidebar.map((item) => item.page),
+  )
+  add(
+    'Tools',
+    [...contents.tools, ...platform.tools].map((tool) =>
+      audience === 'review' ? `${tool.name} - ${tool.description}` : tool.name,
+    ),
+  )
+  const profiles = platform.profiles
+  add(
+    'Profiles',
+    profiles.map((p) => `${p.id} (${p.auth})`),
+  )
+  add(
+    'Profile operations',
+    profiles.flatMap((p) =>
+      p.operations.map((op) => `${p.id}.${op.id} ${op.method} ${op.path} (${op.body})`),
+    ),
+  )
+  add(
+    'Download domains',
+    profiles.flatMap((p) => p.downloadDomains.map((domain) => `${p.id} (${domain})`)),
+  )
+  add('Secret policies', [
+    ...platform.settings.map(secretPolicy),
+    ...profiles.map((p) =>
+      p.secret ? `${p.id}.${secretPolicy(p.secret)}` : `${p.id} uses ${p.secretKey}`,
+    ),
+  ])
   return adds
 }
 
@@ -598,13 +657,24 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
   }))
   let contents: PluginContents
   try {
-    contents = readPackage(files, appVersion).contents
+    contents = readPackage(files, appVersion, true).contents
   } catch (error) {
     const reason = (error as Error).message
     check.problems.push(problem(MANIFEST_FILE, 'marketPublish.check.pluginRead', { reason }))
     return
   }
   check.plugin = contents
+  // Show the declarations even on a host missing a capability. No publisher or visibility
+  // may opt out while the service cannot attest to review of each platform version.
+  if (contents.platform) {
+    check.problems.push({
+      path: MANIFEST_FILE,
+      message: 'Publishing platform plugins requires Marketplace support for per-version review.',
+    })
+    for (const message of getPlatformIssues(contents.platform, '')) {
+      check.problems.push({ path: MANIFEST_FILE, message })
+    }
+  }
   check.category = contents.category ?? null
   check.tags = contents.tags ?? []
   check.locales =
@@ -643,7 +713,7 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
       check.problems.push(problem('mcp.json', 'marketPublish.check.pluginServer', { name }))
     }
   }
-  check.adds = pluginAdds(contents)
+  check.adds = pluginAdds(contents, 'summary')
   check.runs = contents.servers.map((server) => server.runs)
   check.icon = iconNote(check.files)
 }

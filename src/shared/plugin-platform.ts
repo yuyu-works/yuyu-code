@@ -2,11 +2,17 @@ import type { PermissionRisk, PluginTexts, PluginToolArgument } from './plugins'
 
 /** A declaration is not an implementation. Only advertise capabilities the host can run. */
 export const PLUGIN_PLATFORMS = [1, 2] as const
-export const PLUGIN_CAPABILITIES = ['yuyu.manifest@1'] as const
+export const PLUGIN_CAPABILITIES = ['yuyu.manifest@1', 'yuyu.profiles@1'] as const
+
+export function pluginCapabilities(profiles: boolean): string[] {
+  return PLUGIN_CAPABILITIES.filter((name) => profiles || name !== 'yuyu.profiles@1')
+}
+
 export const PLATFORM_LIMITS = {
   pages: 8,
   sidebar: 1,
   profiles: 8,
+  profileInstances: 32,
   operations: 8,
   idChars: 32,
   mediaItems: 14,

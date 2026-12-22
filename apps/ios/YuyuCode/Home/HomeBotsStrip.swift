@@ -436,24 +436,31 @@ final class BotDragSession {
 struct BotDragLifecycleObserver: ViewModifier {
   let session: BotDragSession
 
-  func body(content: Content) -> some View {
-    if #available(iOS 27.0, *) {
-      content.onDragSessionUpdated { dragSession in
-        switch dragSession.phase {
-        case .initial:
-          break
-        case .active:
-          session.dragSessionDidActivate()
-        case .ending, .ended, .dataTransferCompleted:
-          session.end()
-        @unknown default:
-          break
+  #if compiler(>=6.4)
+    @ViewBuilder
+    func body(content: Content) -> some View {
+      if #available(iOS 27.0, *) {
+        content.onDragSessionUpdated { dragSession in
+          switch dragSession.phase {
+          case .initial:
+            break
+          case .active:
+            session.dragSessionDidActivate()
+          case .ending, .ended, .dataTransferCompleted:
+            session.end()
+          @unknown default:
+            break
+          }
         }
+      } else {
+        content
       }
-    } else {
+    }
+  #else
+    func body(content: Content) -> some View {
       content
     }
-  }
+  #endif
 }
 
 /// Observes SwiftUI drop session lifecycle on iOS 27+ so exiting or ending a drop clears strip
@@ -461,24 +468,31 @@ struct BotDragLifecycleObserver: ViewModifier {
 struct BotDropLifecycleObserver: ViewModifier {
   let session: BotDragSession
 
-  func body(content: Content) -> some View {
-    if #available(iOS 27.0, *) {
-      content.onDropSessionUpdated { dropSession in
-        switch dropSession.phase {
-        case .entering, .active:
-          break
-        case .exiting:
-          session.dropExitedContainer()
-        case .ended, .dataTransferCompleted:
-          session.end()
-        @unknown default:
-          break
+  #if compiler(>=6.4)
+    @ViewBuilder
+    func body(content: Content) -> some View {
+      if #available(iOS 27.0, *) {
+        content.onDropSessionUpdated { dropSession in
+          switch dropSession.phase {
+          case .entering, .active:
+            break
+          case .exiting:
+            session.dropExitedContainer()
+          case .ended, .dataTransferCompleted:
+            session.end()
+          @unknown default:
+            break
+          }
         }
+      } else {
+        content
       }
-    } else {
+    }
+  #else
+    func body(content: Content) -> some View {
       content
     }
-  }
+  #endif
 }
 
 /// Process-local drag item provider whose token-guarded deallocation acts as a secondary fallback

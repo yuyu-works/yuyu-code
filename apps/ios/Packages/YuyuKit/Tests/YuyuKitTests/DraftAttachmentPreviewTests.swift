@@ -433,4 +433,225 @@ struct DraftAttachmentPreviewTests {
     lease = nil
     #expect(DraftPreviewBytes.data(for: draftId) == nil)
   }
+
+  private final class DraftStubThumbnail: Sendable {}
+
+  @Test func draftPreviewLoaderPropagatesCancellationWithoutFallback() async throws {
+    let thumbBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let thumbURL = "data:image/png;base64," + thumbBytes.base64EncodedString()
+    let cache = MediaResourceCache<DraftStubThumbnail>()
+    let hostCancelKey = MediaCacheKey.carried(hostId: "host-1", key: "draft\u{0}attachment\u{0}att-cancel")
+    let hostFallbackKey = MediaCacheKey.carried(hostId: "host-1", key: "draft\u{0}attachment\u{0}att-fallback")
+    let blobPrimaryCancelKey = MediaCacheKey.blob(hostId: "host-1", sessionId: "sess-1", hash: "sha256-primary")
+    let blobSecondaryCancelKey = MediaCacheKey.blob(hostId: "host-1", sessionId: "sess-1", hash: "sha256-secondary")
+    let blobFallbackKey = MediaCacheKey.blob(hostId: "host-1", sessionId: "sess-1", hash: "sha256-fallback")
+
+    // 1. Cancelled hostAttachment read must rethrow CancellationError rather than decoding fallback.
+    let (hostStarted, hostStartedCont) = AsyncStream<Void>.makeStream()
+    let hostTask = Task {
+      defer { hostStartedCont.finish() }
+      return try await DraftAttachmentPreviewLoader.loadHostAttachment(fallbackThumbDataURL: thumbURL) {
+        try await cache.loadImmutableBytes(for: hostCancelKey) {
+          hostStartedCont.yield()
+          hostStartedCont.finish()
+          try await Task.sleep(for: .seconds(10))
+          return Data([0x01])
+        }
+      }
+    }
+    for await _ in hostStarted { break }
+    hostTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await hostTask.value
+    }
+
+    // Non-cancellation error still falls back silently to uncached thumbnail bytes.
+    let hostFallback = try await DraftAttachmentPreviewLoader.loadHostAttachment(fallbackThumbDataURL: thumbURL) {
+      try await cache.loadImmutableBytes(for: hostFallbackKey) {
+        throw HostRequestError(code: "unknown_method", message: "Method not supported")
+      }
+    }
+    #expect(hostFallback.data == thumbBytes)
+    #expect(hostFallback.revision == 0)
+    #expect(cache.currentRevision(for: hostFallbackKey) == nil)
+
+    // 2. Cancelled sessionBlob primary read must not invoke attachment fallback or thumbnail decode.
+    let attachmentFetchCount = Mutex(0)
+    let (blobStarted, blobStartedCont) = AsyncStream<Void>.makeStream()
+    let blobTask = Task {
+      defer { blobStartedCont.finish() }
+      return try await DraftAttachmentPreviewLoader.loadSessionBlob(
+        attachmentId: "att-1",
+        fallbackThumbDataURL: thumbURL,
+        loadCached: { fetch in
+          try await cache.loadImmutableBytes(for: blobPrimaryCancelKey, fetch: fetch)
+        },
+        fetchBlob: {
+          blobStartedCont.yield()
+          blobStartedCont.finish()
+          try await Task.sleep(for: .seconds(10))
+          return Data([0x02])
+        },
+        fetchAttachment: { _ in
+          attachmentFetchCount.withLock { $0 += 1 }
+          return Data([0xFF, 0xD8])
+        }
+      )
+    }
+    for await _ in blobStarted { break }
+    blobTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await blobTask.value
+    }
+    #expect(attachmentFetchCount.withLock { $0 } == 0)
+
+    // 3. Cancelled sessionBlob secondary attachment read must not fall back to thumbnail decode.
+    let (attStarted, attStartedCont) = AsyncStream<Void>.makeStream()
+    let attTask = Task {
+      defer { attStartedCont.finish() }
+      return try await DraftAttachmentPreviewLoader.loadSessionBlob(
+        attachmentId: "att-2",
+        fallbackThumbDataURL: thumbURL,
+        loadCached: { fetch in
+          try await cache.loadImmutableBytes(for: blobSecondaryCancelKey, fetch: fetch)
+        },
+        fetchBlob: {
+          throw HostRequestError(code: "not_found", message: "Blob missing")
+        },
+        fetchAttachment: { _ in
+          attachmentFetchCount.withLock { $0 += 1 }
+          attStartedCont.yield()
+          attStartedCont.finish()
+          try await Task.sleep(for: .seconds(10))
+          return Data([0x03])
+        }
+      )
+    }
+    for await _ in attStarted { break }
+    attTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await attTask.value
+    }
+    #expect(attachmentFetchCount.withLock { $0 } == 1)
+
+    // Non-cancellation failure on both blob and attachment falls back to uncached thumbnail bytes.
+    let blobFallback = try await DraftAttachmentPreviewLoader.loadSessionBlob(
+      attachmentId: "att-3",
+      fallbackThumbDataURL: thumbURL,
+      loadCached: { fetch in
+        try await cache.loadImmutableBytes(for: blobFallbackKey, fetch: fetch)
+      },
+      fetchBlob: {
+        throw HostRequestError(code: "not_found", message: "Blob missing")
+      },
+      fetchAttachment: { _ in
+        throw HostRequestError(code: "unknown_method", message: "Method not supported")
+      }
+    )
+    #expect(blobFallback.data == thumbBytes)
+    #expect(blobFallback.revision == 0)
+    #expect(cache.currentRevision(for: blobFallbackKey) == nil)
+  }
+
+  @Test func draftPreviewLoaderPropagatesCancellationOnNonCancellationError() async throws {
+    let thumbBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let thumbURL = "data:image/png;base64," + thumbBytes.base64EncodedString()
+    let hostError = HostRequestError(code: "not_found", message: "Blob missing")
+
+    // 1. loadHostAttachment: if load throws HostRequestError after task cancellation (mirroring
+    // RemoteChannel.cancel leaving an in-flight RPC open until an error/drop arrives), must throw
+    // CancellationError instead of decoding the fallback thumbnail.
+    let (hostInFlight, hostInFlightCont) = AsyncStream<Void>.makeStream()
+    let (hostRelease, hostReleaseCont) = AsyncStream<Void>.makeStream()
+    let hostTask = Task {
+      try await DraftAttachmentPreviewLoader.loadHostAttachment(fallbackThumbDataURL: thumbURL) {
+        hostInFlightCont.yield()
+        hostInFlightCont.finish()
+        for await _ in hostRelease { break }
+        throw hostError
+      }
+    }
+    for await _ in hostInFlight { break }
+    hostTask.cancel()
+    hostReleaseCont.yield()
+    hostReleaseCont.finish()
+    await #expect(throws: CancellationError.self) {
+      _ = try await hostTask.value
+    }
+
+    // 2. loadSessionBlob inner catch: if fetchBlob throws HostRequestError after cancellation
+    // (including inside MediaResourceCache.loadImmutableBytes's SharedMediaOperation task), must
+    // throw CancellationError with zero secondary fetchAttachment calls and no thumbnail fallback.
+    let attachmentFetchCount = Mutex(0)
+    let (blobInFlight, blobInFlightCont) = AsyncStream<Void>.makeStream()
+    let (blobRelease, blobReleaseCont) = AsyncStream<Void>.makeStream()
+    let (innerDone, innerDoneCont) = AsyncStream<Void>.makeStream()
+    let cache = MediaResourceCache<DraftStubThumbnail>()
+    let cacheKey = MediaCacheKey.blob(hostId: "host-1", sessionId: "sess-1", hash: "sha256-host-error-after-cancel")
+
+    let cachedBlobTask = Task {
+      try await DraftAttachmentPreviewLoader.loadSessionBlob(
+        attachmentId: "att-after-cancel",
+        fallbackThumbDataURL: thumbURL,
+        loadCached: { fetch in
+          try await cache.loadImmutableBytes(for: cacheKey) {
+            defer {
+              innerDoneCont.yield()
+              innerDoneCont.finish()
+            }
+            return try await fetch()
+          }
+        },
+        fetchBlob: {
+          blobInFlightCont.yield()
+          blobInFlightCont.finish()
+          for await _ in blobRelease { break }
+          throw hostError
+        },
+        fetchAttachment: { _ in
+          attachmentFetchCount.withLock { $0 += 1 }
+          return Data([0xFF, 0xD8])
+        }
+      )
+    }
+    for await _ in blobInFlight { break }
+    cachedBlobTask.cancel()
+    blobReleaseCont.yield()
+    blobReleaseCont.finish()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cachedBlobTask.value
+    }
+    for await _ in innerDone { break }
+    #expect(attachmentFetchCount.withLock { $0 } == 0)
+
+    // 3. loadSessionBlob outer catch: if loadCached / fetchAttachment throws HostRequestError while
+    // already cancelled, must throw CancellationError rather than decoding the fallback thumbnail.
+    let (outerInFlight, outerInFlightCont) = AsyncStream<Void>.makeStream()
+    let (outerRelease, outerReleaseCont) = AsyncStream<Void>.makeStream()
+    let outerBlobTask = Task {
+      try await DraftAttachmentPreviewLoader.loadSessionBlob(
+        attachmentId: nil,
+        fallbackThumbDataURL: thumbURL,
+        loadCached: { _ in
+          outerInFlightCont.yield()
+          outerInFlightCont.finish()
+          for await _ in outerRelease { break }
+          throw hostError
+        },
+        fetchBlob: { Data([0x01]) },
+        fetchAttachment: { _ in
+          attachmentFetchCount.withLock { $0 += 1 }
+          return Data([0x02])
+        }
+      )
+    }
+    for await _ in outerInFlight { break }
+    outerBlobTask.cancel()
+    outerReleaseCont.yield()
+    outerReleaseCont.finish()
+    await #expect(throws: CancellationError.self) {
+      _ = try await outerBlobTask.value
+    }
+    #expect(attachmentFetchCount.withLock { $0 } == 0)
+  }
 }
