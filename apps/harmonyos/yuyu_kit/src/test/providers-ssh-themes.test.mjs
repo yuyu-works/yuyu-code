@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -995,4 +996,94 @@ test('LiveSessions parses providers.changed, agentProviders.changed, session pro
   });
   assert.equal(setProvUpdate?.providerSwitchResult?.applied, 'in-place');
   assert.equal(setProvUpdate?.providerSwitchResult?.provider?.model, 'claude-opus-4-6');
+});
+
+test('Model provider preset picker keeps category = local presets separate from official', async () => {
+  const proto = await import('../../../entry/src/main/ets/state/ProvidersProtocol.ts');
+  const presets = parseProviderPresets({
+    presets: [
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        category: 'official',
+        catalogGroup: 'common',
+        endpoints: { anthropic: 'https://api.anthropic.com' },
+        models: [],
+      },
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        category: 'aggregator',
+        catalogGroup: 'common',
+        endpoints: { chat: 'https://openrouter.ai/api/v1' },
+        models: [],
+      },
+      {
+        id: 'ollama',
+        name: 'Ollama',
+        category: 'local',
+        catalogGroup: 'local',
+        endpoints: {
+          anthropic: 'http://127.0.0.1:11434',
+          chat: 'http://127.0.0.1:11434/v1',
+        },
+        authKind: 'none',
+        models: [],
+      },
+      {
+        id: 'lmstudio',
+        name: 'LM Studio',
+        category: ' local ',
+        catalogGroup: 'local',
+        endpoints: { chat: 'http://127.0.0.1:1234/v1' },
+        models: [],
+      },
+      {
+        id: 'vllm',
+        name: 'vLLM',
+        catalogGroup: 'local',
+        endpoints: { chat: 'http://127.0.0.1:8000/v1' },
+        models: [],
+      },
+    ],
+  });
+
+  const byId = new Map(presets.map((p) => [p.id, p]));
+  assert.equal(byId.get('anthropic')?.category, 'builtin');
+  assert.equal(byId.get('openrouter')?.category, 'aggregator');
+  assert.equal(byId.get('ollama')?.category, 'local');
+  assert.equal(byId.get('ollama')?.endpoints.openaiChat, 'http://127.0.0.1:11434/v1');
+  assert.equal(byId.get('lmstudio')?.category, 'local');
+  assert.equal(byId.get('vllm')?.category, 'local');
+
+  assert.deepEqual(proto.PRESET_PICKER_CATEGORIES, ['builtin', 'aggregator', 'local']);
+  const officialIds = proto.filterPresetsByCategory(presets, 'builtin').map((p) => p.id);
+  const aggregatorIds = proto.filterPresetsByCategory(presets, 'aggregator').map((p) => p.id);
+  const localIds = proto.filterPresetsByCategory(presets, 'local').map((p) => p.id);
+
+  assert.deepEqual(officialIds, ['anthropic']);
+  assert.deepEqual(aggregatorIds, ['openrouter']);
+  assert.deepEqual(localIds, ['ollama', 'lmstudio', 'vllm']);
+
+  const hostProviders = parseHostModelProviders([
+    {
+      id: 'prov-ollama',
+      name: 'Ollama',
+      kind: 'preset',
+      presetId: 'ollama',
+      isLocal: true,
+      enabled: true,
+      endpoints: { chat: 'http://127.0.0.1:11434/v1' },
+      models: [],
+    },
+  ]);
+  assert.equal(hostProviders[0]?.category, 'local');
+
+  const page = readFileSync(
+    new URL('../../../entry/src/main/ets/pages/ModelProvidersPage.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(page, /PRESET_PICKER_CATEGORIES/);
+  assert.match(page, /filterPresetsByCategory\(/);
+  assert.match(page, /providersCategoryLocal/);
 });

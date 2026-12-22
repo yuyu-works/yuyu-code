@@ -48,6 +48,7 @@ export struct SwarmMemberDMPage {
   onBack: () => void = () => {};
   onOpenMemberSession?: (fullSessionId: string) => void;
   onPrefillCoordinator?: (prompt: string) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State private draft: string = '';
   @State private sending: boolean = false;
@@ -223,6 +224,7 @@ export struct SwarmMemberDMPage {
                 language: this.language,
                 textSizeIndex: this.store.textSizeIndex,
                 isDark: this.isDark,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
             .width('100%')
@@ -264,6 +266,7 @@ export struct SwarmMemberDMPage {
                 language: this.language,
                 textSizeIndex: this.store.textSizeIndex,
                 isDark: this.isDark,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
             .width('100%')

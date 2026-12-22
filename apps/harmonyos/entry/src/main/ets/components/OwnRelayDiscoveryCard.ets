@@ -1,4 +1,5 @@
 
+import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   ownRelayDisplayName,
@@ -24,6 +25,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { ownRelayGuideLabelText, ownRelayGuideUrl } from '../yuyu/YuyuOwnRelayText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -105,6 +107,14 @@ export struct OwnRelayDiscoveryCard {
     }
   }
 
+  private openGuide(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      void ctx.openLink(ownRelayGuideUrl(this.strings.language), { appLinkingOnly: false }).catch((): void => {});
+    } catch {
+    }
+  }
+
   private async handleSave(): Promise<void> {
     const raw = this.linkDraft.trim();
     if (raw.length === 0 || this.saving) {
@@ -171,6 +181,33 @@ export struct OwnRelayDiscoveryCard {
       }
       .width('100%')
       .alignItems(VerticalAlign.Top);
+
+      if (!this.summary.configured && this.displayEntries().length === 0) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'book', iconSize: 15, tint: this.palette.control });
+          Text(ownRelayGuideLabelText(this.strings.language))
+            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.control)
+            .layoutWeight(1);
+          YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.faint });
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor(this.compact ? this.palette.card : this.palette.subtle)
+        .borderRadius(10)
+        .border({ width: 0.5, color: this.palette.lineSubtle })
+        .accessibilityGroup(true)
+        .accessibilityText(ownRelayGuideLabelText(this.strings.language))
+        .stateStyles({
+          pressed: { .backgroundColor(this.palette.hover) },
+          normal: { .backgroundColor(this.compact ? this.palette.card : this.palette.subtle) },
+        })
+        .onClick(() => {
+          this.openGuide();
+        });
+      }
 
       TextInput({
         placeholder: relayComboStrings(this.strings.language).ownDiscAliasPlaceholder,

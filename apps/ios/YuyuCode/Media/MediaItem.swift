@@ -591,32 +591,28 @@ enum MediaLoading {
         return MediaBytesPayload(data: bytes, media: nil, revision: 0, contentChanged: false)
       case .hostAttachment(let id, let fallbackThumbDataURL):
         let client = host.client
-        do {
-          return try await resourceCache.loadImmutableBytes(for: cacheKey) {
+        return try await DraftAttachmentPreviewLoader.loadHostAttachment(
+          fallbackThumbDataURL: fallbackThumbDataURL
+        ) {
+          try await resourceCache.loadImmutableBytes(for: cacheKey) {
             try await client.readAttachment(id).bytes
           }
-        } catch {
-          // Return thumbnail fallback uncached so reconnecting can fetch full resolution later.
-          guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
-          return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
         }
       case .sessionBlob(let sessionId, let hash, let attachmentId, let fallbackThumbDataURL):
         let client = host.client
-        do {
-          return try await resourceCache.loadImmutableBytes(for: cacheKey) {
-            do {
-              return try await client.blob(sessionId, hash: hash).bytes
-            } catch {
-              if let attachmentId {
-                return try await client.readAttachment(attachmentId).bytes
-              }
-              throw error
-            }
+        return try await DraftAttachmentPreviewLoader.loadSessionBlob(
+          attachmentId: attachmentId,
+          fallbackThumbDataURL: fallbackThumbDataURL,
+          loadCached: { fetch in
+            try await resourceCache.loadImmutableBytes(for: cacheKey, fetch: fetch)
+          },
+          fetchBlob: {
+            try await client.blob(sessionId, hash: hash).bytes
+          },
+          fetchAttachment: { attachmentId in
+            try await client.readAttachment(attachmentId).bytes
           }
-        } catch {
-          guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
-          return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
-        }
+        )
       case .thumbnail(_, let dataURL):
         guard let bytes = DraftAttachmentPreview.decodeDataURL(dataURL) else { throw MediaFailure.unreadable }
         return MediaBytesPayload(data: bytes, media: nil, revision: 0, contentChanged: false)

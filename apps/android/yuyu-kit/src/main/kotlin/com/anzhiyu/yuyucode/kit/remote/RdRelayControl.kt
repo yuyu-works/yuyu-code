@@ -49,6 +49,8 @@ internal class RdPreparation(val binding: RdRelayBinding, val lost: () -> Unit) 
     }
 
     companion object {
-        private val reasons = setOf("signed-out", "policy", "unavailable", "failed", "forbidden", "busy", "account-limit")
+        private val reasons = setOf(
+            "signed-out", "policy", "unavailable", "failed", "forbidden", "busy", "account-limit", "approval-timeout",
+        )
     }
 }

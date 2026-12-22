@@ -4,6 +4,7 @@
 
 import path from 'node:path'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { ArtifactSummary } from '@shared/artifacts'
 import {
   botProjectBasename,
   checkBotExtraFolderSafety,
@@ -11,8 +12,11 @@ import {
   isHomeRelativeBotFolderPath,
   isRestrictedBotScope,
   lastTurnError,
+  normalizeBotDeliverables,
   type BotAccountContextData,
   type BotCheckFolderResult,
+  type BotDeliverable,
+  type BotDeliverableArtifactType,
   type BotGrantLevel,
   type BotHostTarget,
   type BotRemoteAnswer,
@@ -35,10 +39,15 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
-import type { SessionSnapshot } from '@shared/thread'
+import type { OlderPage, SessionSnapshot, ThreadEntry } from '@shared/thread'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
+export type BotReadSessionArtifactsRemoteCall = Extract<
+  BotRemoteCall,
+  { kind: 'read_session_artifacts' }
+>
+export type BotReadArtifactRemoteCall = Extract<BotRemoteCall, { kind: 'read_artifact' }>
 
 /**
  * Per-host probe timeout for remote target discovery (well under the 10s bridge timeout) so one
@@ -735,6 +744,150 @@ export async function readRemoteBotSessionReply(params: {
   }
 }
 
+/** Maximum older pages walked when collecting remote work session artifact deliverables. */
+const MAX_REMOTE_SESSION_ARTIFACT_PAGES = 100
+
+/** Collects artifact deliverables written during a remote Bot work session across thread pages. */
+export async function readRemoteBotSessionArtifacts(params: {
+  call: BotReadSessionArtifactsRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const snap = (await callHost(call.hostId, 'sessions.snapshot', {
+    sessionId: call.sessionId,
+  })) as SessionSnapshot
+  const pages: ThreadEntry[][] = [Array.isArray(snap?.entries) ? snap.entries : []]
+  let cursor =
+    typeof snap?.older === 'number' && Number.isSafeInteger(snap.older) && snap.older > 0
+      ? snap.older
+      : null
+  while (cursor !== null && pages.length < MAX_REMOTE_SESSION_ARTIFACT_PAGES) {
+    let page: OlderPage
+    try {
+      page = (await callHost(call.hostId, 'sessions.page', {
+        sessionId: call.sessionId,
+        before: cursor,
+      })) as OlderPage
+    } catch {
+      // Stop paging on older hosts or transient errors while keeping pages already collected.
+      break
+    }
+    if (Array.isArray(page?.entries)) pages.push(page.entries)
+    const nextOlder =
+      typeof page?.older === 'number' && Number.isSafeInteger(page.older) && page.older > 0
+        ? page.older
+        : null
+    if (nextOlder === null || nextOlder >= cursor) break
+    cursor = nextOlder
+  }
+
+  // Walk newest-to-oldest so the latest action per artifactId wins (including deletion).
+  const seen = new Set<string>()
+  const latestItems: Array<{ artifactId: string; version: number; title: string }> = []
+  for (const pageEntries of pages) {
+    for (let i = pageEntries.length - 1; i >= 0; i--) {
+      const entry = pageEntries[i]
+      if (!entry || entry.kind !== 'artifact') continue
+      if (seen.has(entry.artifactId)) continue
+      seen.add(entry.artifactId)
+      if (entry.action === 'delete' || entry.version === null) continue
+      latestItems.push({
+        artifactId: entry.artifactId,
+        version: entry.version,
+        title: entry.title,
+      })
+    }
+  }
+  latestItems.reverse()
+  if (latestItems.length === 0) return { ok: true, data: [] }
+  const summaries = new Map<string, ArtifactSummary>()
+  try {
+    const listed = (await callHost(call.hostId, 'artifacts.list', {
+      deleted: false,
+    })) as ArtifactSummary[]
+    if (Array.isArray(listed)) {
+      for (const item of listed) {
+        if (item && typeof item.id === 'string') summaries.set(item.id, item)
+      }
+    }
+  } catch {
+    // Older hosts or transient list failures still return basic artifact deliverables from snapshot.
+  }
+  const deliverables: BotDeliverable[] = []
+  for (const item of latestItems) {
+    const summary = summaries.get(item.artifactId)
+    if (summary?.deletedAt) continue
+    const artifactType: BotDeliverableArtifactType =
+      summary?.type === 'document' || summary?.type === 'sheet' || summary?.type === 'slides'
+        ? summary.type
+        : summary?.canvas
+          ? 'canvas'
+          : 'page'
+    deliverables.push({
+      kind: 'artifact',
+      artifactId: item.artifactId,
+      version: Math.max(item.version, summary?.version ?? item.version),
+      title: summary?.title || item.title,
+      artifactType,
+      hostId: call.hostId,
+      projectPath: summary?.project ?? snap.session?.projectPath ?? '',
+    })
+  }
+  return { ok: true, data: normalizeBotDeliverables(deliverables) }
+}
+
+/**
+ * Proxies a single-hop read-only artifact RPC to a paired remote host. Never forwards `hostId`
+ * onward so transitive cross-host hops are structurally impossible.
+ */
+export async function readRemoteBotArtifact(params: {
+  call: BotReadArtifactRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  switch (call.op) {
+    case 'read':
+      return {
+        ok: true,
+        data: await callHost(call.hostId, 'artifacts.read', {
+          id: call.id,
+          ...(call.version !== undefined ? { version: call.version } : {}),
+        }),
+      }
+    case 'file':
+      if (call.version === undefined || typeof call.path !== 'string') {
+        return { ok: false, code: 'failed', message: 'Missing artifact version or file path.' }
+      }
+      return {
+        ok: true,
+        data: await callHost(call.hostId, 'artifacts.file', {
+          id: call.id,
+          version: call.version,
+          path: call.path,
+        }),
+      }
+    case 'versions':
+      return {
+        ok: true,
+        data: await callHost(call.hostId, 'artifacts.versions', { id: call.id }),
+      }
+    case 'export':
+      if (call.version === undefined || !call.format) {
+        return { ok: false, code: 'failed', message: 'Missing artifact version or export format.' }
+      }
+      return {
+        ok: true,
+        data: await callHost(call.hostId, 'artifacts.export', {
+          id: call.id,
+          version: call.version,
+          format: call.format,
+          ...(call.sheet !== undefined ? { sheet: call.sheet } : {}),
+          ...(call.results !== undefined ? { results: call.results } : {}),
+        }),
+      }
+  }
+}
+
 /** 将远端主机推送的 `session.summary` 统一转换为 Bot 桥的 `session_update` 事件。 */
 export function botRemoteSessionUpdateEvent(
   hostId: string,
@@ -832,6 +985,10 @@ export async function handleBotRemoteCall(params: {
         return await detachRemoteBotSession({ call, callHost })
       case 'read_session_reply':
         return await readRemoteBotSessionReply({ call, callHost })
+      case 'read_session_artifacts':
+        return await readRemoteBotSessionArtifacts({ call, callHost })
+      case 'read_artifact':
+        return await readRemoteBotArtifact({ call, callHost })
       default: {
         const _exhaustive: never = call
         return unknownBotRemoteCall(_exhaustive)

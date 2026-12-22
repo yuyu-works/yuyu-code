@@ -2023,6 +2023,71 @@ describe("agy's full access", () => {
     }
   })
 
+  it.each([
+    ['plugin abstains', 'allow'],
+    ['plugin veto', 'deny'],
+    ['mode changed during preflight', 'ask'],
+    ['delegation lost during preflight', 'ask'],
+    ['owner-direct lost during preflight', 'ask'],
+    ['disconnect during preflight', 'cancelled'],
+  ] as const)(
+    'rechecks agy Full access target, mode, and authorization after plugin preflight (%s)',
+    async (kind, expected) => {
+      const agy = flaggedAgy('1.6.1', '--dangerously-skip-permissions')
+      const { connection } = agy
+      try {
+        await connection.initialize('1.0.0')
+        const { sessionId } = await connection.newSession('/repo', { fullAccess: true })
+        const { target } = threadTarget()
+        const requests: Array<{ toolCallId: string; pluginChecked?: true }> = []
+        let direct = kind === 'owner-direct lost during preflight'
+        let delegated = !direct
+        const preflight = vi.fn(async () => {
+          if (kind === 'mode changed during preflight') {
+            await connection.setConfigOption(sessionId, 'mode', 'default')
+          }
+          if (kind === 'delegation lost during preflight') delegated = false
+          if (kind === 'owner-direct lost during preflight') direct = false
+          if (kind === 'disconnect during preflight') connection.unregister(sessionId)
+          return kind === 'plugin veto' ? ({ optionId: 'deny' } as const) : null
+        })
+        connection.register(sessionId, {
+          ...target,
+          isOwnerDirect: () => direct,
+          isOwnerDelegatedFullAccess: () => delegated,
+          hasPermissionPlugins: () => true,
+          checkPermissionPlugin: preflight,
+          requestPermission: async (request) => {
+            requests.push({ toolCallId: request.toolCallId, pluginChecked: request.pluginChecked })
+            return { optionId: 'deny' }
+          },
+        })
+        let response: unknown
+        agy.send(async (client, id) => {
+          response = await client.request(methods.client.session.requestPermission, {
+            sessionId: id,
+            toolCall: { ...edit.toolCall, toolCallId: `preflight-${kind}` },
+            options: edit.options,
+          } as never)
+        })
+        await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        expect(preflight).toHaveBeenCalledOnce()
+        if (expected === 'cancelled') {
+          expect(response).toEqual({ outcome: { outcome: 'cancelled' } })
+          expect(requests).toEqual([])
+        } else if (expected === 'ask') {
+          expect(response).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+          expect(requests).toEqual([{ toolCallId: `preflight-${kind}`, pluginChecked: true }])
+        } else {
+          expect(response).toEqual({ outcome: { outcome: 'selected', optionId: expected } })
+          expect(requests).toEqual([])
+        }
+      } finally {
+        connection.close()
+      }
+    },
+  )
+
   it.each(['user', 'bot_work'] as const)(
     'checks the agy target before skipping Full access approval for %s',
     async (origin) => {

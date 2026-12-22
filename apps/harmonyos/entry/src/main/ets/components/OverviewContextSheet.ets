@@ -8,13 +8,14 @@ import type {
   GitChangedFileItem,
   ThreadEntry,
 } from '@yuyu/kit';
-import { summarizeSessionReply } from '@yuyu/kit';
+import { containsArtifactLink, parseMarkdown, summarizeSessionReply } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { overviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DiffBlock } from './DiffBlock';
+import { MarkdownText } from './MarkdownText';
 import { YuyuIcon } from './YuyuIcon';
 
 export type OverviewContextTab = 'diff' | 'artifact' | 'thread';
@@ -40,6 +41,7 @@ export struct OverviewContextSheet {
   @Prop isDark: boolean = false;
   onClose: () => void = () => {};
   onOpenArtifact: (hostId: string, artifactId: string, title: string, version: number) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
   onOpenSession: (sessionId: string) => void = () => {};
 
   @State activeTab: OverviewContextTab = 'diff';
@@ -375,12 +377,26 @@ export struct OverviewContextSheet {
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(msg.isUser ? this.palette.control : this.palette.ink3);
-              Text(msg.text)
-                .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .lineHeight(scaledFont(19.5, this.textSizeIndex))
-                .fontColor(this.palette.ink)
-                .maxLines(8)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              if (containsArtifactLink(msg.text)) {
+                MarkdownText({
+                  blocks: parseMarkdown(msg.text),
+                  palette: this.palette,
+                  language: this.lang,
+                  textSizeIndex: this.textSizeIndex,
+                  isDark: this.isDark,
+                  onOpenArtifactLink: (rawUrl: string): void => {
+                    this.onClose();
+                    if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl);
+                  },
+                });
+              } else {
+                Text(msg.text)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .lineHeight(scaledFont(19.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .maxLines(8)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
             }
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })

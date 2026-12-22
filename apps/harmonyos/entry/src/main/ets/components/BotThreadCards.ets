@@ -3,9 +3,11 @@
 
 import {
   botGrantDisplayName,
+  containsArtifactLink,
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
+  parseMarkdown,
 } from '@yuyu/kit';
 import type {
   BotChangeDecision,
@@ -29,6 +31,7 @@ import { BotAvatarView } from './BotAvatarView';
 import { BotRequestStatusPill, BotSourceBadge } from './BotBadges';
 import { BotGrantLevelPill, BotSshLevelPill } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
+import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { RequestWaitingFooter } from './RequestCardParts';
 
@@ -44,6 +47,7 @@ export struct BotDispatchCard {
   @State detachedLocally: boolean = false;
   @State actionError: string = '';
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   private liveRequest(): BotRequest | undefined {
     return this.store.botRequests.find((r: BotRequest): boolean =>
@@ -346,12 +350,23 @@ export struct BotDispatchCard {
       }
 
       if (this.summaryText().length > 0 && this.status() !== 'waiting_host' && this.summaryText() !== this.errorText()) {
-        Text(this.summaryText())
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%');
+        if (containsArtifactLink(this.summaryText())) {
+          MarkdownText({
+            blocks: parseMarkdown(this.summaryText()),
+            palette: this.palette,
+            language: this.lang,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            onOpenArtifactLink: this.onOpenArtifactLink,
+          });
+        } else {
+          Text(this.summaryText())
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%');
+        }
       }
 
       if (this.detachedLocally) {

@@ -218,6 +218,7 @@ import {
   normalizeBotProjectPath,
   type Bot,
   type BotChangeAction,
+  type BotDeliverable,
   type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
@@ -1672,6 +1673,8 @@ interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** The user resumed a paused queue before this cancellation settled. */
+  resumeQueueAfterCancel?: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
@@ -1997,6 +2000,8 @@ interface Live {
    * round handoffs or step reminders), keyed by queued item id.
    */
   kettuQueued: Map<string, YuyuQueuedMeta>
+  /** Further moves and dispatch must see the committed or rolled-back order. */
+  queueMoveWrite?: Promise<boolean>
   /** In-flight steering attempts keyed by queued item id to coordinate removal and delivery. */
   steeringInFlight: Map<
     string,
@@ -2132,8 +2137,8 @@ interface Live {
   lastCompletedRequest: SessionLastRequest | null
   /** The agent that asked for this session to be archived once its running turn ends. */
   archiveAfterTurn: string | null
-  /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
-  sendNext: boolean
+  /** Send now reserves this prompt through turn cleanup, compaction and deferred dispatch. */
+  sendNext: string | null
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
@@ -2970,13 +2975,23 @@ function steerRequeueContent(content: readonly UserContent[]): readonly UserCont
     : undefined
 }
 
+interface QueueAnchor {
+  index: number
+  beforeId: string | null
+  afterId: string | null
+}
+
+function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
+  return { index, beforeId: queue[index + 1]?.id ?? null, afterId: queue[index - 1]?.id ?? null }
+}
+
 /**
  * Picks where an unqueued prompt returns inside the live queue: before its former successor if
  * still queued, else right after its former predecessor, else clamped to its original index.
  */
 export function restoreQueueIndex(
   queue: readonly Pick<QueuedPrompt, 'id'>[],
-  anchor: { index: number; beforeId: string | null; afterId: string | null },
+  anchor: QueueAnchor,
 ): number {
   if (anchor.beforeId !== null) {
     const beforeIndex = queue.findIndex((item) => item.id === anchor.beforeId)
@@ -2992,11 +3007,8 @@ export function restoreQueueIndex(
 /** Safety ceiling for an unqueued prompt held for undo if the renderer closes before discarding it. */
 const HELD_UNQUEUED_TTL_MS = 5 * 60_000
 
-interface HeldUnqueuedPrompt {
+interface HeldUnqueuedPrompt extends QueueAnchor {
   item: QueuedPrompt
-  index: number
-  beforeId: string | null
-  afterId: string | null
   queuedBy?: string
   queuedLanguage?: string
   kettuMeta?: YuyuQueuedMeta
@@ -3004,6 +3016,40 @@ interface HeldUnqueuedPrompt {
   timer: ReturnType<typeof setTimeout> | null
   restoring?: Promise<{ restored: boolean }>
   discarded?: boolean
+}
+
+/** Include the Undo slot when comparing orders, without publishing or persisting the held prompt. */
+function queueWithUndo(
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): readonly QueuedPrompt[] {
+  if (!held) return queue
+  const order = [...queue]
+  order.splice(restoreQueueIndex(queue, held), 0, held.item)
+  return order
+}
+
+function rollbackQueueMove(
+  original: readonly QueuedPrompt[],
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): QueuedPrompt[] {
+  // Undo may have replaced an object or changed which ID is held during the write.
+  // Reorder surviving IDs only, keeping new arrivals in their current slots.
+  const current = queueWithUndo(queue, held)
+  const byId = new Map(current.map((item) => [item.id, item]))
+  const surviving = original.filter((item) => byId.has(item.id))
+  const originalIds = new Set(surviving.map((item) => item.id))
+  let index = 0
+  const restored = current.map((item) =>
+    originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
+  )
+  if (held) {
+    const slot = restored.indexOf(held.item)
+    Object.assign(held, queueAnchor(restored, slot))
+    restored.splice(slot, 1)
+  }
+  return restored
 }
 
 /** The attachments that sessions' queued prompts hold, which go with the sessions. */
@@ -10639,6 +10685,7 @@ export class SessionManager {
       summary: string | null
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
+      deliverables?: BotDeliverable[]
     },
   ): Promise<void> {
     let live = this.live.get(sessionId)
@@ -12149,6 +12196,8 @@ export class SessionManager {
     delete record.botDelivery
     delete record.startedBy
     delete record.remoteStartedBy
+    delete record.ownerDelegatedFullAccess
+    delete record.ownerDelegatedTraeEdits
     this.indexRecordLinks(record)
     const live = this.live.get(record.id)
     if (live) {
@@ -12158,6 +12207,8 @@ export class SessionManager {
         delete live.record.botDelivery
         delete live.record.startedBy
         delete live.record.remoteStartedBy
+        delete live.record.ownerDelegatedFullAccess
+        delete live.record.ownerDelegatedTraeEdits
       }
       live.routineScope = null
       live.routineMode = null
@@ -13197,6 +13248,13 @@ export class SessionManager {
   }
 
   private update(live: Live, changes: Partial<SessionView>): void {
+    const selected = live.sendNext
+    if (selected && changes.queue && !changes.queue.some((item) => item.id === selected)) {
+      live.sendNext = null
+    }
+    if (live.turn?.resumeQueueAfterCancel && (changes.queuePaused || changes.queue?.length === 0)) {
+      live.turn.resumeQueueAfterCancel = false
+    }
     const prevStatus = live.thread.session.status
     if (changes.error) live.errorSeen = this.inFront(live.id)
     // 轮次执行期间若出现报错或进入等待审批，立即取消本轮结束保持已读的预约。
@@ -15097,6 +15155,127 @@ export class SessionManager {
     return this.starterRank(startedBy) === FULL_ACCESS_RANK
   }
 
+  private hasCurrentFullAccess(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || record.origin !== 'user') return false
+    if (record.bot || record.routine || record.task || record.ownerDelegatedTraeEdits) return false
+    if (live) {
+      if (
+        live.channelTurn ||
+        live.botTurn ||
+        live.closing ||
+        live.removing ||
+        live.prepared ||
+        live.routineScope !== null ||
+        live.routineMode !== null ||
+        live.thread.session.config.some((option) => option.category === 'mode' && option.pending)
+      ) {
+        return false
+      }
+    }
+    const harness = harnessOf(record.agentId)
+    if (!isRanked(harness)) return false
+    return this.starterRank(sessionId) === FULL_ACCESS_RANK
+  }
+
+  private hasValidBoundFullAccessGrant(record: SessionRecord, live?: Live): boolean {
+    const grant = record.ownerDelegatedFullAccess
+    if (
+      !grant ||
+      grant.targetId !== record.id ||
+      grant.agentId !== record.agentId ||
+      !grant.starterId ||
+      isPluginStarter(grant.starterId) ||
+      isExternalStarter(grant.starterId) ||
+      record.origin !== 'user' ||
+      record.bot ||
+      record.routine ||
+      record.task ||
+      record.ownerDelegatedTraeEdits ||
+      !supportsDelegatedFullAccessChain(harnessOf(record.agentId))
+    ) {
+      return false
+    }
+    if (live) {
+      if (
+        live.channelTurn ||
+        live.botTurn ||
+        live.routineScope !== null ||
+        live.closing ||
+        live.removing ||
+        live.prepared ||
+        this.live.get(record.id) !== live
+      ) {
+        return false
+      }
+    }
+    if (grant.hostId !== null) {
+      return (
+        record.startedBy === undefined &&
+        record.parentId === null &&
+        record.remoteStartedBy?.hostId === grant.hostId &&
+        record.remoteStartedBy.sessionId === grant.starterId &&
+        record.permissionPolicy?.level === 'full-access' &&
+        (!live?.taskPermission || live.taskPermission.level === 'full-access')
+      )
+    }
+    return (
+      record.remoteStartedBy === undefined &&
+      record.startedBy === grant.starterId &&
+      (record.parentId === null || record.parentId === grant.starterId) &&
+      (!record.permissionPolicy || record.permissionPolicy.level === 'full-access') &&
+      (!live?.taskPermission || live.taskPermission.level === 'full-access')
+    )
+  }
+
+  /**
+   * Walks the local ancestor chain from `startId` and confirms every hop is a live or stored
+   * user-origin session currently in Full access with intact provenance up to an owner-direct
+   * root (or a verified paired remote dispatch).
+   */
+  private verifyOwnerFullAccessChain(startId: string, visited = new Set<string>()): boolean {
+    let currentId: string | null = startId
+    while (currentId !== null) {
+      if (!currentId || isPluginStarter(currentId) || isExternalStarter(currentId)) return false
+      if (visited.has(currentId)) return false
+      visited.add(currentId)
+      const live: Live | undefined = this.live.get(currentId)
+      const record: SessionRecord | undefined = live?.record ?? this.records.get(currentId)
+      if (!record || !this.hasCurrentFullAccess(currentId)) return false
+      if (record.startedBy !== undefined) {
+        if (!this.hasValidBoundFullAccessGrant(record, live)) return false
+        if (record.ownerDelegatedFullAccess?.hostId !== null) return false
+        currentId = record.ownerDelegatedFullAccess.starterId
+        continue
+      }
+      if (record.remoteStartedBy !== undefined) {
+        return this.hasValidBoundFullAccessGrant(record, live)
+      }
+      if (record.ownerDelegatedFullAccess) return false
+      if (record.parentId !== null) {
+        currentId = record.parentId
+        continue
+      }
+      return this.isOwnerDirectSession(currentId)
+    }
+    return false
+  }
+
+  private hasDelegatedAgyFullAccess(live: Live): boolean {
+    if (
+      harnessOf(live.record.agentId) !== 'antigravity' ||
+      live.turn?.interSession !== false ||
+      live.turn.ended ||
+      !this.hasValidBoundFullAccessGrant(live.record, live)
+    ) {
+      return false
+    }
+    const grant = live.record.ownerDelegatedFullAccess!
+    if (grant.hostId !== null) return true
+    return this.verifyOwnerFullAccessChain(grant.starterId, new Set([live.id]))
+  }
+
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
     const view: SessionView = { ...this.closedView(record), status }
     const seq = this.seqs.get(record.id) ?? 0
@@ -15108,10 +15287,7 @@ export class SessionManager {
         live.turn?.interSession === false &&
         (harnessOf(live.record.agentId) === 'trae'
           ? this.hasTraeEditGrant(live)
-          : live.record.ownerDelegatedFullAccess === true &&
-            (live.record.remoteStartedBy
-              ? live.record.permissionPolicy?.level === 'full-access'
-              : live.record.startedBy !== undefined)),
+          : this.hasDelegatedAgyFullAccess(live)),
       context: () => ({
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
@@ -15287,7 +15463,7 @@ export class SessionManager {
       lastBreakdown: null,
       lastCompletedRequest: null,
       archiveAfterTurn: null,
-      sendNext: false,
+      sendNext: null,
       sendNextInterSession: false,
       pendingInterSession: record.pendingInterSession ? [...record.pendingInterSession] : [],
       interSessionTimer: null,
@@ -18993,12 +19169,18 @@ export class SessionManager {
     // A remembered default alone does not count as an inherited or explicitly requested mode.
     if (
       ownerInitiated &&
-      targetHarness === 'antigravity' &&
+      supportsDelegatedFullAccessChain(targetHarness) &&
+      params.from &&
       live.startedMode &&
       (live.startedMode.starter === FULL_ACCESS_RANK || live.startedMode.wanted !== null) &&
       this.startsInFullAccess(live, options)
     ) {
-      record.ownerDelegatedFullAccess = true
+      record.ownerDelegatedFullAccess = {
+        targetId: record.id,
+        agentId: record.agentId,
+        starterId: params.from.sessionId,
+        hostId: record.remoteStartedBy?.hostId ?? null,
+      }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -21427,7 +21609,10 @@ export class SessionManager {
    *   their policy ceiling (never exceeding their live effective mode).
    * - Everything else (plugins, external Bot threads, scope-gated routines) stays `cross-scope`.
    */
-  private resolveStarterGrant(starterRecord: SessionRecord | undefined): {
+  private resolveStarterGrant(
+    starterRecord: SessionRecord | undefined,
+    targetAgentId?: AgentId,
+  ): {
     scope: StartedScope
     starter: ModeRank | null
     inheritsFromPolicy: boolean
@@ -21445,6 +21630,19 @@ export class SessionManager {
       return {
         scope: 'same-scope',
         starter: this.starterRank(starterRecord.id),
+        inheritsFromPolicy: false,
+      }
+    }
+    if (
+      targetAgentId !== undefined &&
+      harnessOf(targetAgentId) === 'antigravity' &&
+      starterRecord.origin === 'user' &&
+      (starterRecord.startedBy !== undefined || starterRecord.remoteStartedBy !== undefined) &&
+      this.verifyOwnerFullAccessChain(starterRecord.id)
+    ) {
+      return {
+        scope: 'same-scope',
+        starter: FULL_ACCESS_RANK,
         inheritsFromPolicy: false,
       }
     }
@@ -21518,7 +21716,7 @@ export class SessionManager {
       starterRecord !== undefined &&
       (params.parentId === undefined || params.parentId === starterRecord.id)
     const grant = parentMatches
-      ? this.resolveStarterGrant(starterRecord)
+      ? this.resolveStarterGrant(starterRecord, params.agentId)
       : { scope: 'cross-scope' as StartedScope, starter: null, inheritsFromPolicy: false }
     const scope: StartedScope =
       grant.scope === 'same-scope'
@@ -23405,7 +23603,7 @@ export class SessionManager {
       if (turn && !cut) {
         // The user had stopped it, so it ends stopped rather than cut short. The session closes
         // with its agent, so a prompt Send now chose waits first in the paused queue.
-        live.sendNext = false
+        live.sendNext = null
         live.sendNextInterSession = false
         this.endTurn(live, turn, 'cancelled', null)
       } else if (turn) {
@@ -28625,6 +28823,7 @@ export class SessionManager {
         delete record.systemPromptSentTo
       }
       this.clearPromptPrefix(record)
+      delete record.ownerDelegatedFullAccess
       delete record.ownerDelegatedTraeEdits
       record.agentId = agentId
       if (botPolicy) {
@@ -29904,7 +30103,7 @@ export class SessionManager {
 
   async unqueue(sessionId: string, itemId: string, holdForUndo = false): Promise<void> {
     const live = await this.revive(sessionId)
-    const { queue } = live.thread.session
+    const { queue, queuePaused } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
     if (index === -1) throw notFound(t('session.noQueued'))
     const inFlight = this.steeringInFlightOf(live).get(itemId)
@@ -29921,7 +30120,9 @@ export class SessionManager {
     live.queuedLanguages.delete(itemId)
     live.kettuQueued.delete(itemId)
     const rest = queue.filter((queued) => queued.id !== itemId)
-    this.update(live, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
+    // Pause on withdrawal even if the running turn finishes normally before cancellation lands.
+    const pause = rest.length > 0 && (live.sendNext === itemId || queuePaused)
+    this.update(live, { queue: rest, queuePaused: pause })
     this.persist(live)
     this.touch(live.id)
     if (holdForUndo) {
@@ -29929,9 +30130,7 @@ export class SessionManager {
       void this.discardHeldUnqueued(sessionId)
       const held: HeldUnqueuedPrompt = {
         item,
-        index,
-        beforeId: queue[index + 1]?.id ?? null,
-        afterId: queue[index - 1]?.id ?? null,
+        ...queueAnchor(queue, index),
         ...(queuedBy !== undefined ? { queuedBy } : {}),
         ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
         ...(meta !== undefined ? { kettuMeta: meta } : {}),
@@ -29943,6 +30142,59 @@ export class SessionManager {
       return
     }
     meta?.onDropped?.()
+  }
+
+  async moveQueued(
+    sessionId: string,
+    itemId: string,
+    beforeItemId: string | null,
+  ): Promise<{ moved: boolean }> {
+    const live = await this.revive(sessionId)
+    if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
+    while (live.queueMoveWrite) await live.queueMoveWrite
+    if (!this.isLiveCurrent(sessionId, live) || this.deps.file.readOnly) return { moved: false }
+
+    // drainQueue removes its prompt synchronously. Read and replace the queue in the same tick.
+    const { queue } = live.thread.session
+    const from = queue.findIndex((item) => item.id === itemId)
+    const before =
+      beforeItemId === null ? queue.length : queue.findIndex((item) => item.id === beforeItemId)
+    if (from < 0 || before < 0 || before === from || before === from + 1) return { moved: false }
+
+    // A send or steer can reserve a prompt until it leaves the queue, even between turns.
+    const to = before > from ? before - 1 : before
+    const start = Math.min(from, to)
+    const steering = this.steeringInFlightOf(live)
+    for (let i = start; i <= Math.max(from, to); i++) {
+      const id = queue[i]!.id
+      if (id === live.sendNext || steering.has(id)) return { moved: false }
+    }
+
+    const original = queueWithUndo(queue, this.unqueuedUndo.get(sessionId))
+    const next = [...queue]
+    next.splice(from, 1)
+    next.splice(to, 0, queue[from]!)
+    this.update(live, { queue: next })
+    this.persist(live)
+    this.touch(live.id)
+    live.queueMoveWrite = this.deps.file.flushWritten()
+    try {
+      if (await live.queueMoveWrite) return { moved: true }
+
+      if (this.isLiveCurrent(sessionId, live)) {
+        const restored = rollbackQueueMove(
+          original,
+          live.thread.session.queue,
+          this.unqueuedUndo.get(sessionId),
+        )
+        this.update(live, { queue: restored })
+        this.persist(live)
+        this.touch(live.id)
+      }
+      return { moved: false }
+    } finally {
+      delete live.queueMoveWrite
+    }
   }
 
   private armHeldUnqueuedTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
@@ -30083,6 +30335,7 @@ export class SessionManager {
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'promptRequired' | 'cancelled'> {
+    while (live.queueMoveWrite) await live.queueMoveWrite
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
     if (existing && !existing.cancelled) return existing.promise
@@ -30303,6 +30556,7 @@ export class SessionManager {
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'interrupted' | 'queued'> {
+    while (live.queueMoveWrite) await live.queueMoveWrite
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
@@ -30322,11 +30576,11 @@ export class SessionManager {
       ) {
         return 'queued'
       }
-      live.sendNext = true
+      live.sendNext = itemId
       try {
         await this.cancel(live.id)
       } catch (error) {
-        live.sendNext = false
+        if (live.sendNext === itemId) live.sendNext = null
         throw error
       }
       return 'interrupted'
@@ -30337,12 +30591,12 @@ export class SessionManager {
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.persist(live)
-    live.sendNext = true
+    live.sendNext = itemId
     try {
       await this.cancel(live.id)
     } catch (error) {
       // The stop did not go out, so the turn's end pauses the queue as before.
-      live.sendNext = false
+      if (live.sendNext === itemId) live.sendNext = null
       throw error
     }
     return 'interrupted'
@@ -30356,16 +30610,23 @@ export class SessionManager {
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
+    const cancelling = live.turn?.cancelRequested ? live.turn : null
+    const { queuePaused, queue } = live.thread.session
     this.update(live, { queuePaused: false })
-    this.drainNextAfterTurn(live)
-    if (
-      live.pendingInterSession.length > 0 &&
-      this.canSteerInterSession(live) &&
-      !this.shouldPrioritizeUserQueueOverInterSession(live)
-    ) {
-      this.scheduleInterSessionDelivery(live, true)
-    } else if (this.canAutoSteer(live)) {
-      void this.drainWaitingQueue(live)
+    if (cancelling) {
+      // Let the turn settle before choosing a prompt or steering into it.
+      if (queuePaused && queue.length > 0) cancelling.resumeQueueAfterCancel = true
+    } else {
+      this.drainNextAfterTurn(live)
+      if (
+        live.pendingInterSession.length > 0 &&
+        this.canSteerInterSession(live) &&
+        !this.shouldPrioritizeUserQueueOverInterSession(live)
+      ) {
+        this.scheduleInterSessionDelivery(live, true)
+      } else if (this.canAutoSteer(live)) {
+        void this.drainWaitingQueue(live)
+      }
     }
     this.persist(live)
     this.touch(live.id)
@@ -30376,6 +30637,10 @@ export class SessionManager {
    * when it is, for the prompt Send now chose.
    */
   private drainQueue(live: Live, chosen = false): void {
+    if (live.queueMoveWrite) {
+      void live.queueMoveWrite.then(() => this.drainQueue(live, chosen))
+      return
+    }
     if (
       this.stopped ||
       !this.isLiveCurrent(live.id, live) ||
@@ -30395,15 +30660,22 @@ export class SessionManager {
     ) {
       return
     }
-    const { status, queue, queuePaused } = live.thread.session
+    const { status, queue: waiting, queuePaused } = live.thread.session
     if (
-      queue.length === 0 ||
+      waiting.length === 0 ||
       (queuePaused && !chosen) ||
       !canSend(status) ||
       this.waitsForWorktree(live)
     ) {
       return
     }
+    // A withdrawn selection cancels this drain. Resume may already have scheduled another.
+    if (chosen && !live.sendNext) return
+    const selected = live.sendNext && waiting.find((item) => item.id === live.sendNext)
+    const queue =
+      selected && waiting[0] !== selected
+        ? [selected, ...waiting.filter((item) => item !== selected)]
+        : waiting
     // Kettu's own messages that are no longer due, such as a reminder for a step that reported
     // meanwhile, are dropped as their turn comes.
     const start = queue.findIndex((item) => live.kettuQueued.get(item.id)?.due?.() !== false)
@@ -30458,6 +30730,7 @@ export class SessionManager {
   }
 
   private pauseQueue(live: Live): void {
+    live.sendNext = null
     if (live.thread.session.queue.length > 0) this.update(live, { queuePaused: true })
   }
 
@@ -31643,6 +31916,8 @@ export class SessionManager {
         delete record.botDelivery
         delete record.startedBy
         delete record.remoteStartedBy
+        delete record.ownerDelegatedFullAccess
+        delete record.ownerDelegatedTraeEdits
         delete record.queue
         delete record.rewound
         delete record.noForkRewind
@@ -31780,6 +32055,8 @@ export class SessionManager {
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
+    delete forkRecord.ownerDelegatedFullAccess
+    delete forkRecord.ownerDelegatedTraeEdits
     const attach = await this.attachOptions(sessionId, forkRecord, runtime)
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
@@ -33725,6 +34002,7 @@ export class SessionManager {
    * follow-ups are not trapped behind an open prompt.
    */
   private async drainWaitingQueue(live: Live): Promise<void> {
+    while (live.queueMoveWrite) await live.queueMoveWrite
     if (live.autoSteering || !this.canAutoSteer(live)) return
     const { queue, queuePaused } = live.thread.session
     if (queuePaused || queue.length === 0) return
@@ -33879,7 +34157,7 @@ export class SessionManager {
     this.disarmModelWait(turn)
     if (live.turn === turn) live.turn = null
     this.releaseUpdateAutoResumeSlot(live.id)
-    live.sendNext = false
+    if (stopReason !== 'cancelled' && stopReason !== 'end_turn') live.sendNext = null
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
     turn.attachments = []
@@ -34473,7 +34751,8 @@ export class SessionManager {
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
-    const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
+    const chosen =
+      live.sendNext !== null && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
       live.sendNextInterSession && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const now = this.now()
@@ -34778,7 +35057,10 @@ export class SessionManager {
     } else if (chosen) {
       const next = () => this.drainQueue(live, true)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
-    } else if (stopReason === 'end_turn') {
+    } else if (
+      stopReason === 'end_turn' ||
+      (stopReason === 'cancelled' && turn.resumeQueueAfterCancel && live.connection !== null)
+    ) {
       const next = () => this.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
@@ -35206,7 +35488,7 @@ export class SessionManager {
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
       this.syncIdleRelease()
-      live.sendNext = false
+      live.sendNext = null
       live.sendNextInterSession = false
       this.endTurn(live, turn, 'cancelled', null)
       this.convergeSubagentsOnProcessExit(live)
@@ -36881,6 +37163,7 @@ export class SessionManager {
       if (turn.fallback) clearTimeout(turn.fallback)
       turn.fallback = null
       turn.cancelRequested = false
+      turn.resumeQueueAfterCancel = false
       this.syncRunningSnapshot()
       throw agentError(error)
     }
@@ -42012,8 +42295,13 @@ export class SessionManager {
   private isOwnerAcpStart(params: Parameters<SessionManager['create']>[0]): boolean {
     const { from, startedBy, remoteStartedBy } = params
     const harness = harnessOf(params.agentId)
-    if ((harness !== 'antigravity' && harness !== 'trae') || params.bot || params.scope)
+    if (
+      (!supportsDelegatedFullAccessChain(harness) && harness !== 'trae') ||
+      params.bot ||
+      params.scope
+    ) {
       return false
+    }
     if (!from || from.bot || from.ended || from.event || from.handoff) return false
     if (isExternalStarter(from.sessionId) || isPluginStarter(from.sessionId)) return false
     if (!remoteStartedBy) {
@@ -42034,19 +42322,23 @@ export class SessionManager {
   /** Check the sender at dispatch time, before a report or follow-up changes the turn. */
   isOwnerDelegationSource(sessionId: string): boolean {
     const live = this.live.get(sessionId)
-    if (!live || live.record.origin !== 'user' || live.channelTurn || live.turn?.interSession) {
+    if (
+      !live ||
+      live.record.origin !== 'user' ||
+      live.channelTurn ||
+      live.botTurn ||
+      live.turn?.interSession ||
+      live.turn?.ended
+    ) {
       return false
     }
-    // Losing the starter metadata cannot promote a delegated edit grant to direct access.
+    // Losing the starter metadata cannot promote a delegated grant to direct access.
     if (live.record.ownerDelegatedTraeEdits) return false
-    const { startedBy, remoteStartedBy, parentId, ownerDelegatedFullAccess } = live.record
-    if (startedBy !== undefined || remoteStartedBy !== undefined) {
-      return ownerDelegatedFullAccess === true
+    const { startedBy, remoteStartedBy } = live.record
+    if (startedBy === undefined && remoteStartedBy === undefined) {
+      if (live.turn && !live.userTurn) return false
     }
-    if (live.turn && !live.userTurn) return false
-    if (parentId === null) return true
-    const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
-    return parent?.origin === 'user' && this.isOwnerDirectSession(parentId)
+    return this.verifyOwnerFullAccessChain(sessionId)
   }
 
   /** A top-level user session or a personal Bot chat, outside channel and inter-session turns. */
@@ -42056,6 +42348,7 @@ export class SessionManager {
     if (!record || live?.channelTurn || live?.turn?.interSession) return false
     return (
       (record.origin === 'user' &&
+        !record.ownerDelegatedFullAccess &&
         !record.ownerDelegatedTraeEdits &&
         !record.parentId &&
         !record.startedBy &&
@@ -42184,6 +42477,18 @@ export class SessionManager {
 
   /** Whether Full access may skip a confirmation card, independently of Strict permissions. */
   isSessionFullAccess(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (
+      live?.thread.session.config.some(
+        (option) =>
+          option.category === 'mode' &&
+          option.pending &&
+          typeof option.pending.value === 'string' &&
+          !isFullAccessMode(option.pending.value),
+      )
+    ) {
+      return false
+    }
     return this.isOwnerDirectSession(sessionId) && this.surfaceAccessOf(sessionId).fullAccess
   }
 
@@ -43482,6 +43787,10 @@ export class SessionManager {
 
   /** Drains the next waiting turn after a normal turn end, prioritizing user prompts over auto-reports. */
   private drainNextAfterTurn(live: Live): void {
+    if (live.queueMoveWrite) {
+      void live.queueMoveWrite.then(() => this.drainNextAfterTurn(live))
+      return
+    }
     if (this.shouldPrioritizeUserQueueOverInterSession(live)) {
       this.drainQueue(live, false)
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)
@@ -44465,7 +44774,7 @@ export class SessionManager {
     const interCount = live.pendingInterSession.length
     const heldCount = live.heldFirst ? 1 : 0
     const cleared = queueCount + interCount + heldCount
-    live.sendNext = false
+    live.sendNext = null
     live.sendNextInterSession = false
     live.heldFirst = null
     if (live.interSessionTimer) {
@@ -49424,6 +49733,11 @@ function replacedNotice(
     wanted: nameOf(option, wanted, cached),
     actual: nameOf(now, now.value, cached),
   }
+}
+
+/** Harnesses that may participate in an owner-delegated Full access chain to Antigravity. */
+function supportsDelegatedFullAccessChain(harness: HarnessId): boolean {
+  return harness === 'antigravity' || harness === 'codex' || harness === 'claude-code'
 }
 
 /** The id of the permission mode option of a Claude Code or Codex agent; null for any other. */
