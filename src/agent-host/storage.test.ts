@@ -2804,6 +2804,23 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps until when a version of the CLI waits, only beside that version (#774)', () => {
+    const entry = { checkedAt: 1_000, attemptedAt: 1_000, latest: null, cli: '2.6.7' }
+    const held = { ...entry, skippedCli: '2.6.7', skippedCliUntil: 5_000 }
+    expect(
+      parseAgentUpdatesFile({
+        agents: {
+          opencode: held,
+          codex: { ...entry, skippedCliUntil: 5_000 },
+          kimi: { ...held, skippedCliUntil: 'tomorrow' },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: { opencode: held, codex: entry, kimi: { ...entry, skippedCli: '2.6.7' } },
+    })
+  })
+
   it('keeps why a version moved, and reads a reason it does not know as none', () => {
     const moved = { from: '1.1.0', to: '1.0.0', at: 9_000, withdrawn: true }
     const parsed = parseAgentUpdatesFile({

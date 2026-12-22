@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import android.net.Uri
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -582,9 +581,7 @@ fun OverviewDetailScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                }
+                openExternalUrl(context, url, inAppTab = true)
             },
             onDismiss = { pendingExternalUrl = null },
         )

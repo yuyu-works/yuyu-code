@@ -79,7 +79,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import com.anzhiyu.yuyucode.android.app.InstanceExternalLinkPolicy
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -1533,6 +1537,8 @@ fun LinkConfirmationDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val clipboard = LocalClipboardManager.current
+    val allowedByPolicy = remember(url) { InstanceExternalLinkPolicy.canOpen(url) }
     val parsed = remember(url) { runCatching { java.net.URI(url) }.getOrNull() }
     val rawHost = parsed?.host?.takeIf { it.isNotBlank() }
     val displaySite = remember(rawHost) {
@@ -1565,13 +1571,17 @@ fun LinkConfirmationDialog(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = displaySite ?: YuyuStrings.t("Open this link?"),
+                        text = if (!allowedByPolicy) {
+                            YuyuInstanceStrings.t("This is a public link, so it wasn’t opened.")
+                        } else {
+                            displaySite ?: YuyuStrings.t("Open this link?")
+                        },
                         style = YuyuType.navTitle,
                         color = colors.ink,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (displaySite != null) {
+                    if (allowedByPolicy && displaySite != null) {
                         Text(
                             text = YuyuStrings.t("Open this link?"),
                             style = YuyuType.facts,
@@ -1595,7 +1605,7 @@ fun LinkConfirmationDialog(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
-                if (lookalikeUser != null && displaySite != null) {
+                if (allowedByPolicy && lookalikeUser != null && displaySite != null) {
                     Row(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1611,13 +1621,24 @@ fun LinkConfirmationDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(YuyuStrings.t("Open"), color = colors.control)
+            if (allowedByPolicy) {
+                TextButton(onClick = onConfirm) {
+                    Text(YuyuStrings.t("Open"), color = colors.control)
+                }
+            } else {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(url))
+                        onDismiss()
+                    },
+                ) {
+                    Text(YuyuInstanceStrings.t("Copy link"), color = colors.control)
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                Text(YuyuStrings.t(if (allowedByPolicy) "Cancel" else "Close"), color = colors.ink2)
             }
         },
     )

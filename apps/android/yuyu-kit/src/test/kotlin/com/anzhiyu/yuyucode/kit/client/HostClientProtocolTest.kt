@@ -190,6 +190,35 @@ class HostClientProtocolTest {
     }
 
     @Test
+    fun `a policy against public sharing keeps content off the internet`() = runTest {
+        val done = """{"status":{"kettu":{},"published":[]}}"""
+        val channel = FixtureChannel()
+        listOf("publish", "update", "setAccess", "newCode", "setAuto", "connect", "unpublish")
+            .forEach { channel.respondJson("sharing.$it", done) }
+        val client = HostClient(channel, cloudSharing = true, maySharePublicly = { false })
+        val refused = listOf<suspend () -> Unit>(
+            { client.publish("page", 1, ShareAccess.PRIVATE) },
+            { client.publish("page", 1, ShareAccess.PUBLIC, SharingTarget.CLOUDFLARE) },
+            { client.updatePublished("page", 2, SharingTarget.CLOUDFLARE) },
+            { client.setShareAccess("page", ShareAccess.PUBLIC) },
+            { client.newShareCode("page") },
+            { client.setAutoPublish(true) },
+            { client.connectCloudflare("token") },
+        )
+        refused.forEachIndexed { index, request ->
+            val failure = runCatching { request() }.exceptionOrNull() as? SharingFailureException
+            assertEquals(SharingFailureException.NOT_ALLOWED, failure?.reason, "request $index")
+        }
+        assertEquals(emptyList<String>(), channel.recorded.map { it.method })
+
+        // What is online already can still be taken back.
+        client.setShareAccess("page", ShareAccess.PRIVATE)
+        client.setAutoPublish(false)
+        client.unpublish("page", SharingTarget.KETTU)
+        assertEquals(listOf("sharing.setAccess", "sharing.setAuto", "sharing.unpublish"), channel.recorded.map { it.method })
+    }
+
+    @Test
     fun `sharing follows the service and marks pages that were taken down`() = runTest {
         fun status(account: String, offered: String) = """{"kettu":{"account":$account,"offered":$offered},"published":[
             {"id":"down","url":"https://example.invalid","version":1,"publishedAt":0,"access":"public","takenDown":true},

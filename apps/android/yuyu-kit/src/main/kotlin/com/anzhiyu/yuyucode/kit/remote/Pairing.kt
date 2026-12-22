@@ -516,6 +516,9 @@ sealed class PairingException(val code: String, message: String) : Exception(mes
     /** Account device quota reached; cannot attach another daemon. */
     class DeviceLimit(val devices: Int? = null, val maxDevices: Int? = null) :
         PairingException("device_limit", "Account device limit reached")
+
+    /** The settings in force allow no connection at all, so nothing was sent. */
+    class NotAllowed : PairingException("not_allowed", "Connecting is not allowed under the current settings")
 }
 
 /**
