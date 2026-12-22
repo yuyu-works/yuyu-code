@@ -1370,19 +1370,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       await svc.getState()
       await svc.syncNow()
       expect(backendTwoListCalls[0]).toBe(0)
-<<<<<<< HEAD
       // What this computer has differs there, so the user decides instead of losing it.
       expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint one value')
       expect((await svc.getState()).conflicts.map((conflict) => conflict.itemId)).toEqual([
         'command:sample',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint two value')
-=======
-      // The new endpoint never had the local item, so its different one must not replace it.
-      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint one value')
-      expect((await svc.getState()).conflicts).toMatchObject([
-        { domain: 'commands-roles', itemId: 'command:sample' },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       ])
 
       // Switching back to the first endpoint preserves its own cursor without resetting to 0.
