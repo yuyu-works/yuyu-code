@@ -4206,36 +4206,69 @@
         }
       }
     },
-    "Same-model account %@ is ready (%lld%% left).": {
+    "Same-model account %@ is ready (%lld%% left) and can retry now. Another agent takes over from your next message.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Same-model account %1$@ is ready (%2$lld%% left)."
+            "value": "Same-model account %1$@ is ready (%2$lld%% left) and can retry now. Another agent takes over from your next message."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "检测到同模型可用账号 %1$@（剩余 %2$lld%%）。"
+            "value": "检测到同模型可用账号 %1$@（剩余 %2$lld%%），可以马上重试。换智能体的话，从你的下一条消息起接手。"
           }
         }
       }
     },
-    "Same-model account %@ is ready.": {
+    "Same-model account %@ is ready and can retry now. Another agent takes over from your next message.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Same-model account %@ is ready."
+            "value": "Same-model account %@ is ready and can retry now. Another agent takes over from your next message."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "检测到同模型可用账号 %@。"
+            "value": "检测到同模型可用账号 %@，可以马上重试。换智能体的话，从你的下一条消息起接手。"
+          }
+        }
+      }
+    },
+    "Another agent can carry on in this session from your next message.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以换一个智能体在这个会话里继续，从你的下一条消息起接手。"
+          }
+        }
+      }
+    },
+    "You hold 1 reset, or another agent can carry on in this session from your next message.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你有 1 次重置额度，或者换一个智能体在这个会话里继续，从你的下一条消息起接手。"
+          }
+        }
+      }
+    },
+    "You hold %lld resets, or another agent can carry on in this session from your next message.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你有 %lld 次重置额度，或者换一个智能体在这个会话里继续，从你的下一条消息起接手。"
           }
         }
       }
