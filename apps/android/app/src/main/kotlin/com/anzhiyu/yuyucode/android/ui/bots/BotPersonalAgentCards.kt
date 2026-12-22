@@ -304,12 +304,19 @@ internal fun resolveLinkedHandoffRequest(
     val cleanId = handoffId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val matches = botRequests.filter { it.source?.handoffId == cleanId }
     if (matches.isEmpty()) return null
-    return matches.firstOrNull { it.status == BotRequestStatus.WaitingUser }
+    return matches.firstOrNull { it.status.waitsForUser }
         ?: matches.firstOrNull { it.status == BotRequestStatus.WaitingHost }
         ?: matches.firstOrNull { it.status == BotRequestStatus.Running }
         ?: matches.firstOrNull { it.status == BotRequestStatus.Queued }
         ?: matches.maxByOrNull { it.updatedAt }
 }
+
+/**
+ * True while a job waits for the user. A question nobody answers for 30 minutes gives up its slot and turns
+ * into `approval_timeout`, but it stays open for a day, and an answer carries the job on.
+ */
+internal val BotRequestStatus.waitsForUser: Boolean
+    get() = this == BotRequestStatus.WaitingUser || this == BotRequestStatus.ApprovalTimeout
 
 /** Derives the unified [BotRequestStatus] for a handed-off job from its linked request and handoff record. */
 internal fun resolveEffectiveHandoffStatus(
@@ -354,7 +361,7 @@ internal fun canRetryPersonalJob(
     isSelfRun: Boolean,
 ): Boolean {
     if (!isSelfRun || reassignedTo != null) return false
-    return status == BotRequestStatus.Failed || status == BotRequestStatus.ApprovalTimeout
+    return status == BotRequestStatus.Failed
 }
 
 /** Returns true when a BotDeliveryEntry should render as a Personal Agent deliverables card. */
@@ -734,11 +741,10 @@ private fun PersonalAgentReceiptJobBlock(
             colors.ink3,
             colors.subtle,
         )
-        status == BotRequestStatus.WaitingUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
+        status.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.fox, colors.controlTint)
         status == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
-        status == BotRequestStatus.Failed || status == BotRequestStatus.ApprovalTimeout ->
-            Triple(YuyuStrings.t("Couldn't finish"), colors.dangerStrong, colors.dangerTint)
+        status == BotRequestStatus.Failed -> Triple(YuyuStrings.t("Couldn't finish"), colors.dangerStrong, colors.dangerTint)
         status == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer"), colors.warning, colors.warningTint)
         status == BotRequestStatus.Cancelled -> Triple(YuyuStrings.t("Cancelled"), colors.ink3, colors.subtle)
         status == BotRequestStatus.Expired -> Triple(YuyuStrings.t("Expired"), colors.ink3, colors.subtle)
@@ -812,9 +818,8 @@ private fun PersonalAgentReceiptJobBlock(
                     status == BotRequestStatus.Running -> DotMatrix(size = 9.dp, color = statusFg, animated = animateMotion)
                     status == BotRequestStatus.Delivered -> YuyuIconView(YuyuIcon.CheckCircle, size = 11.dp, tint = statusFg)
                     status == BotRequestStatus.WaitingHost -> YuyuIconView(YuyuIcon.WifiOff, size = 11.dp, tint = statusFg)
-                    status == BotRequestStatus.Failed || status == BotRequestStatus.ApprovalTimeout ->
-                        YuyuIconView(YuyuIcon.XCircle, size = 11.dp, tint = statusFg)
-                    status == BotRequestStatus.WaitingUser -> YuyuIconView(YuyuIcon.AlertCircle, size = 11.dp, tint = statusFg)
+                    status == BotRequestStatus.Failed -> YuyuIconView(YuyuIcon.XCircle, size = 11.dp, tint = statusFg)
+                    status.waitsForUser -> YuyuIconView(YuyuIcon.AlertCircle, size = 11.dp, tint = statusFg)
                 }
                 Text(
                     text = statusLabel,
@@ -859,7 +864,7 @@ private fun PersonalAgentReceiptJobBlock(
         }
 
         // Failure detail
-        if (!isReassigned && (status == BotRequestStatus.Failed || status == BotRequestStatus.ApprovalTimeout) && errorText != null) {
+        if (!isReassigned && status == BotRequestStatus.Failed && errorText != null) {
             SelectionContainer {
                 Text(
                     text = errorText,
@@ -2559,13 +2564,13 @@ fun PersonalAgentHandoffCard(
             colors.ink3,
             colors.subtle,
         )
-        effectiveStatus == BotRequestStatus.WaitingUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
+        effectiveStatus.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.fox, colors.controlTint)
         effectiveStatus == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
         effectiveStatus == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer"), colors.warning, colors.warningTint)
         effectiveStatus == BotRequestStatus.Expired -> Triple(YuyuStrings.t("Expired"), colors.ink3, colors.subtle)
         effectiveStatus == BotRequestStatus.Cancelled -> Triple(YuyuStrings.t("Cancelled"), colors.ink3, colors.subtle)
-        effectiveStatus == BotRequestStatus.Failed || effectiveStatus == BotRequestStatus.ApprovalTimeout ->
+        effectiveStatus == BotRequestStatus.Failed ->
             Triple(YuyuStrings.t("Couldn't finish"), colors.dangerStrong, colors.dangerTint)
         else -> Triple(YuyuStrings.t("Queued"), colors.ink2, colors.subtle)
     }
@@ -2639,9 +2644,8 @@ fun PersonalAgentHandoffCard(
                         effectiveStatus == BotRequestStatus.Running -> DotMatrix(size = 9.dp, color = statusFg, animated = animateMotion)
                         effectiveStatus == BotRequestStatus.Delivered -> YuyuIconView(YuyuIcon.CheckCircle, size = 11.dp, tint = statusFg)
                         effectiveStatus == BotRequestStatus.WaitingHost -> YuyuIconView(YuyuIcon.WifiOff, size = 11.dp, tint = statusFg)
-                        effectiveStatus == BotRequestStatus.Failed || effectiveStatus == BotRequestStatus.ApprovalTimeout ->
-                            YuyuIconView(YuyuIcon.XCircle, size = 11.dp, tint = statusFg)
-                        effectiveStatus == BotRequestStatus.WaitingUser -> YuyuIconView(YuyuIcon.AlertCircle, size = 11.dp, tint = statusFg)
+                        effectiveStatus == BotRequestStatus.Failed -> YuyuIconView(YuyuIcon.XCircle, size = 11.dp, tint = statusFg)
+                        effectiveStatus.waitsForUser -> YuyuIconView(YuyuIcon.AlertCircle, size = 11.dp, tint = statusFg)
                     }
                     Text(
                         text = statusLabel,
@@ -2684,7 +2688,7 @@ fun PersonalAgentHandoffCard(
                 }
             }
 
-            if (!isReassigned && (effectiveStatus == BotRequestStatus.Failed || effectiveStatus == BotRequestStatus.ApprovalTimeout)) {
+            if (!isReassigned && effectiveStatus == BotRequestStatus.Failed) {
                 val failDetail = (liveHandoff?.error ?: linkedRequest?.error ?: summaryText)?.takeIf { it.isNotBlank() }
                 if (failDetail != null) {
                     val localizedDetail = if (YuyuStrings.isChinese() && failDetail.none { ch -> ch in '\u4e00'..'\u9fff' }) {

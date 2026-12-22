@@ -198,11 +198,29 @@ class BotPersonalAgentLogicTest {
             ),
         )
 
-        // Try again is only allowed on self-done Failed/ApprovalTimeout jobs, never WaitingHost or handed-off jobs.
+        // Try again is only allowed on self-done Failed jobs, never WaitingHost, timed-out questions, or handed-off jobs.
         assertTrue(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = true))
+        assertFalse(canRetryPersonalJob(BotRequestStatus.ApprovalTimeout, null, isSelfRun = true))
         assertFalse(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = false))
         assertFalse(canRetryPersonalJob(BotRequestStatus.WaitingHost, null, isSelfRun = true))
         assertFalse(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = true))
+    }
+
+    private fun handedOffRequest(status: BotRequestStatus, id: String = "req-1", updatedAt: Double = 1.0) = BotRequest(
+        id = id,
+        botId = "b-finance",
+        source = BotRequestSource(kind = BotRequestSourceKind.Handoff, handoffId = "ho-1"),
+        status = status,
+        updatedAt = updatedAt,
+    )
+
+    @Test
+    fun timedOutQuestion_stillWaitsForTheUser() {
+        val timedOut = handedOffRequest(BotRequestStatus.ApprovalTimeout, id = "req-ask", updatedAt = 1.0)
+        val running = handedOffRequest(BotRequestStatus.Running, id = "req-run", updatedAt = 2.0)
+        assertEquals("req-ask", resolveLinkedHandoffRequest(listOf(running, timedOut), "ho-1")?.id)
+        assertTrue(timedOut.status.waitsForUser)
+        assertFalse(BotRequestStatus.Failed.waitsForUser)
     }
 
     @Test
