@@ -47,23 +47,18 @@
     "manage": "管理服务…"
   },
   "summary": {
-    "count_one": "{{count}} 张",
     "count_other": "{{count}} 张",
-    "refs_one": "{{count}} 张参考图",
     "refs_other": "{{count}} 张参考图",
     "maybeCost": "可能收费"
   },
   "media": {
     "add": "添加参考图",
-    "list_one": "已选 {{count}} 张参考图",
     "list_other": "已选 {{count}} 张参考图",
     "item": "第 {{place}} 张参考图，共 {{count}} 张",
     "remove": "移除第 {{place}} 张",
     "earlier": "将第 {{place}} 张前移",
     "later": "将第 {{place}} 张后移",
-    "over_one": "当前服务最多支持 {{max}} 张参考图（超出 {{count}} 张）。",
     "over_other": "当前服务最多支持 {{max}} 张参考图（超出 {{count}} 张）。",
-    "removeExtra_one": "移掉多的 {{count}} 张",
     "removeExtra_other": "移掉多的 {{count}} 张"
   },
   "ideas": {
@@ -71,7 +66,6 @@
     "use": "用这句"
   },
   "grid": {
-    "batchCount_one": "同批 {{count}} 张",
     "batchCount_other": "同批 {{count}} 张",
     "openItem": "查看作品",
     "thumbnailMissing": "原图还在，打开时重建",

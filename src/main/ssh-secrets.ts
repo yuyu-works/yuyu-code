@@ -8,9 +8,9 @@ import { utils as sshUtils } from 'ssh2'
 import { stamped } from '@shared/file-stamp'
 import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
-import type { Logger } from './log'
+import { describeError, type Logger } from './log'
 import type { IdentityCipher } from './remote-identity'
-import { canProtectSecrets, openSecretJson } from './secret-storage'
+import { canProtectSecrets } from './secret-storage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const VERSION = 1
@@ -27,6 +27,30 @@ interface SecretsFile {
   plainText: boolean
   /** Base64 ciphertext when `encrypted` is true; JSON payload otherwise. */
   payload: string | Record<string, SshCredentialSecret>
+}
+
+export type SshSecretsReadOnlyReason = 'unreadable' | 'newer' | 'undecryptable'
+
+/** Rejected write when `ssh-secrets.json` is in read-only protection mode. */
+export class SshSecretsError extends Error {
+  constructor(
+    readonly code: 'unavailable',
+    message: string,
+  ) {
+    super(message)
+    this.name = 'SshSecretsError'
+  }
+}
+
+function readOnlyMessage(reason: SshSecretsReadOnlyReason): string {
+  switch (reason) {
+    case 'unreadable':
+      return 'Could not read ssh-secrets.json; existing SSH credentials are read-only to prevent data loss.'
+    case 'newer':
+      return `ssh-secrets.json was saved by a newer version of ${PRODUCT_NAME}; existing SSH credentials are read-only to prevent data loss.`
+    case 'undecryptable':
+      return 'Could not decrypt SSH credentials from the system keychain; existing SSH credentials are read-only to prevent data loss.'
+  }
 }
 
 export interface DerivedKeyInfo {
@@ -160,7 +184,7 @@ export class SshSecretsStore {
     _log: Logger,
     secrets: Record<string, SshCredentialSecret>,
     plainText: boolean,
-    readonly readOnly = false,
+    private readonly readOnlyReasonValue: SshSecretsReadOnlyReason | null = null,
   ) {
     this.secrets = secrets
     this.plainText = plainText
@@ -173,82 +197,151 @@ export class SshSecretsStore {
     log: Logger
   }): Promise<SshSecretsStore> {
     const read = await readJsonFile(options.file)
-    const defaultPlainText = !options.cipher
+    let canEncrypt = false
+    if (options.cipher) {
+      try {
+        canEncrypt = await options.cipher.available()
+      } catch (error) {
+        options.log.warn(
+          `Could not check system keychain availability for ssh-secrets.json: ${describeError(error)}`,
+        )
+      }
+    }
+    const defaultPlainText = !canEncrypt || (options.cipher?.plainText() ?? true)
 
-    if (read.kind === 'missing') {
-      return new SshSecretsStore(
+    const makeStore = (
+      secrets: Record<string, SshCredentialSecret>,
+      plainText: boolean,
+      readOnly: SshSecretsReadOnlyReason | null = null,
+    ): SshSecretsStore =>
+      new SshSecretsStore(
         options.file,
         options.cipher,
         options.changed,
         options.log,
-        {},
-        defaultPlainText,
+        secrets,
+        plainText,
+        readOnly,
       )
+
+    const quarantine = async (reason: string): Promise<SshSecretsStore> => {
+      options.log.warn(`${options.file} is invalid (${reason}); quarantining`)
+      try {
+        const moved = await quarantineFile(options.file)
+        options.log.warn(`Moved the invalid ssh-secrets.json to ${moved}`)
+        return makeStore({}, defaultPlainText)
+      } catch (error) {
+        options.log.error(`Could not move the invalid ${options.file} aside`, error)
+        return makeStore({}, defaultPlainText, 'unreadable')
+      }
     }
 
-    if (read.kind === 'ok' && isRecord(read.value)) {
-      const version = read.value.version
-      if (typeof version === 'number' && version > VERSION) {
-        throw new Error(`ssh-secrets.json is from a newer version of ${PRODUCT_NAME}.`)
-      }
-      const encrypted = read.value.encrypted === true
-      const payload = read.value.payload
-      let decoded: Record<string, SshCredentialSecret> | null = null
-      let shouldReEncrypt = false
+    if (read.kind === 'missing') {
+      return makeStore({}, defaultPlainText)
+    }
 
-      if (encrypted) {
-        const opened = await openSecretJson(options.cipher, payload, MAX_SEALED_CHARS)
-        if (opened.kind === 'unavailable') {
-          options.log.warn('System keyring unavailable. Keeping ssh-secrets.json read-only.')
-          return new SshSecretsStore(
-            options.file,
-            options.cipher,
-            options.changed,
-            options.log,
-            {},
-            false,
-            true,
-          )
-        }
-        if (opened.kind === 'ok') {
-          shouldReEncrypt = opened.shouldReEncrypt
-          decoded = sanitizeSecretsMap(opened.value)
-        }
-      } else {
-        decoded = sanitizeSecretsMap(payload)
+    if (read.kind === 'unreadable') {
+      // Preserve the file when OS-level read fails (e.g. EACCES/EPERM/EBUSY); only quarantine
+      // confirmed malformed JSON without quoting file content that may contain secrets.
+      if (read.reason.startsWith('Invalid JSON')) {
+        return quarantine('not JSON')
       }
+      options.log.warn(
+        `Could not read ${options.file}: ${read.reason}; SSH credentials are read-only this run`,
+      )
+      return makeStore({}, defaultPlainText, 'unreadable')
+    }
 
-      if (decoded) {
-        const store = new SshSecretsStore(
-          options.file,
-          options.cipher,
-          options.changed,
-          options.log,
-          decoded,
-          !encrypted || read.value.plainText === true,
+    const raw = read.value
+    if (!isRecord(raw)) {
+      return quarantine('not a secrets file')
+    }
+
+    const version = raw.version
+    if (typeof version === 'number' && version > VERSION) {
+      options.log.warn(
+        `${options.file} comes from a newer version of ${PRODUCT_NAME}; SSH credentials are read-only this run`,
+      )
+      const plainText =
+        raw.encrypted === true
+          ? raw.plainText === true
+          : raw.encrypted === false
+            ? true
+            : defaultPlainText
+      return makeStore({}, plainText, 'newer')
+    }
+
+    if (version !== VERSION || typeof raw.encrypted !== 'boolean') {
+      return quarantine('not a secrets file')
+    }
+
+    const encrypted = raw.encrypted
+    const payload = raw.payload
+
+    if (encrypted) {
+      const plainText = raw.plainText === true
+      if (!options.cipher || !canEncrypt) {
+        options.log.warn(
+          `${options.file} is encrypted, which this system cannot decrypt now; SSH credentials are read-only this run`,
         )
-        if (shouldReEncrypt) {
+        return makeStore({}, plainText, 'undecryptable')
+      }
+      if (typeof payload !== 'string' || payload.length > MAX_SEALED_CHARS) {
+        return quarantine('the payload is not sealed')
+      }
+      try {
+        const dec = await options.cipher.decrypt(Buffer.from(payload, 'base64'))
+        const parsed = sanitizeSecretsMap(JSON.parse(dec.result) as unknown)
+        if (!parsed) {
+          options.log.error(
+            'Decrypted ssh-secrets.json payload is invalid; entering read-only mode to preserve existing secrets',
+          )
+          return makeStore({}, plainText, 'undecryptable')
+        }
+        const store = makeStore(parsed, plainText)
+        if (dec.shouldReEncrypt) {
           try {
             await store.persist()
-          } catch {
-            options.log.warn('Could not re-encrypt ssh-secrets.json. Keeping the original file.')
+          } catch (error) {
+            options.log.warn(
+              `Could not re-encrypt ssh-secrets.json during load: ${describeError(error)}`,
+            )
           }
         }
         return store
+      } catch (error) {
+        options.log.error(
+          'Could not decrypt ssh-secrets.json; entering read-only mode to preserve existing secrets',
+          error,
+        )
+        return makeStore({}, plainText, 'undecryptable')
       }
     }
 
-    const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
-    options.log.warn(`ssh-secrets.json is invalid${reason}; quarantining`)
-    await quarantineFile(options.file)
-    return new SshSecretsStore(
-      options.file,
-      options.cipher,
-      options.changed,
-      options.log,
-      {},
-      defaultPlainText,
-    )
+    const decoded = sanitizeSecretsMap(payload)
+    if (!decoded) {
+      return quarantine('the payload is not valid')
+    }
+    return makeStore(decoded, true)
+  }
+
+  /** True when `ssh-secrets.json` could not be read or decrypted; writes fail and sync skips this scope. */
+  get readOnly(): boolean {
+    return this.isReadOnly()
+  }
+  isReadOnly(): boolean {
+    return this.readOnlyReasonValue !== null
+  }
+
+  /** Why `ssh-secrets.json` is read-only this run, or null when writable. */
+  readOnlyReason(): SshSecretsReadOnlyReason | null {
+    return this.readOnlyReasonValue
+  }
+
+  /** Throws `SshSecretsError('unavailable', ...)` when the store is in read-only protection mode. */
+  assertWritable(): void {
+    if (!this.readOnlyReasonValue) return
+    throw new SshSecretsError('unavailable', readOnlyMessage(this.readOnlyReasonValue))
   }
 
   isPlainText(): boolean {
@@ -273,6 +366,7 @@ export class SshSecretsStore {
   }
 
   async set(id: string, secret: SshCredentialSecret): Promise<void> {
+    this.assertWritable()
     if (secret.privateKey && Buffer.byteLength(secret.privateKey, 'utf8') > MAX_KEY_BYTES) {
       throw new Error('Private key exceeds size limit.')
     }
@@ -309,6 +403,7 @@ export class SshSecretsStore {
   }
 
   async delete(id: string): Promise<void> {
+    this.assertWritable()
     if (!(id in this.secrets)) return
     const prev = this.secrets[id]!
     delete this.secrets[id]
@@ -324,6 +419,7 @@ export class SshSecretsStore {
   }
 
   async prune(validIds: ReadonlySet<string>): Promise<void> {
+    this.assertWritable()
     const removed: Array<[string, SshCredentialSecret]> = []
     for (const id of Object.keys(this.secrets)) {
       if (!validIds.has(id)) {
@@ -359,7 +455,7 @@ export class SshSecretsStore {
 
   private persist(): Promise<void> {
     const write = this.writeQueue.then(async () => {
-      if (this.readOnly || (this.cipher && !(await canProtectSecrets(this.cipher)))) {
+      if (this.readOnlyReasonValue || (this.cipher && !(await canProtectSecrets(this.cipher)))) {
         throw new Error('System keyring unavailable')
       }
       this.landed = false

@@ -925,6 +925,22 @@ describe('daemon pairing completion', () => {
     expect(h.granted.length).toBe(1)
   })
 
+  it('does not sign a paired computer in again when it reconnects signed out', async () => {
+    const h = await createDaemonHarness({})
+    const connected = vi.spyOn(h.server, 'accept')
+    pair(h)
+    expect((await terminal(h)).state).toBe('added')
+    expect(h.granted.length).toBe(1)
+    const before = connected.mock.calls.length
+    h.signOutHost()
+    h.disconnect()
+    await expect.poll(() => connected.mock.calls.length, POLL).toBeGreaterThan(before)
+    await expect.poll(() => h.client.list()[0]?.connection.state, POLL).toBe('online')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(h.granted.length).toBe(1)
+    expect(h.signedIn()).toBeNull()
+  })
+
   it('does not roll back an uncertain delivery', async () => {
     const h = await createDaemonHarness({
       grantAnswer: async () => ({ ok: false, reason: 'unconfirmed' }),

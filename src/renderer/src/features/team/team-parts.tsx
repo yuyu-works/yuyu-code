@@ -22,7 +22,9 @@ import { useTeamText } from './team-i18n'
 import {
   fingerprintsMatch,
   formatCertificateFingerprintLines,
+  isPageFingerprint,
   normalizeFingerprintInput,
+  type CertificateTrustRecord,
   type InstanceEgress,
   type InstanceRecovery,
 } from '@shared/instances'
@@ -278,6 +280,67 @@ export function FingerprintHex({
   )
 }
 
+/** The field for IT's fingerprint. It takes nothing copied from a page that shows the server's. */
+export function ItFingerprintField({
+  label,
+  value,
+  mismatched,
+  errorText,
+  onChange,
+  onEnter,
+}: {
+  label: string
+  value: string
+  mismatched: boolean
+  errorText?: string | null
+  onChange: (value: string) => void
+  onEnter: () => void
+}) {
+  const { t } = useTeamText()
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null)
+  const [fromPage, setFromPage] = useState(false)
+
+  useEffect(() => {
+    fieldRef.current?.focus()
+  }, [])
+
+  return (
+    <>
+      <textarea
+        ref={fieldRef}
+        className="k-prompt__textarea yy-team-paste"
+        spellCheck={false}
+        autoComplete="off"
+        aria-label={label}
+        placeholder={t('teamInstances.addServer.itFpPlaceholder')}
+        value={value}
+        onChange={(e) => {
+          const refused = isPageFingerprint(e.target.value)
+          setFromPage(refused)
+          if (!refused) onChange(e.target.value)
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            onEnter()
+          }
+        }}
+      />
+      {fromPage ? (
+        <div className="yy-team-inline-error" role="alert">
+          {t('teamInstances.addServer.fpFromPageHint')}
+        </div>
+      ) : (
+        mismatched && (
+          <div className="yy-team-inline-error">{t('teamInstances.addServer.fpMismatchHint')}</div>
+        )
+      )}
+      {errorText && <div className="yy-team-inline-error">{errorText}</div>}
+    </>
+  )
+}
+
 export function TeamFace({ name, size = 22 }: { name: string; size?: number }) {
   return (
     <span className="ui-as-user__initials yy-team-face" style={{ width: size, height: size }}>
@@ -415,6 +478,7 @@ export function ServerAsideCards({
 /** Browser sign-in waiting view (Section 4): uses TurnDots, no primary CTA, 60s trouble helper. */
 export function BrowserSignInCard({
   loginHost,
+  certificate,
   signInUrl,
   startedAt,
   openFailed,
@@ -422,6 +486,8 @@ export function BrowserSignInCard({
   onCancel,
 }: {
   loginHost: string
+  /** How this computer trusts the server. A browser may warn unless the system trusts it too. */
+  certificate?: CertificateTrustRecord | null
   signInUrl?: string | null
   startedAt?: number | null
   openFailed?: boolean
@@ -512,6 +578,11 @@ export function BrowserSignInCard({
         {showTrouble && (
           <details className="yy-team-details yy-team-details--inline">
             <summary>{t('teamInstances.browserSignIn.troubleSummary')}</summary>
+            {certificate && certificate.trustedBy !== 'system' && (
+              <p className="yy-team-details__body">
+                {t('teamInstances.browserSignIn.notPrivateNote')}
+              </p>
+            )}
             <p className="yy-team-details__body">{t('teamInstances.browserSignIn.troubleBody')}</p>
           </details>
         )}
@@ -551,14 +622,9 @@ export function CertChangedPanel({
   copiedDetails: boolean
 }) {
   const { t } = useTeamText()
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const normalized = normalizeFingerprintInput(expectedFp)
   const matches = Boolean(normalized && fingerprintsMatch(expectedFp, currentSha256))
   const mismatched = Boolean(expectedFp.trim().length > 0 && !matches)
-
-  useEffect(() => {
-    textareaRef.current?.focus()
-  }, [])
 
   return (
     <>
@@ -605,29 +671,16 @@ export function CertChangedPanel({
               </span>
             </span>
           </div>
-          <textarea
-            ref={textareaRef}
-            className="k-prompt__textarea yy-team-paste"
-            spellCheck={false}
-            autoComplete="off"
-            aria-label={t('teamInstances.home.certChangedInput')}
-            placeholder={t('teamInstances.addServer.itFpPlaceholder')}
+          <ItFingerprintField
+            label={t('teamInstances.home.certChangedInput')}
             value={expectedFp}
-            onChange={(e) => onExpectedFpChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                if (matches && !saving) onTrustNew()
-              }
+            mismatched={mismatched}
+            errorText={errorText}
+            onChange={onExpectedFpChange}
+            onEnter={() => {
+              if (matches && !saving) onTrustNew()
             }}
           />
-          {mismatched && (
-            <div className="yy-team-inline-error">
-              {t('teamInstances.addServer.fpMismatchHint')}
-            </div>
-          )}
-          {errorText && <div className="yy-team-inline-error">{errorText}</div>}
           <div className="k-row">
             <details className="yy-team-details">
               <summary className="yy-team-details__summary">

@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -933,6 +934,7 @@ class PeerOffer(
     system: P2PPeerSystem,
     val label: P2pChannelLabel = P2pChannelLabel.DATA,
     timeoutMs: Long = P2PConstants.OPEN_TIMEOUT_MS,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val sendMessage: (P2pMessage) -> Unit,
 ) {
     val id: String = randomAttemptId()
@@ -954,7 +956,7 @@ class PeerOffer(
     private val openResult = CompletableDeferred<DataChannelTransport>()
 
     init {
-        p2pScope.launch {
+        p2pScope.launch(dispatcher) {
             start(system = system, timeoutMs = timeoutMs)
         }
     }

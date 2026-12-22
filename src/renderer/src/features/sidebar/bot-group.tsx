@@ -25,13 +25,14 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import {
   collectBotWorkflowTasks,
   countVisibleRunningBotChats,
   resolveBotLiveSidebarState,
   resolveBotRowRunningHeader,
 } from '@shared/bot-sidebar-state'
+import { reorderGlobalBotOrder, resolveGlobalNewBotTarget } from '@shared/sidebar-bots'
 import {
   BOT_WORKING_STATUSES,
   botChats,
@@ -55,9 +56,14 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -65,8 +71,8 @@ import {
   isPersonalSetupDismissed,
   setPersonalSetupDismissed,
   shouldShowPersonalSetupRow,
-  sortWithPersonalFirst,
   useHostSupportsPersonalAgent,
+  useIsPersonalBot,
   usePersonalBotId,
 } from '@renderer/features/bots/personal-agent'
 import '@renderer/features/bots/personal-agent.css'
@@ -77,17 +83,21 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
-import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useConfigSyncStore } from '@renderer/stores/config-sync'
-import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
+import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import {
-  activeBotSessionsByBotId,
+  isHostOnline,
+  useOtherHost,
+  useOtherHosts,
+  useResolvedHostLabel,
+} from '@renderer/stores/hosts'
+import {
   botWorkTrees,
   sessionTitle,
   useSessionsStore,
@@ -97,7 +107,9 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
   closeBotManage,
+  GLOBAL_BOTS_GROUP,
   isBotsGroupOpen,
+  isGlobalBotsGroupOpen,
   openBot,
   openBotEditor,
   openNewSession,
@@ -105,16 +117,28 @@ import {
   THIS_COMPUTER,
   toggleBotExpanded,
   toggleBotsGroup,
+  toggleGlobalBotsGroup,
   useViewStore,
   type BotSidebarDensity,
 } from '@renderer/stores/view'
+import { countBotRunningSessions, shouldShowBotsSectionRunningBadge } from './bot-group-model'
 import {
-  countBotRunningSessions,
-  countHostRunningBots,
-  shouldShowBotsSectionRunningBadge,
-} from './bot-group-model'
-import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
+  useGlobalBots,
+  useGlobalBotsRunningCount,
+  useHostBots,
+  useHostBotsRunningCount,
+} from './bot-group-hooks'
+import {
+  BotMenuItems,
+  BotSizeMenuItems,
+  BotSubChatDialogs,
+  BotSubChatMenuItems,
+  SidebarBotsMenu,
+} from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
+import { useHostLabel } from './host-label'
+import { RemoteHostPill } from './host-pill'
+import { resolveRemoteHostPill, showsHostAcrossHosts } from './host-pill-model'
 
 const DeleteBotDialog = lazy(() =>
   import('@renderer/features/bots/delete-bot-dialog').then((m) => ({ default: m.DeleteBotDialog })),
@@ -155,25 +179,6 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   detailed: 44,
 }
 
-/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), with any
- * configured Personal Agent pinned to row 1 and the remaining Bots ordered by local drag order. */
-function useHostBots(hostId: string | null, away = false): BotView[] {
-  const byId = useBotsStore((s) => s.byId)
-  const homes = useBotsStore((s) => s.homes)
-  const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
-  const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
-  const personalBotId = usePersonalBotId(hostId)
-  return useMemo(() => {
-    const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
-    const place = (id: string) => {
-      const at = order?.indexOf(id) ?? -1
-      return at < 0 ? Number.MAX_SAFE_INTEGER : at
-    }
-    const sorted = [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-    return sortWithPersonalFirst(sorted, personalBotId)
-  }, [byId, homes, hostId, remoteBotBackups, away, order, personalBotId])
-}
-
 /** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
 function moveBot(
   hostId: string | null,
@@ -191,6 +196,123 @@ function moveBot(
   }))
 }
 
+/** Updates the cross-host drag order for `global` Bots placement on this device. */
+function moveGlobalBot(visibleIds: readonly string[], from: number, to: number): void {
+  useViewStore.setState((s) => ({
+    globalBotOrder: reorderGlobalBotOrder(s.globalBotOrder, visibleIds, from, to),
+  }))
+}
+
+function HostPickerMenuItem({ hostId, onSelect }: { hostId: string | null; onSelect: () => void }) {
+  const other = useOtherHost(hostId)
+  const label = useHostLabel(hostId)
+  const system = hostId === null ? hostPlatform() : (other?.platform ?? 'linux')
+  return (
+    <DropdownMenuItem onClick={onSelect}>
+      <HostIcon platform={system} className="size-3.5 shrink-0" />
+      <span className="truncate">{label}</span>
+    </DropdownMenuItem>
+  )
+}
+
+/**
+ * "New Bot" trigger for multi-host global Bot headers: opens a small host picker when more than
+ * one shown host is online, creates directly on the only online host when one is online, and hides
+ * when no shown host is online.
+ */
+export function NewBotHostPickerButton({
+  hosts,
+  buttonClassName,
+  align = 'start',
+  withTooltip = false,
+  onOpenChange,
+}: {
+  hosts: readonly (string | null)[]
+  buttonClassName: string
+  align?: 'start' | 'end'
+  withTooltip?: boolean
+  onOpenChange?: (open: boolean) => void
+}) {
+  const { t } = useTranslation('bots')
+  const others = useOtherHosts()
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const target = useMemo(() => {
+    const byId = new Map(others.map((host) => [host.id, host]))
+    return resolveGlobalNewBotTarget(hosts, (hostId) =>
+      hostId === null ? true : isHostOnline(byId.get(hostId)?.connection ?? { state: 'offline' }),
+    )
+  }, [hosts, others])
+
+  if (target.kind === 'none') return null
+
+  const label = t('sidebar.add')
+
+  if (target.kind === 'direct') {
+    const button = (
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={label}
+        title={withTooltip ? undefined : label}
+        onClick={() => openBotEditor(null, { hostId: target.hostId })}
+        className={buttonClassName}
+      >
+        <Glyph icon={Add01Icon} size={14} />
+      </button>
+    )
+    if (!withTooltip) return button
+    return (
+      <Tooltip>
+        <TooltipTrigger delay={400} render={button} />
+        <TooltipContent side="bottom">{label}</TooltipContent>
+      </Tooltip>
+    )
+  }
+
+  return (
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) setMounted(true)
+        onOpenChange?.(next)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false)
+      }}
+    >
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={label}
+            title={label}
+            className={buttonClassName}
+          />
+        }
+      >
+        <Glyph icon={Add01Icon} size={14} />
+      </DropdownMenuTrigger>
+      {mounted && (
+        <DropdownMenuContent align={align}>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>{t('sidebar.newOnHostTitle')}</DropdownMenuLabel>
+            {target.hostIds.map((hostId) => (
+              <HostPickerMenuItem
+                key={hostId ?? THIS_COMPUTER}
+                hostId={hostId}
+                onSelect={() => openBotEditor(null, { hostId })}
+              />
+            ))}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      )}
+    </DropdownMenu>
+  )
+}
+
 /** 筛选点击卡片时应落入的对话：若存在未读对话且当前未查看，自动跳至最新未读对话。 */
 function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boolean): void {
   if (!viewing && unreadState.latestUnreadChatId) {
@@ -200,68 +322,47 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
 }
 
 /**
- * 订阅指定主机下所有 Bot 的实时运行会话总数：返回原始数值，仅在运行数真正变化时触发重渲染。
- */
-function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
-  const bots = useBotsStore(useShallow((s) => botsOn(s.byId, s.homes, hostId)))
-  const requestsById = useBotsStore((s) => s.requestsById)
-  const pendingCount = useBotsStore((s) => {
-    if (away) return 0
-    let count = 0
-    for (const bot of bots) {
-      if (bot.paused) continue
-      if (
-        Boolean(s.pendingMain?.[bot.id]) ||
-        botChats(bot).some((chat) => !chat.archived && Boolean(s.pendingChat?.[chat.id]))
-      ) {
-        count++
-      }
-    }
-    return count
-  })
-  const sessionRunning = useSessionsStore(
-    (s) =>
-      countHostRunningBots({
-        bots,
-        sessionsById: s.byId,
-        requestsById,
-        away,
-        activeBotSessionsByBot: activeBotSessionsByBotId(s.byId),
-      }).runningSessions,
-  )
-  return Math.max(sessionRunning, pendingCount)
-}
-
-/**
- * Collapsible Bots section header for single-host view: collapse toggle, running indicator,
- * hover/context row-size menu, and New Bot action.
+ * Collapsible Bots section header for single-host and global views: collapse toggle, running
+ * indicator, hover/context row-size and placement menu, and New Bot action.
  */
 function BotsSectionHeader({
   label,
   open,
   runningCount,
   showSizeControl,
-  showAdd,
+  showPlacementControl = false,
   density,
-  hostId,
+  groupKey,
   onToggle,
+  addControl,
+  menuActive = false,
 }: {
   label: string
   open: boolean
   runningCount: number
   showSizeControl: boolean
-  showAdd: boolean
+  showPlacementControl?: boolean
   density: BotSidebarDensity
-  hostId: string | null
+  groupKey: string
   onToggle: () => void
+  addControl?: ReactNode
+  menuActive?: boolean
 }) {
   const { t } = useTranslation('bots')
   const [sizeOpen, setSizeOpen] = useState(false)
   const [sizeMounted, setSizeMounted] = useState(false)
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
-  const sizeMenuItems =
-    sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
+  const showHeaderMenu = showSizeControl || showPlacementControl
+  const headerMenuItems =
+    sizeMounted || ctxMounted ? (
+      <>
+        {showSizeControl && <BotSizeMenuItems value={density} onChange={setBotDensity} />}
+        {showSizeControl && showPlacementControl && <DropdownMenuSeparator />}
+        {showPlacementControl && <SidebarBotsMenu />}
+      </>
+    ) : null
+  const headerToolLabel = showSizeControl ? t('sidebar.menu.rowSize') : t('sidebar.placementLabel')
   const showRunningBadge = shouldShowBotsSectionRunningBadge({ open, runningCount })
   const runningLabel = showRunningBadge ? t('sidebar.runningCount', { count: runningCount }) : ''
 
@@ -269,7 +370,7 @@ function BotsSectionHeader({
     <button
       type="button"
       data-sidebar-row=""
-      data-bots-group-toggle={botsGroupKey(hostId)}
+      data-bots-group-toggle={groupKey}
       tabIndex={-1}
       aria-expanded={open}
       onClick={onToggle}
@@ -297,8 +398,11 @@ function BotsSectionHeader({
   )
 
   return (
-    <div className="kettu-host-head kettu-bots-head" data-menu={sizeOpen || ctxOpen || undefined}>
-      {showSizeControl ? (
+    <div
+      className="kettu-host-head kettu-bots-head"
+      data-menu={sizeOpen || ctxOpen || menuActive || undefined}
+    >
+      {showHeaderMenu ? (
         <ContextMenu
           onOpenChange={(next) => {
             setCtxOpen(next)
@@ -309,12 +413,12 @@ function BotsSectionHeader({
           }}
         >
           <ContextMenuTrigger render={headerButton} />
-          {ctxMounted && <ContextMenuContent>{sizeMenuItems}</ContextMenuContent>}
+          {ctxMounted && <ContextMenuContent>{headerMenuItems}</ContextMenuContent>}
         </ContextMenu>
       ) : (
         headerButton
       )}
-      {showSizeControl && (
+      {showHeaderMenu && (
         <DropdownMenu
           open={sizeOpen}
           onOpenChange={(next) => {
@@ -330,29 +434,20 @@ function BotsSectionHeader({
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label={t('sidebar.menu.rowSize')}
-                title={t('sidebar.menu.rowSize')}
+                aria-label={headerToolLabel}
+                title={headerToolLabel}
                 className="ui-as-chat-row__tool kettu-bot-size-tool"
               />
             }
           >
-            <Glyph icon={UnfoldMoreIcon} size={14} />
+            <Glyph icon={showSizeControl ? UnfoldMoreIcon : MoreHorizontalIcon} size={14} />
           </DropdownMenuTrigger>
-          {sizeMounted && <DropdownMenuContent align="start">{sizeMenuItems}</DropdownMenuContent>}
+          {sizeMounted && (
+            <DropdownMenuContent align="start">{headerMenuItems}</DropdownMenuContent>
+          )}
         </DropdownMenu>
       )}
-      {showAdd && (
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={t('sidebar.add')}
-          title={t('sidebar.add')}
-          onClick={() => openBotEditor(null, { hostId })}
-          className="ui-as-chat-row__tool kettu-add-project"
-        >
-          <Glyph icon={Add01Icon} size={14} />
-        </button>
-      )}
+      {addControl}
     </div>
   )
 }
@@ -383,15 +478,119 @@ export const BotsGroup = memo(function BotsGroup({
         open={open}
         runningCount={runningCount}
         showSizeControl={botCount > 0}
-        showAdd={!away}
         density={density}
-        hostId={hostId}
+        groupKey={botsGroupKey(hostId)}
         onToggle={() => toggleBotsGroup(hostId)}
+        addControl={
+          !away ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={t('sidebar.add')}
+              title={t('sidebar.add')}
+              onClick={() => openBotEditor(null, { hostId })}
+              className="ui-as-chat-row__tool kettu-add-project"
+            >
+              <Glyph icon={Add01Icon} size={14} />
+            </button>
+          ) : undefined
+        }
       />
       {open && <BotList hostId={hostId} away={away} />}
     </section>
   )
 })
+
+/**
+ * Multi-host global Bots section placed above Needs you when `appearance.sidebarBots === 'global'`:
+ * merges Bots of all shown hosts with cross-host ordering, RemoteHostPill on remote rows, and
+ * host-aware New Bot creation.
+ */
+export const GlobalBotsGroup = memo(function GlobalBotsGroup({
+  hosts,
+  away,
+}: {
+  hosts: readonly (string | null)[]
+  away: readonly string[]
+}) {
+  const { t } = useTranslation('bots')
+  const loaded = useBotsStore((s) => s.loaded)
+  const entries = useGlobalBots(hosts, away)
+  const runningCount = useGlobalBotsRunningCount(hosts, away)
+  const density = useViewStore((s) => s.botDensity)
+  const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
+  const [addOpen, setAddOpen] = useState(false)
+  if (!loaded) return null
+  const label = t('sidebar.section')
+
+  return (
+    <section aria-label={label} className="ui-as-side__group">
+      <BotsSectionHeader
+        label={label}
+        open={open}
+        runningCount={runningCount}
+        showSizeControl={entries.length > 0}
+        showPlacementControl={showsHostAcrossHosts(hosts)}
+        density={density}
+        groupKey={GLOBAL_BOTS_GROUP}
+        onToggle={toggleGlobalBotsGroup}
+        menuActive={addOpen}
+        addControl={
+          <NewBotHostPickerButton
+            hosts={hosts}
+            buttonClassName="ui-as-chat-row__tool kettu-add-project"
+            onOpenChange={setAddOpen}
+          />
+        }
+      />
+      {open && <GlobalBotList hosts={hosts} away={away} />}
+    </section>
+  )
+})
+
+/** Merged cross-host Bot list for global placement, supporting local cross-host drag ordering. */
+export function GlobalBotList({
+  hosts,
+  away,
+}: {
+  hosts: readonly (string | null)[]
+  away: readonly string[]
+}) {
+  const entries = useGlobalBots(hosts, away)
+  const density = useViewStore((s) => s.botDensity)
+  const showHost = showsHostAcrossHosts(hosts)
+  const movable = entries.length > 1
+  return (
+    <div className="kettu-bot-list" data-density={density}>
+      <SortableList
+        className="kettu-bot-rows"
+        onMove={(from, to) =>
+          moveGlobalBot(
+            entries.map((entry) => entry.bot.id),
+            from,
+            to,
+          )
+        }
+        onPress={(id) => openBot(id)}
+      >
+        {entries.map((entry, index) => (
+          <SortableGroup key={entry.bot.id} id={entry.bot.id} index={index} disabled={!movable}>
+            {(handleRef) => (
+              <BotRow
+                bot={entry.bot}
+                hostId={entry.hostId}
+                away={entry.away}
+                showHost={showHost}
+                density={density}
+                handleRef={handleRef}
+              />
+            )}
+          </SortableGroup>
+        ))}
+      </SortableList>
+    </div>
+  )
+}
 
 /** A host's Bots under its heading in the all-hosts view, with no heading of their own. */
 export const HostBots = memo(function HostBots({
@@ -471,7 +670,7 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
 }
 
 /** 单台电脑下的 Bot 列表，支持拖拽排序（个人智能体固定在第一行）。 */
-function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
+export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
   const loaded = useBotsStore((s) => s.loaded)
   const syncedAt = useBotsStore((s) => s.syncedAt)
@@ -509,9 +708,9 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
                 {(handleRef) => (
                   <BotRow
                     bot={bot}
+                    hostId={hostId}
                     away={away}
                     density={density}
-                    isPersonal={isPersonal}
                     handleRef={handleRef}
                   />
                 )}
@@ -554,18 +753,21 @@ const BotRowTime = memo(function BotRowTime({
  */
 const BotRow = memo(function BotRow({
   bot,
+  hostId,
   away,
+  showHost = false,
   density,
-  isPersonal,
   handleRef,
 }: {
   bot: BotView
+  hostId?: string | null
   away: boolean
+  showHost?: boolean
   density: BotSidebarDensity
-  isPersonal: boolean
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar', 'yuyu'])
+  const isPersonal = useIsPersonalBot(bot.id)
   const getCurrent = useCallback((): boolean => {
     const view = useViewStore.getState()
     if (view.settings.open) return false
@@ -580,8 +782,16 @@ const BotRow = memo(function BotRow({
   )
   const expanded = useViewStore((s) => s.expandedBots[bot.id] === true)
   const shownChatId = useBotsStore((s) => s.chatShown?.[bot.id] ?? null)
-  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
-  const homeName = useOtherHost(home)?.name
+  const storedHome = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const home = hostId !== undefined ? hostId : (hostOfScopedBotId(bot.id) ?? storedHome)
+  const otherHost = useOtherHost(home)
+  const homeName = otherHost?.name
+  const remoteHostPill = resolveRemoteHostPill({
+    showHost,
+    hostId: home,
+    remoteHost: otherHost,
+    away,
+  })
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
 
@@ -650,8 +860,8 @@ const BotRow = memo(function BotRow({
   )
 
   const line = useMemo(
-    () => botRowLine(bot, requests, undefined, liveState),
-    [bot, liveState, requests],
+    () => botRowLine(bot, requests, undefined, liveState, home),
+    [bot, home, liveState, requests],
   )
   const idleSummary = useMemo(
     () => botIdleSummary(bot, openChats, chatSummaries, requests),
@@ -830,6 +1040,7 @@ const BotRow = memo(function BotRow({
             </span>
           )}
           <span className="kettu-bot-row__top-end">
+            {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
             {!headerRunning.hideTimeText && (
               <BotRowTime away={away} lastActivityAt={lastActivityAt} />
             )}
@@ -862,7 +1073,6 @@ const BotRow = memo(function BotRow({
           bot={bot}
           requests={requests}
           isPersonal={isPersonal}
-          home={home}
           line={line}
           idleSummary={idleSummary}
           away={away}
@@ -1003,7 +1213,6 @@ function BotRowSub({
   bot,
   requests,
   isPersonal,
-  home,
   line,
   idleSummary,
   away,
@@ -1014,7 +1223,6 @@ function BotRowSub({
   bot: BotView
   requests: readonly BotRequest[]
   isPersonal: boolean
-  home: string | null
   line: BotLine
   idleSummary: BotIdleSummary
   away: boolean
@@ -1027,7 +1235,9 @@ function BotRowSub({
   const now = useNow()
   const lineHost =
     line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
-  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
+  // `lineHost.hostId` comes from renderer-stored `BotRequest.targetHostId` (`seenFrom`-translated),
+  // where `null` always means this computer rather than the Bot's remote home host.
+  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
   // For the Personal Agent, aggregate active self-work + handed-out jobs into one concise status

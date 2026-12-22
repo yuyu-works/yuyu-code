@@ -21,6 +21,7 @@ import {
   shouldMountFleetSidebarSurface,
 } from '@shared/fleet-harness-updates'
 import { DAEMON_UPDATE_COMMAND } from '@shared/fleet-updates'
+import { resolveFleetTargetReleaseNotesTarget } from '@shared/updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -283,6 +284,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
           <Button
             size="xs"
             variant={isPrimary ? 'default' : 'outline'}
+            title={single.cardActionLabel}
             onClick={(event) => {
               event.stopPropagation()
               if (single.directOnCard) {
@@ -292,9 +294,9 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
                 openFleetUpdatesSettings({ focusRow: single.focusRow })
               }
             }}
-            className={CARD_BUTTON}
+            className={cn(CARD_BUTTON, 'max-w-full')}
           >
-            {single.cardActionLabel}
+            <span className="truncate">{single.cardActionLabel}</span>
           </Button>
         )
       } else {
@@ -413,15 +415,17 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
                 </Tooltip>
               )}
             </div>
-            <div className="flex items-center justify-between gap-2 pl-7">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pl-7">
               <span
                 title={view.sidebarSub}
-                className="min-w-0 flex-1 truncate text-small leading-4 text-(--shell-muted)"
+                className="min-w-20 flex-1 truncate text-small leading-4 text-(--shell-muted)"
               >
                 {view.sidebarSub}
               </span>
               {action && (
-                <span className="pointer-events-auto relative z-10 flex shrink-0">{action}</span>
+                <span className="pointer-events-auto relative z-10 ml-auto flex max-w-full shrink-0">
+                  {action}
+                </span>
               )}
             </div>
           </div>
@@ -451,7 +455,8 @@ function FleetReviewPopover({
   onClose: () => void
 }) {
   const { t } = useTranslation('updates')
-  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
+  const updateStatus = useUpdatesStore((s) => s.status)
+  const currentVersion = updateStatus?.current ?? null
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({})
   const kettuProgram = view.programs.find((p) => p.id === 'kettu') ?? null
@@ -547,14 +552,13 @@ function FleetReviewPopover({
               type="button"
               onClick={() => {
                 onClose()
-                openReleaseNotes({
-                  version: highestTargetVersion,
-                  fromVersion:
-                    currentVersion && currentVersion !== highestTargetVersion
-                      ? currentVersion
-                      : null,
-                  context: 'about',
-                })
+                openReleaseNotes(
+                  resolveFleetTargetReleaseNotesTarget({
+                    targetVersion: highestTargetVersion,
+                    currentVersion,
+                    localState: updateStatus?.state ?? null,
+                  }),
+                )
               }}
               className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
             >
@@ -618,10 +622,15 @@ function FleetReviewPopover({
                       variant={task.primary ? 'default' : 'secondary'}
                       disabled={busy}
                       aria-expanded={inlineCommand ? commandOpen : undefined}
+                      title={
+                        inlineCommand && commandOpen ? t('fleet.hideCommand') : task.actionLabel
+                      }
                       onClick={() => runTask(task)}
-                      className={CARD_BUTTON}
+                      className={cn(CARD_BUTTON, 'max-w-48')}
                     >
-                      {inlineCommand && commandOpen ? t('fleet.hideCommand') : task.actionLabel}
+                      <span className="truncate">
+                        {inlineCommand && commandOpen ? t('fleet.hideCommand') : task.actionLabel}
+                      </span>
                     </Button>
                   </div>
                 </div>
@@ -722,7 +731,7 @@ function FleetReviewPopover({
               }}
               className={CARD_BUTTON}
             >
-              {t('app.restart')}
+              {t('fleet.restartSelfAction')}
             </Button>
           ) : sections.showUpdateAll ? (
             <Button

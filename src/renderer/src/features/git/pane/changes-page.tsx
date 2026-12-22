@@ -18,7 +18,7 @@ import {
   LinkSquare02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ChangedFile, GitStatus } from '@shared/git'
+import { changeEntryKey, type ChangedFile, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
@@ -45,10 +45,17 @@ import { diffId, openFile } from '@renderer/stores/files'
 import { useViewStore } from '@renderer/stores/view'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
-import { projectRelative } from '../sync'
+import { lastLine, projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, useFileDiff } from '../use-git-data'
-import { committable, leftOutExcept, toggled, type TickState } from './commit-selection'
+import {
+  committable,
+  isFileLeftOut,
+  leftOutExcept,
+  resolveChangesDisplay,
+  toggled,
+  type TickState,
+} from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
 
 const NO_PATHS: readonly string[] = []
@@ -113,13 +120,13 @@ export function ChangesPage({
 
   // An opener, such as the popover's Commit…, picks the files and takes the box's focus.
   useEffect(() => {
-    if (!data || !ask) return
+    if (!data || error !== null || !ask) return
     const taken = takeCommitAsk(projectPath)
     if (!taken) return
     setLeftOut(projectPath, leftOutExcept(data, taken.only))
     updateCommitBox(projectPath, { andPush: taken.andPush })
     requestAnimationFrame(() => textarea.current?.focus())
-  }, [data, ask, projectPath, textarea])
+  }, [data, error, ask, projectPath, textarea])
 
   const files = useMemo(
     () =>
@@ -132,6 +139,15 @@ export function ChangesPage({
   }, [files])
 
   const leftOutSet = useMemo<ReadonlySet<string>>(() => new Set(leftOut), [leftOut])
+  const duplicatePaths = useMemo<ReadonlySet<string>>(() => {
+    const seen = new Set<string>()
+    const dupes = new Set<string>()
+    for (const file of files) {
+      if (seen.has(file.path)) dupes.add(file.path)
+      else seen.add(file.path)
+    }
+    return dupes
+  }, [files])
   const conflicted = useMemo(() => files.filter((file) => file.status === 'conflicted'), [files])
   const clean = useMemo(() => committable(files), [files])
   const { insertions, deletions } = useMemo(() => {
@@ -144,7 +160,7 @@ export function ChangesPage({
     return { insertions: ins, deletions: del }
   }, [clean])
   const ticked = useMemo(
-    () => clean.filter((file) => !leftOutSet.has(file.path)),
+    () => clean.filter((file) => !isFileLeftOut(file, leftOutSet)),
     [clean, leftOutSet],
   )
   const state: TickState =
@@ -211,16 +227,18 @@ export function ChangesPage({
     [projectPath],
   )
 
-  if (!data) {
-    return error ? (
+  const display = resolveChangesDisplay(changes)
+  if (display.kind === 'loading') {
+    return <Loading />
+  }
+  if (display.kind === 'error') {
+    return (
       <div className="px-1">
-        <ErrorRow message={error} />
+        <ErrorRow message={display.error} />
       </div>
-    ) : (
-      <Loading />
     )
   }
-  if (files.length === 0) {
+  if (display.kind === 'empty') {
     return (
       <div className="grid flex-1 place-items-center content-center gap-1.5 px-6 py-10 text-center">
         <span className="grid size-10 place-items-center rounded-xl bg-subtle text-icon">
@@ -232,29 +250,45 @@ export function ChangesPage({
     )
   }
 
+  const discardBlocked = blocked || display.listActionsPaused
+  const discardTooltip = blocked
+    ? t('pane.changes.discardBlocked')
+    : display.error !== null
+      ? lastLine(display.error) || display.error
+      : t('pane.changes.discardTicked')
+
   return (
     <div className={cn('flex flex-col gap-0.5', useSplitScroll && 'min-h-0 flex-1')}>
+      {display.error !== null && (
+        <div className="shrink-0 px-1 pb-1">
+          <ErrorRow message={display.error} />
+        </div>
+      )}
       {conflicted.length > 0 && (
         <>
           <PartHead>
             <span className="text-danger">{t('pane.changes.conflicts')}</span>
             <Count>{conflicted.length}</Count>
           </PartHead>
-          {conflicted.map((file) => (
-            <FileEntry
-              key={file.path}
-              status={status}
-              panelProjectPath={rowPanelProjectPath}
-              file={file}
-              ticked={false}
-              expanded={expandedPaths.has(file.path)}
-              shown={shownPath === file.path}
-              onTick={NO_OP_TICK}
-              onToggle={handleToggle}
-              blocked={blocked}
-              deferPaint
-            />
-          ))}
+          {conflicted.map((file) => {
+            const entryKey = changeEntryKey(file)
+            return (
+              <FileEntry
+                key={entryKey}
+                status={status}
+                panelProjectPath={rowPanelProjectPath}
+                file={file}
+                ticked={false}
+                expanded={expandedPaths.has(entryKey)}
+                shown={shownPath === file.path}
+                ambiguousPath={duplicatePaths.has(file.path)}
+                onTick={NO_OP_TICK}
+                onToggle={handleToggle}
+                blocked={discardBlocked}
+                deferPaint
+              />
+            )
+          })}
         </>
       )}
       {clean.length > 0 && (
@@ -265,7 +299,7 @@ export function ChangesPage({
               indeterminate={state === 'some'}
               aria-label={t('pane.changes.tickAll')}
               onCheckedChange={() =>
-                setLeftOut(projectPath, state === 'all' ? clean.map((f) => f.path) : [])
+                setLeftOut(projectPath, state === 'all' ? clean.map(changeEntryKey) : [])
               }
             />
             <span className="font-medium text-primary">
@@ -302,21 +336,22 @@ export function ChangesPage({
                 <Button
                   variant="quiet"
                   size="xs"
-                  disabled={ticked.length === 0 || blocked}
-                  onClick={() =>
+                  disabled={ticked.length === 0 || discardBlocked}
+                  onClick={() => {
+                    const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
+                    const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
                     openGitDialog(projectPath, {
                       kind: 'discard',
-                      paths: ticked.map((f) => f.path),
+                      entries,
+                      ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
                     })
-                  }
+                  }}
                   className="text-danger hover:text-danger"
                 >
                   {t('pane.changes.discard')}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>
-                {blocked ? t('pane.changes.discardBlocked') : t('pane.changes.discardTicked')}
-              </TooltipContent>
+              <TooltipContent>{discardTooltip}</TooltipContent>
             </Tooltip>
           </div>
           {useVirtual ? (
@@ -330,18 +365,20 @@ export function ChangesPage({
             >
               {(index) => {
                 const file = clean[index]!
+                const entryKey = changeEntryKey(file)
                 return (
-                  <div key={file.path} className="pb-0.5">
+                  <div key={entryKey} className="pb-0.5">
                     <FileEntry
                       status={status}
                       panelProjectPath={rowPanelProjectPath}
                       file={file}
-                      ticked={!leftOutSet.has(file.path)}
+                      ticked={!isFileLeftOut(file, leftOutSet)}
                       expanded={false}
                       shown={shownPath === file.path}
+                      ambiguousPath={duplicatePaths.has(file.path)}
                       onTick={handleTick}
                       onToggle={handleToggle}
-                      blocked={blocked}
+                      blocked={discardBlocked}
                     />
                   </div>
                 )
@@ -353,38 +390,46 @@ export function ChangesPage({
               onScroll={handlePlainScroll}
               className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain"
             >
-              {clean.map((file) => (
+              {clean.map((file) => {
+                const entryKey = changeEntryKey(file)
+                return (
+                  <FileEntry
+                    key={entryKey}
+                    status={status}
+                    panelProjectPath={rowPanelProjectPath}
+                    file={file}
+                    ticked={!isFileLeftOut(file, leftOutSet)}
+                    expanded={expandedPaths.has(entryKey)}
+                    shown={shownPath === file.path}
+                    ambiguousPath={duplicatePaths.has(file.path)}
+                    onTick={handleTick}
+                    onToggle={handleToggle}
+                    blocked={discardBlocked}
+                    deferPaint
+                  />
+                )
+              })}
+            </div>
+          ) : (
+            clean.map((file) => {
+              const entryKey = changeEntryKey(file)
+              return (
                 <FileEntry
-                  key={file.path}
+                  key={entryKey}
                   status={status}
                   panelProjectPath={rowPanelProjectPath}
                   file={file}
-                  ticked={!leftOutSet.has(file.path)}
-                  expanded={expandedPaths.has(file.path)}
+                  ticked={!isFileLeftOut(file, leftOutSet)}
+                  expanded={expandedPaths.has(entryKey)}
                   shown={shownPath === file.path}
+                  ambiguousPath={duplicatePaths.has(file.path)}
                   onTick={handleTick}
                   onToggle={handleToggle}
-                  blocked={blocked}
+                  blocked={discardBlocked}
                   deferPaint
                 />
-              ))}
-            </div>
-          ) : (
-            clean.map((file) => (
-              <FileEntry
-                key={file.path}
-                status={status}
-                panelProjectPath={rowPanelProjectPath}
-                file={file}
-                ticked={!leftOutSet.has(file.path)}
-                expanded={expandedPaths.has(file.path)}
-                shown={shownPath === file.path}
-                onTick={handleTick}
-                onToggle={handleToggle}
-                blocked={blocked}
-                deferPaint
-              />
-            ))
+              )
+            })
           )}
         </>
       )}
@@ -413,6 +458,7 @@ const FileEntry = memo(function FileEntry({
   ticked,
   expanded,
   shown,
+  ambiguousPath,
   onTick,
   onToggle,
   blocked,
@@ -425,8 +471,10 @@ const FileEntry = memo(function FileEntry({
   expanded: boolean
   /** The panel's diff tab shows this file's change. */
   shown: boolean
-  onTick: (path: string, on: boolean) => void
-  onToggle: (path: string) => void
+  /** True when another change row shares `file.path` (e.g. staged deletion + untracked file). */
+  ambiguousPath: boolean
+  onTick: (key: string, on: boolean) => void
+  onToggle: (key: string) => void
   blocked: boolean
   /** Applies content-visibility containment to collapsed rows outside VirtualRows. */
   deferPaint?: boolean
@@ -458,10 +506,15 @@ const FileEntry = memo(function FileEntry({
   const openProjectFile = (): void => {
     if (inProject !== null) openFile(targetFolder, inProject, null, KEPT)
   }
+  const entryKey = changeEntryKey(file)
   const discardFile = (): void => {
-    openGitDialog(status.projectPath, { kind: 'discard', paths: [file.path] })
+    openGitDialog(status.projectPath, {
+      kind: 'discard',
+      entries: [{ path: file.path, status: file.status }],
+      ...(ambiguousPath ? {} : { paths: [file.path] }),
+    })
   }
-  const handleToggleSelf = (): void => onToggle(file.path)
+  const handleToggleSelf = (): void => onToggle(entryKey)
   const armActions = (): void => {
     if (!actionsMounted) setActionsMounted(true)
   }
@@ -501,7 +554,7 @@ const FileEntry = memo(function FileEntry({
           checked={ticked}
           disabled={conflicted}
           aria-label={t('pane.changes.tick', { name })}
-          onCheckedChange={(on) => onTick(file.path, on)}
+          onCheckedChange={(on) => onTick(entryKey, on)}
         />
         <button
           type="button"
@@ -615,7 +668,14 @@ const FileEntry = memo(function FileEntry({
         </DropdownMenu>
       )}
       {expanded && (
-        <InlineDiff id={panelId} name={name} status={status} file={file} onOpenTab={openDiffTab} />
+        <InlineDiff
+          id={panelId}
+          name={name}
+          status={status}
+          file={file}
+          onOpenTab={openDiffTab}
+          onOpenFile={inProject !== null ? openProjectFile : undefined}
+        />
       )}
     </div>
   )
@@ -663,12 +723,14 @@ function InlineDiff({
   status,
   file,
   onOpenTab,
+  onOpenFile,
 }: {
   id: string
   name: string
   status: GitStatus
   file: ChangedFile
   onOpenTab: () => void
+  onOpenFile?: () => void
 }) {
   const { t } = useTranslation('git')
   const { data, error, retry } = useFileDiff(status.projectPath, file, true)
@@ -702,7 +764,15 @@ function InlineDiff({
       view.kind === 'binary'
         ? t('pane.changes.binary')
         : view.kind === 'too-large'
-          ? t('pane.changes.tooLarge')
+          ? view.reason === 'diff-too-large'
+            ? view.canOpenFullDiff
+              ? t('pane.changes.tooLarge')
+              : t('pane.changes.tooLargeDiff')
+            : view.reason === 'long-lines'
+              ? view.canOpenFullDiff
+                ? t('pane.changes.tooLargeLongLinesInline')
+                : t('pane.changes.tooLargeLongLines')
+              : t('pane.changes.tooLargeFile')
           : view.kind === 'renamed-only'
             ? t('pane.changes.renamedOnly', { oldPath: view.oldPath })
             : view.kind === 'empty-added'
@@ -710,12 +780,21 @@ function InlineDiff({
               : view.kind === 'empty-deleted'
                 ? t('pane.changes.emptyDeleted')
                 : t('pane.changes.same')
+    const showOpenFile = view.kind === 'too-large' && !view.canOpenFullDiff
     body = (
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
         <p className="min-w-0 text-small text-tertiary [overflow-wrap:anywhere]">{message}</p>
-        <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
-          {t('pane.changes.openFullDiff')}
-        </Button>
+        {showOpenFile ? (
+          onOpenFile && (
+            <Button variant="quiet" size="xs" onClick={onOpenFile} className="shrink-0">
+              {t('pane.changes.openInFiles')}
+            </Button>
+          )
+        ) : (
+          <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
+            {t('pane.changes.openFullDiff')}
+          </Button>
+        )}
       </div>
     )
   } else {
@@ -742,25 +821,34 @@ function InlineDiff({
         <div data-inline-diff-scroll="" className="max-h-88 overflow-auto overscroll-contain">
           <Diff
             path={file.path}
+            oldPath={file.oldPath}
             oldText={view.oldText}
             newText={view.newText}
+            patch={view.patch}
             overflow="scroll"
             layout="unified"
             className="git-inline-diff"
           />
         </div>
-        {view.truncated && (
+        {(view.partial || view.truncated) && (
           <div className="flex items-center justify-between gap-2 border-t border-subtle bg-subtle/60 px-3 py-1.5 text-small text-tertiary">
             <span className="min-w-0 truncate">
-              {view.totalLines !== null
-                ? t('pane.changes.truncated', {
-                    shown: view.shownLines,
-                    total: view.totalLines,
-                  })
-                : t('pane.changes.truncatedGeneric')}
+              {view.partial
+                ? view.truncated && view.totalLines !== null
+                  ? t('pane.changes.partialPatchTruncated', {
+                      shown: view.shownLines,
+                      total: view.totalLines,
+                    })
+                  : t('pane.changes.partialPatch')
+                : view.totalLines !== null
+                  ? t('pane.changes.truncated', {
+                      shown: view.shownLines,
+                      total: view.totalLines,
+                    })
+                  : t('pane.changes.truncatedGeneric')}
             </span>
             <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
-              {t('pane.changes.openFullDiff')}
+              {view.partial ? t('pane.changes.openInTab') : t('pane.changes.openFullDiff')}
             </Button>
           </div>
         )}

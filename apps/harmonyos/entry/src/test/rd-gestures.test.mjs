@@ -247,3 +247,14 @@ test('resizing or cancelling with pending work prevents late input from the old 
   wait(500);
   assert.deepEqual(events, ['release', 'release']);
 });
+
+test('direct taps land under the finger before and after the phone turns', t => {
+  const { g, events, tap, wait } = setup(t, false);
+  // The picture fills the width in portrait and the height in landscape.
+  for (const [width, height, finger] of [[360, 800, point(90, 349.375)], [800, 360, point(240, 90)]]) {
+    g.layout(width, height, 1920, 1080);
+    tap(finger);
+    wait(330);
+    assert.deepEqual(events.at(-1), { kind: 'mouseButton', action: 'click', button: 'left', x: 0.25, y: 0.25 });
+  }
+});
