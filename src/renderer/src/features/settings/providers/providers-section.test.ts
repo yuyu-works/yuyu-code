@@ -625,6 +625,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isMac: true,
   isWindows: false,
   isWeb: false,
+  TITLE_ROW: 44,
 }))
 
 vi.mock('../settings-dialog', () => ({
