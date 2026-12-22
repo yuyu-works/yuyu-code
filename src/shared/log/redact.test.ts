@@ -85,6 +85,18 @@ describe('createRedactor', () => {
     )
   })
 
+  it('masks configured values and named fields inside serialized log records', () => {
+    const configured = 'plugin-configured-secret-123'
+    const redact = createRedactor({ secrets: () => [configured] })
+    const record = JSON.stringify({
+      message: `configured=${configured} {"access_token":"json-field-secret-456"}`,
+    })
+    const masked = JSON.parse(redact(record)) as { message: string }
+    expect(masked.message).not.toContain(configured)
+    expect(masked.message).not.toContain('json-field-secret-456')
+    expect(masked.message).toContain(REDACTED)
+  })
+
   it.each([
     ['api_key=abc123', `api_key=${REDACTED}`],
     ['"accessToken": "xyz"', `"accessToken": "${REDACTED}"`],

@@ -52,6 +52,7 @@ beforeAll(async () => {
 
 interface End<Out> extends PortChannel<Out> {
   raw(message: unknown): void
+  sent: unknown[]
 }
 
 /** Two ends of a port that carries only what JSON can, as the real ones do. */
@@ -60,12 +61,15 @@ function pair(): [End<AgentToPluginHost>, End<PluginHostToAgent>] {
     let listener: ((data: unknown) => void) | null = null
     const queued: unknown[] = []
     const closers: (() => void)[] = []
+    const sent: unknown[] = []
     let open = true
     const self = {
       peer: null as End<unknown> | null,
       deliver: (data: unknown) => (listener ? listener(data) : queued.push(data)),
+      sent,
       raw: (message: unknown) => {
         if (!open) return
+        sent.push(message)
         const copy: unknown = JSON.parse(JSON.stringify(message))
         const peer = self.peer as unknown as { deliver(data: unknown): void }
         queueMicrotask(() => peer.deliver(copy))
@@ -118,6 +122,7 @@ function setup(
   options?: {
     redact?: (pluginId: string, text: string) => string
     askPermission?: (id: string, permission: string) => Promise<boolean>
+    logSecrets?: () => Iterable<string>
   },
 ): Setup {
   const scripts = new Map<string, string>()
@@ -146,6 +151,7 @@ function setup(
     functions,
     askPermission: options?.askPermission,
     ...(options?.redact ? { redact: options.redact } : {}),
+    ...(options?.logSecrets ? { logSecrets: options.logSecrets } : {}),
     log: () => {},
     timings: { startMs: 1000, idleStopMs: 50, crashWindowMs: 200 },
   })
@@ -178,6 +184,15 @@ async function code(run: Promise<unknown>): Promise<string> {
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('the plugin host over its port', () => {
+  it('passes configured plugin secrets to the plugin host log', async () => {
+    const secret = 'plugin-log-secret-12345'
+    const { client, add, agentEnd } = setup({}, { logSecrets: () => [secret] })
+    add('secret-log', 'exports.run = () => 1')
+    await client.activate('secret-log', 'command:run')
+
+    expect(agentEnd().sent).toContainEqual({ type: 'log-secrets', values: [secret] })
+  })
+
   it('gates image access on an active script and never transfers a grant across reloads', async () => {
     const askPermission = vi.fn(async () => true)
     const { client, add } = setup({}, { askPermission })

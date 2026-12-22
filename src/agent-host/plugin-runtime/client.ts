@@ -58,6 +58,8 @@ export interface PluginHostClientOptions {
   onStatus?(plugins: PluginStatus[], dropped: readonly string[]): void
   /** Masks secrets and host paths before storing a plugin log line in memory. */
   redact?(pluginId: string, text: string): string
+  /** Supplies plugin secret values to the plugin host's process log redactor. */
+  logSecrets?(): Iterable<string>
   now?(): number
   timings?: PluginHostClientTimings
 }
@@ -444,6 +446,7 @@ export class PluginHostClient {
       this.settleIdle()
     })
     port.onMessage((data) => this.receive(port, data))
+    this.pushLogSecrets(port)
     const disabled = this.status()
       .filter((plugin) => plugin.state === 'disabled')
       .map(({ id, reason }) => ({ id, reason }))
@@ -454,6 +457,20 @@ export class PluginHostClient {
     }
     this.waiters.clear()
     this.settleIdle()
+  }
+
+  /** Sends the current plugin secret values to the process that writes plugin-host.log. */
+  updateLogSecrets(): void {
+    if (this.port) this.pushLogSecrets(this.port)
+  }
+
+  private pushLogSecrets(port: PortChannel<AgentToPluginHost>): void {
+    const values = this.options.logSecrets?.()
+    if (!values) return
+    port.send({
+      type: 'log-secrets',
+      values: [...values].filter((value): value is string => typeof value === 'string' && value !== ''),
+    })
   }
 
   /** Unloads every plugin and lets the plugin host go, for good. */

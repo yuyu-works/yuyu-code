@@ -205,6 +205,8 @@ export type AgentToPluginHost =
   | { type: 'enable'; requestId: number; pluginId: string }
   // The plugins disabled before this process started, which a restart must not enable.
   | { type: 'restore'; disabled: { id: string; reason: PluginCrashReason | null }[] }
+  // Secret values that the process must mask in its own log file.
+  | { type: 'log-secrets'; values: string[] }
   // The answer to a function-call.
   | { type: 'function-result'; callId: number; result: unknown }
   | { type: 'function-result'; callId: number; error: PluginCallFailure }

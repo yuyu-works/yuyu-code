@@ -3,7 +3,7 @@
 // under Node.js.
 
 import { readFile } from 'node:fs/promises'
-import { writeLog } from '@shared/log/process-log'
+import { addLogSecret, writeLog } from '@shared/log/process-log'
 import {
   isPluginId,
   isPluginScript,
@@ -67,6 +67,12 @@ function servePort(
     const message = data as AgentToPluginHost
     if (message.type === 'restore') {
       if (Array.isArray(message.disabled)) manager.restore(message.disabled)
+      return
+    }
+    if (message.type === 'log-secrets') {
+      if (Array.isArray(message.values)) {
+        for (const value of message.values) if (typeof value === 'string') addLogSecret(value)
+      }
       return
     }
     if (message.type === 'function-result') {

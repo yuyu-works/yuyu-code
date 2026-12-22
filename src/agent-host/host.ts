@@ -44,7 +44,7 @@ import type {
   PublishPlan,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
-import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
+import { addLogSecret, flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
 import {
   carryOf,
   servedInProject,
@@ -1393,6 +1393,7 @@ export class AgentHost {
       }
     },
     redact: (_pluginId, text) => this.redactPluginLog(text),
+    logSecrets: () => this.allPluginSecretValues(),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   private readonly pluginScripts = new InstalledScripts(this.pluginHost, (pluginId, error) =>
@@ -7486,6 +7487,8 @@ export class AgentHost {
       )
       if (changedIds.length > 0) {
         this.pluginSecrets = held
+        for (const value of this.allPluginSecretValues()) addLogSecret(value)
+        this.pluginHost.updateLogSecrets()
         const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
         if (firstLoad) {
           this.memory.invalidateOverviewCache()
