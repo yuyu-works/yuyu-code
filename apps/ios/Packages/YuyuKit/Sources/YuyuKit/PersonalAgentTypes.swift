@@ -647,7 +647,7 @@ public enum PersonalAgentHelpers {
       if let localHostId {
         normalizedDeliverableSourceHostId(sourceHostId, localHostId: localHostId)
       } else {
-        sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines).flatMap { $0.isEmpty ? nil : $0 }
+        (trimmedHost?.isEmpty == false) ? trimmedHost : nil
       }
     let cleanSession = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
     return DeliverableRPCScope(
@@ -683,6 +683,7 @@ public enum PersonalAgentHelpers {
   /// Reorders non-personal Bots in a strip without letting any drag displace pinned Personal Agents.
   public static func moveKeepingPersonalFirst(
     _ movingId: String,
+    let trimmedHost = sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines)
     to targetId: String,
     shownIds: [String],
     personalIds: Set<String>,

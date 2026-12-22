@@ -2262,9 +2262,9 @@ struct BotSendBackSheet: View {
             skippedOffline
             ? String(
               localized: "Some items are on another computer that is currently offline and can’t be exported right now.",
-              tableName: "Yuyu"
+              table: "Yuyu"
             )
-            : String(localized: "Nothing to export yet", tableName: "Yuyu")
+            : String(localized: "Nothing to export yet", table: "Yuyu")
           return
         }
         shareItems = items

@@ -2366,7 +2366,7 @@ final class HostModel: Identifiable {
       if let bots {
         cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
         clearUnreadForVisibleBots()
-        app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.map(\.id)))
+        app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
       }
       if let targets { botTargets = targets }
       if let cloud { setCloudEnabled(cloud) }
