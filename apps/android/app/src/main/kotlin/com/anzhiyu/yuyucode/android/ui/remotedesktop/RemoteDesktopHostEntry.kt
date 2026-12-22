@@ -80,8 +80,8 @@ internal fun remoteDesktopSetupExplanation(
     )
     !status.permissionsReady -> {
         val missing = buildList {
-            if (!status.permissions.screenRecording) add(YuyuStrings.t("Screen Recording"))
-            if (!status.permissions.accessibility) add(YuyuStrings.t("Accessibility"))
+            if (!status.permissions.screenRecording) add(YuyuStrings.t("Mac screen permission"))
+            if (!status.permissions.accessibility) add(YuyuStrings.t("Mac control permission"))
         }.joinToString(" & ")
         if (missing.isNotEmpty()) {
             YuyuStrings.tf(

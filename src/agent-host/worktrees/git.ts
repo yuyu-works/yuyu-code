@@ -180,6 +180,71 @@ export async function verifyWorktreeDotGit(
   return { ok: true, gitDir }
 }
 
+export async function exists(target: string): Promise<boolean> {
+  try {
+    await lstat(target)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    throw error
+  }
+}
+
+export interface ListedWorktree {
+  path: string
+  head: string | null
+  branch: string | null
+  bare: boolean
+  detached: boolean
+  prunable: boolean
+}
+
+/** Reads what `git worktree list --porcelain -z` prints, the main worktree first. */
+export function parseWorktreeList(stdout: string): ListedWorktree[] {
+  const listed: ListedWorktree[] = []
+  let current: ListedWorktree | null = null
+  for (const field of stdout.split('\0')) {
+    if (field.startsWith('worktree ')) {
+      current = {
+        path: field.slice('worktree '.length),
+        head: null,
+        branch: null,
+        bare: false,
+        detached: false,
+        prunable: false,
+      }
+      listed.push(current)
+    } else if (current && field.startsWith('HEAD ')) {
+      const oid = field.slice('HEAD '.length).trim()
+      current.head = COMMIT_OID_RE.test(oid) ? oid : null
+    } else if (current && field.startsWith('branch refs/heads/')) {
+      current.branch = field.slice('branch refs/heads/'.length)
+    } else if (current && field === 'bare') {
+      current.bare = true
+    } else if (current && field === 'detached') {
+      current.detached = true
+    } else if (current && (field === 'prunable' || field.startsWith('prunable '))) {
+      current.prunable = true
+    }
+  }
+  return listed
+}
+
+/**
+ * A rebase or bisect stopped on its way has a commit of its own checked out, which tells nothing
+ * about the branch it goes back to.
+ */
+export async function stoppedMidway(worktreePath: string, platform: Platform): Promise<boolean> {
+  const linked = await verifyWorktreeDotGit(worktreePath, platform)
+  if (!linked.ok) return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  for (const name of ['rebase-merge', 'rebase-apply', 'BISECT_START']) {
+    if (await exists(p.join(linked.gitDir, name))) return true
+  }
+  return false
+}
+
 /** Normalizes a project-relative repository path with `/` separators; null if absolute or escaping. */
 function normalizeRelativeRepoPath(value: string): string | null {
   if (value.includes('\0')) return null
@@ -427,17 +492,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return false
   }
 
-  async function exists(target: string): Promise<boolean> {
-    try {
-      await lstat(target)
-      return true
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') return false
-      throw error
-    }
-  }
-
   async function isDirectory(target: string): Promise<boolean> {
     try {
       return (await stat(target)).isDirectory()
@@ -529,44 +583,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return false
   }
 
-  interface ListedWorktree {
-    path: string
-    head: string | null
-    branch: string | null
-    bare: boolean
-    detached: boolean
-    prunable: boolean
-  }
-
   async function listWorktrees(projectPath: string): Promise<ListedWorktree[]> {
     const result = await git(projectPath, ['worktree', 'list', '--porcelain', '-z'])
     if (!ok(result)) throw gitError('git worktree list', result)
-    const listed: ListedWorktree[] = []
-    let current: ListedWorktree | null = null
-    for (const field of result.stdout.split('\0')) {
-      if (field.startsWith('worktree ')) {
-        current = {
-          path: field.slice('worktree '.length),
-          head: null,
-          branch: null,
-          bare: false,
-          detached: false,
-          prunable: false,
-        }
-        listed.push(current)
-      } else if (current && field.startsWith('HEAD ')) {
-        const oid = field.slice('HEAD '.length).trim()
-        current.head = COMMIT_OID_RE.test(oid) ? oid : null
-      } else if (current && field.startsWith('branch refs/heads/')) {
-        current.branch = field.slice('branch refs/heads/'.length)
-      } else if (current && field === 'bare') {
-        current.bare = true
-      } else if (current && field === 'detached') {
-        current.detached = true
-      } else if (current && (field === 'prunable' || field.startsWith('prunable '))) {
-        current.prunable = true
-      }
-    }
+    const listed = parseWorktreeList(result.stdout)
     return Promise.all(
       listed.map(async (entry) => ({
         ...entry,
@@ -1763,19 +1783,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return false
   }
 
-  /**
-   * A rebase or bisect stopped on its way has a commit of its own checked out, which tells nothing
-   * about the branch it goes back to.
-   */
-  async function stoppedMidway(worktreePath: string): Promise<boolean> {
-    const linked = await verifyWorktreeDotGit(worktreePath, platform)
-    if (!linked.ok) return true
-    for (const name of ['rebase-merge', 'rebase-apply', 'BISECT_START']) {
-      if (await exists(p.join(linked.gitDir, name))) return true
-    }
-    return false
-  }
-
   interface RepositoryState extends WorktreeInspection {
     /** What the worktree has checked out is not in the base, or git cannot tell. */
     checkoutUnmerged: boolean
@@ -1849,7 +1856,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const branchMerged = head !== null && (await isMerged(repoPath, head, baseOid, targets))
     let checkoutUnmerged = false
-    if (own?.detached && (await stoppedMidway(worktreePath))) {
+    if (own?.detached && (await stoppedMidway(worktreePath, platform))) {
       checkoutUnmerged = true
     } else if (checkedOut !== null) {
       checkoutUnmerged =
