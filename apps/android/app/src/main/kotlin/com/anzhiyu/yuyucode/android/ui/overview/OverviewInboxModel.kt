@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -654,7 +654,7 @@ private fun resolveInboxRowTitle(
                     ?.lineSequence()
                     ?.map { it.trim() }
                     ?.firstOrNull { it.isNotEmpty() }
-                    ?: McpCall.displayTitle(tool.title).trim().takeIf { it.isNotEmpty() }
+                    ?: tool.displayTitle.trim().takeIf { it.isNotEmpty() }
                     ?: requestHeadline(req, entry.hostState.name)
                 cmd to true
             } else {

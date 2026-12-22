@@ -109,6 +109,7 @@ import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.startValues
+import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1098,7 +1099,7 @@ fun NewSubSessionScreen(
                     Spacer(Modifier.height(12.dp))
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     Spacer(Modifier.height(10.dp))
-                    Text(text = modeOption.name, style = YuyuType.section, color = colors.ink3)
+                    Text(text = modeOption.shownName, style = YuyuType.section, color = colors.ink3)
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
@@ -1123,7 +1124,7 @@ fun NewSubSessionScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = choice.name,
+                                    text = choice.shownName,
                                     style = YuyuType.tag.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
                                     color = if (active) colors.primaryInk else colors.ink,
                                 )

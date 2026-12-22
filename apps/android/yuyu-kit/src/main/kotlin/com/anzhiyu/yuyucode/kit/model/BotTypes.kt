@@ -1704,6 +1704,8 @@ data class BotRequest(
     val queueAt: Double? = null,
     val inPlace: Boolean? = null,
     val waitingTitle: String? = null,
+    /** What [waitingTitle] says when Kettu wrote it; counts only beside one. See `shownWaitingTitle`. */
+    val waitingTitleTemplate: HostMessage? = null,
     val escalatedEntryId: String? = null,
     val escalatedSessionId: String? = null,
     val delivery: BotDelivery? = null,

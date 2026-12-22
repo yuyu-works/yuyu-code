@@ -4226,7 +4226,7 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
         is ThreadEntry.User -> entry.entry.content.plainText().contains(query, ignoreCase = true)
         is ThreadEntry.Agent -> entry.entry.markdown.contains(query, ignoreCase = true)
         is ThreadEntry.Thought -> entry.entry.markdown.contains(query, ignoreCase = true)
-        is ThreadEntry.Tool -> entry.entry.title.contains(query, ignoreCase = true) ||
+        is ThreadEntry.Tool -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||
             (entry.entry.rawInput?.contains(query, ignoreCase = true) == true)
         is ThreadEntry.Notice -> entry.entry.shownTitle.contains(query, ignoreCase = true) ||
             (entry.entry.shownDescription?.contains(query, ignoreCase = true) == true)
@@ -4245,7 +4245,7 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
         is ThreadEntry.BotSshAccess -> entry.entry.alias.contains(query, ignoreCase = true) ||
             entry.entry.endpoint.contains(query, ignoreCase = true) ||
             entry.entry.reason.contains(query, ignoreCase = true)
-        is ThreadEntry.BotWorkRequest -> entry.entry.toolTitle.contains(query, ignoreCase = true) ||
+        is ThreadEntry.BotWorkRequest -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||
             entry.entry.workSessionTitle.contains(query, ignoreCase = true) ||
             (entry.entry.reason?.contains(query, ignoreCase = true) == true)
         is ThreadEntry.BotChannelReply -> entry.entry.body.contains(query, ignoreCase = true) ||

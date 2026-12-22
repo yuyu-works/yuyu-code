@@ -828,6 +828,8 @@ data class ToolEntry(
     val planVersion: Int? = null,
     val structured: JsonElement? = null,
     val elicitation: AskedElicitation? = null,
+    /** What [title] says when Kettu wrote it; null again once the agent gave the call one of its own. */
+    val titleTemplate: HostMessage? = null,
 ) {
     @Serializable(with = ToolKindSerializer::class)
     enum class Kind(val rawValue: String) {
@@ -986,6 +988,9 @@ data class PendingPermission(
         val note: Boolean? = null,
         /** What an option that is remembered covers, for `wordedName` to say. */
         val ruleMeta: JsonObject? = null,
+        /** What Kettu wrote, for `wordedName` and `shownDescription`; an agent's own words have none. */
+        val nameTemplate: HostMessage? = null,
+        val descriptionTemplate: HostMessage? = null,
     )
 
     @Serializable
@@ -1047,6 +1052,8 @@ sealed class PermissionResult {
         val note: String? = null,
         val device: FromDevice? = null,
         val fields: List<AnsweredField>? = null,
+        /** What [name] says when Kettu wrote it, for `shownName`. */
+        val nameTemplate: HostMessage? = null,
     )
 }
 
@@ -1063,6 +1070,7 @@ private object PermissionResultSerializer : KSerializer<PermissionResult> {
                     put("optionId", value.optionId)
                     put("kind", value.kind.rawValue)
                     value.details?.name?.let { put("name", it) }
+                    value.details?.nameTemplate?.let { put("nameTemplate", ModelJson.encodeToJsonElement(it)) }
                     value.details?.questions?.let { put("questions", ModelJson.encodeToJsonElement(it)) }
                     value.details?.note?.let { put("note", it) }
                     value.details?.device?.let { put("device", ModelJson.encodeToJsonElement(it)) }
@@ -1092,6 +1100,7 @@ private object PermissionResultSerializer : KSerializer<PermissionResult> {
                 ?.let { ModelJson.decodeFromJsonElement<FromDevice>(it) },
             fields = obj["fields"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<List<AnsweredField>>(it) },
+            nameTemplate = HostMessage.fromJson(obj["nameTemplate"]),
         )
         val hasDetails = details.name != null || details.questions != null || details.note != null ||
             details.device != null || details.fields != null

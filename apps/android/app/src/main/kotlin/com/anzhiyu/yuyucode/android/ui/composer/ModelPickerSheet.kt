@@ -170,6 +170,8 @@ import com.anzhiyu.yuyucode.kit.model.planTier
 import com.anzhiyu.yuyucode.kit.model.switches
 import com.anzhiyu.yuyucode.kit.model.tightest
 import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -2485,10 +2487,11 @@ private fun PermissionModeRow(
     val colors = Palette.colors
     val fg = if (dangerous) colors.dangerStrong else colors.ink
     val isPending = !pendingHint.isNullOrBlank()
+    val description = choice.shownDescription
     val subtitle = when {
-        isPending && !choice.description.isNullOrBlank() -> "$pendingHint \u00B7 ${choice.description}"
+        isPending && !description.isNullOrBlank() -> "$pendingHint \u00B7 $description"
         isPending -> pendingHint
-        else -> choice.description
+        else -> description
     }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -2522,7 +2525,7 @@ private fun PermissionModeRow(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = choice.name,
+                text = choice.shownName,
                 style = YuyuType.body.copy(
                     fontSize = 15.sp,
                     fontWeight = if (selected || isPending) FontWeight.Medium else FontWeight.Normal,

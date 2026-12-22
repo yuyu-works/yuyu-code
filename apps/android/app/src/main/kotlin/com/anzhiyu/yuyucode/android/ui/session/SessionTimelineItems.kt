@@ -210,6 +210,7 @@ import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.util.Locale
 
@@ -4153,7 +4154,7 @@ private fun RequestEntryCard(
                     val label = when (res.optionId) {
                         KETTU_ALLOW_BOT_MCP_OPTION_ID -> YuyuStrings.t("Always allowed for this Bot")
                         KETTU_ALLOW_SESSION_OPTION_ID -> YuyuStrings.t("Allowed in this session")
-                        else -> res.details?.name ?: if (allowed) YuyuStrings.t("Allowed") else YuyuStrings.t("Denied")
+                        else -> res.details?.shownName ?: if (allowed) YuyuStrings.t("Allowed") else YuyuStrings.t("Denied")
                     }
                     val extra = buildList {
                         res.details?.note?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -4175,7 +4176,7 @@ private fun RequestEntryCard(
                     t.elicitation != null || t.permission?.elicitation != null -> YuyuIcon.Mcp
                     else -> toolKindIcon(t.toolKind)
                 },
-                title = t.label?.takeIf { it.isNotBlank() } ?: t.title,
+                title = t.label?.takeIf { it.isNotBlank() } ?: t.displayTitle,
                 detail = subtitle,
                 statusText = statusLabel,
                 tone = tone,
@@ -4564,7 +4565,7 @@ private fun RequestEntryCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Bot,
-                title = McpCall.displayTitle(e.toolTitle).ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
+                title = e.displayTitle.ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
                 detail = e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,
@@ -5447,7 +5448,7 @@ internal fun resolveBuiltinSshMcpTool(tool: ToolEntry): Pair<String, String?>? {
 internal fun humanizeToolTitle(tool: ToolEntry): String {
     ToolNames.ofMcp(tool)?.let { return it.name }
     resolveBuiltinSshMcpTool(tool)?.first?.let { return it }
-    tool.label?.takeIf { it.isNotBlank() }?.let { return it }
+    (tool.label?.takeIf { it.isNotBlank() } ?: tool.titleTemplate?.text)?.let { return it }
     val raw = tool.title.trim()
     PluginToolName.parse(raw)?.let { return "${it.plugin} · ${it.tool}" }
     return when {

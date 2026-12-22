@@ -218,6 +218,7 @@ import com.anzhiyu.yuyucode.kit.model.scope
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.stripLeadingBotMention
 import com.anzhiyu.yuyucode.kit.model.switches
+import com.anzhiyu.yuyucode.kit.yuyu.shownChoiceName
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -1032,10 +1033,9 @@ fun ComposerTray(
         ) {
             val activeModeOption = modeOption
             if (pendingMode != null && activeModeOption != null) {
-                val targetModeName = activeModeOption.pendingValueName ?: pendingMode.value
                 ModeSwitchBanner(
+                    option = activeModeOption,
                     pending = pendingMode,
-                    modeName = targetModeName,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING) {
                         {
                             haptics.contextClick()
@@ -1558,13 +1558,8 @@ fun ComposerTray(
                 )
 
                 if (modeOption != null) {
-                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                    val modeName = modeOption.valueName
                     ComposerModeIconButton(
-                        modeValue = modeValue,
-                        modeName = modeName,
-                        pending = modeOption.pending,
-                        pendingModeName = modeOption.pendingValueName,
+                        option = modeOption,
                         open = showModePicker,
                         enabled = !isArchived && !sessionState.switchTaken,
                         showShortLabel = true,
@@ -2924,10 +2919,7 @@ internal fun ComposerPlusButton(
  */
 @Composable
 internal fun ComposerModeIconButton(
-    modeValue: String,
-    modeName: String,
-    pending: ConfigOption.Pending? = null,
-    pendingModeName: String? = null,
+    option: ConfigOption,
     open: Boolean = false,
     enabled: Boolean = true,
     showShortLabel: Boolean = false,
@@ -2935,16 +2927,19 @@ internal fun ComposerModeIconButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val shownValue = pending?.value ?: modeValue
-    val shownName = pending?.let { pendingModeName?.takeIf { n -> n.isNotBlank() } ?: it.value } ?: modeName
-    val dangerous = isFullAccessMode(shownValue, shownName)
+    val pending = option.pending
+    val modeValue = pending?.value ?: option.stringValue.orEmpty()
+    // The icon and full access go by the computer's own name, which stays the same in any language.
+    val modeName = option.choiceName(modeValue).ifBlank { modeValue }
+    val shownName = option.shownChoiceName(modeValue).ifBlank { modeValue }
+    val dangerous = isFullAccessMode(modeValue, modeName)
     val a11yLabel = if (pending != null) {
         pendingModeBannerMessage(pending, shownName)
     } else {
         YuyuStrings.tf("Mode, %@", shownName)
     }
-    val shortLabel = remember(shownValue, shownName, YuyuStrings.currentLocale) {
-        compactModeLabel(shownName.ifBlank { shownValue })
+    val shortLabel = remember(modeName, shownName, YuyuStrings.currentLocale) {
+        compactModeLabel(modeName, shownName)
     }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -2988,7 +2983,7 @@ internal fun ComposerModeIconButton(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 YuyuIconView(
-                    icon = permissionModeIcon(shownValue, shownName),
+                    icon = permissionModeIcon(modeValue, modeName),
                     size = 16.dp,
                     tint = tint,
                 )
@@ -3049,7 +3044,7 @@ internal fun ComposerModeIconButton(
             contentAlignment = Alignment.Center,
         ) {
             YuyuIconView(
-                icon = permissionModeIcon(shownValue, shownName),
+                icon = permissionModeIcon(modeValue, modeName),
                 size = 18.dp,
                 tint = if (dangerous) colors.dangerStrong else colors.ink,
             )
@@ -3467,13 +3462,14 @@ internal fun ModelComposerPill(
 
 @Composable
 internal fun ModeSwitchBanner(
+    option: ConfigOption,
     pending: ConfigOption.Pending,
-    modeName: String,
     onCancel: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val modeName = option.choiceName(pending.value)
     val dangerous = isFullAccessMode(pending.value, modeName)
-    val message = pendingModeBannerMessage(pending, modeName)
+    val message = pendingModeBannerMessage(pending, option.shownChoiceName(pending.value))
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4868,14 +4864,15 @@ private fun SheetSearchBar(
 // 文本、附件读取与模式名辅助函数
 // ============================================================================
 
-internal fun compactModeLabel(raw: String): String {
-    val lower = raw.lowercase(Locale.ROOT)
+/** A mode in a word or two, by the computer's own name for it; others by the name [shown]. */
+internal fun compactModeLabel(name: String, shown: String): String {
+    val lower = name.lowercase(Locale.ROOT)
     return when {
         "bypass" in lower || "full" in lower || "danger" in lower -> YuyuStrings.t("Bypass")
         "accept" in lower && "edit" in lower -> YuyuStrings.t("Auto-edit")
         "plan" in lower -> YuyuStrings.t("Plan")
         "default" in lower || "ask" in lower -> YuyuStrings.t("Ask")
-        else -> raw
+        else -> shown
     }
 }
 

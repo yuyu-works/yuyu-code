@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.yuyu.shownError
 
 /** Live Update lifecycle phases ordered by display priority: WAITING > RUNNING > ERROR > DONE > IDLE. */
 enum class LiveUpdatePhase {
@@ -349,7 +350,7 @@ class LiveUpdateReducer {
         val agentName: String?,
         val title: String?,
         val description: String?,
-        val error: String?,
+        val lastTurn: LastTurn?,
         val limitLabel: String?,
         val limitResetsAtMs: Long?,
         val startedAtMs: Long,
@@ -798,7 +799,7 @@ class LiveUpdateReducer {
             leadReplySummary = replySummary,
             leadPlan = if (redacted) null else currentTransient.plan,
             leadPlanItems = if (redacted) emptyList() else currentTransient.planItems,
-            leadError = if (redacted) null else currentTransient.error,
+            leadError = if (redacted) null else currentTransient.lastTurn?.shownError,
             limitLabel = if (redacted) null else currentTransient.limitLabel,
             limitResetsAtMs = currentTransient.limitResetsAtMs,
             startedAtMs = currentTransient.startedAtMs,
@@ -927,7 +928,7 @@ class LiveUpdateReducer {
             agentName = current.agentName,
             title = current.title,
             description = current.description,
-            error = current.lastTurn?.error,
+            lastTurn = current.lastTurn,
             limitLabel = current.lastTurn?.limit?.label,
             limitResetsAtMs = current.lastTurn?.limit?.resetsAt?.toLong(),
             startedAtMs = prev.startedAtMs,
@@ -966,7 +967,7 @@ class LiveUpdateReducer {
             agentName = prev.agentName,
             title = prev.title,
             description = prev.description,
-            error = null,
+            lastTurn = null,
             limitLabel = null,
             limitResetsAtMs = null,
             startedAtMs = prev.startedAtMs,

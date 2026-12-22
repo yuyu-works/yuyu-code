@@ -883,6 +883,8 @@ data class LastTurn(
     /** Scheduled auto-continue timestamp (epoch ms) after a rate-limit reset; null when not scheduled. */
     val continuesAt: Double? = null,
     val switchAgentNoticeId: String? = null,
+    /** What [error] says when Kettu wrote it, for `shownError`. */
+    val errorTemplate: HostMessage? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
     enum class Reason(val rawValue: String) {
@@ -1587,6 +1589,8 @@ data class ConfigOption(
     val defaultValue: Boolean? = null,
     /** Scheduled value change waiting on the current turn, background work, or process restart. */
     val pending: Pending? = null,
+    /** What Kettu wrote, for `shownName`; an agent's own words have none. */
+    val nameTemplate: HostMessage? = null,
 ) {
     @Serializable(with = PendingConfigWaitSerializer::class)
     enum class PendingWait(val rawValue: String) {
@@ -1638,6 +1642,9 @@ data class ConfigOption(
         val modelId: String? = null,
         /** Value of the choice this one is shown as: the same model under another name. */
         val shownAs: String? = null,
+        /** What Kettu wrote, for `shownName` and `shownDescription`; an agent's own words have none. */
+        val nameTemplate: HostMessage? = null,
+        val descriptionTemplate: HostMessage? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */

@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.util.Locale
 
 // ============================================================================
@@ -2000,6 +2001,8 @@ data class BotWorkRequestEntry(
     val permissionResult: PermissionResult? = null,
     val reason: String? = null,
     val after: String? = null,
+    /** What [toolTitle] says when Kettu wrote it. */
+    val toolTitleTemplate: HostMessage? = null,
 ) {
     val waits: Boolean get() = permission != null && permissionResult == null
 }
