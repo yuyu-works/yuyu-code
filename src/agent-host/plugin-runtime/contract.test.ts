@@ -27,6 +27,14 @@ import {
 } from '@shared/plugin-host'
 import { PLUGIN_MEMORY_DEADLINES, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import {
+  PAGE_CELL_STATES,
+  PAGE_ICONS,
+  PAGE_JOB_STATES,
+  PAGE_WIDTH_CLASSES,
+  PLUGIN_PAGE_COMPONENTS,
+  PLUGIN_PAGE_LIMITS,
+} from '@shared/plugin-pages'
+import {
   PLATFORM_LIMITS,
   PLATFORM_PERMISSION_RISK,
   PLUGIN_CAPABILITIES,
@@ -102,6 +110,7 @@ interface Contract {
   format: number
   platforms: Record<string, Entry & { type: string; required?: string[] }>
   capabilities: Record<string, Entry & { platform: number; type: string }>
+  components: Record<string, Entry & { capability: string }>
   policies: Record<string, Entry>
   permissions: Record<string, Entry & { risk: string; capability?: string }>
   calls: Record<string, Entry & { permission: string | null }>
@@ -179,6 +188,10 @@ describe('the plugin API contract', () => {
         'view.kind': PLUGIN_VIEW_KINDS,
         'view.icon': PLUGIN_VIEW_ICONS,
         'view.tone': PLUGIN_VIEW_TONES,
+        'page.widthClass': PAGE_WIDTH_CLASSES,
+        'page.icon': PAGE_ICONS,
+        'page.jobState': PAGE_JOB_STATES,
+        'page.cellState': PAGE_CELL_STATES,
         'link.template': PLUGIN_LINK_CARD_TEMPLATES,
         'bot.replyMode': BOT_CHANNEL_REPLY_MODES,
         'network.method': METHODS,
@@ -195,6 +208,11 @@ describe('the plugin API contract', () => {
       platform: 2,
       type: 'YuyuPluginExtensionV2',
     })
+    expect(contract.capabilities['yuyu.pages@1']).toMatchObject({
+      platform: 2,
+      type: 'YuyuPagesCapability',
+    })
+    expect(sorted(Object.keys(contract.components))).toEqual(sorted(PLUGIN_PAGE_COMPONENTS))
     const info = yuyuCalls([], undefined, () => true)['yuyu.api.info']!.run(
       { pluginId: 'test', permissions: [] },
       [],
@@ -311,6 +329,7 @@ describe('the plugin API contract', () => {
         denialChars: DENIAL_REASON_CHARS,
       },
       views: PLUGIN_VIEW_LIMITS,
+      pages: PLUGIN_PAGE_LIMITS,
       refs: {
         ...PLUGIN_REF_LIMITS,
         searchMs: PLUGIN_REF_DEADLINE_MS,

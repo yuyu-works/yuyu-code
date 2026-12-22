@@ -21,6 +21,12 @@
       "platform": 2,
       "type": "YuyuPluginExtensionV2"
     },
+    "yuyu.pages@1": {
+      "since": "unreleased",
+      "stability": "trial",
+      "platform": 2,
+      "type": "YuyuPagesCapability"
+    },
     "yuyu.profiles@1": {
       "since": "unreleased",
       "stability": "trial",
@@ -29,7 +35,173 @@
       "host": "desktop"
     }
   },
-  "components": {},
+  "components": {
+    "text": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "icon": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "badge": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "button": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "empty": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "error": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "skeleton": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "section": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "stack": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "toolbar": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "tabs": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "form": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "fieldRow": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "detail": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "menu": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "dialog": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "textInput": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "textArea": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "numberField": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "select": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "switch": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "segmented": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "mediaPicker": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "optionsPopover": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "profilePicker": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "submitSummary": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "imageComposer": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "ideaCards": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "mediaGrid": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "mediaViewer": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "batchRow": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    },
+    "progress": {
+      "since": "unreleased",
+      "stability": "trial",
+      "capability": "yuyu.pages@1"
+    }
+  },
   "policies": {
     "marketplace.review": {
       "since": "unreleased",
@@ -72,6 +244,12 @@
         "access": "inject",
         "sync": false
       }
+    },
+    "yuyu.pages": {
+      "since": "unreleased",
+      "stability": "trial",
+      "scope": "window",
+      "maxInvalidatesPerSecond": 2
     },
     "yuyu.profiles.list": {
       "since": "unreleased",
@@ -435,6 +613,11 @@
       "stability": "trial",
       "permission": null
     },
+    "yuyu.pages.invalidate": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.pages"
+    },
     "yuyu.profiles.list": {
       "since": "unreleased",
       "stability": "trial",
@@ -667,6 +850,21 @@
       "since": "0.1.0",
       "stability": "trial",
       "permission": null
+    },
+    "yuyu.page.data": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.pages"
+    },
+    "yuyu.page.action": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.pages"
+    },
+    "yuyu.page.closed": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.pages"
     }
   },
   "fields": {
@@ -1396,6 +1594,72 @@
       "host_offline": "0.2.2",
       "unavailable": "0.2.2",
       "failed": "0.2.2"
+    },
+    "page.widthClass": {
+      "wide": "unreleased",
+      "narrow": "unreleased"
+    },
+    "page.icon": {
+      "alert": "unreleased",
+      "bell": "unreleased",
+      "branch": "unreleased",
+      "bug": "unreleased",
+      "calendar": "unreleased",
+      "chart": "unreleased",
+      "check": "unreleased",
+      "clock": "unreleased",
+      "code": "unreleased",
+      "comment": "unreleased",
+      "database": "unreleased",
+      "file": "unreleased",
+      "flag": "unreleased",
+      "folder": "unreleased",
+      "globe": "unreleased",
+      "info": "unreleased",
+      "link": "unreleased",
+      "list": "unreleased",
+      "lock": "unreleased",
+      "mail": "unreleased",
+      "play": "unreleased",
+      "plus": "unreleased",
+      "pull-request": "unreleased",
+      "reload": "unreleased",
+      "rocket": "unreleased",
+      "search": "unreleased",
+      "settings": "unreleased",
+      "sparkles": "unreleased",
+      "star": "unreleased",
+      "tag": "unreleased",
+      "tool": "unreleased",
+      "trash": "unreleased",
+      "user": "unreleased",
+      "image": "unreleased",
+      "images": "unreleased"
+    },
+    "page.jobState": {
+      "awaitingConsent": "unreleased",
+      "declined": "unreleased",
+      "expired": "unreleased",
+      "queued": "unreleased",
+      "submitting": "unreleased",
+      "running": "unreleased",
+      "downloading": "unreleased",
+      "succeeded": "unreleased",
+      "partial": "unreleased",
+      "failed": "unreleased",
+      "cancelled": "unreleased",
+      "unknown": "unreleased"
+    },
+    "page.cellState": {
+      "waiting": "unreleased",
+      "queued": "unreleased",
+      "running": "unreleased",
+      "ready": "unreleased",
+      "failed": "unreleased",
+      "blocked": "unreleased",
+      "stopped": "unreleased",
+      "missing": "unreleased",
+      "unknown": "unreleased"
     }
   },
   "limits": {
@@ -1666,6 +1930,26 @@
       "stability": "trial",
       "values": {
         "asksPerTenMinutes": 10
+      }
+    },
+    "pages": {
+      "since": "unreleased",
+      "stability": "trial",
+      "direction": "maximum",
+      "values": {
+        "bytes": 262144,
+        "nodes": 300,
+        "depth": 8,
+        "formFields": 30,
+        "thumbnails": 50,
+        "promptChars": 8000,
+        "textChars": 2000,
+        "labelChars": 120,
+        "nameChars": 40,
+        "options": 50,
+        "headerActions": 3,
+        "invalidatesPerSecond": 2,
+        "history": 4
       }
     }
   },

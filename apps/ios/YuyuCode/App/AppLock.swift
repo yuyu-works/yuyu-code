@@ -1,8 +1,8 @@
 import Foundation
-import YuyuKit
 import LocalAuthentication
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Face ID or the passcode when the user turned it on: before Kettu shows, before an answer that
 /// allows an agent's request, and before choosing Full access in the composer.
@@ -103,6 +103,16 @@ final class AppLock {
   static func mayChooseFullAccess() async -> Bool {
     guard UserDefaults.standard.bool(forKey: fullAccessKey) else { return true }
     if case .confirmed = await confirm(reason: String(localized: "Choose Full access")) { return true }
+    return false
+  }
+
+  /// Whether turning off the Full access verification setting is allowed after authentication.
+  static func mayDisableFullAccessGuard() async -> Bool {
+    if case .confirmed = await confirm(
+      reason: String(localized: "Turn off Full access verification", table: "Yuyu"))
+    {
+      return true
+    }
     return false
   }
 

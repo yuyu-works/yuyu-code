@@ -14,6 +14,7 @@ import {
   isBotGrantLevel,
   isBotChangeFailReason,
   isBotProposerInfo,
+  isBotReassignRef,
   isBotRequestSourceKind,
   isBotTargetAccessOutcome,
   type BotAvatar,
@@ -23,6 +24,7 @@ import {
   type BotDeliverable,
   type BotGrantLevel,
   type BotProposerInfo,
+  type BotReassignRef,
   type BotRequestSourceKind,
   type BotRequestStatus,
   type BotSessionRef,
@@ -2506,6 +2508,12 @@ export interface BotReceiptJob {
   waitsFor?: string
   /** Deliverables produced by this job. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this target was chosen. */
+  routingReason?: string
+  /** Set when this job was replaced by reassigning it elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this job was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
 }
 
 /**
@@ -2612,6 +2620,7 @@ export interface BotHandoffDispatchRef {
   status: BotRequestStatus
   sessionId: string | null
   targetHostId: string | null
+  targetHostName?: string
   projectPath: string
   projectName: string
 }
@@ -2620,6 +2629,8 @@ export interface BotHandoffDispatchRef {
 export interface BotHandoffEntry {
   kind: 'bot_handoff'
   id: string
+  /** Persistent handoff record ID (`ho-...`) used by `bots.reassign`. */
+  handoffId?: string
   botId: string
   botName: string
   botHandle: string
@@ -2631,6 +2642,22 @@ export interface BotHandoffEntry {
   dispatches?: BotHandoffDispatchRef[]
   /** Structured deliverables produced while fulfilling this handoff. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this Bot was selected. */
+  routingReason?: string
+  /** Target computer ID where the handed-off work runs (null = Home Host). */
+  targetHostId?: string | null
+  /** Display name of the target computer. */
+  targetHostName?: string
+  /** Target project path when known; empty when running in the Bot workspace. */
+  projectPath?: string
+  /** Target project or workspace display name. */
+  projectName?: string
+  /** True when running in the target Bot's own workspace rather than a project; false explicitly clears workspace on updates. */
+  workspace?: boolean
+  /** Set when this handoff was replaced by reassigning the job elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this handoff was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
   /** True when handed off from another Bot's main chat (renders compact inline event row). */
   fromBot?: true
   /** The job's short title; absent on rows written before titles. */
@@ -4613,6 +4640,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       )
     case 'bot_handoff':
       return (
+        (value.handoffId === undefined || typeof value.handoffId === 'string') &&
         typeof value.botId === 'string' &&
         typeof value.botName === 'string' &&
         typeof value.botHandle === 'string' &&
@@ -4622,6 +4650,16 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
         (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable)) &&
+        (value.routingReason === undefined || typeof value.routingReason === 'string') &&
+        (value.targetHostId === undefined ||
+          value.targetHostId === null ||
+          typeof value.targetHostId === 'string') &&
+        (value.targetHostName === undefined || typeof value.targetHostName === 'string') &&
+        (value.projectPath === undefined || typeof value.projectPath === 'string') &&
+        (value.projectName === undefined || typeof value.projectName === 'string') &&
+        (value.workspace === undefined || typeof value.workspace === 'boolean') &&
+        (value.reassignedTo === undefined || isBotReassignRef(value.reassignedTo)) &&
+        (value.reassignedFrom === undefined || isBotReassignRef(value.reassignedFrom)) &&
         (value.fromBot === undefined || value.fromBot === true) &&
         (value.title === undefined || typeof value.title === 'string') &&
         (value.endedAt === undefined || typeof value.endedAt === 'number') &&
@@ -5280,7 +5318,10 @@ function isBotReceiptJob(value: unknown): value is BotReceiptJob {
     (value.level === undefined || isBotGrantLevel(value.level)) &&
     (value.sessionId === null || typeof value.sessionId === 'string') &&
     typeof value.status === 'string' &&
-    (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable))
+    (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable)) &&
+    (value.routingReason === undefined || typeof value.routingReason === 'string') &&
+    (value.reassignedTo === undefined || isBotReassignRef(value.reassignedTo)) &&
+    (value.reassignedFrom === undefined || isBotReassignRef(value.reassignedFrom))
   )
 }
 
@@ -5292,6 +5333,7 @@ function isBotHandoffDispatchRef(value: unknown): value is BotHandoffDispatchRef
     typeof value.status === 'string' &&
     (value.sessionId === null || typeof value.sessionId === 'string') &&
     (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+    (value.targetHostName === undefined || typeof value.targetHostName === 'string') &&
     typeof value.projectPath === 'string' &&
     typeof value.projectName === 'string'
   )

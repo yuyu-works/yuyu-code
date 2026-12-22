@@ -7,6 +7,7 @@ import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { windowHosts } from '@renderer/stores/window-host'
 import {
   goBack,
   goForward,
@@ -41,6 +42,8 @@ export function historyKey(platform: string): 'y' | 'h' {
  * not deleted for good.
  */
 export function canShow(view: HistoryView): boolean {
+  if (view.kind === 'plugin-page')
+    return view.hostId === null && windowHosts().includes(view.hostId)
   if (view.kind === 'session') return listed(view.sessionId)
   if (view.kind === 'new') return !view.parentId || listed(view.parentId)
   if (view.kind === 'routine') {
