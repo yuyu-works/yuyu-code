@@ -36,6 +36,7 @@ import {
 } from './manifest'
 
 const tempDirs: string[] = []
+const activeHosts: ClientNativePluginHost[] = []
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'kettu-native-host-'))
@@ -43,9 +44,33 @@ async function makeTempDir(): Promise<string> {
   return dir
 }
 
+function createHost(
+  deps: ConstructorParameters<typeof ClientNativePluginHost>[0],
+): ClientNativePluginHost {
+  const host = new ClientNativePluginHost(deps)
+  activeHosts.push(host)
+  return host
+}
+
+async function flushHostRegistry(host: ClientNativePluginHost): Promise<void> {
+  // Drain fire-and-forget registry writes (such as onAutoDisabled -> void saveRegistry()) before
+  // removing baseDir so writeFileAtomic never races with rm(dir) and triggers ENOTEMPTY.
+  let pending: Promise<void> | undefined
+  for (;;) {
+    const next = (host as unknown as { saveQueue?: Promise<void> }).saveQueue
+    if (!next || next === pending) break
+    pending = next
+    await next
+  }
+}
+
 afterEach(async () => {
   setLocale('en')
   vi.useRealTimers()
+  for (const host of activeHosts.splice(0)) {
+    await host.dispose()
+    await flushHostRegistry(host)
+  }
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -157,7 +182,7 @@ describe('按操作系统过滤与最小净化环境变量', () => {
   it('Dynamic Island 仅在 darwin 显示，Windows 和 Linux 下自动过滤且拒绝安装', async () => {
     const baseDir = await makeTempDir()
     const makeHost = (platform: NodeJS.Platform, arch = 'x64') =>
-      new ClientNativePluginHost({
+      createHost({
         baseDir,
         appVersion: '0.1.51',
         platform,
@@ -196,7 +221,7 @@ describe('按操作系统过滤与最小净化环境变量', () => {
 
   it('never falls back to an app release for an independent channel', async () => {
     const requested: string[] = []
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir: await makeTempDir(),
       appVersion: '0.1.0',
       platform: 'darwin',
@@ -297,7 +322,7 @@ describe('通用子进程守卫：1 分钟内连续崩溃 3 次自动停用', ()
     }
 
     const spawned: FakeManagedProcess[] = []
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.51',
       platform: 'darwin',
@@ -392,7 +417,7 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
     let settingsIslandEnabled = true
     const helpers: FakeIslandHelper[] = []
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.51',
       platform: 'darwin',
@@ -495,7 +520,7 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
     expect(helpers[0]!.sent.some((m) => m.type === 'quit')).toBe(true)
 
     // 4. 模拟应用重启：即使随包 helper 仍在磁盘且旧开关曾为真，由于用户已主动卸载，绝不偷偷重装回来
-    const restartedHost = new ClientNativePluginHost({
+    const restartedHost = createHost({
       baseDir,
       appVersion: '0.1.51',
       platform: 'darwin',
@@ -548,7 +573,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const syncedPaths: Array<{ installed: boolean; enabled: boolean; binaryPath: string | null }> =
       []
     const makeHost = (appVersion: string) => {
-      const host = new ClientNativePluginHost({
+      const host = createHost({
         baseDir,
         appVersion,
         platform: 'darwin',
@@ -662,7 +687,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     await writeFile(bundledBinary, v53Bytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
 
-    const host53 = new ClientNativePluginHost({
+    const host53 = createHost({
       baseDir,
       appVersion: '0.1.53',
       platform: 'darwin',
@@ -677,7 +702,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     // 模拟 0.1.63 随包二进制与已验签摘要不匹配 -> 同步拒绝并安全保留 0.1.53
     const badBytes = Buffer.from('#!/bin/sh\necho tampered\n', 'utf8')
     await writeFile(bundledBinary, badBytes)
-    const host63 = new ClientNativePluginHost({
+    const host63 = createHost({
       baseDir,
       appVersion: '0.1.63',
       platform: 'darwin',
@@ -776,7 +801,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     let failRestart = false
     const restartedVersions: string[] = []
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -826,7 +851,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     // 重启 Kettu 时即使本地存在更老的随包二进制（1.0.0），绝不降级覆盖已独立升级的 1.1.0
     const bundledOld = join(await makeTempDir(), 'yuyu-island')
     await writeFile(bundledOld, v100Bytes)
-    const reopened = new ClientNativePluginHost({
+    const reopened = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -876,7 +901,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
       ),
     }
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -974,7 +999,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const sessionListeners = new Set<(count: number) => void>()
 
     let serveV2Manifest = false
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.76',
       platform: 'darwin',
@@ -1449,7 +1474,7 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
     }
     const spawnedPaths: string[] = []
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.82',
       platform: 'darwin',
@@ -1529,7 +1554,7 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
 describe('localized IPC, host lifecycle, and cached error state', () => {
   it('returns English and Chinese messages for IPC argument and host lifecycle errors', async () => {
     const baseDir = await makeTempDir()
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -1600,7 +1625,7 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
     const spawned: FakeManagedProcess[] = []
     const snapshots: { id: string; installError: string | null; runDetail: string | null }[][] = []
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
