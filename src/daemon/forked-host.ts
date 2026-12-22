@@ -148,10 +148,14 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     }
   }
 
-  /** Kills a process that stopped answering; it restarts as after a crash. */
-  kill(): void {
+  /**
+   * Kills a process that stopped answering; it restarts as after a crash. With `blameless`, for
+   * one that hung in what it was given to run, it never counts as crashing too often.
+   */
+  kill(blameless = false): void {
     if (this.status !== 'ready' || !this.child) return
     this.config.log.error('It stopped answering; killing it')
+    if (blameless) this.policy.reset()
     this.child.kill('SIGKILL')
   }
 

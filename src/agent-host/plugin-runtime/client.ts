@@ -123,6 +123,8 @@ export class PluginHostClient {
   private readonly deactivatedGeneration = new Map<string, number>()
   private readonly invocations = new Map<string, PluginInvocationContext>()
   private statuses = new Map<string, PluginStatus>()
+  /** When the plugin host hung in each plugin's script, of which the next process knows nothing. */
+  private readonly hangs = new Map<string, number[]>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
   /** The secrets each loaded script holds, by what it asked for, which both hosts' logs mask. */
@@ -160,6 +162,7 @@ export class PluginHostClient {
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
     this.optional.delete(pluginId)
+    this.hangs.delete(pluginId)
     const needsDeactivate = this.holdsScript(pluginId)
     try {
       if (this.port && needsDeactivate) {
@@ -390,6 +393,7 @@ export class PluginHostClient {
 
   /** Lets a plugin that crashed too often be woken again. */
   async enable(pluginId: string): Promise<void> {
+    this.hangs.delete(pluginId)
     const wasDisabled = this.statuses.get(pluginId)?.state === 'disabled'
     if (this.port) {
       try {
@@ -462,8 +466,12 @@ export class PluginHostClient {
     return [...this.statuses.values()]
   }
 
-  /** The plugin host's port, when the process is ready; it replaces the one before it. */
-  attach(port: PortChannel<AgentToPluginHost>): void {
+  /**
+   * The plugin host's port, when the process is ready; it replaces the one before it. `hungIn` is
+   * the plugin whose script the process before it hung in.
+   */
+  attach(port: PortChannel<AgentToPluginHost>, hungIn?: string): void {
+    const hung = hungIn === undefined ? undefined : this.hungAgain(hungIn)
     if (this.stopped || !this.wanted) {
       port.close()
       return
@@ -492,13 +500,21 @@ export class PluginHostClient {
     const disabled = this.status()
       .filter((plugin) => plugin.state === 'disabled')
       .map(({ id, reason }) => ({ id, reason }))
-    if (disabled.length > 0) port.send({ type: 'restore', disabled })
+    if (disabled.length > 0 || hung) port.send({ type: 'restore', disabled, hung })
     for (const waiter of this.waiters) {
       clearTimeout(waiter.timer)
       waiter.resolve()
     }
     this.waiters.clear()
     this.settleIdle()
+  }
+
+  /** Notes that the plugin host hung in the plugin's script, and gives every time it did. */
+  private hungAgain(id: string): { id: string; at: number[] } | undefined {
+    if (!this.plugins.has(id)) return undefined
+    const at = [...(this.hangs.get(id) ?? []), this.now()]
+    this.hangs.set(id, at)
+    return { id, at }
   }
 
   /** Every secret a loaded script holds now. */
