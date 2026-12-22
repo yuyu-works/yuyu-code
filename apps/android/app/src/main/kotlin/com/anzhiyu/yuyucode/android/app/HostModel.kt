@@ -4029,7 +4029,7 @@ class HostModel(
         routingMode: BotRoutingMode? = null,
     ): Result<BotPersonalState> = runCatching {
         if (!_state.value.supportsPersonalAgent) {
-            throw IllegalStateException("Personal Agent is not supported on this computer.")
+            throw IllegalStateException("Personal Assistant is not supported on this computer.")
         }
         val state = client.setPersonalBot(botId, routingMode)
         hostCache.updatePersonalBot(state.personalBotId, state.routingMode)
@@ -4043,7 +4043,7 @@ class HostModel(
     /** Reassigns a Bot work request or handoff to another Bot or self work (`bots.reassign`). */
     suspend fun reassignBotWork(params: BotReassignParams): Result<BotReassignResult> = runCatching {
         if (!_state.value.supportsPersonalAgent) {
-            throw IllegalStateException("Personal Agent is not supported on this computer.")
+            throw IllegalStateException("Personal Assistant is not supported on this computer.")
         }
         val result = client.reassignBotWork(params)
         result.request?.let { hostCache.apply(HostEventMessage.BotRequestUpdated(it)) }

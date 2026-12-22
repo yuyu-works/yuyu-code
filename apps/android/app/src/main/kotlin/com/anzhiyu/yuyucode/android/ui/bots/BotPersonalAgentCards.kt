@@ -1257,7 +1257,7 @@ fun BotReassignSheet(
         resolveReassignSelfBot(hostState.bots, originBotId, personalBot)
     }
     val selfBotId = selfBot?.id ?: originBotId ?: hostState.effectivePersonalBotId
-    val selfName = selfBot?.name ?: YuyuStrings.t("Personal Agent")
+    val selfName = selfBot?.name ?: YuyuStrings.t("Personal Assistant")
     val isCurrentlySelf = isReassignCurrentlySelf(request.currentTargetBotId, selfBotId)
 
     fun submit(target: BotReassignTarget, targetName: String, busyKey: String, promptOverride: String? = null) {

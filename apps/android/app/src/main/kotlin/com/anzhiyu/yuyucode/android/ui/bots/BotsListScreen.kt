@@ -401,9 +401,9 @@ fun BotsListScreen(
                             .onSuccess {
                                 app.showToast(
                                     if (makePersonal) {
-                                        YuyuStrings.t("Set as your Personal Agent")
+                                        YuyuStrings.t("Set as your Personal Assistant")
                                     } else {
-                                        YuyuStrings.t("Removed Personal Agent role")
+                                        YuyuStrings.t("Removed Personal Assistant role")
                                     },
                                 )
                             }

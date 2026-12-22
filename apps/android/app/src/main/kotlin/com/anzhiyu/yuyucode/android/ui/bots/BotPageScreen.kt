@@ -377,9 +377,9 @@ fun BotPageScreen(
                             .onSuccess {
                                 app.showToast(
                                     if (nextId != null) {
-                                        YuyuStrings.t("Set as your Personal Agent")
+                                        YuyuStrings.t("Set as your Personal Assistant")
                                     } else {
-                                        YuyuStrings.t("Removed Personal Agent role")
+                                        YuyuStrings.t("Removed Personal Assistant role")
                                     },
                                 )
                             }
@@ -987,9 +987,9 @@ private fun BotPageTopBar(
                             text = {
                                 Text(
                                     text = if (isPersonalAgent) {
-                                        YuyuStrings.t("Remove Personal Agent role")
+                                        YuyuStrings.t("Remove Personal Assistant role")
                                     } else {
-                                        YuyuStrings.t("Set as Personal Agent")
+                                        YuyuStrings.t("Set as Personal Assistant")
                                     },
                                     style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
                                     color = colors.ink,

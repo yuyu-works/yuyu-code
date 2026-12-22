@@ -1266,9 +1266,9 @@ internal fun BotActionSheet(
                 BotSheetActionRow(
                     icon = YuyuIcon.Sparkles,
                     label = if (item.isPersonalAgent) {
-                        YuyuStrings.t("Remove Personal Agent role")
+                        YuyuStrings.t("Remove Personal Assistant role")
                     } else {
-                        YuyuStrings.t("Set as Personal Agent")
+                        YuyuStrings.t("Set as Personal Assistant")
                     },
                     iconTint = if (item.isPersonalAgent) colors.ink2 else colors.primaryInk,
                     onClick = {

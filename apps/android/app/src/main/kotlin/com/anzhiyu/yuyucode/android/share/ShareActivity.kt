@@ -655,7 +655,7 @@ private fun ShareSheetScreen(
             val segmentOptions = remember(personalSegmentVisible) {
                 if (personalSegmentVisible) {
                     listOf(
-                        ShareTargetSegment.PERSONAL_AGENT to YuyuStrings.t("Personal Agent"),
+                        ShareTargetSegment.PERSONAL_AGENT to YuyuStrings.t("Personal Assistant (tab)"),
                         ShareTargetSegment.RECENT_SESSION to YuyuStrings.t("Recent session"),
                         ShareTargetSegment.NEW_SESSION to YuyuStrings.t("New session"),
                     )
@@ -703,12 +703,12 @@ private fun ShareSheetScreen(
                     YuyuCard {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = YuyuStrings.t("No Personal Agent set up yet"),
+                                text = YuyuStrings.t("No Personal Assistant set up yet"),
                                 style = YuyuType.rowTitle,
                                 color = colors.ink,
                             )
                             Text(
-                                text = YuyuStrings.t("Pick a Bot below, or set an Assistant in Bot settings."),
+                                text = YuyuStrings.t("Pick a Bot below, or set a Personal Assistant in Bot settings."),
                                 style = YuyuType.facts,
                                 color = colors.ink3,
                             )
