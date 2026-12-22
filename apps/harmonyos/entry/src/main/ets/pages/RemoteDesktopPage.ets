@@ -23,7 +23,7 @@ import type { AppStore } from '../state/AppStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import { desktopHeight, desktopLayout } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout } from '../state/RemoteDesktopLayout';
-import { RemoteDesktopOrientation } from '../state/RemoteDesktopOrientation';
+import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
@@ -99,6 +99,7 @@ export struct RemoteDesktopPage {
     read: readOrientation,
     write: writeOrientation,
   });
+  private statusBar: RemoteDesktopStatusBar = new RemoteDesktopStatusBar(showStatusBar);
 
   aboutToAppear(): void {
     this.syncOrientation();
@@ -106,13 +107,13 @@ export struct RemoteDesktopPage {
 
   aboutToDisappear(): void {
     this.orientation.leave();
-    showStatusBar(true);
+    this.statusBar.hide(false);
   }
 
   // Tablets and unfolded screens already turn on their own.
   private syncOrientation(): void {
     this.phone = hasPhoneScreen();
-    showStatusBar(this.security.locked);
+    this.statusBar.hide(!this.security.locked);
     if (this.phone && !this.security.locked) this.orientation.enter();
     else this.orientation.leave();
   }
