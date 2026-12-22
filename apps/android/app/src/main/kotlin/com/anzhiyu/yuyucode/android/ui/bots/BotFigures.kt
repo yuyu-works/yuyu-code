@@ -238,48 +238,61 @@ internal fun BotFigure(
             }
             // Read all per-frame motion state inside graphicsLayer / Canvas draw lambdas so
             // animating avatars never recompose per frame.
-            // Outer graphicsLayer applies mid-body rotation + vertical jump; inner graphicsLayer
-            // applies foot-anchored squash/stretch + state loop, matching desktop `monster.css`.
-            Canvas(
+            // A move carries the figure and what floats beside it: the outer layer turns it about its
+            // middle and lifts it, the inner one squashes it from its feet. The state's loop then
+            // moves the figure alone, matching desktop `monster.css`.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val live = controller.isMotionActive
-                        val moveTx = if (live) controller.moveTransform else FigureTransform.Identity
-                        val loopTx = if (live) controller.loopTransform else FigureTransform.Identity
+                        val moveTx = if (controller.isMotionActive) controller.moveTransform else FigureTransform.Identity
                         transformOrigin = TransformOrigin(0.5f, 0.52f)
                         translationY = moveTx.translationYFraction * this.size.height
-                        rotationZ = moveTx.rotationDeg + loopTx.rotationDeg
+                        rotationZ = moveTx.rotationDeg
                     }
                     .graphicsLayer {
-                        val live = controller.isMotionActive
-                        val moveTx = if (live) controller.moveTransform else FigureTransform.Identity
-                        val loopTx = if (live) controller.loopTransform else FigureTransform.Identity
+                        val moveTx = if (controller.isMotionActive) controller.moveTransform else FigureTransform.Identity
                         transformOrigin = TransformOrigin(0.5f, 0.92f)
-                        translationY = loopTx.translationYFraction * this.size.height
-                        scaleX = moveTx.scaleX * loopTx.scaleX
-                        scaleY = moveTx.scaleY * loopTx.scaleY
-                        alpha = figure.fade ?: 1f
+                        scaleX = moveTx.scaleX
+                        scaleY = moveTx.scaleY
                     },
             ) {
-                val live = controller.isMotionActive
-                painter.drawBodyWithExpressions(
-                    scope = this,
-                    library = library,
-                    set = set,
-                    preset = preset,
-                    state = state,
-                    outfit = outfit,
-                    compact = compact,
-                    figure = figure,
-                    mood = if (live) controller.moveSnapshot.mood else null,
-                    blinkScaleY = if (live) controller.blinkScaleY else 1f,
-                    gazeX = if (live) controller.gazeX.value else 0f,
-                    gazeY = if (live) controller.gazeY.value else 0f,
-                )
-            }
-            if (figure.beside.isNotEmpty()) {
-                Canvas(modifier = Modifier.fillMaxSize()) { painter.draw(this, figure, figure.beside) }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val loopTx = if (controller.isMotionActive) controller.loopTransform else FigureTransform.Identity
+                            transformOrigin = TransformOrigin(0.5f, 0.92f)
+                            translationY = loopTx.translationYFraction * this.size.height
+                            scaleX = loopTx.scaleX
+                            scaleY = loopTx.scaleY
+                            alpha = figure.fade ?: 1f
+                        },
+                ) {
+                    val live = controller.isMotionActive
+                    painter.drawBodyWithExpressions(
+                        scope = this,
+                        library = library,
+                        set = set,
+                        preset = preset,
+                        state = state,
+                        outfit = outfit,
+                        compact = compact,
+                        figure = figure,
+                        mood = if (live) controller.moveSnapshot.mood else null,
+                        blinkScaleY = if (live) controller.blinkScaleY else 1f,
+                        gazeX = if (live) controller.gazeX.value else 0f,
+                        gazeY = if (live) controller.gazeY.value else 0f,
+                        gazeLook = if (live) controller.gazeLook.value else 0f,
+                    )
+                }
+                if (figure.beside.isNotEmpty()) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        // A face for a moment takes the place of what says the state.
+                        val mood = if (controller.isMotionActive) controller.moveSnapshot.mood else null
+                        if (mood == null) painter.draw(this, figure, figure.beside)
+                    }
+                }
             }
             if (externalController == null && burstsAllowed) {
                 BotParticleBurstOverlay(controller = controller)

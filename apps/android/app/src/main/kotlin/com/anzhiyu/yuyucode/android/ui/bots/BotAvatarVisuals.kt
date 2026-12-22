@@ -64,11 +64,23 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Eye center and radius in the 512 grid, matching desktop `monsters.json`. */
-internal data class GeoEyeRig(val x: Float, val y: Float, val radius: Float)
+/** How much of a monster's own eyes the desktop draws, matching `EYE` in `geo.tsx`. */
+internal const val GEO_EYE_SCALE = 0.76f
 
-/** Mouth center and width in the 512 grid, matching desktop `rig.ts` and iOS `BotFigures.swift`. */
-internal data class GeoMouthRig(val x: Float, val y: Float, val width: Float)
+/**
+ * Eye center and radius in the 512 grid, matching desktop `monsters.json`, and the center its pupil
+ * rests at, matching `rig.ts`.
+ */
+internal data class GeoEyeRig(
+    val x: Float,
+    val y: Float,
+    val radius: Float,
+    val pupilX: Float,
+    val pupilY: Float,
+)
+
+/** Mouth center in the 512 grid, matching desktop `rig.ts`. */
+internal data class GeoMouthRig(val x: Float, val y: Float)
 
 /** Geometric face metadata: eye rigs, dizzy mouth placement, and trailing idle-mouth op count. */
 internal data class GeoFaceRig(
@@ -100,67 +112,98 @@ internal val LocalBotBurstSink = staticCompositionLocalOf<((Any, BotFigureMotion
 
 private val GEO_FACE_RIGS: Map<String, GeoFaceRig> = mapOf(
     "fox" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(295.5f, 205f, 123f)),
-        mouth = GeoMouthRig(208.05f, 353.5f, 110.1f),
+        eyes = listOf(
+            GeoEyeRig(295.5f, 205f, 123f, 344f, 153.5f),
+        ),
+        mouth = GeoMouthRig(208.05f, 353.5f),
         ownMouthOpCount = 1,
     ),
     "penguin" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(197f, 201.5f, 50.5f), GeoEyeRig(302.5f, 201.5f, 50.5f)),
-        mouth = GeoMouthRig(245.15f, 337.25f, 44.1f),
+        eyes = listOf(
+            GeoEyeRig(197f, 201.5f, 50.5f, 163f, 208.5f),
+            GeoEyeRig(302.5f, 201.5f, 50.5f, 269f, 209.5f),
+        ),
+        mouth = GeoMouthRig(245.15f, 337.25f),
         ownMouthOpCount = 1,
     ),
     "turtle" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(200.5f, 268f, 52.5f), GeoEyeRig(316.5f, 268f, 53f)),
-        mouth = GeoMouthRig(257.15f, 355.65f, 29.9f),
+        eyes = listOf(
+            GeoEyeRig(200.5f, 268f, 52.5f, 218f, 264.5f),
+            GeoEyeRig(316.5f, 268f, 53f, 296.5f, 264.5f),
+        ),
+        mouth = GeoMouthRig(257.15f, 355.65f),
         ownMouthOpCount = 1,
     ),
     "bear" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(190.5f, 217f, 60f), GeoEyeRig(320.5f, 217f, 60f)),
-        mouth = GeoMouthRig(254.75f, 345.8f, 178.9f),
+        eyes = listOf(
+            GeoEyeRig(190.5f, 217f, 60f, 198f, 182.5f),
+            GeoEyeRig(320.5f, 217f, 60f, 315.5f, 182.5f),
+        ),
+        mouth = GeoMouthRig(254.75f, 345.8f),
         ownMouthOpCount = 1,
     ),
     "bat" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(179f, 266f, 68f), GeoEyeRig(335f, 266f, 68f)),
-        mouth = GeoMouthRig(256.5f, 386.75f, 147.4f),
+        eyes = listOf(
+            GeoEyeRig(179f, 266f, 68f, 212f, 273f),
+            GeoEyeRig(335f, 266f, 68f, 366.5f, 250f),
+        ),
+        mouth = GeoMouthRig(256.5f, 386.75f),
         ownMouthOpCount = 2,
     ),
     "lamb" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(178.5f, 321f, 73f), GeoEyeRig(336f, 321f, 73f)),
-        mouth = GeoMouthRig(257.25f, 392.7f, 110f),
+        eyes = listOf(
+            GeoEyeRig(178.5f, 321f, 73f, 183f, 321f),
+            GeoEyeRig(336f, 321f, 73f, 332.5f, 321f),
+        ),
+        mouth = null,
         ownMouthOpCount = 0,
     ),
     "owl" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(256f, 254f, 96f)),
-        mouth = GeoMouthRig(256f, 402.8f, 110f),
+        eyes = listOf(
+            GeoEyeRig(256f, 254f, 96f, 256f, 322f),
+        ),
+        mouth = null,
         ownMouthOpCount = 0,
     ),
     "snail" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(180.5f, 95f, 53.5f), GeoEyeRig(346f, 113.5f, 49.5f)),
-        mouth = GeoMouthRig(249.65f, 293.65f, 168.9f),
+        eyes = listOf(
+            GeoEyeRig(180.5f, 95f, 53.5f, 204.5f, 96f),
+            GeoEyeRig(346f, 113.5f, 49.5f, 322.5f, 112f),
+        ),
+        mouth = GeoMouthRig(249.65f, 293.65f),
         ownMouthOpCount = 1,
     ),
     "elephant" to GeoFaceRig(
         eyes = listOf(
-            GeoEyeRig(120f, 255f, 64.5f),
-            GeoEyeRig(257.5f, 255f, 64f),
-            GeoEyeRig(393.5f, 255f, 64f),
+            GeoEyeRig(120f, 255f, 64.5f, 144.5f, 254.5f),
+            GeoEyeRig(257.5f, 255f, 64f, 282f, 254f),
+            GeoEyeRig(393.5f, 255f, 64f, 416f, 254f),
         ),
         mouth = null,
         ownMouthOpCount = 0,
     ),
     "rabbit" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(182f, 278f, 69.5f), GeoEyeRig(335f, 276.5f, 69f)),
-        mouth = GeoMouthRig(260f, 376.65f, 102.6f),
+        eyes = listOf(
+            GeoEyeRig(182f, 278f, 69.5f, 229f, 267f),
+            GeoEyeRig(335f, 276.5f, 69f, 382f, 264.5f),
+        ),
+        mouth = GeoMouthRig(260f, 376.65f),
         ownMouthOpCount = 1,
     ),
     "lion" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(192.5f, 230.5f, 56f), GeoEyeRig(328f, 230.5f, 55f)),
-        mouth = GeoMouthRig(260.05f, 326.9f, 42.1f),
+        eyes = listOf(
+            GeoEyeRig(192.5f, 230.5f, 56f, 217.55f, 204.55f),
+            GeoEyeRig(328f, 230.5f, 55f, 303.5f, 203.5f),
+        ),
+        mouth = GeoMouthRig(260.05f, 326.9f),
         ownMouthOpCount = 1,
     ),
     "whale" to GeoFaceRig(
-        eyes = listOf(GeoEyeRig(185f, 235.5f, 67f), GeoEyeRig(331f, 254f, 67.5f)),
-        mouth = GeoMouthRig(241.35f, 370.6f, 147.3f),
+        eyes = listOf(
+            GeoEyeRig(185f, 235.5f, 67f, 154.5f, 221f),
+            GeoEyeRig(331f, 254f, 67.5f, 300.5f, 239.5f),
+        ),
+        mouth = GeoMouthRig(241.35f, 370.6f),
         ownMouthOpCount = 1,
     ),
 )
@@ -191,7 +234,7 @@ internal fun plushFaceRigFor(preset: BotAvatarPreset): PlushFaceRig =
 
 /**
  * Identifies the primary geometric body layer (which carries the monster's body fill, patches, and
- * resting mouth ops at the tail) as distinct from shaded limb layers (`weight = 0.8`).
+ * resting mouth ops at the tail) as distinct from the eye layers over it.
  */
 internal fun isGeoBodyLayer(ops: List<FigureOp>): Boolean {
     val first = ops.firstOrNull()?.fill as? FigureTone.Role ?: return false
@@ -206,7 +249,8 @@ internal fun isGeoBodyLayer(ops: List<FigureOp>): Boolean {
 internal fun classifyGeoEyeLayer(ops: List<FigureOp>): GeoEyeLayerKind? {
     fun FigureTone?.isFixed(color: Color): Boolean = this is FigureTone.Fixed && this.color == color
 
-    if ((ops.size == 3 || ops.size == 5) &&
+    // At work a lid in the body's color lies over the eye as a fourth step.
+    if ((ops.size == 3 || ops.size == 4) &&
         ops[0].fill.isFixed(FIGURE_PAPER) && ops[0].clips.isNotEmpty() &&
         ops[1].fill.isFixed(FIGURE_INK) && ops[1].clips.isNotEmpty() &&
         ops[2].fill.isFixed(FIGURE_PAPER) && ops[2].clips.isNotEmpty()
@@ -400,6 +444,9 @@ internal class BotFigureMotionController(
     val gazeX = Animatable(0f)
     val gazeY = Animatable(0f)
 
+    /** 1 while the eyes look at something, which they do from the middle of the eye, and 0 at rest. */
+    val gazeLook = Animatable(0f)
+
     val particles = mutableStateListOf<BotParticleSpec>()
     var hasParticles by mutableStateOf(false)
         internal set
@@ -476,15 +523,16 @@ internal class BotFigureMotionController(
         triggerMove(reaction.move)
     }
 
-    fun aimGaze(x: Float, y: Float) {
+    fun aimGaze(x: Float, y: Float, look: Float = 1f) {
         scope.launch {
-            launch { gazeX.animateTo(x, tween(160, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))) }
-            launch { gazeY.animateTo(y, tween(160, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))) }
+            launch { gazeLook.animateTo(look, tween(160, easing = CubicBezierEasing(0f, 0f, 0.58f, 1f))) }
+            launch { gazeX.animateTo(x, tween(160, easing = CubicBezierEasing(0f, 0f, 0.58f, 1f))) }
+            launch { gazeY.animateTo(y, tween(160, easing = CubicBezierEasing(0f, 0f, 0.58f, 1f))) }
         }
     }
 
     fun resetGaze() {
-        aimGaze(0f, 0f)
+        aimGaze(0f, 0f, look = 0f)
     }
 
     fun stopAll() {
@@ -501,6 +549,7 @@ internal class BotFigureMotionController(
         particles.clear()
         hasParticles = false
         scope.launch {
+            gazeLook.snapTo(0f)
             gazeX.snapTo(0f)
             gazeY.snapTo(0f)
         }
@@ -853,6 +902,7 @@ internal fun BotFigurePainter.drawBodyWithExpressions(
     blinkScaleY: Float,
     gazeX: Float,
     gazeY: Float,
+    gazeLook: Float,
 ) = with(scope) {
     val activeState = resolvedFigureStateForMood(state, mood, set)
     val activeFigure = if (mood != null && activeState != state) {
@@ -886,6 +936,7 @@ internal fun BotFigurePainter.drawBodyWithExpressions(
                 blinkScaleY = blinkScaleY,
                 gazeX = gazeX,
                 gazeY = gazeY,
+                gazeLook = gazeLook,
             )
         }
     }
@@ -990,7 +1041,7 @@ private fun DrawScope.drawGeoDizzySpiral(rig: GeoEyeRig) {
     val spiral = Path().apply {
         for (i in 0..28) {
             val a = i * 0.6
-            val rr = (rig.radius * 0.72f * i) / 28f
+            val rr = (rig.radius * GEO_EYE_SCALE * 0.72f * i) / 28f
             val px = rig.x + (cos(a) * rr).toFloat()
             val py = rig.y + (sin(a) * rr).toFloat()
             if (i == 0) moveTo(px, py) else lineTo(px, py)
@@ -999,20 +1050,19 @@ private fun DrawScope.drawGeoDizzySpiral(rig: GeoEyeRig) {
     drawPath(
         path = spiral,
         color = FIGURE_INK,
-        style = Stroke(width = max(9f, rig.radius * 0.13f), cap = StrokeCap.Round),
+        style = Stroke(width = max(9f, rig.radius * 0.13f) * GEO_EYE_SCALE, cap = StrokeCap.Round),
     )
 }
 
+/** The same small wave on every monster with a mouth, matching `Mouth` in desktop `geo.tsx`. */
 private fun DrawScope.drawGeoDizzyMouth(mouth: GeoMouthRig) {
-    val q = mouth.width * 0.2f
-    val startX = mouth.x - mouth.width * 0.4f
+    val startX = mouth.x - 30f
     val y = mouth.y
     val path = Path().apply {
         moveTo(startX, y)
         for (i in 0 until 4) {
-            val x0 = startX + i * q
-            val sign = if (i % 2 == 0) -1f else 1f
-            quadraticTo(x0 + q * 0.5f, y + sign * 14f, x0 + q, y)
+            val x0 = startX + i * 15f
+            quadraticTo(x0 + 7.5f, y + if (i % 2 == 0) -10f else 10f, x0 + 15f, y)
         }
     }
     drawPath(
@@ -1031,9 +1081,9 @@ internal fun BotFigurePainter.drawGeoBodyWithExpressions(
     blinkScaleY: Float,
     gazeX: Float,
     gazeY: Float,
+    gazeLook: Float,
 ) = with(scope) {
-    // SURPRISED (`NEEDS`) and HAPPY (`DONE`) already carry their full face, blush, and raised-arm
-    // poses in `figure.body`.
+    // SURPRISED (`NEEDS`) and HAPPY (`DONE`) already carry their full face in `figure.body`.
     if (mood == FigureMood.SURPRISED || mood == FigureMood.HAPPY) {
         for (layer in figure.body) {
             for (op in layer) drawClippedOp(this, op, 0)
@@ -1065,8 +1115,12 @@ internal fun BotFigurePainter.drawGeoBodyWithExpressions(
                 drawGeoDizzySpiral(rig)
             } else {
                 val applyBlink = state == FigureState.IDLE && blinkScaleY < 0.999f
-                val dx = gazeX * rig.radius * 0.28f
-                val dy = gazeY * rig.radius * 0.28f
+                // A pupil may rest to one side; it looks at things from the middle of its eye.
+                val working = state == FigureState.WORKING
+                val restX = rig.pupilX - if (working) rig.radius * 0.22f else 0f
+                val restY = rig.pupilY + if (working) rig.radius * 0.3f else 0f
+                val dx = (gazeLook * (rig.x - restX) + gazeX * rig.radius * 0.28f) * GEO_EYE_SCALE
+                val dy = (gazeLook * (rig.y - restY) + gazeY * rig.radius * 0.28f) * GEO_EYE_SCALE
                 withTransform({
                     if (applyBlink) {
                         scale(scaleX = 1f, scaleY = blinkScaleY, pivot = Offset(rig.x, rig.y))

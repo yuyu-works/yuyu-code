@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
-import com.anzhiyu.yuyucode.kit.model.BotAvatarOutfit
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
 import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
 import java.io.File
@@ -471,13 +470,13 @@ class BotAvatarMotionTest {
     }
 
     @Test
-    fun `bot figures asset eye layers match every geometric preset, state, outfit, and size`() {
+    fun `bot figures asset eye layers match every geometric preset, state, and size`() {
         val asset = File(repoRoot(), "apps/android/app/src/main/assets/bot-figures.json")
         val root = Json.parseToJsonElement(asset.readText()) as JsonObject
         val layers = root["layers"] as JsonArray
         val figures = root["figures"] as JsonObject
 
-        // Verify JSON eye-layer signature matches our runtime classifier across all 648 figures
+        // Verify JSON eye-layer signature matches our runtime classifier across all figures
         // without relying on Android Path creation on JVM.
         fun isEyeLayerJson(ops: JsonArray): Boolean {
             if (ops.isEmpty()) return false
@@ -485,7 +484,7 @@ class BotAvatarMotionTest {
             val f0 = (first["f"] as? JsonPrimitive)?.content
             val s0 = (first["s"] as? JsonPrimitive)?.content
             val c0 = first["c"] != null
-            if ((ops.size == 3 || ops.size == 5) && f0 == "#fffcf4" && c0) {
+            if ((ops.size == 3 || ops.size == 4) && f0 == "#fffcf4" && c0) {
                 val o1 = ops[1] as JsonObject
                 val o2 = ops[2] as JsonObject
                 return (o1["f"] as? JsonPrimitive)?.content == "#18161d" && o1["c"] != null &&
@@ -517,49 +516,42 @@ class BotAvatarMotionTest {
             val faceRig = geoFaceRigFor(preset)
             val expectedEyes = geoEyeRigsFor(preset).size
             assertTrue(expectedEyes in 1..3)
-            if (preset == BotAvatarPreset.Elephant) {
-                assertNull(faceRig.mouth)
-            } else {
-                assertNotNull(faceRig.mouth)
-                assertTrue(faceRig.mouth!!.width > 0f)
-            }
+            val mouthless = setOf(BotAvatarPreset.Elephant, BotAvatarPreset.Lamb, BotAvatarPreset.Owl)
+            assertEquals(preset in mouthless, faceRig.mouth == null)
             val plushRig = plushFaceRigFor(preset)
             assertTrue(plushRig.gap > 0f)
 
             for (state in FigureState.entries) {
                 for (size in listOf("l", "s")) {
-                    val outfits = if (size == "l") BotAvatarOutfit.entries else listOf(BotAvatarOutfit.NONE)
-                    for (outfit in outfits) {
-                        val key = "geo/${preset.animalName}/${state.id}/${outfit.rawValue}/$size"
-                        val entry = figures[key] as JsonObject
-                        val figLayers = entry["fig"] as JsonArray
-                        val eyeCount = figLayers.count { idxEl ->
-                            val idx = (idxEl as JsonPrimitive).intOrNull!!
-                            isEyeLayerJson(layers[idx] as JsonArray)
-                        }
-                        assertEquals(expectedEyes, eyeCount, "Eye layer mismatch for $key")
+                    val key = "geo/${preset.animalName}/${state.id}/none/$size"
+                    val entry = figures[key] as JsonObject
+                    val figLayers = entry["fig"] as JsonArray
+                    val eyeCount = figLayers.count { idxEl ->
+                        val idx = (idxEl as JsonPrimitive).intOrNull!!
+                        isEyeLayerJson(layers[idx] as JsonArray)
+                    }
+                    assertEquals(expectedEyes, eyeCount, "Eye layer mismatch for $key")
 
-                        val bodyLayers = figLayers.mapNotNull { idxEl ->
-                            val idx = (idxEl as JsonPrimitive).intOrNull!!
-                            (layers[idx] as JsonArray).takeIf { isBodyLayerJson(it) }
-                        }
-                        assertEquals(1, bodyLayers.size, "Body layer count mismatch for $key")
+                    val bodyLayers = figLayers.mapNotNull { idxEl ->
+                        val idx = (idxEl as JsonPrimitive).intOrNull!!
+                        (layers[idx] as JsonArray).takeIf { isBodyLayerJson(it) }
+                    }
+                    assertEquals(1, bodyLayers.size, "Body layer count mismatch for $key")
 
-                        if (state == FigureState.IDLE) {
-                            val bodyOps = bodyLayers.single()
-                            val trim = if (faceRig.mouth != null) faceRig.ownMouthOpCount else 0
-                            assertTrue(
-                                bodyOps.size - trim >= 2,
-                                "Trimming $trim mouth ops from $key leaves too few ops (${bodyOps.size})",
+                    if (state == FigureState.IDLE) {
+                        val bodyOps = bodyLayers.single()
+                        val trim = if (faceRig.mouth != null) faceRig.ownMouthOpCount else 0
+                        assertTrue(
+                            bodyOps.size - trim >= 2,
+                            "Trimming $trim mouth ops from $key leaves too few ops (${bodyOps.size})",
+                        )
+                        if (trim > 0) {
+                            val firstMouthOp = bodyOps[bodyOps.size - trim] as JsonObject
+                            assertEquals(
+                                "#18161d",
+                                (firstMouthOp["f"] as? JsonPrimitive)?.content,
+                                "First trimmed op for $key should be the ink resting mouth",
                             )
-                            if (trim > 0) {
-                                val firstMouthOp = bodyOps[bodyOps.size - trim] as JsonObject
-                                assertEquals(
-                                    "#18161d",
-                                    (firstMouthOp["f"] as? JsonPrimitive)?.content,
-                                    "First trimmed op for $key should be the ink resting mouth",
-                                )
-                            }
                         }
                     }
                     val blobKey = "blob/${preset.animalName}/${state.id}/none/$size"
@@ -596,7 +588,7 @@ class BotAvatarMotionTest {
             rect = null,
             matrix = null,
         )
-        val limbOp = FigureOp(
+        val shadedOp = FigureOp(
             path = null,
             fill = FigureTone.Role("body", 0.8f, 0x050406),
             shade = null,
@@ -610,7 +602,7 @@ class BotAvatarMotionTest {
             matrix = null,
         )
         assertTrue(isGeoBodyLayer(listOf(bodyOp)))
-        assertFalse(isGeoBodyLayer(listOf(limbOp)))
+        assertFalse(isGeoBodyLayer(listOf(shadedOp)))
         assertFalse(isGeoBodyLayer(emptyList()))
     }
 }
