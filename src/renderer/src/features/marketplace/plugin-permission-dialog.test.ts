@@ -10,7 +10,10 @@ import { PluginPermissionDialog } from './plugin-permission-dialog'
 
 const permissionsState: { pending: PluginPermissionAsk[] } = { pending: [] }
 const surfacesState: {
-  byHost: Record<string, { plugins: []; pages: PluginPagesSurface[]; settings: []; loaded: boolean }>
+  byHost: Record<
+    string,
+    { plugins: []; pages: PluginPagesSurface[]; settings: []; loaded: boolean }
+  >
 } = { byHost: {} }
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -23,7 +26,8 @@ vi.mock('@renderer/lib/platform', () => ({
 }))
 
 vi.mock('@renderer/components/ui/dialog', () => ({
-  Dialog: ({ children }: { children?: ReactNode }) => createElement('div', { role: 'dialog' }, children),
+  Dialog: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { role: 'dialog' }, children),
   DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) =>
     createElement('h2', { className }, children),
 }))
@@ -38,13 +42,13 @@ vi.mock('@renderer/stores/hosts', () => ({
 }))
 
 vi.mock('@renderer/stores/plugin-permissions', () => ({
-  usePluginPermissions: <T,>(selector: (state: typeof permissionsState) => T) =>
+  usePluginPermissions: <T>(selector: (state: typeof permissionsState) => T) =>
     selector(permissionsState),
   dismissPermission: vi.fn(),
 }))
 
 vi.mock('@renderer/stores/plugin-surfaces', () => ({
-  usePluginSurfacesStore: <T,>(selector: (state: typeof surfacesState) => T) =>
+  usePluginSurfacesStore: <T>(selector: (state: typeof surfacesState) => T) =>
     selector(surfacesState),
 }))
 
@@ -110,12 +114,12 @@ describe('first-use plugin permission dialog', () => {
       local: 'Local',
       localFull: 'Local folder',
     }
-    expect(formatPluginSource({ kind: 'kettu', id: 'l_studio' }, '@inkbrush/studio', labels)).toEqual(
-      {
-        short: 'Marketplace',
-        full: 'Marketplace · @inkbrush',
-      },
-    )
+    expect(
+      formatPluginSource({ kind: 'kettu', id: 'l_studio' }, '@inkbrush/studio', labels),
+    ).toEqual({
+      short: 'Marketplace',
+      full: 'Marketplace · @inkbrush',
+    })
     expect(formatPluginSource({ kind: 'kettu', id: 'l_studio' }, null, labels)).toEqual({
       short: 'Marketplace',
       full: 'Marketplace',

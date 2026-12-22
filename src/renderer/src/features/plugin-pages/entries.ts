@@ -110,9 +110,10 @@ export function formatPluginSource(
 }
 
 /** Who a plugin comes from, in a few words: never a folder's path, which stays in the tooltip. */
-export function useSourceText(): (
-  surface: Pick<PluginPagesSurface, 'source' | 'origin'>,
-) => { short: string; full: string } {
+export function useSourceText(): (surface: Pick<PluginPagesSurface, 'source' | 'origin'>) => {
+  short: string
+  full: string
+} {
   const { t } = useTranslation('plugin-pages')
   const labels = {
     market: t('source.market'),

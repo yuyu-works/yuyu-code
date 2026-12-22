@@ -18,6 +18,7 @@ import { ImageComposer } from './image-composer'
 import { MediaGrid } from './media-grid'
 import { MediaStrip } from './media-picker'
 import { MediaViewer } from './media-viewer'
+import { PluginOriginPill } from './origin-badge'
 import { PageContext, type PageContextValue } from './page-context'
 import PluginPage from './plugin-page'
 import { findActiveSidebarEntry } from './use-plugin-sidebar-entries'
@@ -26,7 +27,10 @@ let corneredMock = false
 let lastDragEnd: ((event: DragEndEvent) => void) | undefined
 
 const surfacesState: {
-  byHost: Record<string, { plugins: []; pages: PluginPagesSurface[]; settings: []; loaded: boolean }>
+  byHost: Record<
+    string,
+    { plugins: []; pages: PluginPagesSurface[]; settings: []; loaded: boolean }
+  >
 } = {
   byHost: {
     '': { plugins: [], pages: [], settings: [], loaded: true },
@@ -46,7 +50,7 @@ vi.mock('@renderer/lib/platform', () => ({
 vi.mock('@renderer/stores/plugin-surfaces', () => ({
   usePluginSurfaces: (hostId: string | null) =>
     surfacesState.byHost[hostId ?? ''] ?? { plugins: [], pages: [], settings: [], loaded: false },
-  usePluginSurfacesStore: <T,>(selector: (state: typeof surfacesState) => T) =>
+  usePluginSurfacesStore: <T>(selector: (state: typeof surfacesState) => T) =>
     selector(surfacesState),
 }))
 
@@ -254,7 +258,13 @@ describe('sidebar active entry matching', () => {
         hostId: null,
         pluginId: 'studio',
         pageId: 'detail',
-        returnTo: { kind: 'page', pageId: 'gallery', params: {}, label: 'My artwork', scrollTop: 0 },
+        returnTo: {
+          kind: 'page',
+          pageId: 'gallery',
+          params: {},
+          label: 'My artwork',
+          scrollTop: 0,
+        },
       })?.key,
     ).toBe('studio:gallery')
 
@@ -290,13 +300,36 @@ describe('sidebar active entry matching', () => {
         ?.key,
     ).toBe('studio:create')
     expect(
-      findActiveSidebarEntry(entries, { hostId: 'remote-1', pluginId: 'studio', pageId: 'gallery' }),
+      findActiveSidebarEntry(entries, {
+        hostId: 'remote-1',
+        pluginId: 'studio',
+        pageId: 'gallery',
+      }),
     ).toBeUndefined()
   })
 })
 
 describe('cornered plugin page header', () => {
-  it('reserves CornerControlsSpace only when the window is cornered', () => {
+  const githubSurface: PluginPagesSurface = {
+    ...STUDIO_SURFACE,
+    pluginId: 'release-notes',
+    name: 'release-notes-studio',
+    title: 'Release Notes Studio',
+    titles: { en: 'Release Notes Studio' },
+    source: { kind: 'github', url: 'https://github.com/northwind-labs/release-notes-studio' },
+    origin: null,
+    pages: [{ id: 'notes', title: { en: 'Weekly release notes' }, icon: 'file' }],
+    sidebar: [{ id: 'notes', page: 'notes' }],
+  }
+
+  it('reserves CornerControlsSpace and switches the origin pill to compact only when cornered', () => {
+    surfacesState.byHost[''] = {
+      plugins: [],
+      pages: [STUDIO_SURFACE, githubSurface],
+      settings: [],
+      loaded: true,
+    }
+
     corneredMock = false
     const expanded = renderToStaticMarkup(
       createElement(
@@ -304,15 +337,17 @@ describe('cornered plugin page header', () => {
         { i18n: translations },
         createElement(PluginPage, {
           hostId: null,
-          pluginId: 'studio',
-          pageId: 'create',
+          pluginId: 'release-notes',
+          pageId: 'notes',
           params: {},
         }),
       ),
     )
-    expect(expanded).toContain('Create images')
+    expect(expanded).toContain('Weekly release notes')
     expect(expanded).not.toContain('data-cornered="true"')
     expect(expanded).not.toContain('data-corner-space=""')
+    expect(expanded).not.toContain('data-compact="true"')
+    expect(expanded).toContain('GitHub · northwind-labs/release-notes-studio')
 
     corneredMock = true
     const cornered = renderToStaticMarkup(
@@ -321,16 +356,48 @@ describe('cornered plugin page header', () => {
         { i18n: translations },
         createElement(PluginPage, {
           hostId: null,
-          pluginId: 'studio',
-          pageId: 'create',
+          pluginId: 'release-notes',
+          pageId: 'notes',
           params: {},
         }),
       ),
     )
+    expect(cornered).toContain('Weekly release notes')
     expect(cornered).toContain('data-cornered="true"')
     expect(cornered).toContain('data-corner-space=""')
+    expect(cornered).toContain('data-compact="true"')
+    expect(cornered).toContain(
+      'title="Release Notes Studio · GitHub · northwind-labs/release-notes-studio"',
+    )
+    expect(cornered).not.toContain('>GitHub · northwind-labs/release-notes-studio<')
     expect(cornered.indexOf('data-corner-space=""')).toBeLessThan(
       cornered.indexOf('kpp-head__lead'),
+    )
+  })
+
+  it('renders short source text in compact PluginOriginPill while preserving full tooltip', () => {
+    const fullHtml = renderToStaticMarkup(
+      createElement(
+        I18nextProvider,
+        { i18n: translations },
+        createElement(PluginOriginPill, { surface: githubSurface }),
+      ),
+    )
+    expect(fullHtml).not.toContain('data-compact="true"')
+    expect(fullHtml).toContain('>GitHub · northwind-labs/release-notes-studio<')
+
+    const compactHtml = renderToStaticMarkup(
+      createElement(
+        I18nextProvider,
+        { i18n: translations },
+        createElement(PluginOriginPill, { surface: githubSurface, compact: true }),
+      ),
+    )
+    expect(compactHtml).toContain('data-compact="true"')
+    expect(compactHtml).toContain('>source.github<')
+    expect(compactHtml).not.toContain('>GitHub · northwind-labs/release-notes-studio<')
+    expect(compactHtml).toContain(
+      'title="Release Notes Studio · GitHub · northwind-labs/release-notes-studio"',
     )
   })
 })

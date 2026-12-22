@@ -132,29 +132,26 @@ export function MediaViewer({ node }: { node: PageMediaViewer }) {
     [zoomed, current, canvasSize.width, canvasSize.height],
   )
 
-  const syncViewport = useCallback(
-    (media: Size | null) => {
-      const el = canvasRef.current
-      if (!el || !media || media.width <= 0 || media.height <= 0) return
-      const next = minimapViewport({
-        scrollLeft: el.scrollLeft,
-        scrollTop: el.scrollTop,
-        clientWidth: el.clientWidth,
-        clientHeight: el.clientHeight,
-        mediaWidth: media.width,
-        mediaHeight: media.height,
-      })
-      setViewport((prev) =>
-        Math.abs(prev.left - next.left) < 0.05 &&
-        Math.abs(prev.top - next.top) < 0.05 &&
-        Math.abs(prev.width - next.width) < 0.05 &&
-        Math.abs(prev.height - next.height) < 0.05
-          ? prev
-          : next,
-      )
-    },
-    [],
-  )
+  const syncViewport = useCallback((media: Size | null) => {
+    const el = canvasRef.current
+    if (!el || !media || media.width <= 0 || media.height <= 0) return
+    const next = minimapViewport({
+      scrollLeft: el.scrollLeft,
+      scrollTop: el.scrollTop,
+      clientWidth: el.clientWidth,
+      clientHeight: el.clientHeight,
+      mediaWidth: media.width,
+      mediaHeight: media.height,
+    })
+    setViewport((prev) =>
+      Math.abs(prev.left - next.left) < 0.05 &&
+      Math.abs(prev.top - next.top) < 0.05 &&
+      Math.abs(prev.width - next.width) < 0.05 &&
+      Math.abs(prev.height - next.height) < 0.05
+        ? prev
+        : next,
+    )
+  }, [])
 
   // Measure the overflow-hidden stage box so scrollbars inside the canvas never cause resize loops.
   useLayoutEffect(() => {

@@ -413,7 +413,7 @@ export default function PluginPage({
               <Glyph icon={pageIcon} size={17} />
             </span>
             <h1 className="kpp-head__title">{title ?? pageId}</h1>
-            {!narrow && surface && <PluginOriginPill surface={surface} />}
+            {!narrow && surface && <PluginOriginPill surface={surface} compact={cornered} />}
           </div>
           <div className="kpp-head__tools app-region-no-drag">
             {context && headerActions.length > 0 && (
