@@ -78,6 +78,11 @@ export const YUYU_STRINGS: Strings = {
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
       'manage.webhookRelayUpgradeHint':
         'Your self-hosted relay does not advertise webhook support. Update yuyu-relay and serve it on an HTTPS domain (or set KETTU_RELAY_WEBHOOKS=on).',
+      // Upstream has two levels, adds what the user asks for in person, and one level for SSH.
+      'manage.pageSubs.projects':
+        '{{name}} reaches only what is listed here, each at the level you pick. For anything else it asks you in the chat.',
+      'manage.pageSubs.ssh':
+        'Servers {{name}} may use, read-only or with commands. High-risk commands, and every command on a production server, ask you each time.',
     },
     host: {
       // Yuyu Code downloads no program of Kettu's to run; see WORKBENCH_MIGRATION.
@@ -86,6 +91,9 @@ export const YUYU_STRINGS: Strings = {
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
       'detect.cliFailed': '{{agent}} found {{path}}, but it does not work: {{reason}}',
+      // A held key is entered again; there is no switch to confirm it.
+      'modelProviders.keyUnconfirmed':
+        'The address of {{name}} has changed, so its saved key is not used. Enter the key again in Settings › Model providers.',
       'marketPublish.failure.storage_full':
         'Your Marketplace storage is full. Every listing counts, so delete one you no longer need.',
     },
@@ -328,6 +336,8 @@ export const YUYU_STRINGS: Strings = {
         '鱼鱼 Code 不下载迁移脚本。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。',
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
       'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
+      'modelProviders.keyUnconfirmed':
+        '{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」重新填写 key。',
       'marketPublish.failure.storage_full':
         '你的市场空间满了。发布的每一项都算在里面，可以删掉不再需要的。',
     },
@@ -366,6 +376,10 @@ export const YUYU_STRINGS: Strings = {
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':
         '当前自建中继未开启 Webhook 能力。请更新 yuyu-relay 并使用 HTTPS 域名模式（或设置 KETTU_RELAY_WEBHOOKS=on）。',
+      'manage.pageSubs.projects':
+        '{{name}} 只碰得到列在这里的，每个给到哪一级由你选。要碰别的，它会在对话里问你。',
+      'manage.pageSubs.ssh':
+        '{{name}} 能用的服务器，每台给只读或可执行命令。高危命令，和生产服务器上的每条命令，每次都会问你。',
     },
     artifacts: CLOUD_SHARING
       ? {
