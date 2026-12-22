@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.composer.PlanLimitSingleRing
 import com.anzhiyu.yuyucode.android.ui.composer.planLimitBarName
+import com.anzhiyu.yuyucode.android.ui.home.formatLimitResetTime
 import com.anzhiyu.yuyucode.android.ui.requests.FileAccessRequestBody
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
@@ -902,11 +903,11 @@ internal fun RateLimitThreadCard(
 ) {
     val colors = Palette.colors
     val windowTitle = remember(window, YuyuStrings.currentLocale) { planLimitBarName(window.limit) }
-    val resetsText = remember(window.limit.resetsAt) {
-        window.limit.resetsAt?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
+    val resetsText = remember(window.limit.resetsAt, YuyuStrings.currentLocale) {
+        window.limit.resetsAt?.let { formatLimitResetTime(it) }
     }
-    val continuesText = remember(continuesAtMs) {
-        continuesAtMs?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
+    val continuesText = remember(continuesAtMs, YuyuStrings.currentLocale) {
+        continuesAtMs?.let { formatLimitResetTime(it) }
     }
 
     YuyuCard(
@@ -1024,10 +1025,6 @@ internal fun RateLimitThreadCard(
         }
     }
 }
-
-private fun formatLimitTime(epochMs: Double): String = runCatching {
-    DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale()).format(Date(epochMs.toLong()))
-}.getOrDefault("")
 
 // ============================================================================
 // 4. Workflow Step Check Card (NO colored left vertical bars — `g7-flow`)
