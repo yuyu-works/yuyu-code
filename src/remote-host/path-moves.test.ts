@@ -12,9 +12,18 @@ import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostConnection } from '@shared/remote/hosts'
 import type { KeepaliveTimings } from '@shared/remote/keepalive'
 import { generateKeyPair } from '@shared/remote/noise'
-import type { DirectAddress } from '@shared/remote/protocol'
+import type { DirectAddress, Welcome } from '@shared/remote/protocol'
 import type { RelayRegion } from '@shared/remote/relay'
-import { hello, HostLink, type LinkRoute, type LinkState } from '@shared/remote/link'
+import {
+  awaitWelcome,
+  hello,
+  HostLink,
+  openChannel,
+  type HostLinkOptions,
+  type Later,
+  type LinkRoute,
+  type LinkState,
+} from '@shared/remote/link'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import type { Transport } from '@shared/remote/transport'
@@ -66,12 +75,15 @@ function pass(ms: number): void {
   if (clock !== null) clock += ms
 }
 
+/** The messages a device times the path by: its handshake, and the ping that follows its hello. */
+const isTimed = (n: number): boolean => n === 0 || n === 2
+
 /**
  * The host hears what comes through the relay `ms` late, as a relay far away; sends `sendMs`. On a
- * stopped clock the first message, the handshake's, takes as long.
+ * stopped clock what times the path takes as long.
  */
 function late(transport: Transport, ms: number, sendMs = 0): Transport {
-  let first = true
+  let heard = 0
   return {
     ...transport,
     ...(sendMs > 0
@@ -81,8 +93,7 @@ function late(transport: Transport, ms: number, sendMs = 0): Transport {
       transport.onMessage(
         (message) =>
           void setTimeout(() => {
-            if (first) pass(ms + sendMs)
-            first = false
+            if (isTimed(heard++)) pass(ms + sendMs)
             listener(message)
           }, ms),
       ),
@@ -90,15 +101,14 @@ function late(transport: Transport, ms: number, sendMs = 0): Transport {
   }
 }
 
-/** The handshake takes `ms` by the stopped clock alone, and the test no longer. */
+/** What times the path takes `ms` by the stopped clock alone, and the test no longer. */
 function takes(transport: Transport, ms: number): Transport {
-  let first = true
+  let heard = 0
   return {
     ...transport,
     onMessage: (listener) =>
       transport.onMessage((message) => {
-        if (first) pass(ms)
-        first = false
+        if (isTimed(heard++)) pass(ms)
         listener(message)
       }),
   }
@@ -106,24 +116,39 @@ function takes(transport: Transport, ms: number): Transport {
 
 /**
  * A line 10 ms long by the stopped clock, on which each message the host hears that `slow` picks,
- * by its number, takes 200 ms.
+ * by its number, takes `slowMs`. The test waits `lagMs` for each.
  */
-function jitteryLine() {
+function jitteryLine({ slowMs = 200, lagMs = 0 } = {}) {
   const line = {
     slow: (() => false) as (n: number) => boolean,
     heard: 0,
     slowed: 0,
     through: (transport: Transport): Transport => ({
       ...transport,
-      onMessage: (listener) =>
-        transport.onMessage((message) => {
+      onMessage: (listener) => {
+        const hear = (message: Uint8Array): void => {
           const slow = line.slow(line.heard++)
           if (slow) line.slowed++
-          pass(slow ? 200 : 10)
+          pass(slow ? slowMs : 10)
           listener(message)
-        }),
+        }
+        transport.onMessage((message) => {
+          if (lagMs > 0) setTimeout(() => hear(message), lagMs)
+          else hear(message)
+        })
+      },
     }),
   }
+  return line
+}
+
+/**
+ * A line whose first handshake was held up. The ping that shows it is answered after a comparison
+ * is asked for, yet however the machine stalls long before that takes as long as the handshake.
+ */
+function heldUpLine() {
+  const line = jitteryLine({ slowMs: 3_000, lagMs: 100 })
+  line.slow = (n) => n === 0
   return line
 }
 
@@ -311,23 +336,30 @@ function deviceRegions(plan: RelayRegion[]): ClientRegions {
 }
 
 /**
- * A browser's link to a host by a relay 250 ms away. Once connected it has two more: one is down,
- * and the n-th handshake by the other takes what `thereTakes` gives.
+ * A browser's link to a host by a relay 250 ms away unless `hereThrough` says how the host hears
+ * by it, or on the connection of a pairing. Once connected it has two more: one is down, and the
+ * n-th handshake by the other takes what `thereTakes` gives.
  */
 function browserLink(
   { server, keys }: Awaited<ReturnType<typeof setup>>,
   thereTakes: (n: number) => number,
+  hereThrough = (transport: Transport): Transport => takes(transport, 250),
+  adopt?: HostLinkOptions['adopt'],
 ) {
   // What the link opens to those two, in order, and what of it is over.
   const opened: string[] = []
   const over: string[] = []
-  const accepted = (ms: number, ended = (): void => {}): Transport => {
+  const accepted = (through: (hostEnd: Transport) => Transport, ended = (): void => {}) => {
     const [deviceEnd, hostEnd] = memoryTransports()
     hostEnd.onClose(ended)
-    server.accept(takes(hostEnd, ms), 'official-relay')
+    server.accept(through(hostEnd), 'official-relay')
     return deviceEnd
   }
-  const here: LinkRoute = { key: 'relay here', relay: true, dial: async () => accepted(250) }
+  const here: LinkRoute = {
+    key: 'relay here',
+    relay: true,
+    dial: async () => accepted(hereThrough),
+  }
   const down: LinkRoute = {
     key: 'relay down',
     relay: true,
@@ -342,18 +374,23 @@ function browserLink(
     dial: async () => {
       opened.push('there')
       const n = opened.filter((to) => to === 'there').length
-      return accepted(thereTakes(n), () => over.push('there'))
+      return accepted(
+        (hostEnd) => takes(hostEnd, thereTakes(n)),
+        () => over.push('there'),
+      )
     },
   }
+  const said = hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' })
   const link: HostLink = new HostLink({
     dial: here.dial,
     routes: () => (link.state.kind === 'connected' ? [here, down, there] : [here]),
     ...keys,
-    hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    hello: said,
     compareAgainMs: SECOND_LOOK,
+    ...(adopt ? { adopt } : {}),
   })
   cleanups.push(() => link.stop())
-  return { link, opened, over }
+  return { link, opened, over, here, hello: said }
 }
 
 describe('a device moving its session between paths', () => {
@@ -497,6 +534,51 @@ describe('a device moving its session between paths', () => {
     expect(t.opened).toEqual(['hk', 'hk'])
     expect(t.connection()).toMatchObject({ relay: MAIN })
   })
+
+  it(
+    'keeps the region it came by when only the handshake there was held up',
+    { timeout: 60_000 },
+    async () => {
+      const t = await setup({
+        regions: true,
+        main: heldUpLine().through,
+        hkTakes: () => 60,
+      })
+      // With an address of the host's to try, the device compares its paths once it is connected.
+      t.server.setAddresses([LAN])
+      t.client.start()
+      await expect.poll(() => t.opened, { timeout: 15_000 }).toEqual(['lan', 'hk'])
+      await settled()
+      expect(t.connection()).toMatchObject({ relay: MAIN })
+      expect(t.over).toEqual(['hk'])
+    },
+  )
+
+  it('keeps the region a pairing came by, being the faster', { timeout: 60_000 }, async () => {
+    const t = await setup({ regions: true, main: heldUpLine().through, hkTakes: () => 60 })
+    t.server.setAddresses([LAN])
+    const { relay } = t.client.list()[0]!
+    const link = { version: 2, secret: new Uint8Array(32), addresses: [], relay: relay! }
+    t.client.pair(1, { ...link, hostKey: t.keys.hostKey }, 'MacBook Air')
+    await expect.poll(() => t.opened, { timeout: 15_000 }).toEqual(['lan', 'hk'])
+    await settled()
+    expect(t.connection()).toMatchObject({ relay: MAIN })
+    expect(t.over).toEqual(['hk'])
+  })
+
+  it(
+    'leaves the region it came by when the ping after the handshake is as slow',
+    { timeout: 60_000 },
+    async () => {
+      const line = jitteryLine()
+      line.slow = () => true
+      const t = await setup({ regions: true, main: line.through, hkTakes: () => 60 })
+      t.server.setAddresses([LAN])
+      t.client.start()
+      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+      expect(t.states).toEqual(['online'])
+    },
+  )
 
   it('leaves a region for two slow pings in a row, not for one', { timeout: 60_000 }, async () => {
     const line = jitteryLine()
@@ -1057,6 +1139,51 @@ describe("the web client's link moving between relay regions", () => {
       link.recheckRoutes()
       await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
       expect(opened).toEqual(['down', 'there', 'there'])
+    },
+  )
+
+  it(
+    'keeps the route it came by when only the handshake there was held up',
+    { timeout: 60_000 },
+    async () => {
+      const t = await setup()
+      const { link, opened, over } = browserLink(t, () => 60, heldUpLine().through)
+      link.start()
+      link.recheckRoutes()
+      await expect.poll(() => opened, { timeout: 15_000 }).toEqual(['down', 'there'])
+      await settled()
+      expect(link.currentRoute?.key).toBe('relay here')
+      expect(over).toEqual(['there'])
+    },
+  )
+
+  it('keeps the route a pairing came by, being the faster', { timeout: 60_000 }, async () => {
+    const t = await setup()
+    const paired = browserLink(t, () => 60, heldUpLine().through)
+    const connection = await openChannel(paired.here.dial, { ...t.keys, hello: paired.hello })
+    const answer = (await awaitWelcome(connection, null)) as { welcome: Welcome; later: Later[] }
+    const { link, opened, over } = browserLink(t, () => 60, undefined, {
+      ...answer,
+      opened: connection,
+    })
+    link.start()
+    link.recheckRoutes()
+    await expect.poll(() => opened, { timeout: 15_000 }).toEqual(['down', 'there'])
+    await settled()
+    expect(link.currentRoute?.key).toBe('relay here')
+    expect(over).toEqual(['there'])
+  })
+
+  it(
+    'leaves the route it came by when the ping after the handshake is as slow',
+    { timeout: 60_000 },
+    async () => {
+      const line = jitteryLine()
+      line.slow = () => true
+      const { link } = browserLink(await setup(), () => 60, line.through)
+      link.start()
+      link.recheckRoutes()
+      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
     },
   )
 

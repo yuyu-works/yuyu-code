@@ -608,6 +608,8 @@ class HostSession {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** From version 3, notices a host that stopped answering on an open connection. */
   private keepalive: Keepalive | null = null
+  /** Times the path by this connection's pings, once a link has the session. */
+  private pings: PathPings | null = null
   private waitingRequests = false
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
@@ -623,8 +625,6 @@ class HostSession {
     private readonly timings: KeepaliveTimings = 'relay' in via
       ? DEVICE_RELAY_KEEPALIVE
       : DEVICE_KEEPALIVE,
-    /** Times the path by this connection's pings. */
-    private readonly pings?: PathPings,
     /** Early non-destructive path compare callback for waiting relay requests. */
     private readonly earlyCompare?: () => void,
   ) {}
@@ -635,6 +635,17 @@ class HostSession {
 
   get removedOnClose(): boolean {
     return this.over && this.reason === 'removed'
+  }
+
+  /** Has `pings` time the path from the welcome on, or from now when that came before. */
+  timePath(pings: PathPings): void {
+    this.pings = pings
+    if (this.keepalive) pings.begin()
+  }
+
+  /** Resolves once the path's last round trip is not being checked. */
+  async pathChecked(): Promise<void> {
+    await this.pings?.checked()
   }
 
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
@@ -808,6 +819,7 @@ class HostSession {
             this.end()
           },
         })
+        this.pings?.begin()
         if (this.waitingRequests) this.keepalive.setWaiting(true)
       }
       return this.handlers.welcomed(welcome)
@@ -1300,6 +1312,9 @@ class HostLink {
     const preConsumed = session.consumePreCount()
     // Welcomed first, so what came after the welcome counts on the new session.
     if (session.open) {
+      // Nothing timed its path while it was a pairing's.
+      this.times.sample(pathKey(session.via), session.channel.handshakeMs)
+      this.timePath(session)
       this.welcomed(session, session.welcome!, false)
       if (session.welcome!.protocol >= RESUME_VERSION) {
         for (let i = 0; i < preConsumed; i++) this.acks.counted(0)
@@ -1520,22 +1535,29 @@ class HostLink {
       via,
       options.log,
       options.keepalive,
-      new PathPings(
-        this.times,
-        pathKey(via),
-        () => session.ping(),
-        (since) => {
-          // Far slower than before: another path may do better now.
-          if (this.session === session && !this.closed) this.compares.slow(since)
-        },
-      ),
       () => {
         if (this.session === session && session.open && !this.closed) {
           void this.compareEarly(session)
         }
       },
     )
+    this.timePath(session)
     return session
+  }
+
+  /** Has the session's pings time its path, whose last sample is the session's handshake. */
+  private timePath(session: HostSession): void {
+    session.timePath(
+      new PathPings(
+        this.times,
+        pathKey(session.via),
+        () => session.ping(),
+        (since) => {
+          // Far slower than before: another path may do better now.
+          if (this.session === session && !this.closed) this.compares.slow(since)
+        },
+      ),
+    )
   }
 
   /** Server-reported load penalty in ms for an official relay URL, or 0 for own/unknown relays. */
@@ -1584,6 +1606,8 @@ class HostLink {
     earlySession: HostSession | undefined,
     again: boolean,
   ): Promise<boolean> {
+    const suspect = failing || earlySession !== undefined
+    if (!suspect) await this.session?.pathChecked()
     const session = this.session
     const host = this.host
     if (this.taking) return false
@@ -1592,7 +1616,6 @@ class HostLink {
     if (this.closed || !session?.open || !host || host.ssh || host.wsl) return false
     if (!this.resumable || this.resumeToken === null) return false
     const preferred = this.preferredRelayUrl(host)
-    const suspect = failing || earlySession !== undefined
     const candidates = this.candidates(host, session.via, suspect, asked).filter(
       ({ key }) => !again || this.times.inDoubt(key),
     )
