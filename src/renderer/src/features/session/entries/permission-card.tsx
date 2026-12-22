@@ -40,7 +40,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { optionName } from '@renderer/lib/host-words'
+import { descriptionWords, optionName, toolTitle } from '@renderer/lib/host-words'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -305,7 +305,7 @@ export function PermissionEntry({
   const displayKind =
     entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
   const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
-  const title = displayToolTitle(entry.title, currentLocale())
+  const title = toolTitle(entry)
   const target =
     title !== entry.title && !label.target
       ? title
@@ -360,10 +360,10 @@ export function PermissionEntry({
       option.id === KETTU_ALLOW_SESSION_OPTION_ID ||
       option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
     ) {
-      return option.description
+      return descriptionWords(option)
     }
     const name = plainName(optionName(option))
-    return name === allowWords(s) ? option.description : name
+    return name === allowWords(s) ? descriptionWords(option) : name
   }
 
   const labels: Partial<PermissionLabels> = {
@@ -541,7 +541,7 @@ export function PermissionEntry({
                 type="button"
                 className="ui-prc__btn ks-permission__other"
                 disabled={busy}
-                title={option.description}
+                title={descriptionWords(option)}
                 onClick={() => void respond(option)}
               >
                 {answering === option.id && (

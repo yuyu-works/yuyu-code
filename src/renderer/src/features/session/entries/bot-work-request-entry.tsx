@@ -43,6 +43,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       kind: 'tool',
       id: entry.id,
       title: entry.toolTitle,
+      titleTemplate: entry.toolTitleTemplate,
       toolKind: entry.toolKind,
       status: entry.permission ? 'pending' : 'completed',
       locations: entry.locations,

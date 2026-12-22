@@ -149,6 +149,55 @@ describe('a request for access the island does not list', () => {
   })
 })
 
+it('shows what another computer asks in the language of this one', () => {
+  setLocale('zh-CN')
+  const request = (title: string, more: Partial<ToolEntry>): ToolEntry => ({
+    kind: 'tool',
+    id: title,
+    title,
+    toolKind: 'other',
+    status: 'pending',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+    ...more,
+  })
+  const asked = [
+    request('linear asks to continue', {
+      titleTemplate: { key: 'codex.approval.elicitationTitle', params: { server: 'linear' } },
+      permission: {
+        requestId: 'perm-1',
+        options: [{ id: 'allow', name: 'Continue', kind: 'allow_once' }],
+      },
+    }),
+    request('Plan', {
+      toolKind: 'switch_mode',
+      permission: {
+        requestId: 'perm-2',
+        plan: { markdown: '1. Edit', previous: null },
+        options: [
+          {
+            id: 'implement',
+            name: 'Yes, implement this plan',
+            nameTemplate: { key: 'codex.plan.implement' },
+            kind: 'allow_once',
+          },
+          { id: 'later', name: 'Not now', kind: 'reject_once' },
+        ],
+      },
+    }),
+  ]
+  const session = makeSession('asks', { status: 'awaiting_permission', permissionCount: 2 })
+  const requests = new Map([[session.id, { requests: pendingRequests(asked), askedAt: {} }]])
+  const { view } = buildView([{ ...makeHost([session]), requests }], NOW)
+  expect(view.requests[0]?.lines).toEqual(['linear 请求继续'])
+  expect(view.requests[1]?.options.map((option) => option.label)).toEqual([
+    '是，执行这个计划',
+    'Not now',
+  ])
+})
+
 describe('Dynamic Island buildView for waiting_background sessions (#7220)', () => {
   it('counts a waiting_background session with 5 active sub-agents as running alongside a direct session', () => {
     const sessionA = makeSession('sess-a', {
