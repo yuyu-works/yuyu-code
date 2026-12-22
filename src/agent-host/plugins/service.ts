@@ -804,8 +804,6 @@ export class PluginsService {
     const record = this.data?.plugins[id]
     const platform = record?.contents.platform
     if (!record || !runs(record) || !record.profileEpoch || platform?.platform !== 2) return null
-    const profiles =
-      typeof this.deps.appVersion !== 'string' && this.deps.appVersion.profiles === true
     return {
       pluginId: record.id,
       title: record.contents.title,
@@ -813,16 +811,6 @@ export class PluginsService {
       epoch: record.profileEpoch,
       revision: `${record.dir}:${record.contents.script.entry}`,
       platform,
-      permissions: [
-        ...record.contents.permissions,
-        ...(platform.permissions.filter(
-          (name) =>
-            name === 'yuyu.files.pick' ||
-            name === 'yuyu.pages' ||
-            name === 'yuyu.library' ||
-            (profiles && (name === 'yuyu.profiles.use' || name === 'yuyu.jobs.submit')),
-        ) ?? []),
-      ],
     }
   }
 

@@ -26,6 +26,7 @@ import { createPluginApi, type PluginApiDeps } from '../../plugin-runtime/functi
 import { PluginJobs, type JobParsedOutput, type PluginJobsDeps } from '../../plugin-runtime/jobs'
 import { PluginMedia } from '../../plugin-runtime/media'
 import { PluginPages } from '../../plugin-runtime/pages'
+import { startTestHost } from '../../testing/harness'
 import { tempFolder } from '../../testing/temp'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -688,6 +689,141 @@ describe('platform 2 managed plugin jobs end-to-end (QuickJS + pages + TLS + rec
       client.stop()
       serviceRef.current?.stop()
       await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('sends a job whose access was allowed on first use, and none once the plugin is off', async () => {
+    const host = await startTestHost({ isDesktopApp: true, appVersion: '1.0.0', pluginHost: true })
+    const answered = new Set<string>()
+    const main = setInterval(() => {
+      for (const message of host.sent) {
+        if (message.type !== 'host:plugin-job-prepare' || answered.has(message.callId)) continue
+        answered.add(message.callId)
+        host.host.pluginJobBridge.finishPrepare(message.callId, {
+          ok: true,
+          profileLabel: 'Studio',
+          model: 'm1',
+          target: 'https://images.example.com/v1/images',
+          auth: 'bearer',
+          templateId: 'images',
+          downloadDomains: [],
+          bindingDigest: 'bound',
+        })
+      }
+    }, 10)
+    try {
+      const window = host.connect()
+      const folder = await tempFolder('yuyu-e2e-jobs-optional-')
+      await mkdir(path.join(folder, 'sh.kettu'))
+      await writeFile(
+        path.join(folder, 'plugin.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+          name: 'optional-jobs',
+          extensions: {
+            'sh.kettu': { format: 1, script: './sh.kettu/main.js', api: 1 },
+            'com.anzhiyu.yuyucode': {
+              app: '*',
+              platform: 2,
+              requires: ['yuyu.pages@1', 'yuyu.profiles@1', 'yuyu.jobs@1'],
+              permissions: ['yuyu.pages', 'yuyu.profiles.use'],
+              optionalPermissions: ['yuyu.jobs.submit'],
+              pages: [{ id: 'studio', title: 'Studio' }],
+              profiles: [
+                {
+                  id: 'images',
+                  kind: 'endpoint',
+                  auth: 'bearer',
+                  secret: {
+                    key: 'apiKey',
+                    type: 'secret',
+                    title: 'API Key',
+                    access: 'inject',
+                    sync: false,
+                  },
+                  operations: [
+                    {
+                      id: 'draw',
+                      method: 'POST',
+                      path: 'v1/images',
+                      body: 'json',
+                      parameters: { prompt: { from: 'request.prompt' } },
+                      result: {
+                        kind: 'json',
+                        each: 'data[]',
+                        firstOf: [{ field: 'b64_json', as: 'base64' }],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(folder, 'sh.kettu/main.js'),
+        `
+          kettu.on('yuyu.page.data', () => ({
+            body: [{ type: 'button', action: 'draw', label: 'Draw' }],
+          }))
+          kettu.on('yuyu.page.action', async () => {
+            const { job } = await kettu.call('yuyu.jobs.submit', {
+              profile: 'prof-1',
+              revision: 1,
+              operation: 'draw',
+              request: { prompt: 'a boat' },
+            })
+            return { notice: job }
+          })
+        `,
+      )
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+        platform: 2,
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+      const page = await window.request('plugins.pageData', {
+        pluginId,
+        pageId: 'studio',
+        widthClass: 'wide',
+      })
+      const draw = () =>
+        window.request('plugins.pageAction', {
+          pluginId,
+          instance: page.instance,
+          revision: page.revision,
+          action: 'draw',
+        })
+      const asked = () => window.events.find((e) => e.type === 'plugins.permissionAsked')
+      const cards = () => window.events.filter((e) => e.type === 'plugins.jobConsentAsked')
+      const sent = () => host.sent.filter((m) => m.type === 'host:plugin-job-execute')
+      const confirm = async (index: number) => {
+        await window.until(() => cards().length > index)
+        await new Promise((r) => setTimeout(r, PLUGIN_JOB_LIMITS.consentArmMs + 50))
+        const { job, token } = cards()[index]!.ask
+        return {
+          job,
+          ...(await window.request('plugins.answerJobConsent', { job, token, allow: true })),
+        }
+      }
+
+      const first = draw()
+      await window.until(() => asked() !== undefined)
+      const { requestId } = asked()!.ask
+      await window.request('plugins.answerPermission', { requestId, allow: true })
+      expect(await confirm(0)).toMatchObject({ outcome: 'accepted' })
+      await vi.waitFor(() => expect(sent()).toHaveLength(1), 5_000)
+      expect((await first).result.ok).toBe(true)
+
+      await draw()
+      await window.until(() => cards().length === 2)
+      await window.request('plugins.setEnabled', { pluginId, enabled: false })
+      expect(await confirm(1).catch(() => null)).not.toMatchObject({ outcome: 'accepted' })
+      expect(sent()).toHaveLength(1)
+    } finally {
+      clearInterval(main)
+      await host.stop()
     }
   })
 })

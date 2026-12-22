@@ -362,6 +362,11 @@ export class PluginHostClient {
     }
   }
 
+  /** What a plugin may do now: what its install was agreed to with, and what a first use added. */
+  permissionsOf(pluginId: string): readonly string[] {
+    return this.grants.get(pluginId) ?? []
+  }
+
   /**
    * The plugins an event may be sent to: those whose manifests name it and that hold the
    * permission it needs, but for one that crashed too often.

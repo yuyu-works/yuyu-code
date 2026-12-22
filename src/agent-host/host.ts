@@ -1522,7 +1522,10 @@ export class AgentHost {
       dir: path.join(options.userDataPath, 'plugin-jobs'),
       hostLabel: () => this.localHostName(),
       isDesktopApp: () => this.options.isDesktopApp === true,
-      owner: (pluginId) => (this.pluginScripts.syncing ? null : this.plugins.jobOwner(pluginId)),
+      owner: (pluginId) => {
+        const owner = this.pluginScripts.syncing ? null : this.plugins.jobOwner(pluginId)
+        return owner && { ...owner, permissions: this.pluginHost.permissionsOf(pluginId) }
+      },
       windows: () => this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id)),
       isLocalWindow: (portId) =>
         this.options.isDesktopApp === true &&
