@@ -44,8 +44,9 @@ struct InstancePolicyDocument: Equatable, Sendable {
       // them wrong is no more to be believed than any other.
       for key in ["allowCloudSync", "allowNativePluginDownloads"] { _ = try values.read(key, \.boolValue) }
       for key in ["allowedModelEndpoints", "allowedGitHosts"] { _ = try values.read(key) { Self.list($0) } }
-      _ = try values.read("retentionDays") { days in
-        ["tasks", "audit"].allSatisfy { (days[$0]?.intValue ?? 0) >= 1 } ? days : nil
+      // The type is spelled out, since `nil` would also pass for JSON's null here and count as read.
+      _ = try values.read("retentionDays") { days -> Bool? in
+        ["tasks", "audit"].allSatisfy { (days[$0]?.intValue ?? 0) >= 1 } ? true : nil
       }
     } catch {
       return nil
