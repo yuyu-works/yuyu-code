@@ -113,6 +113,7 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { problemText } from '@renderer/lib/host-words'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -313,6 +314,7 @@ import {
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
+import { NewSessionPet } from './pet/new-session-pet'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots } from './turn-dots'
@@ -1766,7 +1768,7 @@ function DraftComposer({
         : folderMissing
           ? t('newSession.missingLine')
           : workflowUnreadable
-            ? (selectedLibraryEntry?.problems[0]?.message ??
+            ? (problemText(selectedLibraryEntry?.problems[0]) ??
               t('newSession.workflow.unreadableHint'))
             : firstOff
               ? t('newSession.workflow.stepAgents')
@@ -2419,6 +2421,11 @@ function DraftComposer({
               )}
             </div>
           }
+        />
+        <NewSessionPet
+          draft={draftKey}
+          submitting={submitting}
+          blocked={!inBotMode && noAgent && guide !== null}
         />
       </div>
       {workflowMode && taskPath && (

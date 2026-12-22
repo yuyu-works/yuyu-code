@@ -5,6 +5,7 @@
 // keeps what that revision may send back; an answer a newer read overtook is dropped.
 
 import { randomBytes } from 'node:crypto'
+import type { PluginInvocationContext } from './call'
 import {
   PLUGIN_PAGE_COMPONENTS,
   PLUGIN_PAGE_LIMITS,
@@ -36,7 +37,12 @@ export interface PageOrigin {
 }
 
 export interface PluginPagesDeps {
-  client: ViewClient
+  client: ViewClient & {
+    runWithInvocation?<T>(
+      spec: Omit<PluginInvocationContext, 'id' | 'generation'>,
+      fn: (invocationId: string) => Promise<T>,
+    ): Promise<T>
+  }
   /** The pages of a plugin that is on, has a script and holds `yuyu.pages`; null otherwise. */
   pages(pluginId: string): { generation: string; pages: { id: string }[] } | null
   locale(): string
@@ -197,6 +203,7 @@ export class PluginPages {
       instance: string
       revision: number
       action: string
+      actionId?: string
       values?: unknown
       item?: string
     },
@@ -228,7 +235,26 @@ export class PluginPages {
       ...(input.item === undefined ? {} : { item: input.item }),
       locale: this.deps.locale(),
     }
-    const asked = await this.ask(entry.pluginId, entry.page, 'yuyu.page.action', request, 'action')
+    const submissionKey = input.actionId
+      ? `page:${entry.instance}:${input.revision}:${input.action}:${input.actionId}`
+      : `page:${entry.instance}:${input.revision}:${input.action}:${randomBytes(12).toString('base64url')}`
+    const runAsk = (invocation?: string) =>
+      this.ask(entry.pluginId, entry.page, 'yuyu.page.action', request, 'action', invocation)
+    const asked = this.deps.client.runWithInvocation
+      ? await this.deps.client.runWithInvocation(
+          {
+            kind: 'pageAction',
+            pluginId: entry.pluginId,
+            submissionKey,
+            portId: ctx.portId,
+            deviceId: null,
+            pageInstance: entry.instance,
+            pageId: entry.page,
+            action: input.action,
+          },
+          (invocationId) => runAsk(invocationId),
+        )
+      : await runAsk()
     if (this.instances.get(entry.instance) !== entry) return { result: gone() }
     if (entry.revision !== input.revision)
       return { result: { ok: false, error: { code: 'stale' } } }
@@ -337,18 +363,25 @@ export class PluginPages {
     event: 'yuyu.page.data' | 'yuyu.page.action',
     payload: unknown,
     deadline: 'call' | 'action' = 'call',
+    invocation?: string,
   ): Promise<Asked> {
     const { client } = this.deps
     const trigger = pageTrigger(page)
     try {
       await client.activate(pluginId, trigger)
       try {
-        return { ok: true, reply: await client.hookReply(pluginId, event, payload, deadline) }
+        return {
+          ok: true,
+          reply: await client.hookReply(pluginId, event, payload, deadline, invocation),
+        }
       } catch (error) {
         // A request that ran first stopped the script before this one reached it: start it again.
         if (!(error instanceof PluginRequestError && error.code === 'not_active')) throw error
         await client.activate(pluginId, trigger)
-        return { ok: true, reply: await client.hookReply(pluginId, event, payload, deadline) }
+        return {
+          ok: true,
+          reply: await client.hookReply(pluginId, event, payload, deadline, invocation),
+        }
       }
     } catch (error) {
       const out = pageError(failure(error))

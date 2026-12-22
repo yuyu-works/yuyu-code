@@ -76,6 +76,7 @@ import {
   openAgentSettings,
   openHarnessSettings,
   openSettingsItem,
+  openSettingsRow,
   useViewStore,
 } from '@renderer/stores/view'
 import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
@@ -95,6 +96,7 @@ import {
 } from './about-section'
 import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { EffortStyleSection } from './effort-style-section'
+import { PetRow } from './pet-row'
 import { TrayIconSection } from './tray-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandManageRow } from './island-row'
@@ -842,6 +844,21 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => null,
       })),
+      {
+        id: 'show-pet',
+        setting: 'appearance.show-pet',
+        group: group('new-session', t('appearance.groups.newSession')),
+        layout: 'block',
+        render: (text) => <PetRow text={text} />,
+      },
+      {
+        id: 'pet',
+        setting: 'appearance.pet',
+        // Drawn by the row above.
+        searchOnly: true,
+        open: () => openSettingsRow('appearance', null, 'show-pet'),
+        render: () => null,
+      },
       {
         id: 'reduce-motion',
         setting: 'appearance.reduce-motion',

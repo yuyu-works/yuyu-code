@@ -12,6 +12,7 @@ import {
 } from '@shared/market-community'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
+import { problemText } from '@renderer/lib/host-words'
 import { currentLocale } from '@renderer/lib/i18n'
 import { displayTitle } from '@shared/marketplace'
 import {
@@ -1380,7 +1381,7 @@ export function entryDescription(
     case 'workflow':
       return entry.workflow.workflow
         ? workflowDescription(entry.workflow, locale)
-        : (entry.workflow.problems[0]?.message ?? null)
+        : problemText(entry.workflow.problems[0])
     case 'community':
       return communityDescription(entry.item, locale)
     case 'native': {

@@ -21,6 +21,7 @@ import {
   isCodeSize,
   isConversationWidth,
   isEffortStyle,
+  isPetChoice,
   isTokenUnit,
   normalizeAppIcon,
   normalizeTrayIconColor,
@@ -291,6 +292,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     conversationWidth: isConversationWidth(next.appearance.conversationWidth)
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
+    pet: isPetChoice(next.appearance.pet) ? next.appearance.pet : DEFAULT_SETTINGS.appearance.pet,
     sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
     sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
     sidebarBots: readSidebarBotsMode(next.appearance.sidebarBots),

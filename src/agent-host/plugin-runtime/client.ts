@@ -2,6 +2,7 @@
 // run, wakes plugins for what their manifests declare, calls them, delivers events and lets the
 // process go once no plugin is loaded.
 
+import { randomBytes } from 'node:crypto'
 import { createRedactor } from '@shared/log/redact'
 import {
   isPluginId,
@@ -29,7 +30,12 @@ import { hasPermission } from '@shared/plugins'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
-import { missingPermission, optionalPermission, type PluginApiCall } from './call'
+import {
+  missingPermission,
+  optionalPermission,
+  type PluginApiCall,
+  type PluginInvocationContext,
+} from './call'
 
 const STALE_CALL = {
   code: 'unavailable',
@@ -112,6 +118,7 @@ export class PluginHostClient {
   private readonly activeGeneration = new Map<string, number>()
   private readonly inFlightActivations = new Map<string, number>()
   private readonly deactivatedGeneration = new Map<string, number>()
+  private readonly invocations = new Map<string, PluginInvocationContext>()
   private statuses = new Map<string, PluginStatus>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
@@ -317,8 +324,16 @@ export class PluginHostClient {
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    const reply = await this.request({ type: 'hook', pluginId, name, payload, deadline })
+    const reply = await this.request({
+      type: 'hook',
+      pluginId,
+      name,
+      payload,
+      deadline,
+      ...(invocation ? { invocation } : {}),
+    })
     if (typeof reply !== 'object' || reply === null) return { answers: [], errors: [] }
     const { answers, errors } = reply as Partial<Record<keyof PluginHookReply, unknown>>
     return {
@@ -327,6 +342,30 @@ export class PluginHostClient {
         ? errors.filter((error): error is string => typeof error === 'string')
         : [],
     }
+  }
+
+  /**
+   * Allocates a host-owned invocation token for one live user page action or trusted tool call,
+   * runs `fn(invocationId)`, and immediately revokes the token when `fn` settles.
+   */
+  async runWithInvocation<T>(
+    spec: Omit<PluginInvocationContext, 'id' | 'generation'>,
+    fn: (invocationId: string) => Promise<T>,
+  ): Promise<T> {
+    const id = 'inv_' + randomBytes(18).toString('base64url')
+    const generation = this.generationOf(spec.pluginId)
+    const context: PluginInvocationContext = { ...spec, id, generation }
+    this.invocations.set(id, context)
+    try {
+      return await fn(id)
+    } finally {
+      this.invocations.delete(id)
+    }
+  }
+
+  /** What a plugin may do now: what its install was agreed to with, and what a first use added. */
+  permissionsOf(pluginId: string): readonly string[] {
+    return this.grants.get(pluginId) ?? []
   }
 
   /**
@@ -497,6 +536,7 @@ export class PluginHostClient {
     this.activeGeneration.clear()
     this.inFlightActivations.clear()
     this.deactivatedGeneration.clear()
+    this.invocations.clear()
     // Only a disabled plugin outlives the process that held it.
     this.statuses = new Map([...this.statuses].filter(([, plugin]) => plugin.state === 'disabled'))
     for (const id of this.statuses.keys()) dropped.delete(id)
@@ -644,11 +684,22 @@ export class PluginHostClient {
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const waitMs = pluginCallWaitMs(name, args)
+    const invocation =
+      typeof message.invocation === 'string' ? this.invocations.get(message.invocation) : undefined
+    const verifiedInvocation =
+      invocation && invocation.pluginId === pluginId && invocation.generation === generation
+        ? invocation
+        : undefined
     Promise.race([
       Promise.resolve().then(() => {
         if (stale()) throw new PluginCallError(STALE_CALL.code, STALE_CALL.message)
         return call.run(
-          { pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) },
+          {
+            pluginId,
+            permissions,
+            ...(syncBackend ? { syncBackend: true } : {}),
+            ...(verifiedInvocation ? { invocation: verifiedInvocation } : {}),
+          },
           args,
         )
       }),
@@ -736,6 +787,9 @@ export class PluginHostClient {
   private bumpGeneration(pluginId: string): number {
     const next = this.generationOf(pluginId) + 1
     this.generations.set(pluginId, next)
+    for (const [id, inv] of this.invocations) {
+      if (inv.pluginId === pluginId) this.invocations.delete(id)
+    }
     return next
   }
 

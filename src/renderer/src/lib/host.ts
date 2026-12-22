@@ -22,6 +22,7 @@ import type {
 } from '@shared/terminal-host'
 import { followAsk } from './asks'
 import { hostOfPath, hostPath, onHost } from './host-paths'
+import { marketParams, marketRefusal, refusalWords } from './host-words'
 import { i18n } from './i18n'
 import { readJson, writeJson } from './storage'
 
@@ -524,9 +525,24 @@ export function hostAt<M extends HostMethod>(
   method: M,
   params: HostParams<M>,
 ): Promise<HostResult<M>> {
-  const request = requestAt(hostId, method, params)
+  const request = method.startsWith('market.')
+    ? marketAt(hostId, method, params)
+    : requestAt(hostId, method, params)
   followAsk(hostId, method, request, () => requestAt(hostId, 'projects.noProject', undefined))
   return request
+}
+
+/** A Marketplace request, which another computer answers and refuses in the language shown here. */
+function marketAt<M extends HostMethod>(
+  hostId: string | null,
+  method: M,
+  params: HostParams<M>,
+): Promise<HostResult<M>> {
+  // The host of a browser is another computer too.
+  if (hostId === null && window.kettu.client !== 'web') return requestAt(hostId, method, params)
+  return requestAt(hostId, method, marketParams(params)).catch((error: unknown) => {
+    throw marketRefusal(error)
+  })
 }
 
 function requestAt<M extends HostMethod>(
@@ -1923,7 +1939,7 @@ export function errorMessage(error: unknown): string {
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')
   const raw = rawErrorMessage(error)
   if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
-  return raw
+  return refusalWords(raw, error)
 }
 
 const SAFE_LOG_ERROR_CODE = /^[A-Za-z0-9_.:-]{1,64}$/

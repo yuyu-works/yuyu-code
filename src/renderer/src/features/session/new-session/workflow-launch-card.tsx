@@ -20,6 +20,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { problemText } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
@@ -530,7 +531,7 @@ export function WorkflowLaunchCard({
       {blocked === 'unreadable' && libraryEntry && (
         <div className="mt-3 flex w-full items-center justify-between gap-2 rounded-xl bg-(--danger-tint) px-3.5 py-2 text-small text-danger">
           <span className="min-w-0 truncate">
-            {libraryEntry.problems[0]?.message ?? t('newSession.workflow.unreadableHint')}
+            {problemText(libraryEntry.problems[0]) ?? t('newSession.workflow.unreadableHint')}
           </span>
         </div>
       )}

@@ -11,6 +11,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import {
   elapsed,
   formatToolShortName,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
@@ -802,7 +803,8 @@ export struct StepCheckCard {
   }
 
   private lineLabel(line: StepCheckLine): string {
-    if (!line.ok && line.detail !== undefined && line.detail.length > 0) return line.detail;
+    const detail = wordedText(line.detailMessage, line.detail ?? '', this.lang);
+    if (!line.ok && detail.length > 0) return detail;
     const zh = this.lang === 'zh-CN';
     switch (line.check) {
       case 'outcome':
@@ -832,7 +834,7 @@ export struct StepCheckCard {
       case 'review':
         return zh ? '不会自己审查自己的工作' : 'Does not review its own work';
       default:
-        return line.detail ?? line.check;
+        return detail.length > 0 ? detail : line.check;
     }
   }
 

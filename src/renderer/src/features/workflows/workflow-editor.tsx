@@ -97,6 +97,7 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { problemText } from '@renderer/lib/host-words'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { isMod } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -405,10 +406,12 @@ export default function WorkflowEditorPage({
     () => isWorkflowEditorDraftDirty(draftRef.current, loadStateRef.current),
     [],
   )
-  const validationError = useMemo(
-    () => (editorReady ? resolveWorkflowValidationError(inspection, serverProblems) : null),
-    [editorReady, inspection, serverProblems],
-  )
+  const validationError = editorReady
+    ? resolveWorkflowValidationError(
+        inspection,
+        serverProblems.map((problem) => ({ ...problem, message: problemText(problem) })),
+      )
+    : null
 
   const updateMeta = useCallback(
     (patch: WorkflowAstMetaPatch) => {
@@ -506,7 +509,7 @@ export default function WorkflowEditorPage({
           commitDraft(settled.state)
           if (!settled.applied) return null
           if (!settled.saved) {
-            toast(res.problems[0]!.message, undefined, { tone: 'warning' })
+            toast(problemText(res.problems[0]!), undefined, { tone: 'warning' })
             return null
           }
           toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
@@ -911,7 +914,7 @@ export default function WorkflowEditorPage({
               <button
                 type="button"
                 onClick={handleJumpFirstError}
-                title={allIssues[0]?.message}
+                title={problemText(allIssues[0]!)}
                 className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[11px] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
               >
                 <Glyph icon={Alert02Icon} size={11} />

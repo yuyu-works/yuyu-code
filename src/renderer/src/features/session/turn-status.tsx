@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { duration, tokens } from '@renderer/lib/format'
+import { retryReason } from '@renderer/lib/host-words'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { cn } from '@renderer/lib/utils'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -168,7 +169,7 @@ export const TurnStatus = memo(function TurnStatus({
               : device.state === 'using'
                 ? t('control:status.using.app', { target: device.name })
                 : (modelWaitLabel ?? t(`thread.phase.${phase}`, { count }))
-  const modelWaitError = showsModelWait && modelWait.error ? modelWait.error : null
+  const modelWaitError = (showsModelWait && retryReason(modelWait)) || null
   const statusLine = (
     <div role="status" className="ks-status" data-after-sent={afterSent ? '' : undefined}>
       {waiting ? <span aria-hidden className="ks-status__attn" /> : <TurnDots phase={phase} />}

@@ -19,6 +19,7 @@ import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { RadioGroup, RadioGroupTile } from '@renderer/components/ui/radio-group'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { useAction, VENDORS } from './agent-helpers'
 import { WithCode } from './agent-parts'
@@ -111,6 +112,7 @@ function InstallDialog({
   const body = introText(t, status, offer)
   // A missing program or Node.js sends the user to its page; otherwise the vendor's own guide.
   const guide = status.installUrl ?? offer?.guide ?? null
+  const detail = statusDetail(status)
   return (
     <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       {/* The body scrolls between the title and the actions in a short window. */}
@@ -162,9 +164,9 @@ function InstallDialog({
           )}
           {!offer && !offerError && <FactsLoading />}
           {offerError && <ControlError error={offerError} wrap />}
-          {offer && routes.length === 0 && status.detail && (
+          {offer && routes.length === 0 && detail && (
             <p className="kettu-sd__text" data-selectable="">
-              <WithCode text={status.detail} />
+              <WithCode text={detail} />
             </p>
           )}
           {route && <Facts route={route} />}
