@@ -289,14 +289,14 @@ object TeamCommitCodec {
     private fun parseOperation(value: CborValue): TeamOperation {
         protocolCheck(value is CborMap)
         val entries = (value as CborMap).entries
-        val code = TeamCbor.uint(entries[0]).toInt()
+        val code = TeamCbor.uint(entries[0])
 
         fun id(key: Int): ByteArray = TeamCbor.bytes(entries[key], 16)
         fun num(key: Int, min: Long = 1L, max: Long = MAX_SAFE_UINT): Long =
             TeamCbor.uint(entries[key], min, max)
 
         return when (code) {
-            1 -> {
+            1L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3))
                 TeamOperation.TeamGenesis(
                     mode = num(1, 1, 2).toInt(),
@@ -304,39 +304,39 @@ object TeamCommitCodec {
                     owner = id(3),
                 )
             }
-            2 -> {
+            2L -> {
                 TeamCbor.map(value, intArrayOf(0, 1))
                 TeamOperation.MemberAdd(id(1))
             }
-            21 -> {
+            21L -> {
                 TeamCbor.map(value, intArrayOf(0, 1))
                 TeamOperation.ProjectGenesis(id(1))
             }
-            25 -> {
+            25L -> {
                 TeamCbor.map(value, intArrayOf(0, 1))
                 TeamOperation.ProjectRecoveryRevoke(id(1))
             }
-            3 -> {
+            3L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2))
                 TeamOperation.MemberRemove(id(1), num(2, 1, 4).toInt())
             }
-            7 -> {
+            7L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2))
                 TeamOperation.DeviceRevoke(id(1), num(2, 1, 5).toInt())
             }
-            23 -> {
+            23L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2))
                 TeamOperation.ProjectRevokeMember(id(1), num(2, 1, 4).toInt())
             }
-            4 -> {
+            4L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2))
                 TeamOperation.RoleChange(id(1), num(2, 1, 2).toInt())
             }
-            22 -> {
+            22L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2))
                 TeamOperation.ProjectRole(id(1), num(2, 1, 2).toInt())
             }
-            5 -> {
+            5L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3))
                 TeamOperation.OwnerTransfer(
                     newOwner = id(1),
@@ -344,7 +344,7 @@ object TeamCommitCodec {
                     acceptSignature = TeamCbor.bytes(entries[3], 64),
                 )
             }
-            6 -> {
+            6L -> {
                 val kind = num(4, 1, 5).toInt()
                 val method = num(5, 0, 5).toInt()
                 protocolCheck(kind != 4 && (kind <= 2 || method == 0 || method == 5))
@@ -366,7 +366,7 @@ object TeamCommitCodec {
                     request = if (entries.containsKey(6)) TeamSuite.uuid(entries[6]) else null,
                 )
             }
-            8 -> {
+            8L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3))
                 TeamOperation.TeamRotate(
                     epoch = num(1),
@@ -374,7 +374,7 @@ object TeamCommitCodec {
                     recipients = TeamCbor.bytes(entries[3], 32),
                 )
             }
-            27 -> {
+            27L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3))
                 TeamOperation.ProjectRotate(
                     epoch = num(1),
@@ -382,7 +382,7 @@ object TeamCommitCodec {
                     recipients = TeamCbor.bytes(entries[3], 32),
                 )
             }
-            9 -> {
+            9L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3, 4))
                 val type = num(1, 1, 5).toInt()
                 protocolCheck(type == 5)
@@ -393,7 +393,7 @@ object TeamCommitCodec {
                     digest = TeamCbor.bytes(entries[4], 32),
                 )
             }
-            28 -> {
+            28L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3, 4))
                 val type = num(1, 1, 5).toInt()
                 protocolCheck(type != 3)
@@ -404,7 +404,7 @@ object TeamCommitCodec {
                     digest = TeamCbor.bytes(entries[4], 32),
                 )
             }
-            24 -> {
+            24L -> {
                 TeamCbor.map(value, intArrayOf(0, 1, 2, 3))
                 TeamOperation.ProjectRecoveryAdd(
                     keys = TeamSuite.keys(entries[1], entries[2]),

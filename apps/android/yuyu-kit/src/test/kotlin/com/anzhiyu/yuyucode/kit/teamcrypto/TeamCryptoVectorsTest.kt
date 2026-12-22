@@ -396,25 +396,38 @@ class TeamCryptoVectorsTest {
                 assertEquals(o.getValue("action").toLong(), targetRow?.let { TeamCbor.uint(it[4]) })
             }
             "effective" -> {
+                var observedFailure: TeamCryptoException? = null
                 for (projectFirst in listOf(true, false)) {
-                    val (project, team) = replayHistories(i, projectFirst)
-                    val last = project.last()
-                    val teamEnd = team.last()
-                    val n = TeamLocal.effective(project, team)
-                    if (v.expect != "ok") continue
-                    val output = LinkedHashMap<String, String>()
-                    output["teamHash"] = hex(teamEnd.hash)
-                    output["projectHash"] = hex(last.hash)
-                    output["marked"] = n.marked.joinToString(",")
-                    output["paused"] = n.pauseWrites.toString()
-                    for ((key, latest) in n.latest) {
-                        val type = key.substringBefore("-")
-                        val selected = n.versions[key] ?: emptyList()
-                        output["selected$type"] = selected.joinToString(",")
-                        output["required$type"] = TeamLocal.requiredVersions(selected, latest).joinToString(",")
+                    try {
+                        val (project, team) = replayHistories(i, projectFirst)
+                        val last = project.last()
+                        val teamEnd = team.last()
+                        val n = TeamLocal.effective(project, team)
+                        if (v.expect != "ok") {
+                            throw AssertionError("Expected ${v.expect} for ${v.name} (projectFirst=$projectFirst) but succeeded")
+                        }
+                        val output = LinkedHashMap<String, String>()
+                        output["teamHash"] = hex(teamEnd.hash)
+                        output["projectHash"] = hex(last.hash)
+                        output["marked"] = n.marked.joinToString(",")
+                        output["paused"] = n.pauseWrites.toString()
+                        for ((key, latest) in n.latest) {
+                            val type = key.substringBefore("-")
+                            val selected = n.versions[key] ?: emptyList()
+                            output["selected$type"] = selected.joinToString(",")
+                            output["required$type"] = TeamLocal.requiredVersions(selected, latest).joinToString(",")
+                        }
+                        assertEquals(o, output)
+                    } catch (e: TeamCryptoException) {
+                        assertEquals(
+                            v.expect,
+                            e.reason.code,
+                            "Vector ${v.name} (effective, projectFirst=$projectFirst) mismatch",
+                        )
+                        observedFailure = e
                     }
-                    assertEquals(o, output)
                 }
+                if (observedFailure != null) throw observedFailure
             }
             "receipt" -> {
                 val recInput = byName.getValue(i.getValue("record")).input
@@ -695,5 +708,107 @@ class TeamCryptoVectorsTest {
         rk.clearSecrets()
         assertTrue(rk.signSeed.all { it == 0.toByte() })
         assertTrue(rk.secret.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun `commit parser rejects unknown and out-of-range operation codes`() {
+        val id16 = ByteArray(16) { 0x11 }
+        val hash32 = ByteArray(32) { 0x22 }
+
+        fun singleOpTeamCommit(opCode: Long): ByteArray = TeamCbor.encode(
+            TeamCbor.fields(
+                CborUint(1L),
+                CborUint(1L),
+                CborBytes(id16),
+                CborBytes(id16),
+                null,
+                CborUint(1L),
+                CborBytes(hash32),
+                CborBytes(id16),
+                CborArray(listOf(TeamCbor.fields(CborUint(opCode), CborBytes(id16)))),
+                null,
+                null,
+                CborUint(1700000000L),
+            ),
+        )
+
+        fun singleOpProjectCommit(opCode: Long): ByteArray = TeamCbor.encode(
+            TeamCbor.fields(
+                CborUint(1L),
+                CborUint(2L),
+                CborBytes(id16),
+                CborBytes(id16),
+                CborBytes(id16),
+                CborUint(1L),
+                CborBytes(hash32),
+                CborBytes(id16),
+                CborArray(listOf(TeamCbor.fields(CborUint(opCode), CborBytes(id16)))),
+                TeamSuite.headToCbor(ChainHead(0L, hash32)),
+                null,
+                CborUint(1700000000L),
+            ),
+        )
+
+        val valid = TeamCommitCodec.parseCommit(singleOpTeamCommit(2L))
+        assertEquals(1, valid.ops.size)
+        assertTrue(valid.ops[0] is TeamOperation.MemberAdd)
+
+        val invalidCodes = listOf(
+            0L,
+            10L,
+            20L,
+            26L,
+            29L,
+            (1L shl 32) + 2L,
+            (1L shl 32) + 21L,
+            (2L shl 32) + 2L,
+            MAX_SAFE_UINT,
+        )
+        for (badCode in invalidCodes) {
+            val err = assertThrows(TeamCryptoException::class.java, {
+                TeamCommitCodec.parseCommit(singleOpTeamCommit(badCode))
+            }, "Expected invalid_format for team opCode=$badCode")
+            assertEquals(ProtocolReason.INVALID_FORMAT, err.reason, "Unexpected reason for team opCode=$badCode")
+        }
+
+        val projErr = assertThrows(TeamCryptoException::class.java) {
+            TeamCommitCodec.parseCommit(singleOpProjectCommit((1L shl 32) + 21L))
+        }
+        assertEquals(ProtocolReason.INVALID_FORMAT, projErr.reason)
+    }
+
+    @Test
+    fun `sensitive wrapper types redact secrets in toString`() {
+        val dev = TeamSuite.generateDevice()
+        try {
+            val devText = dev.toString()
+            assertTrue(!devText.contains(dev.seed.contentToString()))
+            assertTrue(!devText.contains(dev.secret.contentToString()))
+            assertTrue(!devText.contains(hex(dev.seed)))
+            assertTrue(!devText.contains(hex(dev.secret)))
+        } finally {
+            dev.clearSecrets()
+        }
+
+        val seed = ByteArray(32) { (0x50 + it).toByte() }
+        val rk = TeamIdentity.recovery(seed, 3)
+        try {
+            val rkText = rk.toString()
+            assertTrue(!rkText.contains(rk.signSeed.contentToString()))
+            assertTrue(!rkText.contains(rk.secret.contentToString()))
+            assertTrue(!rkText.contains(hex(rk.signSeed)))
+            assertTrue(!rkText.contains(hex(rk.secret)))
+        } finally {
+            rk.clearSecrets()
+        }
+
+        val token = ByteArray(32) { (0x70 + it).toByte() }
+        val secret = ByteArray(16) { (0x90 + it).toByte() }
+        val invite = ParsedInvite(token = token, method = 3, secret = secret, anchor = ChainHead(1L, ByteArray(32)))
+        val inviteText = invite.toString()
+        assertTrue(!inviteText.contains(token.contentToString()))
+        assertTrue(!inviteText.contains(secret.contentToString()))
+        assertTrue(!inviteText.contains(hex(token)))
+        assertTrue(!inviteText.contains(hex(secret)))
     }
 }

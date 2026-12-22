@@ -78,6 +78,8 @@ data class GeneratedDevice(
         result = 31 * result + kem.contentHashCode()
         return result
     }
+
+    override fun toString(): String = "GeneratedDevice(signLen=${sign.size}, kemLen=${kem.size})"
 }
 
 data class SignedRecord(
@@ -143,11 +145,14 @@ object TeamSuite {
             var counter = 1
             while (offset < length) {
                 val input = ByteArray(prev.size + info.size + 1)
-                prev.copyInto(input, 0)
-                info.copyInto(input, prev.size)
-                input[prev.size + info.size] = counter.toByte()
-                val next = hmacSha256(prk, input)
-                input.fill(0)
+                val next = try {
+                    prev.copyInto(input, 0)
+                    info.copyInto(input, prev.size)
+                    input[prev.size + info.size] = counter.toByte()
+                    hmacSha256(prk, input)
+                } finally {
+                    input.fill(0)
+                }
                 prev.fill(0)
                 prev = next
                 val take = minOf(prev.size, length - offset)

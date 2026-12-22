@@ -161,9 +161,8 @@ object TeamObject {
         var i = padded.size - 1
         while (i >= 0 && padded[i] == 0.toByte()) i--
         protocolCheck(i >= 0 && (padded[i].toInt() and 0xFF) == 0x80, ProtocolReason.INVALID_OBJECT)
-        val plain = padded.copyOfRange(0, i)
-        protocolCheck(bucket(plain.size + 1) == padded.size, ProtocolReason.INVALID_OBJECT)
-        return plain
+        protocolCheck(bucket(i + 1) == padded.size, ProtocolReason.INVALID_OBJECT)
+        return padded.copyOfRange(0, i)
     }
 
     fun wrapDek(key: ByteArray, nonce: ByteArray, dek: ByteArray, aad: ByteArray): ByteArray =

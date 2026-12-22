@@ -101,6 +101,9 @@ data class ParsedInvite(
         result = 31 * result + (anchor?.hashCode() ?: 0)
         return result
     }
+
+    override fun toString(): String =
+        "ParsedInvite(method=$method, hasSecret=${secret != null}, anchorSeq=${anchor?.seq})"
 }
 
 data class RecoveryKeys(
@@ -132,6 +135,8 @@ data class RecoveryKeys(
         result = 31 * result + kem.contentHashCode()
         return result
     }
+
+    override fun toString(): String = "RecoveryKeys(signLen=${sign.size}, kemLen=${kem.size})"
 }
 
 object TeamIdentity {
@@ -371,6 +376,8 @@ object TeamIdentity {
         TeamSuite.requireSize(seed, 32)
         val prefix = if (kind == 3) "YTRK" else "YPRK"
         val data = ByteArray(35)
+        // 4 prefix chars + 56 Crockford Base32 chars + 14 hyphens = 74 chars.
+        val chars = CharArray(74)
         try {
             data[0] = (16 + kind).toByte()
             seed.copyInto(data, 1)
@@ -378,7 +385,8 @@ object TeamIdentity {
             data[33] = checksum[0]
             data[34] = checksum[1]
 
-            val out = StringBuilder(prefix)
+            var pos = 0
+            for (ch in prefix) chars[pos++] = ch
             var bits = 0
             var acc = 0
             for (b in data) {
@@ -386,14 +394,15 @@ object TeamIdentity {
                 bits += 8
                 while (bits >= 5) {
                     bits -= 5
-                    if (out.length % 5 == 4) out.append('-')
-                    out.append(CROCKFORD_ALPHABET[(acc ushr bits) and 0x1F])
+                    if (pos % 5 == 4) chars[pos++] = '-'
+                    chars[pos++] = CROCKFORD_ALPHABET[(acc ushr bits) and 0x1F]
                     acc = acc and ((1 shl bits) - 1)
                 }
             }
-            return out.toString()
+            return String(chars, 0, pos)
         } finally {
             data.fill(0)
+            chars.fill('\u0000')
         }
     }
 
