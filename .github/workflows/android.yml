@@ -11,14 +11,19 @@ on:
       - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
       - LICENSE-EXCEPTION
       - .github/workflows/android.yml
-  # Only the same PR can reuse its own cache. Seed a shared one on dev when it is missing.
+  # Only the same PR can reuse its own cache, so a push seeds a shared one when it is missing. A
+  # release PR reads only what main saved, never what dev did.
   push:
-    branches: [dev]
+    branches: [dev, main]
     paths:
       - apps/android/**
       - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
       - LICENSE-EXCEPTION
       - .github/workflows/android.yml
+  # Runs on main. GitHub drops the caches used longest ago when space runs out, and releases can be
+  # days apart; reading main's cache each day keeps it, and a missing one is made again.
+  schedule:
+    - cron: '41 19 * * *'
 
 permissions:
   contents: read
@@ -52,6 +57,15 @@ jobs:
           key: android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', 'apps/android/gradle/libs.versions.toml') }}
           restore-keys: |
             android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-
+      # Gradle asks again after a 408, a 429 or a 5xx, and fails at once on any other error. Its own
+      # waits are too short for Maven Central's rate limit, so wait 20, 40 and 80 seconds.
+      - name: Wait longer when a repository turns downloads away
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo 'systemProp.org.gradle.internal.repository.max.tentatives=4'
+            echo 'systemProp.org.gradle.internal.repository.initial.backoff=20000'
+          } >> ~/.gradle/gradle.properties
       # On their own, since the protocol tests time out when Kotlin compiles beside them.
       - name: Test the protocol
         id: protocol
