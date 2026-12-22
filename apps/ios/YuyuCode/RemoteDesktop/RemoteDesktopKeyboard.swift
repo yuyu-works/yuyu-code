@@ -119,8 +119,8 @@ struct RemoteDesktopKeyboard: View {
     } ?? least
   }
 
-  private func cap(_ text: String) -> some View {
-    Text(verbatim: text).font(.desktop(14, .medium)).lineLimit(1).minimumScaleFactor(0.75)
+  private func cap(_ text: String, _ weight: UIFont.Weight = .medium) -> some View {
+    Text(verbatim: text).font(.desktop(14, weight)).lineLimit(1).minimumScaleFactor(0.75)
   }
 
   private func key(_ text: String, says name: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -149,7 +149,7 @@ struct RemoteDesktopKeyboard: View {
       stream.stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
     } label: {
       face(
-        Text(verbatim: cap(of: modifier)).font(.desktop(14, .semibold)).lineLimit(1),
+        cap(of: modifier),
         fill: state == .off ? .white.opacity(0.12) : Palette.switchOn.opacity(state == .locked ? 1 : 0.7),
         edge: .white.opacity(state == .off ? 0.14 : 0.5)
       )
@@ -171,13 +171,27 @@ struct RemoteDesktopKeyboard: View {
     stream.hostIsMacOS ? [.meta, .alt, .ctrl, .shift] : [.ctrl, .alt, .shift, .meta]
   }
 
-  private func cap(of modifier: RemoteDesktopModifier) -> String {
-    let mac = stream.hostIsMacOS
-    return switch modifier {
-    case .meta: mac ? "⌘" : "Win"
-    case .alt: mac ? "⌥" : "Alt"
-    case .ctrl: mac ? "⌃" : "Ctrl"
-    case .shift: mac ? "⇧" : "Shift"
+  /// The Mac's signs are drawn, since a font has some of them smaller than the others.
+  @ViewBuilder
+  private func cap(of modifier: RemoteDesktopModifier) -> some View {
+    if stream.hostIsMacOS {
+      let sign: ImageResource =
+        switch modifier {
+        case .meta: .keyCommand
+        case .alt: .keyOption
+        case .ctrl: .keyControl
+        case .shift: .keyShift
+        }
+      Image(icon: sign).font(.system(size: 21))
+    } else {
+      let word =
+        switch modifier {
+        case .meta: "Win"
+        case .alt: "Alt"
+        case .ctrl: "Ctrl"
+        case .shift: "Shift"
+        }
+      cap(word, .semibold)
     }
   }
 

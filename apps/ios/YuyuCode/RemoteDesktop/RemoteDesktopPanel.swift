@@ -78,7 +78,7 @@ struct RemoteDesktopPanel: View {
       RemoteDesktopChoices(
         selection: $touchMode,
         choices: [
-          .init(value: .direct, name: Text("Touch (remote desktop)", tableName: "Yuyu"), icon: .hand),
+          .init(value: .direct, name: Text("Touch (remote desktop)", tableName: "Yuyu"), icon: .tap),
           .init(value: .trackpad, name: Text("Pointer (remote desktop)", tableName: "Yuyu"), icon: .cursor),
         ])
       mouseKeysRow

@@ -77,7 +77,7 @@ struct RemoteDesktopToolbar: View {
     switch item {
     case .allWindows: .allWindows
     case .desktop: .showDesktop
-    case .keyboard: .keyboard
+    case .keyboard: .screenKeyboard
     case .controls: .sliders
     }
   }
