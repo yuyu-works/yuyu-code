@@ -1334,7 +1334,7 @@ const isText = (value: unknown, max: number): value is string =>
  */
 export function marketCallOf(value: unknown): MarketCall | null {
   const call = record(value)
-  if (!call || (call.locale !== undefined && !isLocale(call.locale))) return null
+  if (!call || (call.uiLocale !== undefined && !isLocale(call.uiLocale))) return null
   const id = (): boolean => isText(call.id, 64)
   const at = (): boolean => isText(call.version, 64)
   switch (call.kind) {
@@ -1425,7 +1425,7 @@ export async function runMarketCall(
   try {
     const result = await deps.withToken((token) =>
       perform(
-        new MarketApi({ base: deps.base, locale: call.locale, token, fetch: deps.fetch }),
+        new MarketApi({ base: deps.base, locale: call.uiLocale, token, fetch: deps.fetch }),
         call,
       ),
     )
@@ -1439,7 +1439,7 @@ export async function runMarketCall(
           const result = await perform(
             new MarketApi({
               base: deps.base,
-              locale: call.locale,
+              locale: call.uiLocale,
               token: null,
               fetch: deps.anonymousFetch ?? deps.fetch,
             }),

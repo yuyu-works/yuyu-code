@@ -761,6 +761,7 @@ export async function inspectOfflineMigrationTarget(
   }
 
   throw new Error(
-    'Unsupported offline migration package: select a kettu-migration.json folder, Bot .zip, or ROLE.md/SOUL.md folder',
+    'Unsupported offline migration package: select a kettu-migration.json folder, ' +
+      'Bot .zip, or ROLE.md/SOUL.md folder',
   )
 }

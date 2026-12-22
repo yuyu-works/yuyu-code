@@ -322,63 +322,60 @@ describe('DeviceTools screenshot MIME emission', () => {
     })
   })
 
-  it.each(['full', 'auto'] as const)(
-    'allows physical devices directly in %s, while Ask with relaxed surface access still prompts',
-    async (tier) => {
-      const askFull = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
-      const usedFull = vi.fn()
-      const fullTools = new DeviceTools({
-        call: vi.fn(async (call: DeviceCall) =>
-          call.kind === 'list'
-            ? { result: { text: 'devices', value: { devices: [PHYSICAL_PHONE] } } }
-            : { result: { text: 'ok', value: { ok: true } } },
-        ),
-        sessionOf: (sid) => sid,
-        agentName: () => 'Claude Code',
-        projectOf: () => '/repo/app',
-        ask: askFull,
-        alwaysAllowed: () => false,
-        allowAlways: () => {},
-        fullAccess: () => true,
-        physicalDirect: () => gatePasses(tier, 'device.physical'),
-        used: usedFull,
-      })
+  it('allows physical devices directly in Full access, while relaxed surface access still prompts', async () => {
+    const askFull = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
+    const usedFull = vi.fn()
+    const fullTools = new DeviceTools({
+      call: vi.fn(async (call: DeviceCall) =>
+        call.kind === 'list'
+          ? { result: { text: 'devices', value: { devices: [PHYSICAL_PHONE] } } }
+          : { result: { text: 'ok', value: { ok: true } } },
+      ),
+      sessionOf: (sid) => sid,
+      agentName: () => 'Claude Code',
+      projectOf: () => '/repo/app',
+      ask: askFull,
+      alwaysAllowed: () => false,
+      allowAlways: () => {},
+      fullAccess: () => true,
+      physicalDirect: () => gatePasses('full', 'device.physical'),
+      used: usedFull,
+    })
 
-      const fullRes = await fullTools.call(
-        { sessionId: 'sess-full', project: '/repo/app' },
-        'device_snapshot',
-        { deviceId: 'phone-1' },
-      )
-      expect(fullRes.isError).toBeUndefined()
-      expect(askFull).not.toHaveBeenCalled()
-      expect(usedFull).toHaveBeenCalledWith('sess-full', PHYSICAL_PHONE.name)
+    const fullRes = await fullTools.call(
+      { sessionId: 'sess-full', project: '/repo/app' },
+      'device_snapshot',
+      { deviceId: 'phone-1' },
+    )
+    expect(fullRes.isError).toBeUndefined()
+    expect(askFull).not.toHaveBeenCalled()
+    expect(usedFull).toHaveBeenCalledWith('sess-full', PHYSICAL_PHONE.name)
 
-      const askRelaxed = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
-      const relaxedTools = new DeviceTools({
-        call: vi.fn(async (call: DeviceCall) =>
-          call.kind === 'list'
-            ? { result: { text: 'devices', value: { devices: [PHYSICAL_PHONE] } } }
-            : { result: { text: 'ok', value: { ok: true } } },
-        ),
-        sessionOf: (sid) => sid,
-        agentName: () => 'Claude Code',
-        projectOf: () => '/repo/app',
-        ask: askRelaxed,
-        alwaysAllowed: () => false,
-        allowAlways: () => {},
-        fullAccess: () => true,
-        physicalDirect: () => gatePasses('ask', 'device.physical'),
-      })
+    const askRelaxed = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
+    const relaxedTools = new DeviceTools({
+      call: vi.fn(async (call: DeviceCall) =>
+        call.kind === 'list'
+          ? { result: { text: 'devices', value: { devices: [PHYSICAL_PHONE] } } }
+          : { result: { text: 'ok', value: { ok: true } } },
+      ),
+      sessionOf: (sid) => sid,
+      agentName: () => 'Claude Code',
+      projectOf: () => '/repo/app',
+      ask: askRelaxed,
+      alwaysAllowed: () => false,
+      allowAlways: () => {},
+      fullAccess: () => true,
+      physicalDirect: () => gatePasses('ask', 'device.physical'),
+    })
 
-      const relaxedRes = await relaxedTools.call(
-        { sessionId: 'sess-relaxed', project: '/repo/app' },
-        'device_snapshot',
-        { deviceId: 'phone-1' },
-      )
-      expect(relaxedRes.isError).toBe(true)
-      expect(askRelaxed).toHaveBeenCalledTimes(1)
-    },
-  )
+    const relaxedRes = await relaxedTools.call(
+      { sessionId: 'sess-relaxed', project: '/repo/app' },
+      'device_snapshot',
+      { deviceId: 'phone-1' },
+    )
+    expect(relaxedRes.isError).toBe(true)
+    expect(askRelaxed).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('DeviceTools lease holder diagnostics and safe auto-reclaim (#6621)', () => {

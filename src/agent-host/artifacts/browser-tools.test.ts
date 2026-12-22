@@ -127,7 +127,7 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
     })
   })
 
-  it('bypasses the upload card in Full access while keeping it in Auto', async () => {
+  it('bypasses the upload card in Full access while keeping it below', async () => {
     const uploadRequest = {
       id: 'up-1',
       site: 'example.com',
@@ -170,7 +170,7 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
       projectOf: () => '/repo',
       access: {
         fullAccess: () => true,
-        uploadDirect: () => gatePasses('auto', 'browser.upload'),
+        uploadDirect: () => gatePasses('ask', 'browser.upload'),
         ask: async () => 'deny',
         askUpload: askUploadRelaxed,
         used: () => {},

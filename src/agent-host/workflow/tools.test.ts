@@ -499,7 +499,7 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
   })
 })
 
-describe('create_workflow keep in Full access', () => {
+describe('create_workflow keep', () => {
   const YAML = `format: 1
 name: Flow
 steps:
@@ -541,20 +541,8 @@ steps:
     return { tools, saved, cards }
   }
 
-  it.each(['full', 'auto'] as const)(
-    'saves the workflow to the library, approved, without a card in %s',
-    async (tier) => {
-      const { tools, saved, cards } = keepTools(tier)
-      const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
-      expect(res.isError).toBeUndefined()
-      expect(res.structuredContent).toMatchObject({ saved: true, workflow_id: 'flow' })
-      expect(saved).toEqual(['s1'])
-      expect(cards).toEqual([])
-    },
-  )
-
-  it('still puts up the card for the user in Ask', async () => {
-    const { tools, saved, cards } = keepTools('ask')
+  it.each(['full', 'ask'] as const)('puts up the card for the user in %s', async (tier) => {
+    const { tools, saved, cards } = keepTools(tier)
     const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
     expect(res.isError).toBeUndefined()
     expect(res.structuredContent).toMatchObject({ suggestion: { id: 'card-1', keep: true } })

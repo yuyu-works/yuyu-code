@@ -6748,11 +6748,11 @@ export class AgentHost {
     const callId = this.nextMarketCall++
     return new Promise<MarketCallAnswer>((resolve) => {
       this.marketCalls.set(callId, resolve)
-      const locale = marketRequestLocale()
+      const uiLocale = marketRequestLocale()
       this.options.send({
         type: 'host:market-call',
         callId,
-        call: locale ? { ...call, locale } : call,
+        call: uiLocale ? { ...call, uiLocale } : call,
       })
     }).then((answer) => {
       if ('error' in answer) throw new MarketCallError(answer.error)

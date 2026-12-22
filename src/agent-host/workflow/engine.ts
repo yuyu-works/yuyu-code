@@ -3430,7 +3430,7 @@ export class TaskEngine implements TaskSessionHooks {
       `Changed files are not checked against allowed_paths: ${
         checked
           ? 'the paired computer has no record of the files before the step, as outside Git'
-          : 'the paired computer runs a Kettu that cannot report them'
+          : 'the paired computer runs a version that cannot report them'
       }: task=${task.id} step=${round.stepId} host=${hostId}`,
     )
     return null
@@ -7349,7 +7349,7 @@ export class TaskEngine implements TaskSessionHooks {
       const { reason, detail } = round.stuck
       const outsideText =
         reason === 'paths_outside'
-          ? `This step changed files outside its allowed_paths:\n${detail ?? ''}\n\nUndo those changes before you report the step again; Kettu checks the files once more.`
+          ? `This step changed files outside its allowed_paths:\n${detail ?? ''}\n\nUndo those changes before you report the step again; ${PRODUCT_NAME} checks the files once more.`
           : null
       round.stuck = null
       delete round.awaitingUser

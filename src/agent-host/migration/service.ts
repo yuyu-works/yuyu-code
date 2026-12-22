@@ -56,6 +56,7 @@ import type {
   SessionImportTier,
 } from '@shared/session-import'
 import type { Project, SessionSummary } from '@shared/agent-host'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
 import { getEnv } from '../find-command'
@@ -903,7 +904,7 @@ export class MigrationService {
 
           const originLabel =
             bot.origin === 'kettu-zip'
-              ? 'Kettu export'
+              ? `${PRODUCT_NAME} export`
               : bot.origin === 'folder'
                 ? 'local folder'
                 : MIGRATION_SOURCE_LABELS[bot.source]

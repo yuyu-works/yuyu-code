@@ -395,7 +395,7 @@ export class MigratorRunner {
       manifest.bundle.sha256 !== trusted.sha256
     ) {
       throw new MigratorIntegrityError(
-        `The downloaded manifest does not describe kettu-migrate v${trusted.version} (sha256 ${trusted.sha256.slice(0, 12)}…), the only one this version of Kettu runs`,
+        `The downloaded manifest does not describe kettu-migrate v${trusted.version} (sha256 ${trusted.sha256.slice(0, 12)}…), the only one this version runs`,
       )
     }
 

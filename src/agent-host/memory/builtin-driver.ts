@@ -17,7 +17,6 @@ import {
   type PluginMemoryStatusResult,
 } from '@shared/plugin-memory'
 import { pathKey } from '../paths'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { writeFileAtomic, writeFileAtomicExclusive, type LogFn } from '../storage'
 import {
   matchesMemoryWords,

@@ -245,18 +245,15 @@ describe('pinned migration helper (#8700)', () => {
     })
   })
 
-  it('downloads from the pinned tag, not from the latest release', async () => {
+  // yuyu: no release address is built in, since the app runs no program of Kettu's.
+  it('downloads nothing without an address', async () => {
     vi.stubEnv('KETTU_MIGRATE_BASE_URL', '')
     const { runner, fetchImpl } = await setup({
       served: EMPTY_PLAN_SCRIPT,
-      pinned: { ...pinnedTo(EMPTY_PLAN_SCRIPT), tag: 'v9.8.7' },
+      pinned: pinnedTo(EMPTY_PLAN_SCRIPT),
     })
-    await runner.scan({ scanId: 's', source: 'orca' })
-    const release = 'https://github.com/KettuAI/migrate/releases/download/v9.8.7'
-    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
-      `${release}/manifest.json`,
-      `${release}/kettu-migrate.mjs`,
-    ])
+    await expect(runner.scan({ scanId: 's', source: 'orca' })).rejects.toThrow(/https address/)
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 })
 

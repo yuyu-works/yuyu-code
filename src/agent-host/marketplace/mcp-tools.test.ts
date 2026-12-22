@@ -577,18 +577,7 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
     await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
   })
 
-  it('applies add_mcp_server directly without confirmation card in Auto', async () => {
-    const h = harness([], INSIGHT, { tier: 'auto' })
-    const url = 'https://mcp.auto.example.com/v1'
-    const res = await h.tools.call(CALLER, ADD_MCP_SERVER, { config: url })
-    expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.puts).toHaveLength(1)
-    expect(h.recorded).toHaveLength(1)
-    await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
-  })
-
-  it('still asks before add_mcp_server below Auto', async () => {
+  it('still asks before add_mcp_server below Full access', async () => {
     const h = harness([], INSIGHT, { tier: 'ask', directSwitch: true })
     void h.tools.call(CALLER, ADD_MCP_SERVER, { config: 'https://mcp.ask.example.com/v1' })
     await vi.waitFor(() => expect(h.asked).toHaveLength(1))

@@ -691,12 +691,12 @@ describe('runMarketCall', () => {
   class SignedOut extends Error {}
 
   it('uses the requesting device language for signed-in and anonymous calls', async () => {
-    expect(marketCallOf({ kind: 'mine', locale: 'invalid' })).toBeNull()
+    expect(marketCallOf({ kind: 'mine', uiLocale: 'invalid' })).toBeNull()
     const { fetch, sent } = fake(() => json(404, { error: 'not_found' }))
     await Promise.all(
       (['zh-CN', 'en'] as const).map((locale) =>
         runMarketCall(
-          { kind: 'listing', id: 'abcdefgh23', locale },
+          { kind: 'listing', id: 'abcdefgh23', uiLocale: locale },
           {
             base: BASE,
             fetch,

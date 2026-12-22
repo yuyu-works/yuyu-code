@@ -47993,10 +47993,9 @@ export class SessionManager {
       }
       record.parentId = parentId
       delete record.formerParentId
-      // Only a top-level session is pinned or settled.
+      // Only a top-level session is pinned.
       delete record.pinnedAt
       delete record.pinScope
-      delete record.settledAt
     }
     this.indexRecordLinks(record)
     // Phones read the parent of the session they show from its thread.
@@ -53488,7 +53487,7 @@ export class SessionManager {
         id: live.id,
         title:
           live.record.customTitle ??
-          effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
+          this.effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
         busy: this.holdsAgent(live),
       }))
       .sort((a, b) => Number(b.busy) - Number(a.busy))

@@ -1,7 +1,6 @@
 // What sync leaves out of an item before it uploads it, keys above all, and how a computer keeps
 // its own when the item comes back without them.
 
-import { harnessOf, isDefaultAgent, isHarnessId, type AgentId } from './agents'
 import type { BotAvatar } from './bots'
 import { specInputs, type MarketServer, type McpSpec, type McpValue } from './marketplace'
 
@@ -351,6 +350,3 @@ export function keepOwnAvatar(incoming: BotAvatar, local: BotAvatar): BotAvatar 
     incoming.outfit === undefined
   return local.kind === 'image' && standsIn ? local : incoming
 }
-
-/** Accounts of an agent are this computer's own and never upload. */
-export const isPortableAgent = (id: AgentId): boolean => isDefaultAgent(id) && isHarnessId(id)

@@ -581,8 +581,11 @@ export interface PublishFileData {
   data: string
 }
 
-/** A call of the Marketplace API that the agent host asks main or the daemon to make. */
-export type MarketCall = { locale?: Locale } & (
+/**
+ * A call of the Marketplace API that the agent host asks main or the daemon to make. yuyu:
+ * `uiLocale` is the language of who asked, for what the service answers.
+ */
+export type MarketCall = { uiLocale?: Locale } & (
   | { kind: 'publisher' }
   | { kind: 'set-publisher'; handle: string }
   | { kind: 'mine' }

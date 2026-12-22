@@ -172,6 +172,7 @@ it.each(ids)('%s sync holds key and headers across origin change', async (agentI
     ...p,
     kind: 'model_provider',
     providerKind: p.kind,
+    routeId: p.routeId ?? undefined,
     models: [...p.models],
     headers: {},
     needsCredentials: true,
