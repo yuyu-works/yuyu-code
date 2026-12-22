@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { generateUuidV4 } from '@shared/teams'
 import { teamDirPath, wipeTeamSecretsAndCache } from '../teams/storage'
-import { emptyTask, TaskStore, type StoredSubmission } from './storage'
+import { emptyTask, TaskStore, type StoredRun, type StoredSubmission } from './storage'
 
 const ref = { teamId: generateUuidV4(), projectId: generateUuidV4(), taskId: generateUuidV4() }
 const owner = ['a'.repeat(32), generateUuidV4()] as const
@@ -31,12 +31,15 @@ it('locks a task whose file is damaged instead of taking the next answer for the
   expect(readdirSync(folder)).toHaveLength(2)
 })
 
-it('keeps the tasks in the folder that goes with the keys of the team', async () => {
+it('loses everything with the keys of the team but where runs worked', async () => {
   await store.writeTask(ref, emptyTask())
   await store.writeList(ref.projectId, { version: 1, rows: [], syncedAt: 1 })
   await store.writeSubmission({ ...ref, requestId: generateUuidV4() } as StoredSubmission)
+  const run = { version: 1, ...ref, attemptId: generateUuidV4(), phase: 'stopped' } as StoredRun
+  await store.writeRun(run)
   await wipeTeamSecretsAndCache(userData, ...owner, ref.teamId, null)
   expect(existsSync(join(teamDir, 'tasks'))).toBe(false)
+  expect(await store.readRuns()).toEqual([run])
 })
 
 it('names no file after an ID that is none', async () => {

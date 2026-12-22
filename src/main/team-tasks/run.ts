@@ -21,7 +21,7 @@ import type { ActivationTableEntry } from '@shared/teams/payloads'
 import type { TeamHttpError, TeamHttpResult } from '../teams/http'
 import { resourceKey, type TeamListVersions, type TeamRunContent } from '../teams/manager'
 import type { AttemptClient } from './attempt-http'
-import { fail, isUnanswered } from './failures'
+import { fail, isUnanswered, type TeamTaskLog } from './failures'
 import type { ServerLease } from './http'
 import {
   LEASE_MS,
@@ -44,6 +44,7 @@ export const RUN_HOST_METHODS = [
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',
   'teamIsolation.cleanupWorktree',
+  'teamIsolation.lockWorktree',
 ] as const satisfies readonly HostMethod[]
 export type RunHostMethod = (typeof RUN_HOST_METHODS)[number]
 
@@ -65,7 +66,7 @@ export interface TaskRunOptions {
   changed(run: TeamTaskRun): void
   /** Nothing of the run is left on this computer. */
   gone(): void
-  log: Record<'info' | 'warn' | 'error', (message: string, error?: unknown) => void>
+  log: TeamTaskLog
   now(): number
   clock: LeaseClock
   wait(ms: number): Promise<void>

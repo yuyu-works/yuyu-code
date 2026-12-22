@@ -1,6 +1,6 @@
 // What this computer keeps of a team's tasks. The texts stay encrypted, as they came. The steps are
 // here because they were verified, and pin what the server may say of them later. It all goes with
-// the team's keys when the member leaves.
+// the team's keys when the member leaves, except for where the runs of this computer worked.
 
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -14,7 +14,7 @@ import {
   type TeamTaskRun,
 } from '@shared/teams'
 import { writeFileAtomic } from '../json-file'
-import { readTeamFile, teamTasksPath } from '../teams/storage'
+import { readTeamFile, teamTaskRunsPath, teamTasksPath } from '../teams/storage'
 import { resumeHistory, type TaskHistory, type TaskObjectRecord } from './history'
 import type { ServerRow, ServerStep, ServerTask, TaskWrite } from './http'
 
@@ -82,6 +82,8 @@ export interface StoredRun extends Omit<TeamTaskRun, 'runId' | 'lease' | 'run'> 
    * nothing of the run can be left, whatever happened to the app.
    */
   launched: boolean
+  /** Its worktree was made read-only, as the member may no longer work on the task. */
+  locked?: boolean
 }
 
 const FILE_MODE = 0o600
@@ -125,17 +127,22 @@ function uuidSegment(id: string): string {
   if (!FILE_NAME.test(`${id}.json`)) throw new Error('Invalid ID for a task file')
   return id
 }
+const fileOf = (folder: string, id: string) => join(folder, `${uuidSegment(id)}.json`)
 
 export class TaskStore {
   private readonly dir: string
+  private readonly outbox: string
+  private readonly runs: string
 
   /** `teamDir` is the team's own, from `teamDirPath`. */
   constructor(teamDir: string) {
     this.dir = teamTasksPath(teamDir)
+    this.outbox = join(this.dir, 'outbox')
+    this.runs = teamTaskRunsPath(teamDir)
   }
 
-  private file(folder: string, id: string): string {
-    return join(this.dir, folder, `${uuidSegment(id)}.json`)
+  private taskFile({ projectId, taskId }: Omit<TeamTaskRef, 'teamId'>): string {
+    return fileOf(join(this.dir, uuidSegment(projectId)), taskId)
   }
 
   private async write(file: string, value: unknown): Promise<void> {
@@ -146,7 +153,7 @@ export class TaskStore {
   /** The IDs in a folder. One that is not there holds nothing; one that will not open throws. */
   private async ids(folder: string): Promise<string[]> {
     try {
-      const names = await readdir(join(this.dir, folder))
+      const names = await readdir(folder)
       return names.flatMap((name) => FILE_NAME.exec(name)?.[1] ?? [])
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
@@ -156,7 +163,7 @@ export class TaskStore {
 
   async readTask(ref: TeamTaskRef, now: number): Promise<SavedTask | null> {
     let history: TaskHistory | null = null
-    const value = await readTeamFile(this.file(uuidSegment(ref.projectId), ref.taskId), (task) => {
+    const value = await readTeamFile(this.taskFile(ref), (task) => {
       try {
         const steps = (task.steps as StoredStep[]).map(({ body, account }) => ({
           body: fromBase64(body),
@@ -177,15 +184,20 @@ export class TaskStore {
   }
 
   async writeTask(ref: TeamTaskRef, task: StoredTask): Promise<void> {
-    await this.write(this.file(uuidSegment(ref.projectId), ref.taskId), task)
+    await this.write(this.taskFile(ref), task)
   }
 
   async removeTask(ref: TeamTaskRef): Promise<void> {
-    await rm(this.file(uuidSegment(ref.projectId), ref.taskId), { force: true })
+    await rm(this.taskFile(ref), { force: true })
   }
 
   async removeProject(projectId: string): Promise<void> {
     await rm(join(this.dir, uuidSegment(projectId)), { recursive: true, force: true })
+  }
+
+  /** All but where the runs worked, as when the team's keys go. */
+  async removeAll(): Promise<void> {
+    await rm(this.dir, { recursive: true, force: true })
   }
 
   /** The list as the server last gave it. A damaged one is only read again. */
@@ -207,7 +219,7 @@ export class TaskStore {
   ): Promise<unknown[]> {
     const out: unknown[] = []
     for (const id of await this.ids(folder)) {
-      const value = await readTeamFile(this.file(folder, id), (value) => valid(id, value))
+      const value = await readTeamFile(fileOf(folder, id), (value) => valid(id, value))
       if (typeof value === 'object') out.push(value)
     }
     return out
@@ -215,23 +227,23 @@ export class TaskStore {
 
   async readSubmissions(): Promise<StoredSubmission[]> {
     const all = await this.readAll(
-      'outbox',
+      this.outbox,
       (id, { requestId, write, step }) => requestId === id && Boolean(write) && Boolean(step),
     )
     return all as StoredSubmission[]
   }
 
   async writeSubmission(submission: StoredSubmission): Promise<void> {
-    await this.write(this.file('outbox', submission.requestId), submission)
+    await this.write(fileOf(this.outbox, submission.requestId), submission)
   }
 
   async removeSubmission(requestId: string): Promise<void> {
-    await rm(this.file('outbox', requestId), { force: true })
+    await rm(fileOf(this.outbox, requestId), { force: true })
   }
 
   async readRuns(): Promise<StoredRun[]> {
     const all = await this.readAll(
-      'runs',
+      this.runs,
       (id, { attemptId, taskId, phase }) =>
         attemptId === id && typeof taskId === 'string' && typeof phase === 'string',
     )
@@ -239,10 +251,10 @@ export class TaskStore {
   }
 
   async writeRun(run: StoredRun): Promise<void> {
-    await this.write(this.file('runs', run.attemptId), run)
+    await this.write(fileOf(this.runs, run.attemptId), run)
   }
 
   async removeRun(attemptId: string): Promise<void> {
-    await rm(this.file('runs', attemptId), { force: true })
+    await rm(fileOf(this.runs, attemptId), { force: true })
   }
 }

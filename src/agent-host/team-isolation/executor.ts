@@ -48,6 +48,7 @@ import { PiRpc } from '../pi/rpc'
 import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
+  makeReadOnly,
   removeIsolatedDirectory,
   stageApprovedTeamSkills,
   validateApprovedTeamPrompts,
@@ -1066,6 +1067,14 @@ export class TeamIsolationExecutor {
     live.updatedAt = this.now()
     this.emitRunChanged(live)
     return { removed: true }
+  }
+
+  /** Makes what a run left read-only, once its member may no longer work on the task. */
+  async lockWorktree(runId: string): Promise<void> {
+    if (this.runs.get(runId)?.endedAt === null) {
+      throw new HostError('conflict', 'Stop the isolated run before locking its worktree.')
+    }
+    await makeReadOnly(path.join(this.runDirOf(runId), 'workspace'))
   }
 
   /** Stops all live isolated team runs during host shutdown without deleting worktrees. */

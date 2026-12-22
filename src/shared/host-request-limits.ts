@@ -716,6 +716,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'teamIsolation.revoke': AGENT_MS,
   'teamIsolation.inspectWorktree': HOST_MS,
   'teamIsolation.cleanupWorktree': AGENT_MS,
+  'teamIsolation.lockWorktree': AGENT_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

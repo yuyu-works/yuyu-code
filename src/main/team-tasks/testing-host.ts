@@ -143,6 +143,9 @@ export class FakeHost {
         if (!known().processesGone) refuse('conflict', 'Stop the run first')
         this.change(known(), { worktreePreserved: false })
         return { removed: true }
+      case 'lockWorktree':
+        if (this.runs.get(runId)?.endedAt === null) refuse('conflict', 'Stop the run first')
+        return undefined
       default:
         return refuse('unknown_method', method)
     }

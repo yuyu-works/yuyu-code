@@ -43,7 +43,7 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }))
 
 let world: TaskWorld
 let dirs: string[]
-let desks: Array<{ tasks: TeamTasks }>
+let desks: Array<{ tasks: TeamTasks; runner: TeamTaskRunner }>
 /** The accounts that have a run on this computer, in whichever copy of the app. */
 let turns: Set<string>
 
@@ -54,7 +54,11 @@ beforeEach(async () => {
   turns = new Set()
 })
 afterEach(async () => {
-  for (const { tasks } of desks) tasks.stop()
+  for (const { runner, tasks } of desks) {
+    // What a run still writes would come back into a folder that is being deleted.
+    await world.clock.during(runner.quit())
+    tasks.stop()
+  }
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -80,31 +84,14 @@ function desk(
     } as Record<string, unknown>,
   }
   const ctx = () => (state.signedIn ? world.scope(name, dir).ctx : null)
-  const teams: TeamTaskRunnerOptions['teams'] = {
-    openProject: async () => {
-      const scope = world.scope(name, dir)
-      return state.online ? scope : { ...scope, ctx: null, chains: null, receiptKeys: [] }
-    },
-    runContent: async () => state.content(),
-    teamDirs: () => [dir],
-    snapshot: () => {
-      const { teamId, instanceId } = world
-      const devices = [{ deviceId: world.who(name).deviceId, isCurrentDevice: true }]
-      const detail = { summary: { name: 'Mobile team' }, projects: [state.project], devices }
-      return { teams: [{ teamId, instanceId }], byTeamId: { [teamId]: detail } } as never
-    },
-  }
-  const log = { info: () => {}, warn: () => {}, error: () => {} }
+  const teams = world.teams(name, dir, state)
+  const log = { warn: () => {}, error: () => {} }
   const shared = { resolveTransport: async () => ctx(), log, now: () => world.now }
   const tasks = new TeamTasks({
-    ...{ ...shared, enabled: true, wait: world.clock.wait },
-    teams: {
-      ...teams,
-      act: (_team, run) => run(),
-      syncTeam: async () => ({ ok: false, code: 'network' }),
-    },
+    ...{ ...shared, teams, enabled: true, wait: world.clock.wait },
     listAccounts: () => [world.account(name)],
     changed: (change) => runner.taskChanged(change),
+    left: (team, project) => void runner.left(team, project),
     standing: (account) => runner.standing(account),
   })
   const runner: TeamTaskRunner = new TeamTaskRunner({
@@ -186,7 +173,7 @@ const last = ({ shown }: Desk) => shown.at(-1)!
 const attempt = (task: FakeTask) => task.attempts.at(-1)!
 const journal = ({ dir }: Desk) => {
   try {
-    return readdirSync(join(dir, 'tasks', 'runs'))
+    return readdirSync(join(dir, 'task-runs'))
   } catch {
     return []
   }
@@ -480,6 +467,29 @@ describe('a run that goes on', () => {
     await world.clock.pass(7 * SECOND)
     expect(ann.host.holds).toEqual(['all', 'none'])
     expect(last(ann)).toMatchObject({ phase: 'running', lease: { state: 'active' } })
+  })
+
+  it('asks again with the new sign-in when the last one was renewed on the way', async () => {
+    const ann = desk()
+    await begun(ann, await given())
+    world.before = async (request) => {
+      if (!request.endsWith('/lease')) return
+      world.before = async () => {}
+      world.renewSignIn('ann')
+    }
+    await world.clock.pass(23 * SECOND)
+    expect([asks('lease'), ann.host.holds]).toEqual([2, []])
+    expect(last(ann).phase).toBe('running')
+  })
+
+  it('waits after a sleep until the server says that it may go on', async () => {
+    const ann = desk()
+    await begun(ann, await given())
+    ann.runner.resumed()
+    expect(last(ann).phase).toBe('holding')
+    await world.clock.pass(2 * SECOND)
+    expect([asks('lease'), ann.host.holds]).toEqual([1, ['all', 'none']])
+    expect(last(ann).phase).toBe('running')
   })
 
   it('ends before its lease does when the server stays away', async () => {
@@ -823,6 +833,39 @@ describe('after the app was gone', () => {
     await world.clock.until(() => !journal(after).length)
     expect([task.status, attempt(task).status]).toEqual(['assigned', 'stopped'])
     expect(before.host.did('startRun')).toEqual([])
+  })
+})
+
+describe('somebody who was taken out', () => {
+  it('has their run ended at once, and what it left locked for good', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    const { teamId, projectId } = world
+    await ann.runner.left(teamId, generateUuidV4())
+    expect(last(ann).phase).toBe('running')
+    await ann.runner.left(teamId, projectId)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'member_revoked' })
+    expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
+    await ann.runner.left(teamId)
+    const later = desk('ann', ann.dir)
+    await later.runner.left(teamId)
+    expect([...ann.host.did('lockWorktree'), ...later.host.did('lockWorktree')]).toHaveLength(1)
+  })
+
+  it('has what earlier runs left locked once the agent host is there', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    done(await ann.runner.stop({ ...refTo(world.tasks.values().next().value!), attemptId }))
+    const later = desk('ann', ann.dir)
+    let starting = true
+    later.host.before = async () => {
+      if (starting) throw { code: 'host_restarted', message: 'Not yet' }
+    }
+    const leaving = later.runner.left(world.teamId)
+    await world.clock.until(() => later.host.did('lockWorktree').length > 0)
+    starting = false
+    await world.clock.during(leaving)
+    expect(later.host.did('lockWorktree')).toEqual([{ runId: attemptId }, { runId: attemptId }])
   })
 })
 

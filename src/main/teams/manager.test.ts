@@ -29,7 +29,12 @@ import {
   type SigningDevice,
 } from '@shared/teams'
 import type { IdentityCipher } from '../remote-identity'
-import { TeamManager, type TeamAccount, type TeamTransportContext } from './manager'
+import {
+  TeamManager,
+  type TeamAccount,
+  type TeamManagerOptions,
+  type TeamTransportContext,
+} from './manager'
 import { readTeamSecrets, teamDirPath, writeTeamSecrets, type StoredTeamDeviceKey } from './storage'
 
 // Every step here signs, checks and encrypts for real, which a busy machine takes its time for.
@@ -1715,7 +1720,11 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   function makeManager(
     dir: string,
     accountId: string,
-    opts?: { cipher?: IdentityCipher; omitReceiptPk?: boolean },
+    opts?: {
+      cipher?: IdentityCipher
+      omitReceiptPk?: boolean
+      wiped?: TeamManagerOptions['wiped']
+    },
   ): TeamManager {
     const transport: TeamTransportContext = {
       instanceId: server.instanceId,
@@ -1756,6 +1765,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       rekeyJitterMs: 0,
       now: () => Date.now() + clock,
       changed: () => {},
+      wiped: opts?.wiped,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
     managers.push(manager)
@@ -2541,8 +2551,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       await addMember(owner, teamId, memberDir, memberId)
       await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })
 
-      const member = makeManager(memberDir, memberId, { cipher: fakeCipher(open) })
+      const wiped = vi.fn(() => {
+        expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+      })
+      const member = makeManager(memberDir, memberId, { cipher: fakeCipher(open), wiped })
       await member.syncAllTeams()
+      expect(wiped).toHaveBeenCalledExactlyOnceWith(teamId, teamDir(memberDir, memberId, teamId))
       const removed = {
         name: 'Shanque Mobile',
         myDeviceStatus: 'removed',

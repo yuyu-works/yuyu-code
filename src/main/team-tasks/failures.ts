@@ -7,7 +7,26 @@ import {
   type TeamTaskFailure,
   type TeamTaskStatus,
 } from '@shared/teams'
+import type { PortError } from '@shared/port-rpc'
+import { describeError, type Logger } from '../log'
 import type { TeamHttpError } from '../teams/http'
+
+/** Where failures go that no window is told of. */
+export type TeamTaskLog = Record<'warn' | 'error', (message: string, error?: unknown) => void>
+
+/** The app's own log. What the agent host refuses is no `Error`, so it is put in words here. */
+export function taskLog(log: Pick<Logger, 'warn' | 'error'>): TeamTaskLog {
+  const words = (message: string, error?: unknown) => {
+    if (error === undefined) return message
+    const { code, message: text, log } = (error ?? {}) as Partial<PortError>
+    const isPort = !(error instanceof Error) && code
+    return `${message}: ${isPort ? `${code}: ${log ?? text}` : describeError(error)}`
+  }
+  return {
+    warn: (message, error) => log.warn(words(message, error)),
+    error: (message, error) => log.error(words(message, error)),
+  }
+}
 
 export const fail = (code: TeamTaskErrorCode, message?: string): TeamTaskFailure => ({
   ok: false,

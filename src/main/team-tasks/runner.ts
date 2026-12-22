@@ -28,7 +28,7 @@ import type {
 import { KeyringUnavailableError } from '../teams/storage'
 import { AttemptClient } from './attempt-http'
 import { takeComputerTurn } from './computer-turn'
-import { fail, failureOf, isUnanswered } from './failures'
+import { fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { taskPath, type DeviceStanding, type ServerStart, type TaskWrite } from './http'
 import { LEASE_MS, systemClock, type LeaseClock } from './lease'
 import { Once } from './once'
@@ -45,7 +45,7 @@ export interface TeamTaskRunnerOptions {
   /** Connects to this computer's agent host, or not while it is not running. */
   connect(onEvent: (event: HostEvent) => void, onClose: () => void): RunHost | null
   changed(run: TeamTaskRun): void
-  log: Record<'info' | 'warn' | 'error', (message: string, error?: unknown) => void>
+  log: TeamTaskLog
   now?: () => number
   clock?: LeaseClock
   wait?: (ms: number) => Promise<void>
@@ -207,6 +207,36 @@ export class TeamTaskRunner {
   /** The computer woke up. */
   resumed(): void {
     for (const { live } of this.known.values()) live?.resumed()
+  }
+
+  /**
+   * The member may no longer work for the team, or for one project of it. What still runs ends at
+   * once. What the runs left can be looked at and deleted, but not worked on.
+   */
+  async left(teamId: string, projectId?: string): Promise<void> {
+    const isOfThem = ({ stored }: Known) =>
+      stored.teamId === teamId && (!projectId || stored.projectId === projectId)
+    // When the app starts, this can be known before the agent host is there.
+    for (const pause of [0, 2_000, 10_000, 30_000]) {
+      if (pause) await this.wait(pause)
+      if (this.closed) return
+      try {
+        await this.load()
+        const open = [...this.known.values()].filter(
+          (run) => isOfThem(run) && run.stored.launched && !run.stored.locked,
+        )
+        await Promise.all(open.map((run) => this.lock(run)))
+        return
+      } catch (error) {
+        this.options.log.warn('What a run left could not be locked', error)
+      }
+    }
+  }
+  private async lock({ stored, store, live }: Known): Promise<void> {
+    await live?.stop('member_revoked')
+    await this.host.request('teamIsolation.lockWorktree', { runId: stored.attemptId })
+    stored.locked = true
+    await store.writeRun(stored)
   }
 
   /** Ends all runs before the app goes, and waits a moment for the server to hear of it. */

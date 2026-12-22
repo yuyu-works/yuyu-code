@@ -294,6 +294,8 @@ export interface TeamManagerOptions {
   /** Every known account, whether or not its sign-in is still good. */
   listAccounts: () => TeamAccount[]
   changed: (snapshot: TeamsSnapshot) => void
+  /** The team's keys and what was saved of it are deleted. */
+  wiped?: (teamId: string, teamDir: string) => void
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
@@ -1937,18 +1939,16 @@ export class TeamManager {
   }
 
   /** Deletes the team's keys and saved content. After a removal, a notice of it stays. */
-  private wipe(
-    account: TeamAccountContext,
+  private async wipe(
+    { storageKey, accountId }: TeamAccountContext,
     teamId: string,
     removed: boolean,
   ): Promise<StoredTeamState> {
-    return wipeTeamSecretsAndCache(
-      this.options.userDataPath,
-      account.storageKey,
-      account.accountId,
-      teamId,
-      removed ? { byName: null, at: this.now(), keysCleared: true } : null,
-    )
+    const { userDataPath, wiped } = this.options
+    const notice = removed ? { byName: null, at: this.now(), keysCleared: true } : null
+    const state = await wipeTeamSecretsAndCache(userDataPath, storageKey, accountId, teamId, notice)
+    wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
+    return state
   }
 
   private show(detail: TeamDetailSnapshot): void {

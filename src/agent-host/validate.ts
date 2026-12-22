@@ -8241,5 +8241,6 @@ export function createValidators(
     'teamIsolation.revoke': validateTeamRevoke,
     'teamIsolation.inspectWorktree': validateTeamRunId,
     'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
+    'teamIsolation.lockWorktree': validateTeamRunId,
   }
 }

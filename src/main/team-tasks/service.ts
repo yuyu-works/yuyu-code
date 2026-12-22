@@ -49,7 +49,7 @@ import type {
 } from '../teams/manager'
 import { KeyringUnavailableError } from '../teams/storage'
 import { deliveryProblems } from './delivery-text'
-import { accessFailures, fail, failureOf, isUnanswered } from './failures'
+import { accessFailures, fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { receiveObject, receiveStep, type ScopeStates, type TaskHistory } from './history'
 import {
   TaskHttpClient,
@@ -102,9 +102,11 @@ export interface TeamTasksOptions {
   listAccounts(): readonly TeamAccount[]
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
   changed(change: TeamTasksChange): void
+  /** The member is no longer in the project. It may be said more than once. */
+  left(teamId: string, projectId: string): void
   /** What the others may know of this computer. */
   standing(account: TeamAccount): Promise<DeviceStanding>
-  log: Record<'info' | 'warn' | 'error', (message: string, error?: unknown) => void>
+  log: TeamTaskLog
   now?: () => number
   /** Waits before another try. */
   wait?: (ms: number) => Promise<void>
@@ -412,8 +414,14 @@ export class TeamTasks {
   }
   deliver(input: DeliverTeamTaskInput): Promise<Outcome> {
     return this.command('deliver', input, input, (now) => {
-      const problems = deliveryProblems(input.draft, repositoryOf(now.scope))
+      const { draft, projectId } = input
+      const registered = repositoryOf(now.scope, projectId)
+      const problems = deliveryProblems(draft, registered?.canonicalUrl)
       if (problems.length) return { ...fail('private_text'), deliveryProblems: problems }
+      const known = [registered, ...(now.content?.repositories ?? [])].map((repo) => repo?.repoId)
+      if (draft.repositories?.some(({ repoId }) => !known.includes(repoId))) {
+        return fail('invalid_input', 'A repository that the task does not name')
+      }
       return planDeliver(input, now)
     })
   }
@@ -425,7 +433,7 @@ export class TeamTasks {
     return this.guarded(async () => {
       const scope = await this.options.teams.openProject(input.teamId, input.projectId)
       if (!scope) return fail('not_found')
-      return ok(deliveryProblems(input.draft, repositoryOf(scope)))
+      return ok(deliveryProblems(input.draft, repositoryOf(scope, input.projectId)?.canonicalUrl))
     })
   }
 
@@ -896,7 +904,12 @@ export class TeamTasks {
     const { ctx, failed, account, teamDir } = scope
     const store = this.stores.get(teamDir) ?? new TaskStore(teamDir)
     this.stores.set(teamDir, store)
-    if (scope.access === 'no_access' && hasLeft(scope)) await this.leave(store, scope, projectId)
+    if (scope.access === 'no_access' && hasLeft(scope)) {
+      const leave = () => this.leaveProject(store, teamDir, projectId)
+      await leave()
+      this.afterwards(`${teamId}/${projectId}/`, leave)
+      this.options.left(teamId, projectId)
+    }
     return ok({
       ...{ scope, store },
       connection:
@@ -905,12 +918,31 @@ export class TeamTasks {
     })
   }
 
-  /** Nothing of a project stays on the computer of somebody who is no longer in it. */
-  private async leave(store: TaskStore, scope: TeamProjectScope, projectId: string) {
-    for (const key of this.saved.keys()) {
-      if (key.startsWith(`${scope.teamDir}|`) && key.includes(`/${projectId}/`)) {
-        this.saved.delete(key)
+  /** The team's folder was emptied, its keys included. Nothing of its tasks is left behind. */
+  leftTeam(teamId: string, teamDir: string): void {
+    this.afterwards(`${teamId}/`, async () => {
+      const store = this.stores.get(teamDir) ?? new TaskStore(teamDir)
+      this.stores.delete(teamDir)
+      this.outboxes.delete(store)
+      for (const key of this.saved.keys()) {
+        if (key.startsWith(`${teamDir}|`)) this.saved.delete(key)
       }
+      await store.removeAll()
+    })
+  }
+
+  /** Runs once what was already going on for these tasks is over, and may have saved something. */
+  private afterwards(prefix: string, run: () => Promise<void>): void {
+    const busy = [...this.queues].flatMap(([key, work]) => (key.startsWith(prefix) ? work : []))
+    Promise.all(busy)
+      .then(run)
+      .catch((error: unknown) => this.options.log.error('Team tasks could not be deleted', error))
+  }
+
+  /** Nothing of a project stays on the computer of somebody who is no longer in it. */
+  private async leaveProject(store: TaskStore, teamDir: string, projectId: string) {
+    for (const key of this.saved.keys()) {
+      if (key.startsWith(`${teamDir}|`) && key.includes(`/${projectId}/`)) this.saved.delete(key)
     }
     const outbox = await this.outbox(store)
     for (const sent of [...outbox.values()]) {
@@ -982,6 +1014,7 @@ export class TeamTasks {
       if (signal.aborted) return
       if (!answer?.ok) {
         const failure = answer && failureOf(answer)
+        if (failure?.code === 'not_found') this.renewTeam(account, teamId)
         if (failure && ['unsupported', 'not_found', 'not_allowed'].includes(failure.code)) return
         if (++failures === 1) this.touchTeam(teamId)
         const backoff = Math.min(1_000 * 2 ** (failures - 1), MAX_BACKOFF_MS)
@@ -1090,11 +1123,9 @@ function standingOf({ scope, connection }: OpenProject, saved: SavedTask): TaskS
   return { scope, connection, history, server: stored.server, content }
 }
 
-/** Where the project's repository is registered, as its signed record says. */
-function repositoryOf({ detail, chains }: TeamProjectScope): string | null {
-  const id = chains?.newestProject.project
-  const project = id && detail?.projects.find((p) => hexId(p.projectId) === hex(id))
-  return (project && project.repo?.canonicalUrl) || null
+/** The project's repository, as its signed record says. */
+function repositoryOf({ detail }: TeamProjectScope, projectId: string) {
+  return detail?.projects.find((p) => p.projectId === projectId)?.repo
 }
 
 /** Known from the project's own record, not from a server that has nothing to say of it. */

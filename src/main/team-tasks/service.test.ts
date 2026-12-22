@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -52,6 +52,8 @@ function computer(
   if (!dirs.includes(dir)) dirs.push(dir)
   const changes: TeamTasksChange[] = []
   const pulls: boolean[] = []
+  const renewed: string[] = []
+  const left = vi.fn()
   let known: TeamProjectScope | null = null
   const state = { online: true, changes: {} as Partial<TeamProjectScope> }
   const tasks = new TeamTasks({
@@ -66,7 +68,10 @@ function computer(
         return { ...known, ...state.changes }
       },
       act: (_team, run) => run(),
-      syncTeam: async () => ({ ok: false, code: 'network' }),
+      syncTeam: async (_instance, team) => {
+        renewed.push(team)
+        return { ok: false, code: 'network' }
+      },
       snapshot: () => {
         const { teamId, instanceId } = world
         const projects = [{ projectId: world.projectId }]
@@ -77,14 +82,15 @@ function computer(
     // Nothing is followed in these tests.
     resolveTransport: () => new Promise(() => {}),
     changed: (change) => changes.push(change),
+    left,
     standing: async () => ({ state: 'available', capability: 'isolated' }),
-    log: { info: () => {}, warn: () => {}, error: () => {} },
+    log: { warn: () => {}, error: () => {} },
     now: () => world.now,
     wait: async () => {},
     ...options,
   })
   running.push(tasks)
-  return { tasks, dir, state, changes, pulls }
+  return { tasks, dir, state, changes, pulls, renewed, left }
 }
 type Computer = ReturnType<typeof computer>
 
@@ -128,6 +134,7 @@ describe('off', () => {
       resolveTransport: refuse('resolveTransport'),
       wait: refuse('wait'),
       changed: refuse('changed'),
+      left: refuse('left'),
       standing: refuse('standing'),
     })
     const ref = { ...project(), taskId: generateUuidV4() }
@@ -233,6 +240,28 @@ describe('from a new task to its review', () => {
       deliveryProblems: [{ field: 'summary', kind: 'local_path', start: 12, end: 39 }],
     })
     expect(world.requests.slice(before).filter((r) => r.startsWith('POST'))).toEqual([])
+  })
+
+  it('delivers no commit of a repository that the task does not name', async () => {
+    const ann = computer('ann')
+    const repoId = generateUuidV4()
+    const repositories = [{ repoId, branch: 'main', baseCommit: 'a'.repeat(40) }]
+    const made = done(
+      await ann.tasks.create({
+        ...{ ...project(), requestId: generateUuidV4() },
+        content: { ...content, repositories },
+      }),
+    )
+    const mine = done(await ann.tasks.claim(ask(made)))
+    const working = done(await ann.tasks.startManual(ask(mine)))
+    const { attemptId } = working.task.attempt!
+    const deliver = (repoId: string) => {
+      const pushed = { branch: 'fix', commit: 'b'.repeat(40), pullRequestUrl: null }
+      const draft = { summary: 'Done', repositories: [{ repoId, ...pushed }] }
+      return ann.tasks.deliver({ ...ask(working), attemptId, draft })
+    }
+    expect(failed(await deliver(generateUuidV4())).code).toBe('invalid_input')
+    expect(done(await deliver(repoId)).task.status).toBe('pending_review')
   })
 })
 
@@ -563,14 +592,36 @@ describe('who may do what', () => {
     expect(list.tasks).toHaveLength(hidden ? 0 : 1)
   })
 
-  it('keeps nothing of a project that the member has left', async () => {
+  it.each(['project', 'team'])('keeps nothing of a %s that the member has left', async (what) => {
     const ann = computer('ann')
     const task = await created(ann)
-    expect(files(ann.dir, world.projectId)).toHaveLength(1)
+    const folder = join(ann.dir, 'tasks', world.projectId)
+    expect(existsSync(folder)).toBe(true)
+    await computer('bo').tasks.claim(ask(task))
+    // The answer to a read is still on its way when they are taken out.
+    let arrive = () => {}
+    const served = new Promise<void>((resolve) => {
+      world.after = () => {
+        resolve()
+        return new Promise((answered) => (arrive = answered))
+      }
+    })
+    const reading = ann.tasks.get(ask(task))
+    await served
+    world.after = async () => {}
     await world.leaveProject('ann')
     ann.state.changes = { access: 'no_access' }
-    await ann.tasks.recheck(ask(task))
-    expect(readdirSync(join(ann.dir, 'tasks'))).not.toContain(world.projectId)
+    if (what === 'project') {
+      await ann.tasks.recheck(ask(task))
+      expect(ann.left).toHaveBeenCalledWith(world.teamId, world.projectId)
+    } else {
+      rmSync(join(ann.dir, 'tasks'), { recursive: true })
+      ann.tasks.leftTeam(world.teamId, ann.dir)
+    }
+    expect(existsSync(folder)).toBe(false)
+    arrive()
+    expect(done(await reading).task.status).toBe('assigned')
+    await vi.waitFor(() => expect(existsSync(folder)).toBe(false))
   })
 })
 
@@ -655,6 +706,14 @@ describe('lists', () => {
     await vi.waitFor(() => expect(asked).toEqual([0, 7, 9]))
     await vi.waitFor(() => expect(ann.changes).toMatchObject([{ taskIds: [change.taskId] }]))
     expect(world.tasks.get(change.taskId)!.steps).toHaveLength(2)
+  })
+
+  it('reads the team again once its changes are not for the member any more', async () => {
+    const gone = Response.json({ error: 'not_found' }, { status: 404 })
+    world.poll = async () => gone
+    const ann = computer('ann', undefined, online('ann'))
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(ann.renewed).toEqual([world.teamId]))
   })
 
   it('waits longer each time a server does not answer a poll', async () => {

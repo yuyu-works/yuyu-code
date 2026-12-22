@@ -13563,6 +13563,15 @@ export class AgentHost {
         }
         return this.teamIsolation.cleanupWorktree(runId, confirmed)
       },
+      'teamIsolation.lockWorktree': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.lockWorktree(runId)
+      },
     }
   }
 }

@@ -568,6 +568,22 @@ export async function removeIsolatedDirectory(targetPath: string): Promise<void>
 }
 
 /**
+ * Takes the right to write from a folder and all that is in it. Follows no symlink. One that is not
+ * there needs nothing.
+ */
+export async function makeReadOnly(targetPath: string): Promise<void> {
+  const info = await lstat(targetPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!info || !(info.isDirectory() || info.isFile())) return
+  if (info.isDirectory()) {
+    for (const name of await readdir(targetPath)) await makeReadOnly(path.join(targetPath, name))
+  }
+  await chmod(targetPath, info.mode & 0o555)
+}
+
+/**
  * Creates a standalone isolated Git repository at `workspacePath` checked out to `baseCommit` on
  * a unique attempt branch (`team/<task>/attempt-<attempt>`).
  *

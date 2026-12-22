@@ -239,6 +239,14 @@ export function teamTasksPath(teamDir: string): string {
   return join(teamDir, 'tasks')
 }
 
+/**
+ * Which tasks were run on this computer, without a word of what they say. It outlives a removal, as
+ * the folders that the runs worked in do: their member can still find them and delete them.
+ */
+export function teamTaskRunsPath(teamDir: string): string {
+  return join(teamDir, 'task-runs')
+}
+
 /** Lists locally persisted team UUIDs for an (instance, account) so offline restarts restore cached teams. */
 export async function listLocalTeamIds(
   userDataPath: string,

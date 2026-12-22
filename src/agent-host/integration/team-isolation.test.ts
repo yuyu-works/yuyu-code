@@ -412,6 +412,7 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
       'teamIsolation.revoke': { target: { runId } },
       'teamIsolation.inspectWorktree': { runId },
       'teamIsolation.cleanupWorktree': { runId, confirmed: true },
+      'teamIsolation.lockWorktree': { runId },
     }
     const host = await startTestHost()
     try {

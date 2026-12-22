@@ -37,7 +37,13 @@ import {
   type SigningDevice,
   type TeamTaskStatus,
 } from '@shared/teams'
-import type { TeamAccount, TeamProjectScope, TeamTransportContext } from '../teams/manager'
+import type {
+  TeamAccount,
+  TeamProjectScope,
+  TeamRunContent,
+  TeamTransportContext,
+} from '../teams/manager'
+import type { TeamTaskDeskOptions } from './index'
 import type { LeaseClock, Moment } from './lease'
 
 type Json = Record<string, unknown>
@@ -154,6 +160,14 @@ export interface FakeTask {
   deliveries: Array<{ id: string; deliveryNo: number; attemptId: string; status: string }>
 }
 
+export interface FakeTeam {
+  online: boolean
+  /** The project as the pages of the team show it. */
+  project: Json
+  /** What the project's lists say, or null while they cannot be read. */
+  content(): TeamRunContent | null
+}
+
 class Refusal extends Error {
   constructor(
     readonly status: number,
@@ -189,19 +203,24 @@ export class TaskWorld {
   readonly clock = new WorldClock()
   /** What was asked, in order, as `POST /tasks/query`. */
   readonly requests: string[] = []
+  /** All that was sent with it. */
+  readonly bodies: string[] = []
   /** What computers have said of themselves, by device. */
   readonly standing = new Map<string, Json>()
   /** Decides how the next requests fare: no answer before or after the server did its part. */
   network: (request: string) => 'ok' | 'lost' | 'answer lost' = () => 'ok'
   /** Runs before the server takes a request, for what others do meanwhile. */
   before: (request: string) => Promise<void> = async () => {}
+  /** Runs while its answer is on the way. */
+  after: (request: string) => Promise<void> = async () => {}
   /** What a poll is answered with, and when. Left alone it stays open until it is given up. */
-  poll: (cursor: number) => Promise<Json> = () => new Promise(() => {})
+  poll: (cursor: number) => Promise<Json | Response> = () => new Promise(() => {})
   /** Changes an answer on its way, as another server would. */
   tamper: (request: string, answer: Json) => Json = (_request, answer) => answer
   private readonly answers = new Map<string, { body: string; status: number; answer: Json }>()
   private readonly nonces = new Set<string>()
   private readonly signedOut = new Set<string>()
+  private readonly renewals = new Map<string, number>()
 
   get now(): number {
     return this.clock.wall
@@ -337,6 +356,13 @@ export class TaskWorld {
     this.receiptSeeds.push(randomBytes(32))
   }
   /** The server takes this person's sign-in no more, and ends what runs with it. */
+  private tokenOf(name: string): string {
+    return `token-${name}${'+'.repeat(this.renewals.get(name) ?? 0)}`
+  }
+  /** Somebody's app gets a new token in place of the last one, which counts no more. */
+  renewSignIn(name: string): void {
+    this.renewals.set(name, (this.renewals.get(name) ?? 0) + 1)
+  }
   signOut(name: string): void {
     this.signedOut.add(name)
   }
@@ -369,7 +395,7 @@ export class TaskWorld {
       allowedModelEndpoints: this.allowedModelEndpoints,
       accountName: name,
       instanceAdmin: false,
-      bearer: `token-${name}`,
+      bearer: this.tokenOf(name),
       fetcher: this.fetcher(name),
     }
     const { keys } = person
@@ -402,6 +428,26 @@ export class TaskWorld {
     }
   }
 
+  /** What else this person's app knows of the team. */
+  teams(name: string, teamDir: string, state: FakeTeam): TeamTaskDeskOptions['teams'] {
+    const { teamId, instanceId } = this
+    return {
+      openProject: async () => {
+        const scope = this.scope(name, teamDir)
+        return state.online ? scope : { ...scope, ctx: null, chains: null, receiptKeys: [] }
+      },
+      runContent: async () => state.content(),
+      teamDirs: () => [teamDir],
+      snapshot: () => {
+        const devices = [{ deviceId: this.who(name).deviceId, isCurrentDevice: true }]
+        const detail = { summary: { name: 'Mobile team' }, projects: [state.project], devices }
+        return { teams: [{ teamId, instanceId }], byTeamId: { [teamId]: detail } } as never
+      },
+      act: (_team, run) => run(),
+      syncTeam: async () => ({ ok: false, code: 'network' }),
+    }
+  }
+
   fetcher(name: string) {
     return async (url: string, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(url)
@@ -414,9 +460,11 @@ export class TaskWorld {
       if (fate === 'lost') throw new Error('socket hang up')
       await this.before(request)
       const body = typeof init?.body === 'string' ? init.body : ''
+      this.bodies.push(body)
       if (pathname === `/api/v1/teams/${this.teamId}/poll`) {
         const { cursor } = JSON.parse(body) as { cursor: number }
-        return Response.json(await this.poll(cursor))
+        const answer = await this.poll(cursor)
+        return answer instanceof Response ? answer : Response.json(answer)
       }
       const { status, answer } = this.serve(
         name,
@@ -425,6 +473,7 @@ export class TaskWorld {
         body,
         new Headers(init?.headers),
       )
+      await this.after(request)
       if (fate === 'answer lost') throw new Error('socket hang up')
       // As the real answer: through JSON, so nothing of the server is shared with the client.
       const sent = JSON.stringify(status < 400 ? this.tamper(request, answer) : answer)
@@ -441,7 +490,8 @@ export class TaskWorld {
       return known
     }
     try {
-      if (headers.get('authorization') !== `Bearer token-${name}` || this.signedOut.has(name))
+      const signedIn = !this.signedOut.has(name)
+      if (!signedIn || headers.get('authorization') !== `Bearer ${this.tokenOf(name)}`)
         refuse(401, 'invalid_token')
       const input = body ? (JSON.parse(body) as Json) : {}
       const { status, answer } = this.route(this.who(name), method, path, input, body, headers)

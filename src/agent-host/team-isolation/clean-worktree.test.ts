@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempFolder } from '../testing/temp'
 import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
+  makeReadOnly,
   normalizeGitRemoteUrl,
   removeIsolatedDirectory,
   sha256Hex,
@@ -406,5 +407,39 @@ describe('clean-worktree resource validation', () => {
     await expect(stat(dstRo)).rejects.toThrow()
     const extStat = await stat(externalFile)
     expect(extStat.mode & 0o777).toBe(0o444)
+  })
+
+  it('makes all of a worktree read-only, which can still be inspected and deleted', async () => {
+    const root = await tempFolder('team-wt-locked-')
+    const [src, workspacePath, outside] = ['src', 'dst', 'outside.txt'].map((name) =>
+      path.join(root, name),
+    ) as [string, string, string]
+    await mkdir(path.join(src, 'lib'), { recursive: true })
+    await gitRun(['init', '-b', 'main'], src)
+    await writeFile(path.join(src, 'lib', 'app.sh'), 'ok\n', { mode: 0o755 })
+    await gitRun(['add', '.'], src)
+    await gitRun(['commit', '-m', 'base'], src)
+    const baseCommit = await gitRun(['rev-parse', 'HEAD'], src)
+    const { branch } = await createIsolatedTeamWorktree({
+      ...{ sourceRepoRoot: src, baseCommit, workspacePath, taskId: 'task-locked', attempt: 1 },
+    })
+    await writeFile(outside, 'not ours\n', { mode: 0o644 })
+    await writeFile(path.join(workspacePath, 'lib', 'new.txt'), 'unfinished\n')
+    await symlink(outside, path.join(workspacePath, 'link'))
+
+    await makeReadOnly(workspacePath)
+    const entries = await readdir(workspacePath, { recursive: true, withFileTypes: true })
+    const own = entries.filter((entry) => !entry.isSymbolicLink())
+    const files = [workspacePath, ...own.map(({ parentPath, name }) => path.join(parentPath, name))]
+    expect(files.length).toBeGreaterThan(10)
+    for (const file of files) expect((await lstat(file)).mode & 0o222, file).toBe(0)
+    expect((await stat(path.join(workspacePath, 'lib', 'app.sh'))).mode & 0o111).toBe(0o111)
+    expect((await stat(outside)).mode & 0o777).toBe(0o644)
+
+    const params = { runId: 'run-locked', workspacePath, branch, baseCommit }
+    const { dirtyFiles } = await inspectIsolatedWorktree(params)
+    expect(dirtyFiles.join()).toContain('new.txt')
+    await removeIsolatedDirectory(workspacePath)
+    await expect(stat(workspacePath)).rejects.toThrow()
   })
 })

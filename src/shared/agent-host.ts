@@ -4971,6 +4971,8 @@ export interface HostContract {
     params: { runId: string; confirmed: boolean }
     result: { removed: boolean }
   }
+  /** Makes a worktree read-only, once its member may no longer work on the task. */
+  'teamIsolation.lockWorktree': { params: { runId: string }; result: void }
 }
 
 export type HostMethod = keyof HostContract
@@ -5699,6 +5701,7 @@ export const HOST_METHODS = [
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',
   'teamIsolation.cleanupWorktree',
+  'teamIsolation.lockWorktree',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
