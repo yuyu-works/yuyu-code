@@ -24,7 +24,12 @@ import { readOnlyHostKeys } from '@shared/remote/host-admin'
 import { SyncBackendError } from './cloud-backend'
 import { encodeKeyHandoff, InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
-import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
+import {
+  ConfigSyncManager,
+  SyncRollbackError,
+  type LocalSyncAdapter,
+  type SyncApplyBatch,
+} from './manager'
 import {
   applyPortableSettings,
   type ExportedSyncItems,
@@ -755,6 +760,22 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       snapshotId,
     )
     expect(afterRollback.error).toBeNull()
+
+    // What a restore could not put back keeps its code, so the page can say it in the user's language.
+    vi.spyOn(adapterB, 'restoreBackupState').mockRejectedValueOnce(
+      new SyncRollbackError({
+        status: 'partial',
+        appliedCount: 1,
+        applied: [{ operation: 'upsert', domain: 'commands-roles', itemId: 'ship' }],
+        failed: [
+          { operation: 'upsert', domain: 'commands-roles', itemId: 'tag', status: 'failed' },
+        ],
+        deferred: [],
+      }),
+    )
+    await expect(ipcB.invoke('config-sync:restore-snapshot', snapshotId)).rejects.toThrow(
+      /\[sync_rollback_partial\]$/,
+    )
 
     // 验证重置云端加密库后清空远端并刷新加密代次
     const beforeGen = (await serviceA.getState()).vaultGeneration

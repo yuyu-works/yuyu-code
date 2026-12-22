@@ -69,7 +69,12 @@ import {
   type SyncCryptoErrorCode,
   type SyncKeyStore,
 } from './crypto'
-import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
+import {
+  ConfigSyncManager,
+  SyncRollbackError,
+  type LocalSyncAdapter,
+  type SyncRunOptions,
+} from './manager'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
 import { syncItemTitle, type LocalBotOwnerIdentity } from './provider'
@@ -475,6 +480,7 @@ export type ConfigSyncServiceErrorCode =
   | 'account_changed'
   | 'vault_has_key'
   | 'recovery_code_mismatch'
+  | SyncRollbackError['code']
   | SyncBackendErrorCode
   | SyncCryptoErrorCode
 
@@ -1414,7 +1420,14 @@ export class ConfigSyncService {
   async restoreSnapshot(snapshotId: string): Promise<ConfigSyncState> {
     const acct = await this.current()
     const manager = await this.requireManager(acct)
-    await manager.rollback(snapshotId)
+    try {
+      await manager.rollback(snapshotId)
+    } catch (error) {
+      if (!(error instanceof SyncRollbackError)) throw error
+      // Part of it may be in place, and the page says so in the user's language.
+      await this.emitChanged(acct)
+      throw new ConfigSyncServiceError(error.code, error.message)
+    }
     return this.emitChanged(acct)
   }
 
