@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -15,6 +23,7 @@ let store: TaskStore
 beforeEach(() => {
   userData = mkdtempSync(join(tmpdir(), 'yuyu-task-store-'))
   teamDir = teamDirPath(userData, ...owner, ref.teamId)
+  mkdirSync(teamDir, { recursive: true })
   store = new TaskStore(teamDir)
 })
 afterEach(() => rmSync(userData, { recursive: true, force: true }))
@@ -40,6 +49,16 @@ it('loses everything with the keys of the team but where runs worked', async () 
   await wipeTeamSecretsAndCache(userData, ...owner, ref.teamId, null)
   expect(existsSync(join(teamDir, 'tasks'))).toBe(false)
   expect(await store.readRuns()).toEqual([run])
+})
+
+it('does not bring back the folder of a team that was taken off this computer', async () => {
+  const run = { version: 1, ...ref, attemptId: generateUuidV4(), phase: 'running' } as StoredRun
+  await store.writeRun(run)
+  await store.writeTask(ref, emptyTask())
+  rmSync(teamDir, { recursive: true })
+  await expect(store.writeRun({ ...run, phase: 'stopped' })).rejects.toThrow('ENOENT')
+  await expect(store.writeTask(ref, emptyTask())).rejects.toThrow('ENOENT')
+  expect(existsSync(teamDir)).toBe(false)
 })
 
 it('names no file after an ID that is none', async () => {

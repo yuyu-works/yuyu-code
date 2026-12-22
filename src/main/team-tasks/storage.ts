@@ -2,7 +2,7 @@
 // here because they were verified, and pin what the server may say of them later. It all goes with
 // the team's keys when the member leaves, except for where the runs of this computer worked.
 
-import { mkdir, readdir, rm } from 'node:fs/promises'
+import { access, mkdir, readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   fromBase64,
@@ -135,7 +135,7 @@ export class TaskStore {
   private readonly runs: string
 
   /** `teamDir` is the team's own, from `teamDirPath`. */
-  constructor(teamDir: string) {
+  constructor(private readonly teamDir: string) {
     this.dir = teamTasksPath(teamDir)
     this.outbox = join(this.dir, 'outbox')
     this.runs = teamTaskRunsPath(teamDir)
@@ -146,6 +146,8 @@ export class TaskStore {
   }
 
   private async write(file: string, value: unknown): Promise<void> {
+    // Its folder is what puts a team on this computer, so one that was taken off gets no new one.
+    await access(this.teamDir)
     await mkdir(dirname(file), { recursive: true, mode: DIR_MODE })
     await writeFileAtomic(file, `${JSON.stringify(value)}\n`, FILE_MODE)
   }

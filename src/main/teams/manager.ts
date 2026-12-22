@@ -6817,8 +6817,10 @@ export class TeamManager {
       return { ok: false, code: 'validation' }
     }
     const { storageKey, accountId } = account
-    await deleteTeamLocalDirectory(this.options.userDataPath, storageKey, accountId, teamId)
+    const { userDataPath, wiped } = this.options
+    await deleteTeamLocalDirectory(userDataPath, storageKey, accountId, teamId)
     this.forgetTeam(teamId)
+    wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
     this.emit()
     return { ok: true, data: undefined }
   }

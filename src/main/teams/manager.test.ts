@@ -2672,11 +2672,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   )
 
   it('1 takes a team that the server does not have off this computer when asked', async () => {
-    const owner = makeManager(ownerDir, ownerId)
+    const wiped = vi.fn()
+    const owner = makeManager(ownerDir, ownerId, { wiped })
     const { teamId } = await bootstrapTeam(owner)
     server.teams.delete(teamId)
     await owner.syncAllTeams()
+    expect(wiped).not.toHaveBeenCalled()
     expect(await owner.dismissRemovedTeam(teamId)).toEqual({ ok: true, data: undefined })
+    expect(wiped).toHaveBeenCalledExactlyOnceWith(teamId, teamDir(ownerDir, ownerId, teamId))
     expect(existsSync(teamDir(ownerDir, ownerId, teamId))).toBe(false)
     expect(owner.snapshot().teams).toEqual([])
   })

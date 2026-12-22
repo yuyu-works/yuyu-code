@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -872,6 +872,16 @@ describe('somebody who was taken out', () => {
     const later = desk('ann', ann.dir)
     await clock.during(later.runner.left(teamId))
     expect([...ann.host.did('lockWorktree'), ...later.host.did('lockWorktree')]).toHaveLength(1)
+  })
+
+  it('has their run ended too when the team was taken off this computer', async () => {
+    const ann = desk()
+    const { attemptId } = await begun(ann, await given())
+    rmSync(ann.dir, { recursive: true })
+    await world.clock.during(ann.runner.left(world.teamId))
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'member_revoked' })
+    expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
+    expect(existsSync(ann.dir)).toBe(false)
   })
 
   it('has what earlier runs left locked once the agent host is there', async () => {
