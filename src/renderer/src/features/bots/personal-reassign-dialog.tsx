@@ -18,13 +18,16 @@ import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename } from '@renderer/lib/format'
-import { botHost } from '@renderer/lib/host'
+import { botHost, hostAt } from '@renderer/lib/host'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { BotAvatar } from './bot-avatar'
 import {
   classifyReassignError,
+  isSameSelfReassignTarget,
+  normalizeReassignProjectPath,
   personalAgentReassignCandidates,
+  undoPersonalReassignment,
   type ReassignErrorKind,
 } from './personal-agent'
 import './personal-agent.css'
@@ -38,6 +41,8 @@ export interface PersonalReassignContext {
   currentTargetKind: 'bot' | 'self'
   currentHostId?: string | null
   currentProjectPath?: string | null
+  /** False when reassigning an already finished, failed, or expired job. */
+  isOriginalActive?: boolean
 }
 
 type Selection = { kind: 'bot'; botId: string } | { kind: 'self' }
@@ -145,6 +150,7 @@ export function PersonalReassignDialog({
   const [staleConflict, setStaleConflict] = useState(false)
   const inFlightRef = useRef(false)
 
+  const normalizedCurrentProjectPath = normalizeReassignProjectPath(context?.currentProjectPath)
   const contextKey = context
     ? `${context.requestId ?? ''}:${context.handoffId ?? ''}:${context.currentTargetBotId}`
     : null
@@ -152,8 +158,8 @@ export function PersonalReassignDialog({
     setTrackedKey(contextKey)
     setSelection(defaultSelection)
     setSelfProjectKey(
-      context?.currentProjectPath
-        ? encodeTargetKey(context.currentHostId ?? null, context.currentProjectPath)
+      normalizedCurrentProjectPath
+        ? encodeTargetKey(context?.currentHostId ?? null, normalizedCurrentProjectPath)
         : WORKSPACE_OPTION,
     )
     setRememberRule(true)
@@ -177,9 +183,14 @@ export function PersonalReassignDialog({
       : t('personalAgent.reassign.rememberDefaultSelf', { title: context.title })
   const effectiveNote = noteTouched ? ruleNote : autoNote
 
-  const selfCurrent =
-    context.currentTargetKind === 'self' &&
-    (context.currentProjectPath ?? null) === (decodeTargetKey(selfProjectKey)?.projectPath ?? null)
+  const decodedSelfTarget = decodeTargetKey(selfProjectKey)
+  const selfCurrent = isSameSelfReassignTarget({
+    currentTargetKind: context.currentTargetKind,
+    currentHostId: context.currentHostId,
+    currentProjectPath: normalizedCurrentProjectPath,
+    selectedHostId: decodedSelfTarget?.hostId ?? null,
+    selectedProjectPath: decodedSelfTarget?.projectPath ?? null,
+  })
 
   const blockedByExternalConflict = staleConflict || alreadyReassignedExternally
   const canSubmit =
@@ -213,7 +224,7 @@ export function PersonalReassignDialog({
         : {
             kind: 'self',
             hostId: context.currentHostId ?? null,
-            projectPath: context.currentProjectPath ?? null,
+            projectPath: normalizedCurrentProjectPath,
           }
     try {
       const result = await reassign({
@@ -235,12 +246,19 @@ export function PersonalReassignDialog({
               label: t('personalAgent.reassign.undo'),
               icon: Undo02Icon,
               onClick: () => {
-                void reassign({
-                  ...(nextRequestId ? { requestId: nextRequestId } : {}),
-                  ...(nextHandoffId && !nextRequestId ? { handoffId: nextHandoffId } : {}),
-                  target: previousTarget,
-                  rememberRule: false,
+                void undoPersonalReassignment({
                   homeHostId: home,
+                  originBotId: originBot.id,
+                  nextRequestId,
+                  nextHandoffId,
+                  previousTarget,
+                  rememberedMemoryId: result.rememberedMemoryId,
+                  reassign,
+                  removeMemory: (homeId, botId, memoryId) =>
+                    hostAt(homeId, 'memory.remove', {
+                      scope: { layer: 'bot', botId },
+                      id: memoryId,
+                    }),
                 })
                   .then(() => toast(t('personalAgent.reassign.undoneToast')))
                   .catch((err: unknown) => {
@@ -279,7 +297,10 @@ export function PersonalReassignDialog({
       } else {
         setError({
           kind: classified.kind,
-          headline: t('personalAgent.reassign.rejectedKeepRunning'),
+          headline:
+            context.isOriginalActive === false
+              ? t('personalAgent.reassign.rejectedUnchanged')
+              : t('personalAgent.reassign.rejectedKeepRunning'),
           detail: classified.detail || undefined,
         })
       }

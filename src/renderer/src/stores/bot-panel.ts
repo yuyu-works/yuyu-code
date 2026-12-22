@@ -11,7 +11,6 @@ import {
 import { botChats } from '@shared/bots'
 import { create } from 'zustand'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
-import { hintArtifactHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
 import { sameBotMemoryTarget } from '@shared/bot-memory-draft'
@@ -181,6 +180,8 @@ export interface BotArtifactPreviewTarget {
   artifactId: string
   title?: string
   hostId?: string | null
+  /** Optional parent Bot session ID scoping cross-host deliverable artifact proxy reads. */
+  sessionId?: string | null
   projectPath?: string | null
 }
 
@@ -518,11 +519,33 @@ export function closeBotDiffPreview(botId?: string): void {
   })
 }
 
+/**
+ * Resolves a keyboard step on the Bot Artifact Viewer drawer separator: ArrowLeft widens,
+ * ArrowRight narrows, Home snaps to minimum width, and End snaps to the available maximum.
+ */
+export function stepBotArtifactDrawerWidth(
+  currentWidth: number,
+  available: number,
+  key: string,
+  shiftKey = false,
+): number | undefined {
+  const maxRoom =
+    available > 0
+      ? Math.min(
+          MAX_BOT_BROWSER_WIDTH,
+          Math.max(MIN_BOT_BROWSER_WIDTH, Math.floor(available - MIN_BOT_BROWSER_CHAT_WIDTH)),
+        )
+      : MAX_BOT_BROWSER_WIDTH
+  if (key === 'Home') return MIN_BOT_BROWSER_WIDTH
+  if (key === 'End') return maxRoom
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight') return undefined
+  const step = (shiftKey ? 4 : 1) * BOT_PANEL_WIDTH_KEY_STEP
+  const delta = key === 'ArrowLeft' ? step : -step
+  return Math.round(Math.min(maxRoom, Math.max(MIN_BOT_BROWSER_WIDTH, currentWidth + delta)))
+}
+
 /** Opens an artifact deliverable in the right-side Artifact Viewer drawer inside `BotWorkbench`. */
 export function openBotArtifactPreview(target: BotArtifactPreviewTarget): void {
-  if (target.hostId !== undefined) {
-    hintArtifactHost(target.artifactId, target.hostId)
-  }
   guardDismissingMemoryDoc(target.botId, () => {
     closeBotManage()
     closeBotRightDrawer(activeBotPanel(target.botId), { markDismissed: true })

@@ -952,7 +952,6 @@
       "switchComputer": "Run on this computer",
       "switchComputerUnavailable": "This computer does not have {{project}}",
       "giveToOther": "Hand to another Bot",
-      "jumpToResult": "Jump to result",
       "status": {
         "running": "Working",
         "queued": "Queued",
@@ -990,7 +989,6 @@
       "botsHeading": "Specialist Bots",
       "currentTag": "Current",
       "pausedTag": "Paused",
-      "offlineTag": "Computer offline",
       "noHandoffTag": "Not accepting handoffs",
       "selfOption": "Let {{name}} handle it directly",
       "selfOptionDesc": "Starts a fresh session and brings the result back here",
@@ -1010,13 +1008,12 @@
       "undoneToast": "Restored previous assignment.",
       "conflictAlready": "This job was already reassigned elsewhere. Showing the latest status.",
       "rejectedKeepRunning": "Could not reassign — the original job is still running. Pick another target or try again.",
+      "rejectedUnchanged": "Could not reassign — the previous task was left unchanged. Pick another target or try again.",
       "undoFailed": "Could not undo reassignment — the current job was kept running."
     },
     "deliverables": {
-      "sectionTitle": "Deliverables",
       "open": "Open",
       "preview": "Preview",
-      "export": "Export",
       "openFull": "Open full viewer",
       "closeViewer": "Close preview",
       "maximizeViewer": "Expand preview",
@@ -1079,10 +1076,7 @@
       "scopeOverviewHint": "Your Personal Assistant can delegate matching work to these Bots. Private or paused Bots are skipped.",
       "scopeOverviewEmpty": "No other specialist Bots are enabled for auto-routing yet. Your assistant will handle everything in its own sessions.",
       "scopeOverviewSkipped_one": "{{count}} Bot excluded (private or auto-route off)",
-      "scopeOverviewSkipped_other": "{{count}} Bots excluded (private or auto-route off)",
-      "globalRowLabel": "Personal Assistant",
-      "globalNone": "Not set",
-      "globalConfigure": "Manage"
+      "scopeOverviewSkipped_other": "{{count}} Bots excluded (private or auto-route off)"
     }
   }
 }

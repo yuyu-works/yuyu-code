@@ -23,17 +23,21 @@ import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { Glyph } from '@renderer/features/shell/glyph'
+import {
+  isDeliverableArtifactVisible,
+  openDeliverableFile,
+} from '@renderer/features/bots/personal-deliverables'
 import { bytes } from '@renderer/lib/format'
-import { errorMessage, hintArtifactHost } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { BotDeliverable, BotDeliverableArtifactType } from '@shared/bots'
-import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { openBotArtifactPreview, openBotSpaceFile, openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
-import { openSession } from '@renderer/stores/view'
+import { openBot, openSession } from '@renderer/stores/view'
 import '@renderer/features/bots/personal-agent.css'
 
 const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> = {
@@ -46,9 +50,11 @@ const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> 
 
 function ArtifactDeliverableRow({
   botId,
+  sessionId,
   item,
 }: {
   botId: string
+  sessionId?: string
   item: Extract<BotDeliverable, { kind: 'artifact' }>
 }) {
   const { t } = useTranslation('yuyu')
@@ -58,14 +64,12 @@ function ArtifactDeliverableRow({
   const versionLabel = t('personalAgent.deliverables.version', { version: item.version })
 
   const open = () => {
-    if (!isWeb && item.hostId && remoteHost) {
-      hintArtifactHost(item.artifactId, item.hostId)
-    }
     openBotArtifactPreview({
       botId,
       artifactId: item.artifactId,
       title: item.title,
       hostId: item.hostId,
+      ...(sessionId ? { sessionId } : {}),
       projectPath: item.projectPath || null,
     })
   }
@@ -132,19 +136,15 @@ function FileDeliverableRow({
       )
       return
     }
-    if (ownerBotId === botId) {
-      openBotSpaceFile(botId, item.relativePath)
-      return
-    }
-    if (canReveal) {
-      void revealWorkspace(ownerBotId, item.relativePath)
-        .then((res) => {
-          if (!res.ok) openBotSpaceFile(ownerBotId, item.relativePath)
-        })
-        .catch(() => openBotSpaceFile(ownerBotId, item.relativePath))
-      return
-    }
-    openBotSpaceFile(ownerBotId, item.relativePath)
+    void openDeliverableFile({
+      botId,
+      ownerBotId,
+      relativePath: item.relativePath,
+      canReveal,
+      revealWorkspace,
+      openBot,
+      openBotSpaceFile,
+    })
   }
 
   return (
@@ -242,6 +242,7 @@ function CodeChangeDeliverableRow({
 export function PersonalDeliverablesList({
   botId,
   ownerBotId,
+  sessionId,
   items,
   loading = false,
   variant = 'indent',
@@ -250,11 +251,14 @@ export function PersonalDeliverablesList({
   botId: string
   /** The Bot ID owning workspace files (equals `botId` for self-work, or specialist Bot for handoffs). */
   ownerBotId: string
+  /** Optional parent Bot session ID scoping cross-host deliverable artifact proxy reads. */
+  sessionId?: string
   items: readonly BotDeliverable[]
   loading?: boolean
   variant?: 'indent' | 'standalone'
 }) {
   const { t } = useTranslation('yuyu')
+  const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const artifactsList = useArtifactsStore((s) => s.list)
   const artifactsDeleted = useArtifactsStore((s) => s.deleted)
   const artifactsHidden = useArtifactsStore((s) => s.hidden)
@@ -267,9 +271,9 @@ export function PersonalDeliverablesList({
       hostsRead: artifactsHostsRead,
     }
     return items.filter(
-      (item) => item.kind !== 'artifact' || artifactStanding(state, item.artifactId) === 'live',
+      (item) => item.kind !== 'artifact' || isDeliverableArtifactVisible(item, state, botHome),
     )
-  }, [items, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead])
+  }, [items, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead, botHome])
 
   if (loading) {
     return (
@@ -304,7 +308,14 @@ export function PersonalDeliverablesList({
     >
       {visibleItems.map((item) => {
         if (item.kind === 'artifact') {
-          return <ArtifactDeliverableRow key={`art:${item.artifactId}`} botId={botId} item={item} />
+          return (
+            <ArtifactDeliverableRow
+              key={`art:${item.artifactId}`}
+              botId={botId}
+              sessionId={sessionId}
+              item={item}
+            />
+          )
         }
         if (item.kind === 'file') {
           return (
@@ -342,6 +353,7 @@ export function PersonalResultFooter({
 }) {
   const { t } = useTranslation('yuyu')
   const [copied, setCopied] = useState(false)
+  const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const artifactsList = useArtifactsStore((s) => s.list)
   const artifactsDeleted = useArtifactsStore((s) => s.deleted)
   const artifactsHidden = useArtifactsStore((s) => s.hidden)
@@ -356,10 +368,9 @@ export function PersonalResultFooter({
     }
     return deliverables.find(
       (item): item is Extract<BotDeliverable, { kind: 'artifact' }> =>
-        item.kind === 'artifact' && artifactStanding(state, item.artifactId) === 'live',
+        item.kind === 'artifact' && isDeliverableArtifactVisible(item, state, botHome),
     )
-  }, [deliverables, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead])
-  const primaryArtifactHost = useOtherHost(primaryArtifact?.hostId ?? null)
+  }, [deliverables, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead, botHome])
 
   const askForChanges = () => {
     const prompt = t('personalAgent.deliverables.askChangesDraft', { title })
@@ -387,14 +398,12 @@ export function PersonalResultFooter({
           type="button"
           size="dialog"
           onClick={() => {
-            if (!isWeb && primaryArtifact.hostId && primaryArtifactHost) {
-              hintArtifactHost(primaryArtifact.artifactId, primaryArtifact.hostId)
-            }
             openBotArtifactPreview({
               botId,
               artifactId: primaryArtifact.artifactId,
               title: primaryArtifact.title,
               hostId: primaryArtifact.hostId,
+              sessionId,
               projectPath: primaryArtifact.projectPath || null,
             })
           }}

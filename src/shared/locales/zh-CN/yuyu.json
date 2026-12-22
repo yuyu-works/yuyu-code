@@ -949,7 +949,6 @@
       "switchComputer": "换到这台电脑",
       "switchComputerUnavailable": "这台电脑上没有 {{project}}",
       "giveToOther": "交给别人",
-      "jumpToResult": "跳到结果",
       "status": {
         "running": "在做",
         "queued": "排队",
@@ -987,7 +986,6 @@
       "botsHeading": "常驻 Bot",
       "currentTag": "现在是它",
       "pausedTag": "已暂停",
-      "offlineTag": "电脑离线",
       "noHandoffTag": "未开启接受交接",
       "selfOption": "由「{{name}}」自己做",
       "selfOptionDesc": "开一个独立新会话，干完把结果带回来",
@@ -1007,13 +1005,12 @@
       "undoneToast": "已撤销改派。",
       "conflictAlready": "这件事刚在别处改派过了，已为你更新最新状态。",
       "rejectedKeepRunning": "没能改派，原任务仍在继续运行，可以换一个去向或再试一次。",
+      "rejectedUnchanged": "没能改派，原任务状态保持不变，可以换一个去向或再试一次。",
       "undoFailed": "没能撤销改派，当前任务仍在继续运行。"
     },
     "deliverables": {
-      "sectionTitle": "交付物",
       "open": "打开",
       "preview": "查看预览",
-      "export": "导出",
       "openFull": "全屏查看",
       "closeViewer": "关闭预览",
       "maximizeViewer": "放大预览",
@@ -1076,10 +1073,7 @@
       "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；隐私或关闭自动派活的 Bot 会跳过。",
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
       "scopeOverviewSkipped_one": "另有 {{count}} 个 Bot 未加入自动派活（隐私或已关闭）",
-      "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（隐私或已关闭）",
-      "globalRowLabel": "个人助理",
-      "globalNone": "未设置",
-      "globalConfigure": "管理"
+      "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（隐私或已关闭）"
     }
   }
 }

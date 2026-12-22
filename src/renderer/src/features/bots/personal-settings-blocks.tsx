@@ -225,11 +225,12 @@ export function BotAutoRoutingSettingsBlock({
 
   if (!supported) return null
 
-  const saveRouting = async (patch: Partial<typeof routing>) => {
-    if (saving) return
+  const saveRouting = async (patch: Partial<typeof routing>): Promise<boolean> => {
+    if (saving) return false
     setSaving(true)
     try {
-      await onSave({ routing: { ...routing, ...patch } })
+      const updated = await onSave({ routing: { ...routing, ...patch } })
+      return updated !== null
     } finally {
       setSaving(false)
     }
@@ -308,9 +309,10 @@ export function BotAutoRoutingSettingsBlock({
       return
     }
     if (routing.specialties.length >= BOT_ROUTING_MAX_SPECIALTIES) return
-    setTagDraft('')
     setTagError(null)
-    void saveRouting({ specialties: [...routing.specialties, clean] })
+    void saveRouting({ specialties: [...routing.specialties, clean] }).then((saved) => {
+      if (saved) setTagDraft('')
+    })
   }
 
   const removeSpecialty = (tag: string) => {
@@ -326,8 +328,9 @@ export function BotAutoRoutingSettingsBlock({
       setExampleDraft('')
       return
     }
-    setExampleDraft('')
-    void saveRouting({ examples: [...routing.examples, clean] })
+    void saveRouting({ examples: [...routing.examples, clean] }).then((saved) => {
+      if (saved) setExampleDraft('')
+    })
   }
 
   const removeExample = (example: string) => {

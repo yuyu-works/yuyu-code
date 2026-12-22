@@ -22,7 +22,12 @@ export const BotReceiptEntry = memo(function BotReceiptEntry({ sessionId, entryI
     return (
       <div data-entry-id={entry.id} className={cn('flex flex-col gap-2', animation)}>
         {entry.jobs.map((job) => (
-          <PersonalWorkTicket key={job.requestId} botId={entry.botId} job={job} />
+          <PersonalWorkTicket
+            key={job.requestId}
+            botId={entry.botId}
+            sessionId={sessionId}
+            job={job}
+          />
         ))}
       </div>
     )

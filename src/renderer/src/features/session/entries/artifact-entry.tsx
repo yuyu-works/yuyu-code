@@ -267,6 +267,7 @@ function EntryCard({
         artifactId: entry.artifactId,
         title: entry.title,
         hostId: agentHost ?? null,
+        sessionId,
       })
     } else {
       landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })

@@ -37,7 +37,16 @@ import {
   expiryHoursLeft,
 } from '@renderer/features/bots/bot-tasks'
 import {
+  canMovePersonalRequestLocal,
+  normalizeReassignProjectPath,
+} from '@renderer/features/bots/personal-agent'
+import {
+  matchHandoffResultToEntry,
+  pairHandoffEntriesWithLedger,
   readHandoffId,
+  readHandoffTargetMeta,
+  readReassignedFrom,
+  readReassignedTo,
   readRoutingReason,
   resolveLiveDeliverables,
 } from '@renderer/features/bots/personal-deliverables'
@@ -168,8 +177,12 @@ function TicketStateBadge({
   )
 }
 
-function requestTone(status: BotRequestStatus, request: BotRequest | undefined): TicketTone {
-  if (request?.reassignedTo) return 'reassigned'
+function requestTone(
+  status: BotRequestStatus,
+  request: BotRequest | undefined,
+  reassignedTo: BotReassignRef | undefined,
+): TicketTone {
+  if (reassignedTo) return 'reassigned'
   if (status === 'running' || status === 'received') return 'running'
   if (status === 'queued') return 'queued'
   if (status === 'waiting_host') return 'waiting_host'
@@ -186,13 +199,22 @@ function requestTone(status: BotRequestStatus, request: BotRequest | undefined):
 }
 
 /** Routing receipt card for a Personal Agent self-work job (`bot_receipt` entry). */
-export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job: BotReceiptJob }) {
+export function PersonalWorkTicket({
+  botId,
+  sessionId,
+  job: stored,
+}: {
+  botId: string
+  sessionId?: string
+  job: BotReceiptJob
+}) {
   const { t } = useTranslation(['yuyu', 'bots'])
   const { job, request } = useLiveJob(stored)
   const now = useNow()
   const bot = useBotsStore((s) => s.byId[botId])
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const targets = useBotsStore((s) => s.targets)
+  const targetsHome = useBotsStore((s) => s.targetsHome)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
   const retryPending = useBotsStore((s) => s.retryPending)
   const moveRequest = useBotsStore((s) => s.moveRequest)
@@ -202,7 +224,9 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
   const [reassignOpen, setReassignOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  const tone = requestTone(job.status, request)
+  const reassignedTo = request?.reassignedTo ?? readReassignedTo(stored)
+  const reassignedFrom = request?.reassignedFrom ?? readReassignedFrom(stored)
+  const tone = requestTone(job.status, request, reassignedTo)
   const elapsed =
     tone === 'running' && request?.startedAt
       ? shortDuration(Math.max(60_000, now - request.startedAt))
@@ -213,22 +237,23 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
     : job.projectName
   const metaLine = job.workspace ? place : [place, targetHostName].filter(Boolean).join(' · ')
   const canReassign =
-    !request?.reassignedTo &&
-    !request?.supersededBy &&
-    tone !== 'reassigned' &&
-    tone !== 'cancelled' &&
-    tone !== 'expired'
+    !reassignedTo && !request?.supersededBy && tone !== 'reassigned' && tone !== 'cancelled'
   const canCancel = tone === 'running' || tone === 'queued' || tone === 'waiting_host'
+  const isOriginalActive =
+    tone === 'running' || tone === 'queued' || tone === 'waiting_host' || tone === 'needs_you'
 
-  // Determine whether the local Home Host also has this project for the "Run on this computer" action.
-  const canMoveLocal = useMemo(() => {
-    if (!request || request.targetHostId === null || job.workspace) return false
-    const localTarget = targets.find((item) => item.hostId === null && item.online)
-    if (!localTarget) return false
-    return localTarget.projects.some(
-      (p) => p.path === request.projectPath || p.name === request.projectName,
-    )
-  }, [request, job.workspace, targets])
+  // Determine whether the Bot's Home Host also has this project for the "Run on this computer" action.
+  const canMoveLocal = useMemo(
+    () =>
+      canMovePersonalRequestLocal({
+        request,
+        workspace: job.workspace,
+        targets,
+        targetsHome,
+        botHome,
+      }),
+    [request, job.workspace, targets, targetsHome, botHome],
+  )
 
   const deliverables = useMemo(
     () =>
@@ -245,7 +270,7 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
   const routingReason =
     readRoutingReason(request) ??
     readRoutingReason(stored) ??
-    (request?.reassignedFrom
+    (reassignedFrom
       ? t('yuyu:personalAgent.ticket.details.whyReassigned')
       : t('yuyu:personalAgent.ticket.details.whySelf'))
 
@@ -276,7 +301,8 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
     currentTargetBotId: botId,
     currentTargetKind: 'self',
     currentHostId: job.workspace ? null : job.targetHostId,
-    currentProjectPath: job.workspace ? null : job.projectPath,
+    currentProjectPath: job.workspace ? null : normalizeReassignProjectPath(job.projectPath),
+    isOriginalActive,
   }
 
   const waitHours = request ? expiryHoursLeft(request, now) : null
@@ -313,7 +339,7 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
           </button>
 
           <span className="kpa-ticket__end">
-            <TicketStateBadge tone={tone} elapsed={elapsed} reassignedTo={request?.reassignedTo} />
+            <TicketStateBadge tone={tone} elapsed={elapsed} reassignedTo={reassignedTo} />
             <span className="kpa-ticket__acts">
               {canReassign && (
                 <Button
@@ -463,15 +489,14 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
               >
                 {t('yuyu:personalAgent.ticket.retryJob')}
               </Button>
-              {canMoveLocal && (
+              {canReassign && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="dialog"
-                  disabled={busy}
-                  onClick={() => runAction(() => moveRequest(job.requestId, null))}
+                  onClick={() => setReassignOpen(true)}
                 >
-                  {t('yuyu:personalAgent.ticket.switchComputer')}
+                  {t('yuyu:personalAgent.ticket.reassign')}
                 </Button>
               )}
             </span>
@@ -482,6 +507,7 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
           <PersonalDeliverablesList
             botId={botId}
             ownerBotId={botId}
+            sessionId={sessionId}
             items={deliverables}
             variant="standalone"
           />
@@ -520,35 +546,52 @@ export function PersonalHandoffTicket({
   const home = useBotsStore((s) => s.homes[originBotId] ?? null) ?? botHost(originBotId)
   const explicitHandoffId = readHandoffId(entry)
 
-  // Resolve the live BotHandoffView from the Personal Agent's handoff ledger so status &
-  // `reassignedTo` stay live without waiting for thread rewrites.
-  const liveHandoff: BotHandoffView | undefined = useMemo(() => {
-    const list = originBot?.handoffs ?? []
-    if (explicitHandoffId) {
-      const byExplicit = list.find((item) => item.id === explicitHandoffId)
-      if (byExplicit) return byExplicit
+  // Resolve the live BotHandoffView via 1-to-1 tail-aligned pairing against the thread's handoff
+  // entries so reassign + undo or recurring same-title runs never cross-bind to another ticket.
+  const threadReplicaState = useThreadsStore((s) => s.replicas[sessionId]?.state)
+  const handoffEntriesInOrder = useMemo(() => {
+    if (!threadReplicaState) return [entry]
+    const list: BotHandoffEntry[] = []
+    for (const id of threadReplicaState.order) {
+      const item = threadReplicaState.byId[id]
+      if (item?.kind === 'bot_handoff') list.push(item)
     }
-    return list.find(
-      (item) =>
-        item.toBotId === entry.botId &&
-        item.fromSessionId === sessionId &&
-        item.title === entry.title,
-    )
-  }, [originBot?.handoffs, explicitHandoffId, entry.botId, sessionId, entry.title])
+    if (!list.some((item) => item.id === entry.id)) list.push(entry)
+    return list
+  }, [threadReplicaState, entry])
 
+  const liveHandoff: BotHandoffView | undefined = useMemo(
+    () =>
+      pairHandoffEntriesWithLedger(
+        handoffEntriesInOrder,
+        originBot?.handoffs,
+        sessionId,
+      ).entryToHandoff.get(entry.id),
+    [handoffEntriesInOrder, originBot?.handoffs, sessionId, entry.id],
+  )
+
+  const entryMeta = readHandoffTargetMeta(entry)
   const defaultTarget = targetBot?.routing?.defaultTarget ?? null
   const primaryDispatch = entry.dispatches?.[0]
-  const targetHostId = primaryDispatch?.targetHostId ?? defaultTarget?.hostId ?? null
-  const targetHostName = useResolvedHostLabel(targetHostId, '', home)
+  const targetHostId =
+    entryMeta.targetHostId !== undefined
+      ? entryMeta.targetHostId
+      : (primaryDispatch?.targetHostId ?? defaultTarget?.hostId ?? null)
+  const targetHostFallbackName = entryMeta.targetHostName ?? ''
+  const targetHostName = useResolvedHostLabel(targetHostId, targetHostFallbackName, home)
+  const rawProjectPath =
+    entryMeta.projectPath ?? primaryDispatch?.projectPath ?? defaultTarget?.projectPath ?? null
   const targetProjectName =
+    entryMeta.projectName ??
     primaryDispatch?.projectName ??
-    (defaultTarget?.projectPath ? (defaultTarget.projectPath.split(/[\\/]/).pop() ?? '') : '')
+    (rawProjectPath ? (rawProjectPath.split(/[\\/]/).pop() ?? '') : '')
 
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [reassignOpen, setReassignOpen] = useState(false)
 
   const targetName = targetBot?.name ?? entry.botName
-  const reassignedTo = liveHandoff?.reassignedTo
+  const reassignedTo = liveHandoff?.reassignedTo ?? readReassignedTo(entry)
+  const reassignedFrom = liveHandoff?.reassignedFrom ?? readReassignedFrom(entry)
   const tone: TicketTone = reassignedTo
     ? 'reassigned'
     : liveHandoff?.status === 'completed' || entry.status === 'completed'
@@ -565,20 +608,37 @@ export function PersonalHandoffTicket({
   const handoffId = liveHandoff?.id ?? explicitHandoffId ?? undefined
   const canReassign = Boolean(handoffId && !reassignedTo && tone !== 'reassigned')
 
-  // Check whether the thread already shows a separate HandoffResultCard for this handoff so
-  // deliverables are never rendered twice once the result message arrives.
-  const hasResultCard = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
-    if (!state) return false
-    for (const id of state.order) {
-      const item = state.byId[id]
+  // Check whether the thread already shows a separate HandoffResultCard paired specifically to
+  // THIS ticket entry so deliverables are never rendered twice once the result message arrives.
+  const hasResultCard = useMemo(() => {
+    if (!threadReplicaState) return false
+    for (const id of threadReplicaState.order) {
+      const item = threadReplicaState.byId[id]
       if (item?.kind !== 'user' || !item.from?.handoff) continue
       const h = item.from.handoff
-      if (handoffId && h.id === handoffId) return true
-      if (!handoffId && h.botId === entry.botId && h.title === entry.title) return true
+      if (handoffId) {
+        if (h.id === handoffId) return true
+        continue
+      }
+      const matched = matchHandoffResultToEntry({
+        entries: handoffEntriesInOrder,
+        orderIds: threadReplicaState.order,
+        resultEntryId: id,
+        handoff: h,
+        ledger: originBot?.handoffs,
+        sessionId,
+      })
+      if (matched?.id === entry.id) return true
     }
     return false
-  })
+  }, [
+    threadReplicaState,
+    handoffId,
+    handoffEntriesInOrder,
+    originBot?.handoffs,
+    sessionId,
+    entry.id,
+  ])
 
   const deliverables = useMemo(
     () =>
@@ -593,7 +653,7 @@ export function PersonalHandoffTicket({
 
   const routingReason =
     readRoutingReason(entry) ??
-    (liveHandoff?.reassignedFrom
+    (reassignedFrom
       ? t('personalAgent.ticket.details.whyReassigned')
       : targetProjectName
         ? t('personalAgent.ticket.details.whyDefaultProject', { project: targetProjectName })
@@ -607,7 +667,8 @@ export function PersonalHandoffTicket({
         currentTargetBotId: entry.botId,
         currentTargetKind: 'bot',
         currentHostId: targetHostId,
-        currentProjectPath: primaryDispatch?.projectPath ?? defaultTarget?.projectPath ?? null,
+        currentProjectPath: normalizeReassignProjectPath(rawProjectPath),
+        isOriginalActive: tone === 'running',
       }
     : null
 
@@ -718,6 +779,7 @@ export function PersonalHandoffTicket({
           <PersonalDeliverablesList
             botId={originBotId}
             ownerBotId={entry.botId}
+            sessionId={sessionId}
             items={deliverables}
             variant="standalone"
           />

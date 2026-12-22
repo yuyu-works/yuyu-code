@@ -4,8 +4,10 @@
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -26,9 +28,13 @@ import { Button } from '@renderer/components/ui/button'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { resolveArtifactPreviewRoute } from '@renderer/features/artifacts/proxy'
+import type { ViewerError } from '@renderer/features/artifacts/use-artifact'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { botHost, hintArtifactHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
@@ -36,8 +42,10 @@ import {
   MIN_BOT_BROWSER_CHAT_WIDTH,
   MIN_BOT_BROWSER_WIDTH,
   resolveBotBrowserLayout,
+  stepBotArtifactDrawerWidth,
   type BotArtifactPreviewTarget,
 } from '@renderer/stores/bot-panel'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { openArtifact } from '@renderer/stores/view'
@@ -64,12 +72,52 @@ export function BotArtifactDrawer({
   const [maximized, setMaximized] = useState(false)
   const [resizing, setResizing] = useState(false)
   const [retrySeq, setRetrySeq] = useState(0)
+  const [offlineTargetKey, setOfflineTargetKey] = useState<string | null>(null)
   const drawerRef = useRef<HTMLElement>(null)
   const liveDragWidthRef = useRef<number | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
 
+  const botHome = useBotsStore((s) => s.homes[target.botId] ?? null) ?? botHost(target.botId)
   const sourceHost = useOtherHost(target.hostId ?? null)
-  const sourceOffline = Boolean(target.hostId && sourceHost && isAway(sourceHost.connection))
+  const directHostKnown = Boolean(sourceHost)
+  const directHostAway = Boolean(sourceHost && isAway(sourceHost.connection))
+  const route = useMemo(
+    () =>
+      resolveArtifactPreviewRoute({
+        isWeb,
+        botHome,
+        targetHostId: target.hostId ?? null,
+        sessionId: target.sessionId ?? null,
+        directHostKnown,
+        directHostAway,
+      }),
+    [botHome, target.hostId, target.sessionId, directHostKnown, directHostAway],
+  )
+
+  // Hint only when opening directly against a reachable paired host; never hint in proxy mode.
+  if (route.mode === 'direct' && route.directHintHostId !== null) {
+    hintArtifactHost(target.artifactId, route.directHintHostId)
+  }
+
+  const targetKey = `${target.artifactId}:${target.hostId ?? ''}:${target.sessionId ?? ''}:${retrySeq}`
+  const viewerOffline = offlineTargetKey === targetKey
+  const sourceOffline = route.knownOffline || viewerOffline
+
+  const handleViewerError = useCallback(
+    (error: ViewerError | null) => {
+      if (error === 'hostOffline') {
+        setOfflineTargetKey(targetKey)
+      } else {
+        setOfflineTargetKey((prev) => (prev === targetKey ? null : prev))
+      }
+    },
+    [targetKey],
+  )
+
+  const retryOffline = () => {
+    setOfflineTargetKey(null)
+    setRetrySeq((n) => n + 1)
+  }
 
   useLayoutEffect(() => {
     const el = containerRef.current
@@ -94,6 +142,13 @@ export function BotArtifactDrawer({
 
   const layout = resolveBotBrowserLayout(sheetWidth, preferredWidth)
   const overlay = layout.overlay && !maximized
+  const maxRoom =
+    sheetWidth > 0
+      ? Math.min(
+          MAX_BOT_BROWSER_WIDTH,
+          Math.max(MIN_BOT_BROWSER_WIDTH, Math.floor(sheetWidth - MIN_BOT_BROWSER_CHAT_WIDTH)),
+        )
+      : MAX_BOT_BROWSER_WIDTH
 
   useEffect(() => () => dragCleanupRef.current?.(), [])
   useEffect(() => {
@@ -142,7 +197,7 @@ export function BotArtifactDrawer({
         ? containerRect.width / container.offsetWidth
         : 1
     const available = container?.clientWidth || sheetWidth
-    const maxRoom =
+    const dragMaxRoom =
       available > 0
         ? Math.min(
             MAX_BOT_BROWSER_WIDTH,
@@ -191,7 +246,7 @@ export function BotArtifactDrawer({
       }
       const next = Math.round(
         Math.min(
-          maxRoom,
+          dragMaxRoom,
           Math.max(MIN_BOT_BROWSER_WIDTH, startWidth - (moveEvent.clientX - startX) / scale),
         ),
       )
@@ -212,13 +267,26 @@ export function BotArtifactDrawer({
     handle.addEventListener('lostpointercapture', onUp)
   }
 
+  const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (maximized || overlay) return
+    const available = containerRef.current?.clientWidth || sheetWidth
+    const next = stepBotArtifactDrawerWidth(layout.width, available, event.key, event.shiftKey)
+    if (next === undefined) return
+    event.preventDefault()
+    setPreferredWidth(next)
+  }
+
   const drawerStyle = maximized
     ? undefined
     : ({ '--kbp-browser-w': `${layout.width}px` } as CSSProperties)
   const heading = target.title?.trim() || t('personalAgent.deliverables.drawerTitle')
-  const viewerProjectPath = target.projectPath
-    ? onHost(target.hostId ?? null, target.projectPath)
-    : null
+  const viewerProjectPath =
+    route.mode === 'direct' && target.projectPath
+      ? onHost(route.directHintHostId, target.projectPath)
+      : null
+  const offlineDescription = sourceHost?.name
+    ? t('personalAgent.deliverables.drawerOfflineDesc', { host: sourceHost.name })
+    : t('personalAgent.deliverables.offlineGeneric')
 
   return (
     <>
@@ -241,10 +309,14 @@ export function BotArtifactDrawer({
             role="separator"
             aria-orientation="vertical"
             aria-label={t('personalAgent.deliverables.drawerTitle')}
+            aria-valuenow={layout.width}
+            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
+            aria-valuemax={maxRoom}
             tabIndex={0}
             className="kbp-divider-handle"
             data-separator={resizing ? 'active' : undefined}
             onPointerDown={handleResizePointerDown}
+            onKeyDown={handleResizeKeyDown}
             onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_ARTIFACT_WIDTH)}
           />
         )}
@@ -257,7 +329,7 @@ export function BotArtifactDrawer({
           </div>
 
           <div className="kbp-browser__tools">
-            {!sourceOffline && (
+            {!sourceOffline && route.mode === 'direct' && (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -325,17 +397,8 @@ export function BotArtifactDrawer({
             <div className="kpa-art-drawer__offline" role="status">
               <Glyph icon={WifiDisconnected01Icon} size={24} className="text-(--warning)" />
               <b>{t('personalAgent.deliverables.drawerOfflineTitle')}</b>
-              <p>
-                {t('personalAgent.deliverables.drawerOfflineDesc', {
-                  host: sourceHost?.name ?? '',
-                })}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="dialog"
-                onClick={() => setRetrySeq((n) => n + 1)}
-              >
+              <p>{offlineDescription}</p>
+              <Button type="button" variant="outline" size="dialog" onClick={retryOffline}>
                 <Glyph icon={RefreshIcon} size={14} />
                 {t('personalAgent.deliverables.drawerRetry')}
               </Button>
@@ -343,17 +406,13 @@ export function BotArtifactDrawer({
           ) : (
             <ErrorBoundary
               label="bot-artifact-drawer"
-              resetKey={`${target.artifactId}:${retrySeq}`}
+              resetKey={targetKey}
               fallback={({ error, reset }) =>
                 portErrorCode(error) === 'host_offline' ? (
                   <div className="kpa-art-drawer__offline" role="status">
                     <Glyph icon={WifiDisconnected01Icon} size={24} className="text-(--warning)" />
                     <b>{t('personalAgent.deliverables.drawerOfflineTitle')}</b>
-                    <p>
-                      {t('personalAgent.deliverables.drawerOfflineDesc', {
-                        host: sourceHost?.name ?? '',
-                      })}
-                    </p>
+                    <p>{offlineDescription}</p>
                     <Button type="button" variant="outline" size="dialog" onClick={reset}>
                       <Glyph icon={RefreshIcon} size={14} />
                       {t('personalAgent.deliverables.drawerRetry')}
@@ -374,12 +433,14 @@ export function BotArtifactDrawer({
                 }
               >
                 <ArtifactViewer
-                  key={`${target.artifactId}:${retrySeq}`}
+                  key={targetKey}
                   where="panel"
                   id={target.artifactId}
                   panel={`bot-artifact:${panel}`}
                   projectPath={viewerProjectPath}
                   maximized={maximized}
+                  proxy={route.proxy}
+                  onErrorChange={handleViewerError}
                 />
               </Suspense>
             </ErrorBoundary>

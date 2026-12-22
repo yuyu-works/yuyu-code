@@ -7,12 +7,16 @@ import {
   normalizeBotCollab,
   normalizeBotRoutingProfile,
   slugifyBotHandle,
+  type BotHostTarget,
+  type BotReassignTarget,
+  type BotRequest,
   type BotRoutingMode,
   type BotView,
 } from '@shared/bots'
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import type { HostsStatus } from '@shared/remote/hosts'
 import { errorMessage } from '@renderer/lib/host'
+import { hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -265,4 +269,150 @@ export function setPersonalSetupDismissed(hostId: string | null, dismissed: bool
   if (dismissed) map[key] = true
   else delete map[key]
   writeJson(DISMISSED_SETUP_KEY, map)
+}
+
+/**
+ * Whether `bots.moveRequest(requestId, null)` can move `request` to the Bot's Home Host.
+ * `bots.moveRequest` strictly requires `status === 'waiting_host'`, and `targets` must have been
+ * fetched from `botHome` rather than cached from another host.
+ */
+export function canMovePersonalRequestLocal(params: {
+  request: BotRequest | undefined
+  workspace?: boolean
+  targets: readonly BotHostTarget[]
+  targetsHome: string | null
+  botHome: string | null
+}): boolean {
+  const { request, workspace, targets, targetsHome, botHome } = params
+  if (!request || request.status !== 'waiting_host') return false
+  if (request.targetHostId === null || workspace) return false
+  if (targetsHome !== botHome) return false
+  const localTarget = targets.find((item) => item.hostId === null && item.online)
+  if (!localTarget) return false
+  const rawReqPath = hostPath(request.projectPath)
+  return localTarget.projects.some(
+    (p) => hostPath(p.path) === rawReqPath || p.name === request.projectName,
+  )
+}
+
+/** Strips any `kettu-host:<hostId>:` qualifier so receipt paths compare cleanly against raw Bot grants. */
+export function normalizeReassignProjectPath(
+  projectPath: string | null | undefined,
+): string | null {
+  if (!projectPath) return null
+  const raw = hostPath(projectPath)
+  return raw || null
+}
+
+/**
+ * Whether the chosen "handle directly" target `(selectedHostId, selectedProjectPath)` matches the
+ * job's current self-work target. Compares BOTH normalized `hostId` and stripped `projectPath` so
+ * cross-host moves to the same folder path remain selectable while identical targets stay disabled.
+ */
+export function isSameSelfReassignTarget(params: {
+  currentTargetKind: 'bot' | 'self'
+  currentHostId?: string | null
+  currentProjectPath?: string | null
+  selectedHostId?: string | null
+  selectedProjectPath?: string | null
+}): boolean {
+  if (params.currentTargetKind !== 'self') return false
+  const curPath = normalizeReassignProjectPath(params.currentProjectPath)
+  const selPath = normalizeReassignProjectPath(params.selectedProjectPath)
+  if (curPath !== selPath) return false
+  if (curPath === null) return true
+  return (params.currentHostId ?? null) === (params.selectedHostId ?? null)
+}
+
+export interface PersonalSidebarCounts {
+  workingCount: number
+  queuedCount: number
+  waitingHostCount: number
+  needsCount: number
+  failedCount: number
+  doneToday: number
+  hasRunningOutgoing: boolean
+}
+
+/**
+ * Aggregates active self-work requests and outgoing handoffs for the Personal Agent sidebar row.
+ * Uses `bot.needsYouCount` directly because the host already counts awaiting-approval requests in it.
+ */
+export function computePersonalSidebarCounts(
+  bot: Pick<BotView, 'id' | 'needsYouCount' | 'handoffs'>,
+  requests: readonly BotRequest[],
+  unread: boolean,
+): PersonalSidebarCounts {
+  const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
+  const activeReqs = requests.filter(
+    (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
+  )
+  const runningOutgoing = outgoing.filter((h) => h.status === 'running').length
+  return {
+    workingCount:
+      activeReqs.filter((r) => r.status === 'running' || r.status === 'received').length +
+      runningOutgoing,
+    queuedCount: activeReqs.filter((r) => r.status === 'queued').length,
+    waitingHostCount: activeReqs.filter((r) => r.status === 'waiting_host').length,
+    needsCount: bot.needsYouCount,
+    failedCount:
+      activeReqs.filter((r) => r.status === 'failed').length +
+      outgoing.filter((h) => h.status === 'failed').length,
+    doneToday:
+      outgoing.filter((h) => h.status === 'completed').length +
+      (unread ? activeReqs.filter((r) => r.status === 'delivered').length : 0),
+    hasRunningOutgoing: runningOutgoing > 0,
+  }
+}
+
+/**
+ * Whether the one-click Personal Assistant setup row should be eligible to render for `hostId`.
+ * Waits for `syncedAt[hostId]` on remote hosts so the row never flashes before `bots.list` loads.
+ */
+export function shouldShowPersonalSetupRow(params: {
+  supportsPersonal: boolean
+  away: boolean
+  personalBotId: string | null
+  hostId: string | null
+  loaded: boolean
+  syncedAt: Readonly<Record<string, number>>
+}): boolean {
+  const { supportsPersonal, away, personalBotId, hostId, loaded, syncedAt } = params
+  if (!supportsPersonal || away || personalBotId !== null) return false
+  if (hostId === null) return loaded
+  return hostId in syncedAt
+}
+
+/**
+ * Undoes a Personal Agent reassignment and removes any routing rule memory created during the
+ * original reassignment once the reverse reassignment succeeds.
+ */
+export async function undoPersonalReassignment(params: {
+  homeHostId: string | null
+  originBotId: string
+  nextRequestId?: string
+  nextHandoffId?: string
+  previousTarget: BotReassignTarget
+  rememberedMemoryId?: string | null
+  reassign: (input: {
+    requestId?: string
+    handoffId?: string
+    target: BotReassignTarget
+    rememberRule: boolean
+    homeHostId: string | null
+  }) => Promise<unknown>
+  removeMemory: (homeHostId: string | null, botId: string, memoryId: string) => Promise<unknown>
+}): Promise<void> {
+  await params.reassign({
+    ...(params.nextRequestId ? { requestId: params.nextRequestId } : {}),
+    ...(params.nextHandoffId && !params.nextRequestId ? { handoffId: params.nextHandoffId } : {}),
+    target: params.previousTarget,
+    rememberRule: false,
+    homeHostId: params.homeHostId,
+  })
+  if (params.rememberedMemoryId) {
+    await params
+      .removeMemory(params.homeHostId, params.originBotId, params.rememberedMemoryId)
+      .catch(() => {})
+  }
 }

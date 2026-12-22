@@ -33,6 +33,12 @@ import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
+import {
+  callArtifactFile,
+  exportProxiedArtifactAs,
+  exportProxiedArtifactFiles,
+  type ArtifactReadProxy,
+} from './proxy'
 import { saveBack, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
 
@@ -57,6 +63,7 @@ export function ArtifactExport({
   sheet,
   size = 'md',
   onDownloadPng,
+  proxy = null,
 }: {
   id: string
   title: string
@@ -77,13 +84,15 @@ export function ArtifactExport({
   size?: 'md' | 'sm'
   /** Saves a single page as an image, where a host can render it. */
   onDownloadPng?: () => void
+  /** Cross-host read-only proxy route for Bot deliverables hosted on a remote peer computer. */
+  proxy?: ArtifactReadProxy | null
 }) {
   const { t } = useTranslation('artifacts')
   // Narrower than wide, the bar's tools drop their words.
   const labelled = useShell().tier === 'wide'
-  // A PDF is printed by a desktop app, also for the web client it serves.
-  const prints = useHostHas('thumbnails')
-  const savesToProject = useHostHasRecord('projectFiles') === true
+  // A PDF is printed by a desktop app, also for the web client it serves (not via cross-host proxy).
+  const prints = useHostHas('thumbnails') && !proxy
+  const savesToProject = useHostHasRecord('projectFiles') === true && !proxy
   const noFolder = files > 1 && !canSaveFolders()
   const tile = (format: string, icon: IconSvgElement) => (
     <span className="ads-export__tile" data-format={format}>
@@ -108,12 +117,20 @@ export function ArtifactExport({
         disabled: blocked,
         onSelect: () =>
           exportWith(title, () =>
-            window.kettu.artifacts.exportAs(
-              artifactRefOf(id),
-              version,
-              format,
-              format === 'csv' ? sheet : undefined,
-            ),
+            proxy
+              ? exportProxiedArtifactAs(
+                  proxy,
+                  id,
+                  version,
+                  format,
+                  format === 'csv' ? sheet : undefined,
+                )
+              : window.kettu.artifacts.exportAs(
+                  artifactRefOf(id),
+                  version,
+                  format,
+                  format === 'csv' ? sheet : undefined,
+                ),
           ),
       })
     }
@@ -156,7 +173,7 @@ export function ArtifactExport({
         )
       }
     }
-    if (officeFile) {
+    if (officeFile && !proxy) {
       const file = basename(officeFile.path)
       const folder = officeFile.path.includes('/')
         ? officeFile.path.slice(0, officeFile.path.lastIndexOf('/') + 1)
@@ -192,7 +209,7 @@ export function ArtifactExport({
         icon: Copy01Icon,
         divider: !(project !== null && savesToProject),
         onSelect: () =>
-          void host('artifacts.file', { id, version, path: CONTENT_ENTRIES.document })
+          void callArtifactFile(id, version, CONTENT_ENTRIES.document, proxy)
             .then(({ bytes }) => navigator.clipboard.writeText(new TextDecoder().decode(bytes)))
             .then(
               () => toast(t('doc.export.copied')),
@@ -208,7 +225,11 @@ export function ArtifactExport({
       shortcut: noFolder ? undefined : t('export.fileCount', { count: files }),
       disabled: noFolder,
       onSelect: () =>
-        exportWith(title, () => window.kettu.artifacts.export(artifactRefOf(id), version)),
+        exportWith(title, () =>
+          proxy
+            ? exportProxiedArtifactFiles(proxy, id, version)
+            : window.kettu.artifacts.export(artifactRefOf(id), version),
+        ),
     })
     if (onDownloadPng) {
       items.push({

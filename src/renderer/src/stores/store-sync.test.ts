@@ -24,6 +24,7 @@ import type {
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
+const hintArtifactHostMock = vi.fn()
 const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
@@ -52,6 +53,9 @@ vi.mock('@renderer/lib/host', () => ({
   learnRoutineHost: () => true,
   learnAgentInboxHost: () => {},
   botHost: () => null,
+  artifactHost: () => null,
+  artifactRefOf: (id: string) => id,
+  hintArtifactHost: (id: string, hostId: string | null) => hintArtifactHostMock(id, hostId),
   botKey: (hostId: string | null, rawId: string) =>
     hostId ? `kettu-host:${hostId}:${rawId}` : rawId,
   forgetBotHost: () => {},
@@ -7484,6 +7488,602 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         homeHostId: null,
       })
       expect(result.request?.id).toBe('req-running-2')
+    })
+
+    it('keeps remote and offline deliverable artifacts visible after local artifact lists load (#1)', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const remoteItem: Extract<import('@shared/bots').BotDeliverable, { kind: 'artifact' }> = {
+        kind: 'artifact',
+        artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2R1',
+        title: 'Remote Report',
+        artifactType: 'document',
+        version: 2,
+        hostId: 'host-remote-1',
+        projectPath: '/work/reports',
+      }
+      const localItem: Extract<import('@shared/bots').BotDeliverable, { kind: 'artifact' }> = {
+        kind: 'artifact',
+        artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2L1',
+        title: 'Local Report',
+        artifactType: 'document',
+        version: 1,
+        hostId: null,
+        projectPath: '/work/local',
+      }
+
+      // Local lists loaded while remote host is offline/unread (or on web where remote hosts are
+      // never added to `hostsRead`): remote deliverable MUST stay visible so its offline notice shows.
+      const stateAfterLocalLoad = {
+        list: [],
+        deleted: [],
+        hidden: new Set<string>(),
+        hostsRead: [] as string[],
+      }
+      expect(delivMod.isDeliverableArtifactVisible(remoteItem, stateAfterLocalLoad, null)).toBe(
+        true,
+      )
+      // Local artifact missing from loaded local list+deleted is genuinely erased and hidden.
+      expect(delivMod.isDeliverableArtifactVisible(localItem, stateAfterLocalLoad, null)).toBe(
+        false,
+      )
+
+      // Explicitly deleted or hidden remote artifacts are hidden immediately.
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, deleted: [{ id: remoteItem.artifactId }] },
+          null,
+        ),
+      ).toBe(false)
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, hidden: new Set([remoteItem.artifactId]) },
+          null,
+        ),
+      ).toBe(false)
+
+      // Once that remote host's lists ARE read directly on a local Bot, absence means erased.
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, hostsRead: ['host-remote-1'] },
+          null,
+        ),
+      ).toBe(false)
+
+      // On a 2-hop remote Bot (botHome = 'host-hub'), remote peer deliverables stay visible
+      // because the 2-hop peer's artifact list is never synced into this client's store.
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, hostsRead: ['host-hub'] },
+          'host-hub',
+        ),
+      ).toBe(true)
+      // And an artifact stored on the remote Bot's own host stays visible until that host is read.
+      expect(
+        delivMod.isDeliverableArtifactVisible(localItem, stateAfterLocalLoad, 'host-hub'),
+      ).toBe(true)
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          localItem,
+          { ...stateAfterLocalLoad, hostsRead: ['host-hub'] },
+          'host-hub',
+        ),
+      ).toBe(false)
+    })
+
+    it('routes cross-host artifact previews via proxy without polluting hintArtifactHost and surfaces hostOffline (#2)', async () => {
+      const botPanelMod = await import('./bot-panel')
+      const proxyMod = await import('@renderer/features/artifacts/proxy')
+      const useArtifactMod = await import('@renderer/features/artifacts/use-artifact')
+
+      const artId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2P1'
+      hintArtifactHostMock.mockClear()
+      // Opening a Bot artifact preview must NOT unconditionally hint `artifactHost(id)` (which
+      // breaks web and 2-hop remote Bots where `useHostsStore` does not track that host).
+      botPanelMod.openBotArtifactPreview({
+        botId: 'bot-zhuli001',
+        artifactId: artId,
+        title: 'Cross-host Deck',
+        hostId: 'host-peer-99',
+        sessionId: 'sess-main-1',
+        projectPath: '/work/deck',
+      })
+      expect(hintArtifactHostMock).not.toHaveBeenCalled()
+      expect(botPanelMod.useBotPanelStore.getState().artifactPreview?.sessionId).toBe('sess-main-1')
+      botPanelMod.closeBotArtifactPreview('bot-zhuli001')
+
+      // Web client with remote deliverable -> proxy mode through primary host (`viaHostId: null`).
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: true,
+          botHome: null,
+          targetHostId: 'host-peer-99',
+          sessionId: 'sess-main-1',
+          directHostKnown: false,
+          directHostAway: false,
+        }),
+      ).toEqual({
+        mode: 'proxy',
+        proxy: { viaHostId: null, hostId: 'host-peer-99', sessionId: 'sess-main-1' },
+        directHintHostId: null,
+        knownOffline: false,
+      })
+
+      // Desktop 2-hop remote Bot -> proxy mode through `botHome` even if peer is unknown locally.
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: false,
+          botHome: 'host-hub',
+          targetHostId: 'host-peer-99',
+          sessionId: 'sess-remote-main',
+          directHostKnown: false,
+          directHostAway: false,
+        }),
+      ).toEqual({
+        mode: 'proxy',
+        proxy: { viaHostId: 'host-hub', hostId: 'host-peer-99', sessionId: 'sess-remote-main' },
+        directHintHostId: null,
+        knownOffline: false,
+      })
+
+      // Desktop local Bot with directly paired peer -> direct mode with hint & known offline flag.
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: false,
+          botHome: null,
+          targetHostId: 'host-peer-direct',
+          sessionId: 'sess-main-1',
+          directHostKnown: true,
+          directHostAway: true,
+        }),
+      ).toEqual({
+        mode: 'direct',
+        proxy: null,
+        directHintHostId: 'host-peer-direct',
+        knownOffline: true,
+      })
+
+      // `host_offline` rejection from proxied `artifacts.read` maps to distinct `'hostOffline'`
+      // ViewerError so BotArtifactDrawer can render its dedicated offline card + Retry button.
+      expect(useArtifactMod.readArtifactFailure({ code: 'host_offline', message: 'offline' })).toBe(
+        'hostOffline',
+      )
+      expect(
+        useArtifactMod.readArtifactFailure({ code: 'host_restarted', message: 'restarted' }),
+      ).toBe('unavailable')
+    })
+
+    it('pairs reassigned/undone and recurring same-title handoffs accurately without wiping deliverables (#3)', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+
+      const artDelivered: import('@shared/bots').BotDeliverable = {
+        kind: 'artifact',
+        artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2H3',
+        title: 'Weekly Report v3',
+        artifactType: 'document',
+        version: 1,
+        hostId: null,
+        projectPath: '/work/weekly',
+      }
+
+      // Repro: ho-1 handed to Bot A (entry-1), reassigned to Bot B (entry-1 gets `deliverables: []`),
+      // then Undone back to Bot A (ho-3, entry-3), and ho-3 finishes with 1 artifact (result-3).
+      const entry1 = {
+        id: 'entry-1',
+        kind: 'bot_handoff' as const,
+        botId: 'bot-a',
+        botName: 'Bot A',
+        title: 'Weekly Report',
+        prompt: 'Write weekly report',
+        status: 'completed' as const,
+        summary: null,
+        deliverables: [],
+      }
+      const entry2 = {
+        id: 'entry-2',
+        kind: 'bot_handoff' as const,
+        botId: 'bot-b',
+        botName: 'Bot B',
+        title: 'Weekly Report',
+        prompt: 'Write weekly report',
+        status: 'completed' as const,
+        summary: null,
+        deliverables: [],
+      }
+      const entry3 = {
+        id: 'entry-3',
+        kind: 'bot_handoff' as const,
+        botId: 'bot-a',
+        botName: 'Bot A',
+        title: 'Weekly Report',
+        prompt: 'Write weekly report',
+        status: 'completed' as const,
+        summary: 'Done',
+        deliverables: [artDelivered],
+      }
+
+      const ho1: import('@shared/bots').BotHandoffView = {
+        id: 'ho-1',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-a',
+        fromSessionId: 'sess-main',
+        title: 'Weekly Report',
+        status: 'completed',
+        chain: ['bot-me', 'bot-a'],
+        createdAt: 1000,
+        endedAt: 2000,
+        reassignedTo: {
+          kind: 'bot',
+          botId: 'bot-b',
+          botName: 'Bot B',
+          handoffId: 'ho-2',
+          at: 2000,
+        },
+        deliverables: [],
+      }
+      const ho2: import('@shared/bots').BotHandoffView = {
+        id: 'ho-2',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-b',
+        fromSessionId: 'sess-main',
+        title: 'Weekly Report',
+        status: 'completed',
+        chain: ['bot-me', 'bot-b'],
+        createdAt: 2000,
+        endedAt: 3000,
+        reassignedFrom: { kind: 'bot', botId: 'bot-a', handoffId: 'ho-1', at: 2000 },
+        reassignedTo: {
+          kind: 'bot',
+          botId: 'bot-a',
+          botName: 'Bot A',
+          handoffId: 'ho-3',
+          at: 3000,
+        },
+        deliverables: [],
+      }
+      const ho3: import('@shared/bots').BotHandoffView = {
+        id: 'ho-3',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-a',
+        fromSessionId: 'sess-main',
+        title: 'Weekly Report',
+        status: 'completed',
+        chain: ['bot-me', 'bot-a'],
+        createdAt: 3000,
+        endedAt: 4000,
+        reassignedFrom: { kind: 'bot', botId: 'bot-b', handoffId: 'ho-2', at: 3000 },
+        deliverables: [artDelivered],
+      }
+
+      // Host sends ledger newest-first ([ho3, ho2, ho1]).
+      const paired = delivMod.pairHandoffEntriesWithLedger(
+        [entry1, entry2, entry3],
+        [ho3, ho2, ho1],
+        'sess-main',
+      )
+      expect(paired.entryToHandoff.get('entry-1')?.id).toBe('ho-1')
+      expect(paired.entryToHandoff.get('entry-1')?.reassignedTo?.botId).toBe('bot-b')
+      expect(paired.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
+      expect(paired.entryToHandoff.get('entry-3')?.reassignedTo).toBeUndefined()
+
+      // HandoffResultCard for ho-3 MUST match entry-3 (preserving artDelivered), NOT entry-1!
+      const matched = delivMod.matchHandoffResultToEntry({
+        entries: [entry1, entry2, entry3],
+        orderIds: ['entry-1', 'entry-2', 'entry-3', 'res-3'],
+        resultEntryId: 'res-3',
+        handoff: {
+          id: 'ho-3',
+          botId: 'bot-a',
+          title: 'Weekly Report',
+        },
+        ledger: [ho3, ho2, ho1],
+        sessionId: 'sess-main',
+      })
+      expect(matched?.id).toBe('entry-3')
+      expect(
+        delivMod.resolveLiveDeliverables({
+          entry: matched,
+          liveRecord: ho3,
+          fallback: { deliverables: [artDelivered] },
+        }),
+      ).toHaveLength(1)
+
+      // Even if ho-1 aged out of the 7-day ledger leaving only [ho3], entry-3 pairs with ho3 and
+      // entry-1 does NOT hijack ho3.
+      const truncated = delivMod.pairHandoffEntriesWithLedger(
+        [entry1, entry2, entry3],
+        [ho3],
+        'sess-main',
+      )
+      expect(truncated.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
+      expect(truncated.entryToHandoff.get('entry-1')).toBeUndefined()
+
+      // When ledger is empty, result matching still picks the newest matching entry preceding res-3.
+      const matchedNoLedger = delivMod.matchHandoffResultToEntry({
+        entries: [entry1, entry2, entry3],
+        orderIds: ['entry-1', 'entry-2', 'entry-3', 'res-3'],
+        resultEntryId: 'res-3',
+        handoff: {
+          id: 'ho-3',
+          botId: 'bot-a',
+          title: 'Weekly Report',
+        },
+        ledger: [],
+        sessionId: 'sess-main',
+      })
+      expect(matchedNoLedger?.id).toBe('entry-3')
+
+      // Explicit `handoffId` (stamped by #620) takes strict priority and never falls through to fuzzy title match.
+      const explicitOld = { ...entry1, handoffId: 'ho-aged-out' }
+      const explicitPaired = delivMod.pairHandoffEntriesWithLedger(
+        [explicitOld, { ...entry3, handoffId: 'ho-3' }],
+        [ho3],
+        'sess-main',
+      )
+      expect(explicitPaired.entryToHandoff.get('entry-1')).toBeUndefined()
+      expect(explicitPaired.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
+    })
+
+    it('guards local moveRequest to waiting_host with matching targetsHome (#4)', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const baseReq: import('@shared/bots').BotRequest = {
+        id: 'req-wait-1',
+        botId: 'bot-zhuli001',
+        title: 'Run tests',
+        prompt: 'Run tests',
+        source: { kind: 'main' },
+        targetHostId: 'host-other',
+        targetHostName: 'Office Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status: 'waiting_host',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+      }
+      const targets: import('@shared/bots').BotHostTarget[] = [
+        {
+          hostId: null,
+          name: 'This Mac',
+          platform: 'darwin',
+          self: true,
+          online: true,
+          projects: [{ path: '/work/app', name: 'app' }],
+          agents: [],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        },
+      ]
+
+      // waiting_host + matching targetsHome -> allowed.
+      expect(
+        personalMod.canMovePersonalRequestLocal({
+          request: baseReq,
+          workspace: false,
+          targets,
+          targetsHome: null,
+          botHome: null,
+        }),
+      ).toBe(true)
+
+      // expired request MUST return false (`bots.moveRequest` strictly requires `waiting_host`).
+      expect(
+        personalMod.canMovePersonalRequestLocal({
+          request: { ...baseReq, status: 'expired' },
+          workspace: false,
+          targets,
+          targetsHome: null,
+          botHome: null,
+        }),
+      ).toBe(false)
+
+      // Stale targets fetched from another host (`targetsHome !== botHome`) MUST return false.
+      expect(
+        personalMod.canMovePersonalRequestLocal({
+          request: baseReq,
+          workspace: false,
+          targets,
+          targetsHome: null,
+          botHome: 'host-remote-bot',
+        }),
+      ).toBe(false)
+    })
+
+    it('switches to ownerBot before opening specialist file deliverables on web/remote hosts (#5)', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const calls: string[] = []
+
+      // Specialist Bot file on web / remote host (`canReveal: false`): must call openBot BEFORE openBotSpaceFile.
+      await delivMod.openDeliverableFile({
+        botId: 'bot-me',
+        ownerBotId: 'bot-quotes',
+        relativePath: 'out/quote.pdf',
+        canReveal: false,
+        revealWorkspace: async () => ({ ok: false }),
+        openBot: (id) => calls.push(`openBot:${id}`),
+        openBotSpaceFile: (id, p) => calls.push(`openFile:${id}:${p}`),
+      })
+      expect(calls).toEqual(['openBot:bot-quotes', 'openFile:bot-quotes:out/quote.pdf'])
+
+      // Specialist Bot file on desktop when revealWorkspace returns { ok: false }: also switches Bot first.
+      calls.length = 0
+      await delivMod.openDeliverableFile({
+        botId: 'bot-me',
+        ownerBotId: 'bot-quotes',
+        relativePath: 'out/quote.pdf',
+        canReveal: true,
+        revealWorkspace: async () => ({ ok: false }),
+        openBot: (id) => calls.push(`openBot:${id}`),
+        openBotSpaceFile: (id, p) => calls.push(`openFile:${id}:${p}`),
+      })
+      expect(calls).toEqual(['openBot:bot-quotes', 'openFile:bot-quotes:out/quote.pdf'])
+
+      // Personal Agent's own workspace file: opens directly without redundant openBot.
+      calls.length = 0
+      await delivMod.openDeliverableFile({
+        botId: 'bot-me',
+        ownerBotId: 'bot-me',
+        relativePath: 'draft.md',
+        canReveal: false,
+        revealWorkspace: async () => ({ ok: true }),
+        openBot: (id) => calls.push(`openBot:${id}`),
+        openBotSpaceFile: (id, p) => calls.push(`openFile:${id}:${p}`),
+      })
+      expect(calls).toEqual(['openFile:bot-me:draft.md'])
+    })
+
+    it('compares both hostId and normalized projectPath for self-work reassignment (#6)', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      // Switching a running self-work job to the SAME path on a DIFFERENT computer must be allowed!
+      expect(
+        personalMod.isSameSelfReassignTarget({
+          currentTargetKind: 'self',
+          currentHostId: 'host-office',
+          currentProjectPath: '/work/app',
+          selectedHostId: null,
+          selectedProjectPath: '/work/app',
+        }),
+      ).toBe(false)
+
+      // Qualified remote Bot receipt path (`kettu-host:<32-hex-id>:/work/app`) MUST match raw grant path (`/work/app`) on the same host!
+      const remoteHostId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      const qualifiedPath = `kettu-host:${remoteHostId}:/work/app`
+      expect(
+        personalMod.isSameSelfReassignTarget({
+          currentTargetKind: 'self',
+          currentHostId: null,
+          currentProjectPath: qualifiedPath,
+          selectedHostId: null,
+          selectedProjectPath: '/work/app',
+        }),
+      ).toBe(true)
+
+      expect(personalMod.normalizeReassignProjectPath(qualifiedPath)).toBe('/work/app')
+    })
+
+    it('covers sidebar count deduplication (#7), setup row sync gating (#8), undo memory cleanup (#9), and drawer keyboard resize (#10)', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const botPanelMod = await import('./bot-panel')
+
+      // #7: needsYouCount already includes awaiting-approval BotRequests — never double count!
+      const waitingReq: import('@shared/bots').BotRequest = {
+        id: 'req-approve-1',
+        botId: 'bot-me',
+        title: 'Deploy',
+        prompt: 'Deploy',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'sess-w1',
+        status: 'waiting_user',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+        startedAt: 1000,
+        endedAt: null,
+        archivedAt: null,
+      }
+      const counts = personalMod.computePersonalSidebarCounts(
+        { id: 'bot-me', needsYouCount: 1, handoffs: [] },
+        [waitingReq],
+        false,
+      )
+      expect(counts.needsCount).toBe(1)
+
+      // #8: Setup row waits for remote `syncedAt[hostId]` and allows rendering on empty supported hosts.
+      expect(
+        personalMod.shouldShowPersonalSetupRow({
+          supportsPersonal: true,
+          away: false,
+          personalBotId: null,
+          hostId: 'host-remote-2',
+          loaded: true,
+          syncedAt: {},
+        }),
+      ).toBe(false)
+      expect(
+        personalMod.shouldShowPersonalSetupRow({
+          supportsPersonal: true,
+          away: false,
+          personalBotId: null,
+          hostId: 'host-remote-2',
+          loaded: true,
+          syncedAt: { 'host-remote-2': 1234 },
+        }),
+      ).toBe(true)
+
+      // #9: Undo removes `rememberedMemoryId` ONLY after reverse reassign succeeds.
+      const removed: Array<[string | null, string, string]> = []
+      await personalMod.undoPersonalReassignment({
+        homeHostId: 'host-remote-2',
+        originBotId: 'kettu-bot:host-remote-2:bot-me',
+        nextHandoffId: 'ho-2',
+        previousTarget: { kind: 'bot', botId: 'bot-a' },
+        rememberedMemoryId: 'mem-route-1',
+        reassign: async () => ({ handoff: { id: 'ho-3' } }),
+        removeMemory: async (home, botId, id) => {
+          removed.push([home, botId, id])
+        },
+      })
+      expect(removed).toEqual([['host-remote-2', 'kettu-bot:host-remote-2:bot-me', 'mem-route-1']])
+
+      removed.length = 0
+      await expect(
+        personalMod.undoPersonalReassignment({
+          homeHostId: null,
+          originBotId: 'bot-me',
+          nextRequestId: 'req-2',
+          previousTarget: { kind: 'self', hostId: null, projectPath: null },
+          rememberedMemoryId: 'mem-route-2',
+          reassign: async () => {
+            throw { code: 'conflict', message: 'already reassigned' }
+          },
+          removeMemory: async (home, botId, id) => {
+            removed.push([home, botId, id])
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      expect(removed).toEqual([])
+
+      // #10: Keyboard resize helper steps width on ArrowLeft/ArrowRight/Home/End within bounds.
+      expect(botPanelMod.stepBotArtifactDrawerWidth(560, 1400, 'ArrowLeft', false)).toBe(592)
+      expect(botPanelMod.stepBotArtifactDrawerWidth(560, 1400, 'ArrowLeft', true)).toBe(688)
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'ArrowLeft', true)).toBe(
+        botPanelMod.MAX_BOT_BROWSER_WIDTH,
+      )
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'ArrowRight', false)).toBe(588)
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'Home', false)).toBe(
+        botPanelMod.MIN_BOT_BROWSER_WIDTH,
+      )
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'End', false)).toBe(
+        botPanelMod.MAX_BOT_BROWSER_WIDTH,
+      )
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'Enter', false)).toBeUndefined()
     })
   })
 })

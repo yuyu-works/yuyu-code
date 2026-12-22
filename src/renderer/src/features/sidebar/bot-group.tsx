@@ -61,8 +61,10 @@ import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
 import { Button } from '@renderer/components/ui/button'
 import {
+  computePersonalSidebarCounts,
   isPersonalSetupDismissed,
   setPersonalSetupDismissed,
+  shouldShowPersonalSetupRow,
   sortWithPersonalFirst,
   useHostSupportsPersonalAgent,
   usePersonalBotId,
@@ -400,16 +402,31 @@ export const HostBots = memo(function HostBots({
   away: boolean
 }) {
   const loaded = useBotsStore((s) => s.loaded)
+  const syncedAt = useBotsStore((s) => s.syncedAt)
   const botCount = useHostBots(hostId, away).length
-  if (!loaded || botCount === 0) return null
+  const supportsPersonal = useHostSupportsPersonalAgent(hostId)
+  const personalBotId = usePersonalBotId(hostId)
+  const showSetupRow = shouldShowPersonalSetupRow({
+    supportsPersonal,
+    away,
+    personalBotId,
+    hostId,
+    loaded,
+    syncedAt,
+  })
+  if (!loaded || (botCount === 0 && !showSetupRow)) return null
   return <BotList hostId={hostId} away={away} />
 })
 
 /** Row-1 one-click onboarding prompt shown when Personal Agent is supported on `hostId` but unset. */
 function PersonalSetupRow({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('yuyu')
-  const [dismissed, setDismissed] = useState(() => isPersonalSetupDismissed(hostId))
+  const [dismissState, setDismissState] = useState<{ host: string | null; dismissed: boolean }>(
+    () => ({ host: hostId, dismissed: isPersonalSetupDismissed(hostId) }),
+  )
   const [dialogOpen, setDialogOpen] = useState(false)
+  const dismissed =
+    dismissState.host === hostId ? dismissState.dismissed : isPersonalSetupDismissed(hostId)
   if (dismissed) return null
   return (
     <>
@@ -437,7 +454,7 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
             title={t('personalAgent.setup.dismiss')}
             onClick={() => {
               setPersonalSetupDismissed(hostId, true)
-              setDismissed(true)
+              setDismissState({ host: hostId, dismissed: true })
             }}
           >
             <Glyph icon={Cancel01Icon} size={12} />
@@ -456,15 +473,24 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
 /** 单台电脑下的 Bot 列表，支持拖拽排序（个人智能体固定在第一行）。 */
 function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
+  const loaded = useBotsStore((s) => s.loaded)
+  const syncedAt = useBotsStore((s) => s.syncedAt)
   const density = useViewStore((s) => s.botDensity)
   const supportsPersonal = useHostSupportsPersonalAgent(hostId)
   const personalBotId = usePersonalBotId(hostId)
   const pinnedFirst = Boolean(personalBotId && bots[0]?.id === personalBotId)
-  const showSetupRow = supportsPersonal && !away && personalBotId === null
+  const showSetupRow = shouldShowPersonalSetupRow({
+    supportsPersonal,
+    away,
+    personalBotId,
+    hostId,
+    loaded,
+    syncedAt,
+  })
   const movable = !away && bots.length > (pinnedFirst ? 2 : 1)
   return (
     <div className="kettu-bot-list" data-density={density}>
-      {showSetupRow && <PersonalSetupRow hostId={hostId} />}
+      {showSetupRow && <PersonalSetupRow key={hostId ?? ''} hostId={hostId} />}
       {bots.length > 0 && (
         <SortableList
           className="kettu-bot-rows"
@@ -1006,23 +1032,15 @@ function BotRowSub({
   // line when multiple categories are active at once (matching v2 design).
   const personalSummary = useMemo(() => {
     if (!isPersonal || away || bot.paused) return null
-    const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
-    const activeReqs = requests.filter(
-      (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
-    )
-    const workingCount =
-      activeReqs.filter((r) => r.status === 'running' || r.status === 'received').length +
-      outgoing.filter((h) => h.status === 'running').length
-    const queuedCount = activeReqs.filter((r) => r.status === 'queued').length
-    const waitingHostCount = activeReqs.filter((r) => r.status === 'waiting_host').length
-    const needsCount =
-      bot.needsYouCount + activeReqs.filter((r) => isBotRequestAwaitingApproval(r)).length
-    const failedCount =
-      activeReqs.filter((r) => r.status === 'failed').length +
-      outgoing.filter((h) => h.status === 'failed').length
-    const doneToday =
-      outgoing.filter((h) => h.status === 'completed').length +
-      (unread ? activeReqs.filter((r) => r.status === 'delivered').length : 0)
+    const {
+      workingCount,
+      queuedCount,
+      waitingHostCount,
+      needsCount,
+      failedCount,
+      doneToday,
+      hasRunningOutgoing,
+    } = computePersonalSidebarCounts(bot, requests, unread)
 
     const buckets = [
       needsCount > 0
@@ -1068,10 +1086,7 @@ function BotRowSub({
         item !== null,
     )
 
-    if (
-      buckets.length < 2 &&
-      !(outgoing.some((h) => h.status === 'running') && line.kind === 'idle')
-    ) {
+    if (buckets.length < 2 && !(hasRunningOutgoing && line.kind === 'idle')) {
       return null
     }
     return buckets.slice(0, 3)

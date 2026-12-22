@@ -17,7 +17,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
 import {
-  readHandoffId,
+  matchHandoffResultToEntry,
   resolveLiveDeliverables,
 } from '@renderer/features/bots/personal-deliverables'
 import type { PersonalReassignContext } from '@renderer/features/bots/personal-reassign-dialog'
@@ -127,11 +127,14 @@ export function HandoffSentCard({
  */
 export function HandoffResultCard({
   sessionId,
+  entryId,
   handoff,
   className,
 }: {
   /** The session the report is in, the one that handed the job out. */
   sessionId: string
+  /** Optional thread entry ID of this result card for chronological disambiguation. */
+  entryId?: string
   handoff: FromHandoff
   className?: string
 }) {
@@ -155,14 +158,19 @@ export function HandoffResultCard({
   const liveHandoffEntry = useThreadsStore((s) => {
     const state = s.replicas[sessionId]?.state
     if (!state) return undefined
+    const entries: BotHandoffEntry[] = []
     for (const id of state.order) {
       const item = state.byId[id]
-      if (item?.kind !== 'bot_handoff') continue
-      const entryHandoffId = readHandoffId(item)
-      if (entryHandoffId && entryHandoffId === handoff.id) return item
-      if (item.botId === handoff.botId && item.title === handoff.title) return item
+      if (item?.kind === 'bot_handoff') entries.push(item)
     }
-    return undefined
+    return matchHandoffResultToEntry({
+      entries,
+      orderIds: state.order,
+      resultEntryId: entryId,
+      handoff,
+      ledger: senderBot?.handoffs,
+      sessionId,
+    })
   })
   const deliverables = useMemo(
     () =>
@@ -184,6 +192,7 @@ export function HandoffResultCard({
           title: handoff.title,
           currentTargetBotId: handoff.botId,
           currentTargetKind: 'bot',
+          isOriginalActive: false,
         }
       : null
   const openHandoffFile = (file: FromHandoffFile) => {
@@ -241,6 +250,7 @@ export function HandoffResultCard({
               <PersonalDeliverablesList
                 botId={senderBot.id}
                 ownerBotId={handoff.botId}
+                sessionId={sessionId}
                 items={deliverables}
                 variant="indent"
               />
