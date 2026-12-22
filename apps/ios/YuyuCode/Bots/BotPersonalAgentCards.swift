@@ -967,7 +967,9 @@ struct BotReassignSheet: View {
 
   @Environment(\.dismiss) private var dismiss
   @State private var selection: Selection
-  @State private var rememberRule = true
+  @State private var rememberRule = false
+  @State private var needsPrompt = false
+  @State private var recoveryPrompt = ""
   @State private var submitting = false
   @State private var failure: String?
 
@@ -997,7 +999,8 @@ struct BotReassignSheet: View {
   private var candidates: [BotView] {
     PersonalAgentHelpers.reassignCandidates(
       from: host.bots,
-      originatingBotId: job.originatingBotId
+      originatingBotId: job.originatingBotId,
+      currentTargetBotId: job.toBotId
     )
   }
 
@@ -1008,8 +1011,23 @@ struct BotReassignSheet: View {
     return .selfWork
   }
 
+  private var selectedTargetIsPaused: Bool {
+    switch selection {
+    case .bot(let botId):
+      host.bot(botId)?.paused == true
+    case .selfWork:
+      originatingBot?.paused == true
+    }
+  }
+
   private var canSubmit: Bool {
-    host.state.isConnected && !submitting && selection != initialSelection
+    guard host.state.isConnected, !submitting, selection != initialSelection, !selectedTargetIsPaused else {
+      return false
+    }
+    if needsPrompt {
+      return !recoveryPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    return true
   }
 
   var body: some View {
@@ -1036,6 +1054,29 @@ struct BotReassignSheet: View {
           }
         }
 
+        if needsPrompt {
+          Section {
+            Banner(tone: .warn, icon: .alertCircle) {
+              Text(
+                "The original task instructions are no longer available. Describe what to do to reassign.",
+                tableName: "Yuyu"
+              )
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+
+            TextField(
+              String(localized: "Describe the task to hand off", table: "Yuyu"),
+              text: $recoveryPrompt,
+              axis: .vertical
+            )
+            .lineLimit(3...6)
+          } header: {
+            Text("Task instructions", tableName: "Yuyu")
+          }
+        }
+
         Section {
           if candidates.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
@@ -1055,7 +1096,14 @@ struct BotReassignSheet: View {
             ForEach(candidates) { bot in
               let isPicked = selection == .bot(bot.id)
               let isCurrent = initialSelection == .bot(bot.id)
+              let canPick = PersonalAgentHelpers.canSelectReassignCandidate(
+                bot,
+                currentTargetBotId: job.toBotId,
+                hostOnline: host.state.isConnected,
+                busy: submitting
+              )
               Button {
+                guard canPick else { return }
                 selection = .bot(bot.id)
               } label: {
                 HStack(spacing: 11) {
@@ -1074,6 +1122,14 @@ struct BotReassignSheet: View {
                         .font(Typography.scaled(15, .semibold, relativeTo: .callout))
                         .foregroundStyle(Palette.ink)
                         .lineLimit(1)
+                      if bot.paused {
+                        Text("Paused", tableName: "Yuyu")
+                          .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
+                          .foregroundStyle(Palette.warning)
+                          .padding(.horizontal, 6)
+                          .padding(.vertical, 1.5)
+                          .background(Palette.warningTint, in: Capsule())
+                      }
                       if isCurrent {
                         Text("Currently handling", tableName: "Yuyu")
                           .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
@@ -1097,9 +1153,11 @@ struct BotReassignSheet: View {
                       .foregroundStyle(Palette.control)
                   }
                 }
+                .opacity(bot.paused ? 0.5 : 1)
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
+              .disabled(bot.paused || submitting)
               .accessibilityAddTraits(isPicked ? .isSelected : [])
             }
           }
@@ -1107,7 +1165,9 @@ struct BotReassignSheet: View {
           // Handle directly option
           let selfPicked = selection == .selfWork
           let selfCurrent = initialSelection == .selfWork
+          let selfPaused = originatingBot?.paused == true
           Button {
+            guard !selfPaused else { return }
             selection = .selfWork
           } label: {
             HStack(spacing: 11) {
@@ -1134,6 +1194,14 @@ struct BotReassignSheet: View {
                     .font(Typography.scaled(15, .semibold, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
+                  if selfPaused {
+                    Text("Paused", tableName: "Yuyu")
+                      .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
+                      .foregroundStyle(Palette.warning)
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 1.5)
+                      .background(Palette.warningTint, in: Capsule())
+                  }
                   if selfCurrent {
                     Text("Currently handling", tableName: "Yuyu")
                       .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
@@ -1155,9 +1223,11 @@ struct BotReassignSheet: View {
                   .foregroundStyle(Palette.control)
               }
             }
+            .opacity(selfPaused ? 0.5 : 1)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+          .disabled(selfPaused || submitting)
           .accessibilityAddTraits(selfPicked ? .isSelected : [])
         } header: {
           Text("Choose who handles this", tableName: "Yuyu")
@@ -1221,18 +1291,28 @@ struct BotReassignSheet: View {
       target = .selfWork()
       pickedName = assistantName
     }
+    let trimmedPrompt = recoveryPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let params = BotReassignParams(
       requestId: job.requestId,
       handoffId: job.requestId == nil ? job.handoffId : nil,
       target: target,
-      rememberRule: rememberRule
+      rememberRule: rememberRule,
+      prompt: (needsPrompt && !trimmedPrompt.isEmpty) ? trimmedPrompt : nil
     )
     Task {
       defer { submitting = false }
       do {
-        _ = try await host.reassignBotWork(params)
-        onReassigned(pickedName)
-        dismiss()
+        let result = try await host.reassignBotWork(params)
+        switch PersonalAgentHelpers.classifyReassignResult(result) {
+        case .succeeded:
+          onReassigned(pickedName)
+          dismiss()
+        case .needsPrompt:
+          needsPrompt = true
+          failure = nil
+        case .noOpFailed:
+          failure = String(localized: "Couldn’t reassign this task. Try again.", table: "Yuyu")
+        }
       } catch {
         failure = host.words(for: error)
       }
@@ -1264,6 +1344,29 @@ private struct BotSwitchComputerSheet: View {
             }
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             .listRowBackground(Color.clear)
+          }
+        }
+
+        if needsPrompt {
+          Section {
+            Banner(tone: .warn, icon: .alertCircle) {
+              Text(
+                "The original task instructions are no longer available. Describe what to do to reassign.",
+                tableName: "Yuyu"
+              )
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+
+            TextField(
+              String(localized: "Describe the task to hand off", table: "Yuyu"),
+              text: $recoveryPrompt,
+              axis: .vertical
+            )
+            .lineLimit(3...6)
+          } header: {
+            Text("Task instructions", tableName: "Yuyu")
           }
         }
         Section {
@@ -1987,6 +2090,29 @@ struct BotSendBackSheet: View {
             }
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             .listRowBackground(Color.clear)
+          }
+        }
+
+        if needsPrompt {
+          Section {
+            Banner(tone: .warn, icon: .alertCircle) {
+              Text(
+                "The original task instructions are no longer available. Describe what to do to reassign.",
+                tableName: "Yuyu"
+              )
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+
+            TextField(
+              String(localized: "Describe the task to hand off", table: "Yuyu"),
+              text: $recoveryPrompt,
+              axis: .vertical
+            )
+            .lineLimit(3...6)
+          } header: {
+            Text("Task instructions", tableName: "Yuyu")
           }
         }
 

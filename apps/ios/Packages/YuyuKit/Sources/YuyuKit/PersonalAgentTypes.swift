@@ -695,14 +695,53 @@ public enum PersonalAgentHelpers {
     return String(rest[rest.index(after: colon)...])
   }
 
+  /// Classification of a `bots.reassign` response for UI confirmation vs prompt recovery.
+  public enum ReassignSubmissionOutcome: Equatable, Sendable {
+    case succeeded
+    case needsPrompt
+    case noOpFailed
+  }
+
+  /// Classifies a `bots.reassign` result so `originalPromptUnavailable` or empty responses
+  /// never fake a successful reassignment.
+  public static func classifyReassignResult(_ result: BotReassignResult) -> ReassignSubmissionOutcome {
+    if result.originalPromptUnavailable == true {
+      return .needsPrompt
+    }
+    if result.request == nil && result.handoff == nil {
+      return .noOpFailed
+    }
+    return .succeeded
+  }
+
+  /// Returns true when a Bot row in `BotReassignSheet` is eligible to be selected and submitted.
+  public static func canSelectReassignCandidate(
+    _ candidate: BotView,
+    currentTargetBotId: String?,
+    hostOnline: Bool,
+    busy: Bool
+  ) -> Bool {
+    guard hostOnline, !busy, !candidate.paused else { return false }
+    if let current = currentTargetBotId, !current.isEmpty, candidate.id == current {
+      return false
+    }
+    return true
+  }
+
   /// Filters persistent Bots eligible as reassignment targets from `originatingBotId`.
   /// Private Bots are excluded unless they explicitly list `originatingBotId` in `collab.exceptions`.
+  /// Active Bots are sorted before paused Bots; pass `includePaused: false` for auto-route displays.
   public static func reassignCandidates(
     from bots: [BotView],
-    originatingBotId: String
+    originatingBotId: String,
+    currentTargetBotId: String? = nil,
+    includePaused: Bool = true
   ) -> [BotView] {
-    bots.filter { candidate in
+    let filtered = bots.filter { candidate in
       guard candidate.id != originatingBotId else { return false }
+      if !includePaused && candidate.paused { return false }
+      let isCurrent = currentTargetBotId.map { !$0.isEmpty && $0 == candidate.id } ?? false
+      if isCurrent { return true }
       if candidate.collab?.isPrivate == true {
         return candidate.collab?.exceptions.contains(originatingBotId) == true
       }
@@ -711,6 +750,9 @@ public enum PersonalAgentHelpers {
       }
       return true
     }
+    let active = filtered.filter { !$0.paused }
+    let paused = filtered.filter(\.paused)
+    return active + paused
   }
 
   /// Finds the thread entry ID corresponding to a completed work request or handoff so tapping

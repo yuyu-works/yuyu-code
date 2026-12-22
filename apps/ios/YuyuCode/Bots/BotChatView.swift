@@ -811,7 +811,7 @@ struct BotChatView: View {
     let isPersonal = host.isPersonalBot(bot.id)
     let routableHelpers =
       isPersonal
-      ? PersonalAgentHelpers.reassignCandidates(from: host.bots, originatingBotId: bot.id)
+      ? PersonalAgentHelpers.reassignCandidates(from: host.bots, originatingBotId: bot.id, includePaused: false)
         .filter { PersonalAgentHelpers.effectiveAcceptAutoRoute(for: $0) }
       : []
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)

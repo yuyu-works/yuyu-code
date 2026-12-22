@@ -963,6 +963,22 @@
         }
       }
     },
+    "Couldn’t reassign this task. Try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t reassign this task. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法改派该任务，请重试。"
+          }
+        }
+      }
+    },
     "Couldn’t remove credentials from Keychain." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1069,6 +1085,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "交付物"
+          }
+        }
+      }
+    },
+    "Describe the task to hand off" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Describe the task to hand off"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说明要交给对方做什么"
           }
         }
       }
@@ -2565,6 +2597,22 @@
         }
       }
     },
+    "Paused" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停"
+          }
+        }
+      }
+    },
     "Paused for you" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3764,6 +3812,22 @@
         }
       }
     },
+    "Task instructions" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task instructions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任务说明"
+          }
+        }
+      }
+    },
     "Test credentials" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3925,6 +3989,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "节点带宽已满，请稍后重试。"
+          }
+        }
+      }
+    },
+    "The original task instructions are no longer available. Describe what to do to reassign." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The original task instructions are no longer available. Describe what to do to reassign."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原任务说明已不可用，请补充任务内容后再改派。"
           }
         }
       }

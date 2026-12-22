@@ -996,4 +996,50 @@ struct PersonalAgentTests {
     let decodedChoices = try JSONDecoder().decode(ShareChoices.self, from: try JSONEncoder().encode(choices))
     #expect(decodedChoices.accountId == "acct-a")
   }
+
+  @Test func reassignClassificationHandlesPromptRecoveryNoOpAndPausedBots() throws {
+    // originalPromptUnavailable == true must require prompt recovery instead of reporting success.
+    let needsPromptRes = try JSONDecoder().decode(
+      BotReassignResult.self,
+      from: Data(#"{"previousHandoffId":"ho-1","originalPromptUnavailable":true}"#.utf8)
+    )
+    #expect(PersonalAgentHelpers.classifyReassignResult(needsPromptRes) == .needsPrompt)
+
+    // Missing both request and handoff without originalPromptUnavailable must fail instead of faking success.
+    let emptyRes = try JSONDecoder().decode(
+      BotReassignResult.self,
+      from: Data(#"{"previousHandoffId":"ho-1"}"#.utf8)
+    )
+    #expect(PersonalAgentHelpers.classifyReassignResult(emptyRes) == .noOpFailed)
+
+    // Present handoff indicates real success.
+    let okRes = try JSONDecoder().decode(
+      BotReassignResult.self,
+      from: Data(#"{"handoff":{"id":"ho-2","toBotId":"bot-b","title":"T","status":"running","createdAt":1}}"#.utf8)
+    )
+    #expect(PersonalAgentHelpers.classifyReassignResult(okRes) == .succeeded)
+
+    // Paused Bots are sorted after active Bots when included, excluded when includePaused == false,
+    // and never selectable as a reassignment target.
+    let activeBot = BotView(id: "bot-active", name: "Active", handle: "active", paused: false)
+    let pausedBot = BotView(id: "bot-paused", name: "Paused", handle: "paused", paused: true)
+    let originBot = BotView(id: "bot-me", name: "Yuyu", handle: "yuyu", paused: false)
+
+    let allCandidates = PersonalAgentHelpers.reassignCandidates(
+      from: [pausedBot, originBot, activeBot],
+      originatingBotId: "bot-me"
+    )
+    #expect(allCandidates.map(\.id) == ["bot-active", "bot-paused"])
+
+    let activeOnly = PersonalAgentHelpers.reassignCandidates(
+      from: [pausedBot, originBot, activeBot],
+      originatingBotId: "bot-me",
+      includePaused: false
+    )
+    #expect(activeOnly.map(\.id) == ["bot-active"])
+
+    #expect(PersonalAgentHelpers.canSelectReassignCandidate(pausedBot, currentTargetBotId: nil, hostOnline: true, busy: false) == false)
+    #expect(PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: nil, hostOnline: true, busy: false) == true)
+    #expect(PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: "bot-active", hostOnline: true, busy: false) == false)
+  }
 }
