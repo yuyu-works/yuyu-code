@@ -32,7 +32,11 @@ import {
   resolveBotLiveSidebarState,
   resolveBotRowRunningHeader,
 } from '@shared/bot-sidebar-state'
-import { reorderGlobalBotOrder, resolveGlobalNewBotTarget } from '@shared/sidebar-bots'
+import {
+  reorderGlobalBotOrder,
+  resolveGlobalNewBotTarget,
+  type GlobalSidebarBotEntry,
+} from '@shared/sidebar-bots'
 import {
   BOT_WORKING_STATUSES,
   botChats,
@@ -89,6 +93,7 @@ import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
+import { setBotOrder } from '@renderer/stores/bot-order'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import {
@@ -179,7 +184,7 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   detailed: 44,
 }
 
-/** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
+/** 调整单主机内 Bot 的拖拽顺序，由该主机保存，各端一致。 */
 function moveBot(
   hostId: string | null,
   bots: readonly BotView[],
@@ -191,16 +196,26 @@ function moveBot(
   const order = bots.map((bot) => bot.id)
   const [moved] = order.splice(from, 1)
   order.splice(to, 0, moved!)
-  useViewStore.setState((s) => ({
-    botOrder: { ...s.botOrder, [hostId ?? THIS_COMPUTER]: order },
-  }))
+  setBotOrder(hostId, order)
 }
 
-/** Updates the cross-host drag order for `global` Bots placement on this device. */
-function moveGlobalBot(visibleIds: readonly string[], from: number, to: number): void {
+/**
+ * Moves a Bot in `global` placement. How the hosts' Bots mix stays on this device; the moved Bot's
+ * host keeps its own Bots' order, so it hears of the move when that changed.
+ */
+function moveGlobalBot(entries: readonly GlobalSidebarBotEntry[], from: number, to: number): void {
+  const visibleIds = entries.map((entry) => entry.bot.id)
   useViewStore.setState((s) => ({
     globalBotOrder: reorderGlobalBotOrder(s.globalBotOrder, visibleIds, from, to),
   }))
+  const next = [...entries]
+  const [moved] = next.splice(from, 1)
+  if (!moved) return
+  next.splice(to, 0, moved)
+  const own = (list: readonly GlobalSidebarBotEntry[]) =>
+    list.filter((entry) => entry.hostId === moved.hostId).map((entry) => entry.bot.id)
+  const order = own(next)
+  if (order.join() !== own(entries).join()) setBotOrder(moved.hostId, order)
 }
 
 function HostPickerMenuItem({ hostId, onSelect }: { hostId: string | null; onSelect: () => void }) {
@@ -564,13 +579,7 @@ export function GlobalBotList({
     <div className="kettu-bot-list" data-density={density}>
       <SortableList
         className="kettu-bot-rows"
-        onMove={(from, to) =>
-          moveGlobalBot(
-            entries.map((entry) => entry.bot.id),
-            from,
-            to,
-          )
-        }
+        onMove={(from, to) => moveGlobalBot(entries, from, to)}
         onPress={(id) => openBot(id)}
       >
         {entries.map((entry, index) => (

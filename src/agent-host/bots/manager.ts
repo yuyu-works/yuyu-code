@@ -249,6 +249,7 @@ import {
   type BotGrantTarget,
 } from '@shared/bot-grants'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
+import { placeBots } from '@shared/bot-order'
 import {
   botDeliveryMerged,
   botDeliveryStuck,
@@ -1951,6 +1952,9 @@ export class BotManager {
   private readonly requestsWriter = new CoalescedWriter(() => this.writeRequestsToStorage())
   private readonly handoffsWriter = new CoalescedWriter(() => this.writeHandoffsToStorage())
   private runtimeWrite: Promise<void> = Promise.resolve()
+  /** The user's order of the Bots by ID; null while the saved one cannot be read. */
+  private order: string[] | null = []
+  private orderWrite: Promise<void> = Promise.resolve()
   private runtimeTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
   private disposePromise: Promise<void> | null = null
@@ -2165,11 +2169,12 @@ export class BotManager {
 
   private async loadInternal(): Promise<void> {
     if (this.loaded || this.disposed) return
-    const [storedBots, storedRequests, handoffLedger, runtime] = await Promise.all([
+    const [storedBots, storedRequests, handoffLedger, runtime, order] = await Promise.all([
       this.storage.loadAllBots(),
       this.storage.loadRequests(),
       this.storage.loadHandoffLedger(),
       this.storage.loadRuntime(),
+      this.storage.loadOrder(),
     ])
     const storedHandoffs = handoffLedger.handoffs
     this.handoffHistory = handoffLedger.history
@@ -2182,6 +2187,7 @@ export class BotManager {
       this.bots.set(item.bot.id, item.bot)
       this.roles.set(item.bot.id, item.roleSnapshot)
     }
+    this.order = order
     this.requests.clear()
     for (const req of storedRequests) {
       this.requests.set(req.id, req)
@@ -2640,17 +2646,19 @@ export class BotManager {
     while (true) {
       const botWrites = [...this.botWrites.values()]
       const botWritesSet = new Set(botWrites)
-      const runtimeWrite = this.runtimeWrite
+      const { runtimeWrite, orderWrite } = this
       await Promise.all([
         ...botWrites.map((write) => write.catch(() => {})),
         this.requestsWriter.drain(),
         this.handoffsWriter.drain(),
         runtimeWrite.catch(() => {}),
+        orderWrite,
       ])
       const unchanged =
         !this.requestsWriter.hasPending &&
         !this.handoffsWriter.hasPending &&
         this.runtimeWrite === runtimeWrite &&
+        this.orderWrite === orderWrite &&
         [...this.botWrites.values()].every((write) => botWritesSet.has(write))
       if (unchanged) return
     }
@@ -6104,7 +6112,45 @@ export class BotManager {
             routingMode: botRoutingMode(botSettings),
           }
         : {}),
+      order: this.shownOrder(),
     }
+  }
+
+  /** The user's order without the Bots this host no longer lists. */
+  private shownOrder(): string[] {
+    return (this.order ?? []).filter((id) => this.bots.has(id))
+  }
+
+  /**
+   * Puts the Bots named in the user's order, each in a place one of them held, and tells every
+   * client. `ifUnset` hands over the order a device kept itself, so it never replaces one that is
+   * set or could not be read.
+   */
+  async setOrder(ids: readonly string[], ifUnset = false): Promise<{ order: string[] }> {
+    await this.load()
+    const turn = this.orderWrite.then(async () => {
+      if (this.disposed) return
+      if (ifUnset && (this.order === null || this.shownOrder().length > 0)) return
+      const wanted = ids.filter((id) => this.bots.has(id))
+      if (wanted.length === 0) return
+      // A Bot whose folder is there but cannot be read keeps its place for when it can.
+      const { unreadableBotIds } = this.storage
+      const kept = (this.order ?? []).filter(
+        (id) => this.bots.has(id) || unreadableBotIds.includes(id),
+      )
+      const rest = [...this.bots.values()]
+        .filter((bot) => !kept.includes(bot.id))
+        .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
+        .map((bot) => bot.id)
+      const next = placeBots([...kept, ...rest], wanted)
+      if (this.order?.join() === next.join()) return
+      await this.storage.saveOrder(next)
+      this.order = next
+      this.deps.emit({ type: 'bot.orderChanged', order: this.shownOrder() })
+    })
+    this.orderWrite = turn.catch(() => {})
+    await turn
+    return { order: this.shownOrder() }
   }
 
   /** Returns IDs of loaded Bots whose project work sessions default to shown in project lists. */

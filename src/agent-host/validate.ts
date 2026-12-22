@@ -118,6 +118,7 @@ import {
   type BotWebhookInput,
 } from '@shared/bots'
 import { isBotDeliveryAction, parseBotDelivery } from '@shared/bot-delivery'
+import { MAX_BOT_ORDER } from '@shared/bot-order'
 import {
   parseSessionBrowserTabs,
   type BrowserCallAnswer,
@@ -5733,6 +5734,17 @@ export function createValidators(
       return {
         botId,
         ...(o.routingMode !== undefined ? { routingMode: o.routingMode } : {}),
+      }
+    },
+    'bots.setOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length === 0 || o.order.length > MAX_BOT_ORDER) {
+        throw invalidParams(`order must be an array of 1 to ${MAX_BOT_ORDER} Bot IDs`)
+      }
+      if (!o.order.every(isBotId)) throw invalidParams('Each order entry must be a valid Bot ID')
+      return {
+        order: [...new Set(o.order)],
+        ...(o.ifUnset === undefined ? {} : { ifUnset: flag(o, 'ifUnset') }),
       }
     },
     'bots.reassign': (params): BotReassignParams => {

@@ -7079,6 +7079,20 @@ describe('static model provider requests', () => {
     rejects(() => posixV1['artifacts.versions']({ id, hostId: 123 }))
   })
 
+  it('takes an order of Bot IDs, each once', () => {
+    const setOrder = posix['bots.setOrder']
+    const [a, b] = ['bot-aabbcc112233', 'bot-ddeeff445566']
+    expect(setOrder({ order: [b, a, b] })).toEqual({ order: [b, a] })
+    expect(setOrder({ order: [a], ifUnset: true })).toEqual({ order: [a], ifUnset: true })
+    rejects(() => setOrder({}))
+    rejects(() => setOrder({ order: [] }))
+    rejects(() => setOrder({ order: a }))
+    rejects(() => setOrder({ order: [a, 7] }))
+    rejects(() => setOrder({ order: [a, `kettu-host:${'0'.repeat(32)}:${b}`] }))
+    rejects(() => setOrder({ order: [a], ifUnset: 'yes' }))
+    rejects(() => setOrder({ order: Array.from({ length: 501 }, () => a) }))
+  })
+
   it('validates bots.setPersonal, bots.reassign, and Bot.routing patches when enabled', () => {
     const setPersonal = posixV1['bots.setPersonal']
     expect(setPersonal({ botId: 'bot-aabbcc112233' })).toEqual({ botId: 'bot-aabbcc112233' })

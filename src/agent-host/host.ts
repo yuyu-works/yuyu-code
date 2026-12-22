@@ -11904,6 +11904,7 @@ export class AgentHost {
         if (!this.personalAgentV1) throw personalAgentV1DisabledError()
         return this.bots.setPersonal(params)
       },
+      'bots.setOrder': ({ order, ifUnset }) => this.bots.setOrder(order, ifUnset),
       'bots.reassign': (params) => {
         if (!this.personalAgentV1) throw personalAgentV1DisabledError()
         return this.bots.reassign(params)
