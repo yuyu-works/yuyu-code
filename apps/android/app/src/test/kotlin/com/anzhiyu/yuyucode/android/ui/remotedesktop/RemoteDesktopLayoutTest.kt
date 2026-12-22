@@ -254,6 +254,9 @@ class RemoteDesktopLayoutTest {
         val zoomed = TrackpadViewportState(area = wide.viewportArea).applyPinchZoom(4f).drawn(wide.picture)
         assertEquals(all, wide.floating(zoomed))
         assertTrue(wide.toolbarCovers(zoomed))
+        // Half on the black bar beside the picture is not on the picture.
+        val turned = remoteDesktopLayout(input(914f, 411f))
+        assertEquals(all - RemoteDesktopControl.WHEEL, turned.floating(turned.picture))
     }
 
     @Test
@@ -318,14 +321,23 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
-    fun `tiles that do not all fit leave part of the last one showing`() {
+    fun `tiles and keys that do not all fit leave part of the last one showing`() {
+        fun shown(room: Int, width: Float, gap: Float, padding: Float): Float = (room - padding) % (width + gap) / width
+
         assertEquals(80f, panelTileWidth(panelWidth = 393f, count = 4, fontScale = 1f), 0.01f)
         for (panel in 280..480) for (scale in fontScales) {
             val width = panelTileWidth(panel.toFloat(), count = 6, fontScale = scale)
             assertTrue(width >= 76f) { "$width in $panel at $scale" }
-            val pitch = width + RemoteDesktopMetrics.PANEL_TILE_GAP
-            val shown = (panel - RemoteDesktopMetrics.PANEL_PADDING) % pitch / width
-            assertTrue(shown in 0.3f..0.7f) { "$shown of the last tile in $panel at $scale" }
+            val last = shown(panel, width, RemoteDesktopMetrics.PANEL_TILE_GAP, RemoteDesktopMetrics.PANEL_PADDING)
+            assertTrue(last in 0.3f..0.7f) { "$last of the last tile in $panel at $scale" }
+        }
+
+        assertEquals(48f, keyWidth(room = 740f, count = 12), 0.01f)
+        for (row in 200..650) {
+            val width = keyWidth(row.toFloat(), count = 12)
+            assertTrue(width >= RemoteDesktopMetrics.MIN_TARGET) { "$width in $row" }
+            val last = shown(row, width, RemoteDesktopMetrics.KEY_GAP, RemoteDesktopMetrics.KEY_ROW_PADDING)
+            assertTrue(last in 0.3f..0.7f) { "$last of the last key in $row" }
         }
     }
 

@@ -83,7 +83,6 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -482,21 +481,6 @@ private class PanelTile(
     val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
-
-/**
- * Tiles that do not all fit leave a good part of the last one showing, which says that there is more.
- * Their width is the closest to the usual one that does so. [fontScale] widens them, so that the
- * longest word keeps to one line.
- */
-internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Float {
-    val base = RemoteDesktopMetrics.PANEL_TILE + 16f * ((fontScale - 1f) / 0.3f).coerceIn(0f, 1f)
-    val gap = RemoteDesktopMetrics.PANEL_TILE_GAP
-    val padding = RemoteDesktopMetrics.PANEL_PADDING
-    if (padding * 2 + count * base + (count - 1) * gap <= panelWidth) return base
-    return (-4..30).sortedBy { abs(it) }.map { base + it }.firstOrNull { width ->
-        (panelWidth - padding) % (width + gap) / width in 0.3f..0.7f
-    } ?: base
-}
 
 @Composable
 private fun Tile(tile: PanelTile, width: Float) {
