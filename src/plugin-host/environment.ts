@@ -80,6 +80,7 @@ const BOOTSTRAP = `(function (native) {
     const text = JSON.stringify(value)
     return text === undefined ? 'null' : text
   }
+  const InternalErrorCtor = typeof InternalError === 'function' ? InternalError : null
   const describe = (error) => {
     try {
       return error instanceof Error ? error.name + ': ' + error.message : String(error)
@@ -87,7 +88,21 @@ const BOOTSTRAP = `(function (native) {
       return 'Error'
     }
   }
-  const outOfMemory = (error) => describe(error) === '${OUT_OF_MEMORY}'
+  const outOfMemory = (error) => {
+    if (error === null) return true
+    try {
+      if (
+        InternalErrorCtor &&
+        error instanceof InternalErrorCtor &&
+        error.message === 'out of memory'
+      ) {
+        return true
+      }
+      return describe(error) === '${OUT_OF_MEMORY}'
+    } catch {
+      return false
+    }
+  }
   const format = (args) =>
     args
       .map((arg) => {
@@ -155,7 +170,8 @@ const BOOTSTRAP = `(function (native) {
     error.code = code
     return error
   }
-  const fail = (callId, error) => native.settle(callId, 0, describe(error))
+  const fail = (callId, error) =>
+    native.settle(callId, 0, outOfMemory(error) ? '${OUT_OF_MEMORY}' : describe(error))
   return (kind, a, b, c) => {
     if (kind === 'result') {
       const entry = pending.get(a)
@@ -172,13 +188,22 @@ const BOOTSTRAP = `(function (native) {
       const set = listeners.get(a)
       if (!set) return
       const payload = JSON.parse(b)
-      const failed = (error) => native.log('error', 'A listener of "' + a + '" failed: ' + describe(error))
+      const failed = (error) => {
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          return
+        }
+        native.log('error', 'A listener of "' + a + '" failed: ' + describe(error))
+      }
       for (const listener of [...set]) {
         try {
           const result = listener(payload)
           if (result && typeof result.then === 'function') result.then(undefined, failed)
         } catch (error) {
-          if (outOfMemory(error)) throw error
+          if (outOfMemory(error)) {
+            native.settle(0, 0, '${OUT_OF_MEMORY}')
+            throw error
+          }
           failed(error)
         }
       }
@@ -196,7 +221,10 @@ const BOOTSTRAP = `(function (native) {
         try {
           runs.push(Promise.resolve(listener(payload)))
         } catch (error) {
-          if (outOfMemory(error)) throw error
+          if (outOfMemory(error)) {
+            native.settle(0, 0, '${OUT_OF_MEMORY}')
+            throw error
+          }
           failed(error)
         }
       }
@@ -204,7 +232,10 @@ const BOOTSTRAP = `(function (native) {
         const answers = []
         for (const one of settled) {
           if (one.status === 'fulfilled') answers.push(one.value === undefined ? null : one.value)
-          else failed(one.reason)
+          else if (outOfMemory(one.reason)) {
+            fail(a, one.reason)
+            return
+          } else failed(one.reason)
         }
         let text
         try {
@@ -229,7 +260,10 @@ const BOOTSTRAP = `(function (native) {
       try {
         value = fn(...JSON.parse(c))
       } catch (error) {
-        if (outOfMemory(error)) throw error
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          throw error
+        }
         fail(a, error)
         return
       }
@@ -296,7 +330,7 @@ export class PluginEnvironment {
    */
   static async create(options: EnvironmentOptions, source: string): Promise<PluginEnvironment> {
     const limits = { ...DEFAULT_LIMITS, ...options.limits }
-    const runtime = (await options.engine.instantiate()).newRuntime()
+    const runtime = (await options.engine.instantiate(limits.memoryBytes)).newRuntime()
     runtime.setMemoryLimit(limits.memoryBytes)
     runtime.setMaxStackSize(limits.stackBytes)
     const vm = runtime.newContext()
@@ -494,20 +528,44 @@ export class PluginEnvironment {
   }
 
   private thrown(error: QuickJSHandle): string {
-    let text: string
+    let text = 'Error'
+    let dumpFailed = false
     try {
-      const dumped: unknown = this.vm.dump(error)
-      if (dumped === null) text = OUT_OF_MEMORY
-      else if (typeof dumped === 'object') {
-        const { name, message } = dumped as { name?: unknown; message?: unknown }
-        text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
-      } else text = String(dumped)
+      if (this.vm.sameValue(error, this.vm.null)) {
+        text = OUT_OF_MEMORY
+      } else {
+        const dumped: unknown = this.vm.dump(error)
+        if (dumped === null) text = OUT_OF_MEMORY
+        else if (typeof dumped === 'object') {
+          const { name, message } = dumped as { name?: unknown; message?: unknown }
+          text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
+        } else {
+          if (dumped === '' && this.vm.typeof(error) === 'object') dumpFailed = true
+          text = String(dumped)
+        }
+      }
     } catch {
-      text = 'Error'
+      dumpFailed = true
+    } finally {
+      if (dumpFailed && this.memoryExhausted()) text = OUT_OF_MEMORY
+      error.dispose()
     }
-    error.dispose()
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
     return text
+  }
+
+  private memoryExhausted(): boolean {
+    try {
+      const probe = this.vm.evalCode('({ a: 1 })')
+      if (probe.error) {
+        probe.error.dispose()
+        return true
+      }
+      probe.value.dispose()
+      return false
+    } catch {
+      return true
+    }
   }
 
   private crash(reason: PluginCrashReason): void {

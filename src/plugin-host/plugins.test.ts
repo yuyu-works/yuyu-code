@@ -38,7 +38,10 @@ interface Setup {
   wake(id: string, source: string): Promise<void>
 }
 
-function setup(extraFunctions: HostFunctions = {}): Setup {
+function setup(
+  extraFunctions: HostFunctions = {},
+  extraLimits: Partial<EnvironmentLimits> = {},
+): Setup {
   const scripts = new Map<string, string>()
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
@@ -56,7 +59,7 @@ function setup(extraFunctions: HostFunctions = {}): Setup {
     log: (pluginId, level, text) => logs.push({ pluginId, level, text }),
     onStatus: (plugins) => statuses.push(plugins),
     now: () => clock.now,
-    limits: LIMITS,
+    limits: { ...LIMITS, ...extraLimits },
   })
   const plugin = (id: string): PluginScript => ({
     id,
@@ -385,6 +388,146 @@ describe('limits', () => {
       pong: 'still here',
     })
     expect(await manager.call('calm', 'fill', [], 'call')).toBe(100000)
+  })
+
+  it('stops binary, object, async and hook allocations at the memory limit', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000 })
+    await wake('calm', HELPERS)
+    await wake(
+      'binary',
+      `exports.bytes = () => {
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      }`,
+    )
+    expect(await code(manager.call('binary', 'bytes', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'binary')).toMatchObject({ state: 'idle', crashes: 1, reason: 'memory' })
+
+    await wake(
+      'objects',
+      `exports.objects = () => {
+        globalThis.kept = []
+        for (;;) globalThis.kept.push({ a: 1, b: 2 })
+      }`,
+    )
+    expect(await code(manager.call('objects', 'objects', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'objects')).toMatchObject({ state: 'idle', crashes: 1, reason: 'memory' })
+
+    await wake(
+      'local-objects',
+      `exports.objects = () => {
+        const kept = []
+        for (;;) kept.push({ a: 1, b: 2 })
+      }`,
+    )
+    expect(await code(manager.call('local-objects', 'objects', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'local-objects')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'async-hog',
+      `exports.run = async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      }`,
+    )
+    expect(await code(manager.call('async-hog', 'run', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'async-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'hook-hog',
+      `kettu.on('check', async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      })`,
+    )
+    expect(await code(manager.hook('hook-hog', 'check', null, 'call'))).toBe('crashed')
+    expect(state(manager, 'hook-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'event-hog',
+      `kettu.on('boom', async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+      })`,
+    )
+    expect(await code(() => manager.event('event-hog', 'boom', null))).toBe('crashed')
+    expect(state(manager, 'event-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    expect(
+      await code(
+        wake('load-objects', `globalThis.kept = []; for (;;) globalThis.kept.push({ a: 1, b: 2 })`),
+      ),
+    ).toBe('crashed')
+    expect(state(manager, 'load-objects')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    expect(await manager.call('calm', 'ping', ['still here'], 'call')).toEqual({
+      pong: 'still here',
+    })
+    expect(state(manager, 'calm')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+
+  it('caps linear memory independently per engine instance', async () => {
+    const small = await engine.instantiate(16 * 1024 * 1024)
+    const larger = await engine.instantiate(32 * 1024 * 1024)
+    expect(small.getWasmMemory()).not.toBe(larger.getWasmMemory())
+    expect(small.getWasmMemory().buffer.byteLength).toBe(16 * 1024 * 1024)
+    expect(() => small.getWasmMemory().grow(1)).toThrow(RangeError)
+    expect(larger.getWasmMemory().buffer.byteLength).toBe(16 * 1024 * 1024)
+    expect(() => larger.getWasmMemory().grow(257)).toThrow(RangeError)
+  })
+
+  it('runs normal bounded workloads and non-memory throws without crashing', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000 })
+    expect(await code(wake('bad-load', `throw { toJSON() { return '' } }`))).toBe('failed')
+    expect(state(manager, 'bad-load')).toMatchObject({ state: 'idle', crashes: 0, reason: null })
+    await wake(
+      'normal',
+      `exports.churn = () => {
+        let total = 0
+        for (let i = 0; i < 100; i++) total += new Uint8Array(256 * 1024).byteLength
+        return total
+      }
+      exports.throwUndefined = () => { throw undefined }
+      exports.throwString = () => { throw '' }
+      exports.throwObject = () => { throw { toJSON() { return '' } } }
+      exports.throwGetter = () => {
+        const e = {}
+        Object.defineProperty(e, 'x', { enumerable: true, get() { throw new Error('boom') } })
+        throw e
+      }`,
+    )
+    expect(await manager.call('normal', 'churn', [], 'call')).toBe(100 * 256 * 1024)
+    expect(await code(manager.call('normal', 'throwUndefined', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwString', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwObject', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwGetter', [], 'call'))).toBe('failed')
+    expect(state(manager, 'normal')).toMatchObject({ state: 'active', crashes: 0 })
   })
 
   it('treats deep recursion as an error of the plugin, not a crash', async () => {
