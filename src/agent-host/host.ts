@@ -493,6 +493,8 @@ import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
 import { requestMarker, yuyuApiOrigins } from './letter/marker' // yuyu: ours
+import { letterFile, letterProviders, LetterService } from './letter/service' // yuyu: ours
+import { lookBack, yearStart } from './letter/year' // yuyu: ours
 import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
@@ -638,7 +640,12 @@ import { CONNECTORS_URL } from '@shared/yuyu/brand'
 import { canPublish, PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { readVisiblePresets, sponsoredPresetsToggled } from '@shared/yuyu/sponsored-presets'
+import { letterYear, type LetterYear } from '@shared/yuyu/letter'
+import {
+  readVisiblePresets,
+  sponsoredPresetsShown,
+  sponsoredPresetsToggled,
+} from '@shared/yuyu/sponsored-presets'
 
 // The agent menu reads a running agent's options again once they are older than this.
 const OPTIONS_FRESH_MS = 5 * 60_000
@@ -936,6 +943,7 @@ export class AgentHost {
   private readonly registryListing: JsonFile<RegistryListingFile>
   private readonly harnessManifest: JsonFile<HarnessManifestFile>
   private readonly star: GitHubStar
+  private readonly letter: LetterService // yuyu: the letter New session's pet brings
   /** Each agent's config options from its last new session, for New session. */
   private readonly agentOptions: AgentOptionsStore
   /** New session's prepared sessions not yet adopted or removed, for the host after a crash. */
@@ -2345,12 +2353,22 @@ export class AgentHost {
       this.agents?.refreshProviderStates()
       this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
+      this.letter.refresh() // yuyu: ours
     })
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
       changed: (state) => this.broadcast({ type: 'star.changed', state }),
       log,
+    })
+    // yuyu: the letter New session's pet brings
+    this.letter = new LetterService({
+      file: letterFile(options.userDataPath, log),
+      providers: () => letterProviders(this.providerLibrary, yuyuOrigins),
+      welcome: () => sponsoredPresetsShown(this.settings),
+      fetch: net,
+      changed: (state) => this.hub.broadcast({ type: 'letter.changed', state }),
+      log: (level, message) => writeLog(level, 'letter', message),
     })
     this.agentOptions = new AgentOptionsStore({
       file: agentOptionsFile(options.userDataPath, log),
@@ -6124,6 +6142,21 @@ export class AgentHost {
     this.fileWatches.dropPort(portId)
   }
 
+  /** yuyu: The letter's year, from the turns its user ran here; null when nothing is known of it. */
+  private async letterYear(id: string): Promise<LetterYear | null> {
+    const year = letterYear(id)
+    if (year === null) return null
+    const turns = await this.usage.ownTurns(yearStart(year), yearStart(year + 1)).catch(() => null)
+    // What ran by itself is not the user's own.
+    const others = new Set(
+      this.sessions
+        .summaries()
+        .filter(({ origin }) => origin !== 'user' && origin !== 'bot_main')
+        .map((session) => session.id),
+    )
+    return turns && lookBack(turns, (sessionId) => !others.has(sessionId))
+  }
+
   /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
   private localHostName(): string {
     return this.settings.hostName?.trim() || os.hostname()
@@ -6165,7 +6198,11 @@ export class AgentHost {
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }
-    if (sponsoredPresetsToggled(previous, next)) this.hub.broadcast({ type: 'providers.changed' }) // yuyu: windows ask for the presets again
+    // yuyu: windows ask for the presets again, and the letter comes or goes
+    if (sponsoredPresetsToggled(previous, next)) {
+      this.hub.broadcast({ type: 'providers.changed' })
+      this.letter.refresh()
+    }
     const proxyChanged = JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)
     const prevOwnUrls =
       previous.ownRelayUrls ?? (previous.ownRelayUrl ? [previous.ownRelayUrl] : [])
@@ -10516,6 +10553,7 @@ export class AgentHost {
         this.registryListing.flush(),
         this.harnessManifest.flush(),
         this.star.flush(),
+        this.letter.stop(), // yuyu: ours
         this.trees.close(),
         this.agentOptions.flush(),
         this.preparedRecords.flush(),
@@ -12630,6 +12668,17 @@ export class AgentHost {
       },
       'star.dismiss': () => this.star.dismiss(),
       'star.opened': () => this.star.opened(),
+      // yuyu: the letter New session's pet brings
+      'letter.state': async ({ providerId }) => {
+        await this.env.ready()
+        return this.letter.state(providerId ?? null)
+      },
+      'letter.claim': async ({ id }) => {
+        await this.env.ready()
+        return this.letter.claim(id)
+      },
+      'letter.mark': ({ id, mark }) => this.letter.mark(id, mark),
+      'letter.year': ({ id }) => this.letterYear(id),
       'attachments.add': ({ source, thumb }) =>
         'projectPath' in source
           ? this.filesCall(source.projectPath, async (root) => {
