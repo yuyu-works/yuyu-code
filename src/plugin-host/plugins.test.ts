@@ -1,7 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { PluginRequestError, type PluginScript, type PluginStatus } from '@shared/plugin-host'
+import {
+  PLUGIN_LOG_LINE_CHARS,
+  PluginRequestError,
+  type PluginScript,
+  type PluginStatus,
+} from '@shared/plugin-host'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
 import { PluginEnvironment, type EnvironmentLimits } from './environment'
@@ -593,6 +598,20 @@ describe('limits', () => {
       ),
     ).rejects.toThrow('init boom')
     expect(runtimeDispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('cuts the text of what a script throws to a log line', async () => {
+    const { manager, wake, logs } = setup()
+    const long = `new Error('x'.repeat(100_000))`
+    const cut = `Error: ${'x'.repeat(PLUGIN_LOG_LINE_CHARS - 'Error: '.length)}...`
+
+    await expect(wake('load', `throw ${long}`)).rejects.toThrow(cut)
+    await wake('timer', `exports.go = () => { setTimeout(() => { throw ${long} }, 1) }`)
+    await manager.call('timer', 'go', [], 'call')
+    await vi.waitFor(() =>
+      expect(logs).toContainEqual({ pluginId: 'timer', level: 'error', text: cut }),
+    )
+    for (const { text } of logs) expect(text.length).toBeLessThan(PLUGIN_LOG_LINE_CHARS + 100)
   })
 
   it('runs normal bounded workloads and non-memory throws without crashing', async () => {

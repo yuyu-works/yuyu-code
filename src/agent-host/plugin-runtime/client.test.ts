@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PLUGIN_LOG_LINE_CHARS,
   PLUGIN_MESSAGE_LIMIT_CHARS,
   PLUGIN_PENDING_LIMIT,
   PluginCallError,
@@ -1377,6 +1378,62 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(joined).not.toContain('/Users/alice')
     expect(joined).toContain(REDACTED)
     expect(joined).toContain('~/work')
+  })
+
+  it('cuts a long line before masking it, and masks a secret across the cut whole', () => {
+    const redactor = createRedactor()
+    const read: number[] = []
+    const { client } = setup(
+      {},
+      {
+        redact: (_id, text) => {
+          read.push(text.length)
+          return redactor(text)
+        },
+      },
+    )
+    const url = 'https://bob:topsecretpass@s3.example.com/bucket'
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - 'https://bob:topsec'.length)
+    client.recordLog('long', 'error', before + url + ' '.repeat(1024 * 1024))
+
+    const [entry] = client.logs('long')
+    expect(entry!.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
+    expect(entry!.text).toContain('https://bob:<')
+    expect(entry!.text).not.toContain('topsec')
+    expect(read[0]).toBeLessThanOrEqual(2 * PLUGIN_LOG_LINE_CHARS)
+  })
+
+  it.each(['console', 'throw'])('bounds plugin host log lines from %s', async (kind) => {
+    const { client, add, logs } = setup()
+    const prefix = kind === 'throw' ? 'Error: ' : ''
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - prefix.length - 'https://bob:topsec'.length)
+    const line = JSON.stringify(before + 'https://bob:topsecretpass@s3.example.com/bucket')
+    if (kind === 'throw') {
+      add('sample', `throw new Error(${line})`)
+      await expect(client.activate('sample', 'command:run')).rejects.toThrow(/failed to load/)
+    } else {
+      add('sample', `console.error(${line})`)
+      await client.activate('sample', 'command:run')
+    }
+
+    const host = logs.find((log) => log.startsWith('sample error '))
+    expect(host).toBeDefined()
+    if (kind === 'console') expect(host?.slice(-21)).toBe('https://bob:<redac...')
+    const entry = client.logs('sample').find((item) => item.level === 'error')
+    expect(entry?.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
+    expect(entry?.text).not.toContain('topsec')
+  })
+
+  it('bounds plugin host log lines with custom values', async () => {
+    const value = 'fixture-value-12345'
+    const redact = createRedactor({ secrets: () => [value] })
+    const { client, add } = setup({}, { redact: (_id, text) => redact(text) })
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - 7)
+    add('sample', `console.warn(${JSON.stringify(before + value)})`)
+    await client.activate('sample', 'command:run')
+
+    const entry = client.logs('sample').find((item) => item.level === 'warn')
+    expect(entry?.text.slice(-10)).toBe('<redact...')
   })
 
   it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {

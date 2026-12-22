@@ -178,13 +178,14 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     level: LogLevel,
     text: string,
     source?: PluginLogSource,
+    context?: string,
   ): void => {
     options.log(pluginId, level, text)
     port?.send({
       type: 'log',
       pluginId,
       level,
-      text,
+      text: context ?? text,
       at: Date.now(),
       ...(source ? { source } : {}),
     })
