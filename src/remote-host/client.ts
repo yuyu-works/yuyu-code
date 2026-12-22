@@ -55,6 +55,7 @@ import {
 import {
   CompareTimer,
   MOVE_RATIO,
+  PathPings,
   PathTimes,
   PROBE_TIMEOUT_MS,
   RECENT_DROP_COOLDOWN_MS,
@@ -608,7 +609,6 @@ class HostSession {
   /** From version 3, notices a host that stopped answering on an open connection. */
   private keepalive: Keepalive | null = null
   private waitingRequests = false
-  private pingedAt: number | null = null
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
   private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
@@ -623,8 +623,8 @@ class HostSession {
     private readonly timings: KeepaliveTimings = 'relay' in via
       ? DEVICE_RELAY_KEEPALIVE
       : DEVICE_KEEPALIVE,
-    /** A ping's round trip on this connection. */
-    private readonly rtt?: (ms: number) => void,
+    /** Times the path by this connection's pings. */
+    private readonly pings?: PathPings,
     /** Early non-destructive path compare callback for waiting relay requests. */
     private readonly earlyCompare?: () => void,
   ) {}
@@ -740,6 +740,10 @@ class HostSession {
     this.channel.close()
   }
 
+  ping(): void {
+    this.send({ type: 'ping' } satisfies Ping)
+  }
+
   /** Pings now, as after the network changed, so a connection that went is noticed soon. */
   pingNow(): void {
     this.keepalive?.pingNow()
@@ -754,6 +758,7 @@ class HostSession {
     this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.pings?.stop()
     this.waiting.length = 0
     this.handlers = IGNORED
     return this.channel
@@ -765,10 +770,7 @@ class HostSession {
       this.keepalive.heard()
       const own = keepaliveMessage(value)
       if (own === 'ping') this.send({ type: 'pong' } satisfies Pong)
-      if (own === 'pong' && this.pingedAt !== null) {
-        this.rtt?.(Date.now() - this.pingedAt)
-        this.pingedAt = null
-      }
+      if (own === 'pong') this.pings?.pong()
       if (own) return
     }
     const type = (value as { type?: unknown } | null)?.type
@@ -795,11 +797,8 @@ class HostSession {
       if (welcome.protocol >= KEEPALIVE_VERSION) {
         this.keepalive = new Keepalive({
           ...this.timings,
-          ping: () => {
-            this.pingedAt = Date.now()
-            this.send({ type: 'ping' } satisfies Ping)
-          },
-          beat: () => this.send({ type: 'ping' } satisfies Ping),
+          ping: () => (this.pings ? this.pings.ping() : this.ping()),
+          beat: () => this.ping(),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
@@ -866,6 +865,7 @@ class HostSession {
     this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
+    this.pings?.stop()
     this.waiting.length = 0
     this.returnCommit?.resolve(false)
     this.returnCommit = null
@@ -1515,18 +1515,20 @@ class HostLink {
   /** A connection past its handshake, whose pings time its path. */
   private newSession(channel: DeviceChannel, via: Via): HostSession {
     const { options } = this.client
-    const key = pathKey(via)
     const session: HostSession = new HostSession(
       channel,
       via,
       options.log,
       options.keepalive,
-      (ms) => {
-        // A ping far slower than before: another path may do better now.
-        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
-          this.compares.slow()
-        }
-      },
+      new PathPings(
+        this.times,
+        pathKey(via),
+        () => session.ping(),
+        (since) => {
+          // Far slower than before: another path may do better now.
+          if (this.session === session && !this.closed) this.compares.slow(since)
+        },
+      ),
       () => {
         if (this.session === session && session.open && !this.closed) {
           void this.compareEarly(session)
