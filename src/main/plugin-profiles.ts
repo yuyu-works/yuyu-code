@@ -358,16 +358,21 @@ export class PluginProfiles {
         if (used) unavailable()
         used = true
         const openAndSend = async () => {
-          await this.run(
+          const opened = await this.run(
             pluginId,
             async (s) => {
               const { row, auth, sealed } = check(s)
               const value = await s.open(s.binding(row), sealed)
               if (!s.active()) unavailable()
-              await send(target, auth, value)
+              return { auth, value }
             },
             snapshot.active,
           )
+          try {
+            await send(target, opened.auth, opened.value)
+          } catch {
+            unavailable()
+          }
         }
         if (this.options.sensitiveDumps) {
           await this.options.sensitiveDumps.withWindow(openAndSend)
@@ -415,17 +420,22 @@ export class PluginProfiles {
         if (used) unavailable()
         used = true
         const openAndSend = async () => {
-          await this.run(
+          const opened = await this.run(
             pluginId,
             async (s) => {
               const { row, auth, sealed, pollTarget } = check(s)
               if (pollTarget !== first.pollTarget) unavailable()
               const value = await s.open(s.binding(row), sealed)
               if (!s.active()) unavailable()
-              await send(pollTarget, auth, value)
+              return { auth, value, pollTarget }
             },
             snapshot.active,
           )
+          try {
+            await send(opened.pollTarget, opened.auth, opened.value)
+          } catch {
+            unavailable()
+          }
         }
         if (this.options.sensitiveDumps) {
           await this.options.sensitiveDumps.withWindow(openAndSend)

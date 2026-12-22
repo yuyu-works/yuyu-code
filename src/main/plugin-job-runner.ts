@@ -44,6 +44,7 @@ function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
   kind: 'send' | 'download',
   timeoutMs: number,
   signal: AbortSignal,
+  onSent?: () => void,
 ): Promise<T> {
   return new Promise((resolve) => {
     let settled = false
@@ -95,9 +96,14 @@ function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
       if (!reply || typeof reply !== 'object') return
       if (reply.type === 'sent') {
         sent = true
+        onSent?.()
         return
       }
       if (kind === 'send' && reply.type === 'send-result') {
+        if (reply.result.sent) {
+          sent = true
+          onSent?.()
+        }
         finish(reply.result as T)
         return
       }
@@ -144,6 +150,7 @@ export class PluginJobRunner {
     const controller = new AbortController()
     this.active.set(msg.callId, controller)
     const responseFile = path.join(msg.outputDir, `response-${randomUUID()}.bin`)
+    let sent = false
     try {
       await mkdir(msg.outputDir, { recursive: true })
       const redeemer = await this.deps.profiles.approve(
@@ -178,10 +185,15 @@ export class PluginJobRunner {
           'send',
           msg.timeoutMs,
           controller.signal,
+          () => {
+            sent = true
+          },
         )
+        if (sendBox.value.sent) sent = true
       })
 
       const finalSend = sendBox.value
+      if (finalSend.sent) sent = true
       if (!finalSend.ok) {
         return {
           ok: false,
@@ -199,7 +211,7 @@ export class PluginJobRunner {
         signal: controller.signal,
       })
     } catch {
-      return { ok: false, sent: false, failureCode: 'unavailable' }
+      return { ok: false, sent, failureCode: 'unavailable' }
     } finally {
       this.active.delete(msg.callId)
       await unlink(responseFile).catch(() => {})
