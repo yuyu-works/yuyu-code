@@ -14,7 +14,13 @@ export type CertificateHardBlockReason =
   | 'expired'
   | 'not_yet_valid'
   | 'managed_certificate_mismatch';
-export type FingerprintInputStatus = 'empty' | 'incomplete' | 'invalid' | 'matched' | 'mismatched';
+export type FingerprintInputStatus =
+  | 'empty'
+  | 'incomplete'
+  | 'invalid'
+  | 'copied_from_server'
+  | 'matched'
+  | 'mismatched';
 export type InstanceTrustMode = 'system' | 'pinned';
 
 export interface ParsedCertificate {
@@ -606,6 +612,19 @@ export function formatFingerprintGroupsText(hex64: string): string {
   return groups.join(' ');
 }
 
+/** The same on every client, so that text copied on one is known on another. */
+const COPIED_FINGERPRINT_MARK: string = 'yuyu-code:fingerprint-from-server';
+
+/**
+ * Ends the text "Copy details" puts on the clipboard while the fingerprint in it was not compared with one from IT.
+ * Pasted back as the one from IT, that text would match whoever the server is.
+ */
+export const UNCHECKED_FINGERPRINT_NOTE: string = `Sent by the server, not checked yet [${COPIED_FINGERPRINT_MARK}]`;
+
+export function isCopiedServerFingerprint(raw: string): boolean {
+  return raw.toLowerCase().includes(COPIED_FINGERPRINT_MARK);
+}
+
 function stripFingerprintLabel(text: string): string {
   let s = text.trim();
   // Strip common labels such as "SHA256 Fingerprint=", "SHA-256:", "Fingerprint=", "sha256=".
@@ -646,9 +665,13 @@ export function normalizeFingerprintInput(raw: string): string | null {
  * supports plain hex, space/colon/hyphen groups, `SHA256 Fingerprint=...` / `SHA-256:...` output,
  * JSON setup payloads (`{"fingerprint":"..."}`), `yuyu://` query payloads when explicitly pasted
  * into the IT verification field, or multi-line IT ticket text containing a labeled fingerprint.
- * Never auto-trusts: caller still compares the extracted fingerprint against the server leaf cert.
+ * Text copied from the app's own pages is refused. Never auto-trusts: caller still compares the
+ * extracted fingerprint against the server leaf cert.
  */
 export function extractFingerprintFromUserInput(raw: string): string | null {
+  if (isCopiedServerFingerprint(raw)) {
+    return null;
+  }
   const direct = normalizeFingerprintInput(raw);
   if (direct !== null) {
     return direct;
@@ -726,6 +749,9 @@ export function classifyFingerprintInput(raw: string, expectedHex64: string): Fi
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return 'empty';
+  }
+  if (isCopiedServerFingerprint(trimmed)) {
+    return 'copied_from_server';
   }
   const extracted = extractFingerprintFromUserInput(trimmed);
   if (extracted !== null) {

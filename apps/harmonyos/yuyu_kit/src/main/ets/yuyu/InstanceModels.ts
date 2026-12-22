@@ -1201,6 +1201,11 @@ export class InstanceRegistry {
     return true;
   }
 
+  /** No other company server can be saved. */
+  isFull(): boolean {
+    return this.instances.length - 1 >= MAX_SAVED_COMPANY_INSTANCES;
+  }
+
   /** Whether a server that is not saved yet may be added on this device. */
   allowsServer(record: SavedInstanceRecord): boolean {
     return this.matchesManagedLock(record);
@@ -1260,7 +1265,7 @@ export class InstanceRegistry {
       this.instances[existingByOriginIdx] = updated;
       return { ok: true, record: cloneInstanceRecord(updated), replacedExisting: true };
     }
-    if (this.instances.length - 1 >= MAX_SAVED_COMPANY_INSTANCES) {
+    if (this.isFull()) {
       return { ok: false, error: 'limit_reached' };
     }
     const added = cloneInstanceRecord(record);

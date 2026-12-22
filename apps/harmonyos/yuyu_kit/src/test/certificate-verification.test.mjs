@@ -17,6 +17,7 @@ import {
   normalizeFingerprintInput,
   parseX509CertificateDer,
   verifyObservedCertificateAgainstTrust,
+  UNCHECKED_FINGERPRINT_NOTE,
 } from '../main/ets/index.ts';
 
 // Minimal ASN.1 DER encoder to build genuine X.509v3 certificate fixtures in tests.
@@ -312,6 +313,28 @@ test('evaluateCertificateTrust enforces IT fingerprint on self-signed & changed 
   });
   assert.equal(futureEval.hardBlocked, true);
   assert.equal(futureEval.canConfirmTrust, false);
+});
+
+test('a fingerprint copied from the certificate page does not count as the one from IT', async () => {
+  const certificate = await inspectCertificateDer(buildTestCertDer({ spkiSeed: 11 }));
+  const hex = certificate.fingerprintSha256;
+  const trust = (userEnteredFingerprint) => evaluateCertificateTrust({
+    certificate, hostname: 'yuyu.shanque.example', nowMs: NOW_VALID, trustedBySystem: false, previous: null, userEnteredFingerprint,
+  });
+  const groups = formatFingerprintGroupsText(hex);
+  // What the app copies on every client: the mark is the part they agree on.
+  assert.match(UNCHECKED_FINGERPRINT_NOTE, /\[yuyu-code:fingerprint-from-server\]$/);
+  const copied = `Server: yuyu.shanque.example\nSHA-256: ${groups}\n${UNCHECKED_FINGERPRINT_NOTE}`;
+  for (const [label, pasted] of [
+    ['as copied', copied],
+    ['put on one line by another app', copied.replaceAll('\n', ' ')],
+    ['quoted in a reply', `> ${copied.toUpperCase()}\n\nYes, that is ours.`],
+  ]) {
+    assert.equal(extractFingerprintFromUserInput(pasted), null, label);
+    assert.equal(classifyFingerprintInput(pasted, hex), 'copied_from_server', label);
+    assert.equal(trust(pasted).canConfirmTrust, false, label);
+  }
+  assert.equal(trust(`SHA256 Fingerprint=${groups}`).canConfirmTrust, true);
 });
 
 test('runtime verifyObservedCertificateAgainstTrust rejects any fingerprint, SPKI, host, or validity mismatch', async () => {
