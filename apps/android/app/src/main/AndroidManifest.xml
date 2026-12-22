@@ -35,6 +35,11 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Yuyu">
 
+        <!-- What a company can set on a managed device -->
+        <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions" />
+
         <!-- 主入口 Activity，支持 App Links 配对与 OAuth 登录回调，启用预测性返回 -->
         <activity
             android:name=".app.MainActivity"

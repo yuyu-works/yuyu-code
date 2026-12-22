@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1280,7 +1281,7 @@ private fun MarketItemContent(
             url = url,
             onConfirm = {
                 confirmUrl = null
-                openMarketExternalUrl(context, url)
+                openExternalUrl(context, url)
             },
             onDismiss = { confirmUrl = null },
         )
@@ -2963,7 +2964,7 @@ internal fun MarketMcpInstallFlowSheet(
             url = url,
             onConfirm = {
                 confirmUrl = null
-                openMarketExternalUrl(context, url)
+                openExternalUrl(context, url)
             },
             onDismiss = { confirmUrl = null },
         )

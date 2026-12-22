@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.overview
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -780,9 +780,7 @@ internal fun OverviewDecisionStage(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                }
+                openExternalUrl(context, url, inAppTab = true)
             },
             onDismiss = { pendingExternalUrl = null },
         )

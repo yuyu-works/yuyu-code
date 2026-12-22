@@ -96,6 +96,7 @@ import com.anzhiyu.yuyucode.android.app.AppUiState
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -142,6 +143,7 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
 import com.anzhiyu.yuyucode.android.ui.hosts.PendingPairingBanner
+import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerHome
 import com.anzhiyu.yuyucode.android.ui.main.ComputerDot
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
 import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewReadyCountForNodes
@@ -279,6 +281,10 @@ fun HomeScreen(
     val dustCoordinator = LocalDustCoordinator.current
     val scope = rememberCoroutineScope()
     val appState by app.state.collectSliceAsState { HomeAppSlice.from(it) }
+    // On a company server the page is about that server: it says how it is before it lists anything.
+    val isServerHome by app.state.collectSliceAsState {
+        YuyuBrand.TEAM_INSTANCES && (it.activeInstance.isSelfHosted || it.instancePolicy.isLockedDown)
+    }
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val requestBarHeightDp by app.requests.state.collectSliceAsState { it.barHeightDp }
     val requestSnapshot by app.requests.state.collectAsState()
@@ -740,8 +746,14 @@ fun HomeScreen(
             HomePairingBannerSlot(app = app)
         }
 
+        if (isServerHome) {
+            item(key = "home_company_server", contentType = "home_company_server") {
+                CompanyServerHome(app = app, onNavigate = onNavigate, onlyProblems = !isEmpty)
+            }
+        }
+
         // 1. Greeting header + live status line (hidden inside the docked/drawer tablet sidebar)
-        if (!hideGreeting) {
+        if (!hideGreeting && !isServerHome) {
             item(key = "home_greeting", contentType = "home_greeting") {
                 HomeGreetingHeaderSlot(
                     app = app,
@@ -833,12 +845,14 @@ fun HomeScreen(
         }
 
         if (isEmpty) {
-            item(key = "home_empty_state", contentType = "home_empty_state") {
-                HomeEmptyCard(
-                    hasHosts = allHosts.isNotEmpty(),
-                    onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
-                    onAddComputer = { onNavigate(AppRoute.AddComputer) },
-                )
+            if (!isServerHome) {
+                item(key = "home_empty_state", contentType = "home_empty_state") {
+                    HomeEmptyCard(
+                        hasHosts = allHosts.isNotEmpty(),
+                        onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = appState.hostFilter))) },
+                        onAddComputer = { onNavigate(AppRoute.AddComputer) },
+                    )
+                }
             }
         } else {
             // 3. Projects header & display configuration menu

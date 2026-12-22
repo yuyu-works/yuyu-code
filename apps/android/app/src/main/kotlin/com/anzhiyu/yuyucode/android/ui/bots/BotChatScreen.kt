@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.bots
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -132,7 +132,6 @@ import com.anzhiyu.yuyucode.android.app.resolveBotModeOption
 import com.anzhiyu.yuyucode.android.app.resolvePendingSwitchOptions
 import com.anzhiyu.yuyucode.android.app.waitingRequests
 import com.anzhiyu.yuyucode.android.share.PendingBotShareState
-import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerActionControls
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerFooterMetric
@@ -686,18 +685,16 @@ fun BotChatScreen(
     // Takes what "Save to draft" kept for this Bot: the text now, each file once the computer has it.
     LaunchedEffect(host.id, bot.id, sessionModel, botComposer, isDefaultChat, hostOnline) {
         if (!isDefaultChat) return@LaunchedEffect
-        val appContext = context.applicationContext
         app.pendingBotShares.items.collect {
             app.moveBotDrafts(
-                hostId = host.id,
+                host = host,
                 botId = bot.id,
                 addText = { text ->
                     val unsent = sessionModel?.state?.value?.draft ?: botComposer.state.value.draft
                     val merged = if (unsent.isBlank()) text else "$unsent\n\n$text"
                     if (sessionModel != null) sessionModel.updateDraft(merged) else botComposer.updateDraft(merged)
                 },
-                attach = { file ->
-                    val load = suspend { withContext(Dispatchers.IO) { file.readPrepared(appContext) } }
+                attach = { load ->
                     val error = if (sessionModel != null) sessionModel.attachNow(load) else botComposer.attachNow(load)
                     if (error == null) haptics.contextClick()
                     error
@@ -3292,11 +3289,7 @@ fun BotChatScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure {
-                    app.showToast(YuyuStrings.t("Cannot open link"))
-                }
+                openExternalUrl(context, url) { app.showToast(YuyuStrings.t("Cannot open link")) }
             },
             onDismiss = { pendingExternalUrl = null },
         )
