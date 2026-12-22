@@ -59,4 +59,11 @@ import Testing
       shown(edit.approvalWords(title: "Edit notes.txt"))
         == ["Edit notes.txt", "Auto mode asks before a script\nCounts to three"])
   }
+
+  /// The overview lists a command by its first line, and answers for several only where each is whole.
+  @Test func marksWhereTheOverviewShortensACommand() {
+    #expect(InboxRequestFormatter.commandTitle(Self.script) == "printf 'one\\n' …")
+    #expect(InboxRequestFormatter.commandTitle("\n  npm test\n") == "npm test")
+    #expect(InboxRequestFormatter.commandTitle("\n\(Self.script)\n", whole: true) == Self.script)
+  }
 }

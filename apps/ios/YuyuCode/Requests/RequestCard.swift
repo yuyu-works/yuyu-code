@@ -603,21 +603,55 @@ struct LastAgentMessageBlock: View {
 /// The command a request would run (`.req-cmd`), as typed, on the code ground.
 struct RequestCommand: View {
   let text: String
-  var lines: Int? = 4
+  /// Off where what holds it scrolls.
+  var scrolls = true
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+    Group {
+      if scrolls { RequestScroll { command } } else { command }
+    }
+    .padding(.horizontal, 11)
+    .padding(.vertical, 9)
+    .background(Palette.codeBlock, in: shape)
+    .overlay(shape.strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+  }
+
+  private var command: some View {
     Text(verbatim: text)
       .font(Typography.mono(13.5, relativeTo: .footnote))
       .tracking(-0.27)
       .foregroundStyle(Palette.threadInk)
       .lineSpacing(2)
-      .lineLimit(lines)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 11)
-      .padding(.vertical, 9)
-      .background(Palette.codeBlock, in: shape)
-      .overlay(shape.strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+  }
+}
+
+/// All of what an answer would allow: a long one scrolls in place, so that the answers stay on the screen, and fades out
+/// where more follows.
+struct RequestScroll<Content: View>: View {
+  @ViewBuilder var content: Content
+  @State private var more = false
+
+  var body: some View {
+    ScrollView {
+      content.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .onScrollGeometryChange(for: Bool.self) {
+      $0.contentOffset.y + $0.containerSize.height < $0.contentSize.height - 1
+    } action: { _, next in
+      more = next
+    }
+    .frame(maxHeight: 140)
+    .fixedSize(horizontal: false, vertical: true)
+    .mask {
+      VStack(spacing: 0) {
+        Color.black
+        LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .top, endPoint: .bottom)
+          .frame(height: 22)
+      }
+    }
   }
 }
 

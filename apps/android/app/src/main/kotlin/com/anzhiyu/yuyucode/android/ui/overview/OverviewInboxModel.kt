@@ -529,7 +529,10 @@ internal fun extractPlanTitle(markdown: String): String? {
     return heading ?: lines.first()
 }
 
-/** Render-ready presentation for one review item row in View 1. */
+/**
+ * Render-ready presentation for one review item row in View 1. Where [title] is the first line of what a request
+ * would run or touch, [wholeTitle] is all of it.
+ */
 internal data class OverviewReviewRowPresentation(
     val key: String,
     val title: String,
@@ -546,6 +549,7 @@ internal data class OverviewReviewRowPresentation(
     val deferred: Boolean,
     val batchEligible: Boolean,
     val failureMessage: String?,
+    val wholeTitle: String = title,
 )
 
 internal fun buildReviewRowPresentation(
@@ -557,14 +561,14 @@ internal fun buildReviewRowPresentation(
 ): OverviewReviewRowPresentation = when (item) {
     is OverviewReviewItem.Blocking -> {
         val entry = item.entry
-        val (title, isMono) = resolveInboxRowTitle(entry, snapshot)
+        val (wholeTitle, isMono) = resolveInboxRowTitle(entry, snapshot)
         val (kindLabel, kindTone) = resolveInboxRowKind(entry)
         val sessionAnswers = entry.sessionId?.let { answersByHost[entry.host.id]?.get(it) } ?: SessionAnswers()
         val failure = entry.request?.let { sessionAnswers.failure(it) }
         val projectPath = entry.needItem.folder
         OverviewReviewRowPresentation(
             key = item.key,
-            title = title,
+            title = if (entry.request is ThreadRequest.Permission) firstLineOf(wholeTitle) else wholeTitle,
             isTitleMono = isMono,
             kindLabel = kindLabel,
             kindTone = kindTone,
@@ -578,6 +582,7 @@ internal fun buildReviewRowPresentation(
             deferred = item.deferred,
             batchEligible = isInboxEntryBatchEligible(entry),
             failureMessage = failure,
+            wholeTitle = wholeTitle,
         )
     }
     is OverviewReviewItem.BotWorktreeDelivery -> {
@@ -642,6 +647,16 @@ internal fun buildReviewRowPresentation(
     }
 }
 
+/** The first line of [text], marked where more follows. */
+private fun firstLineOf(text: String): String {
+    val line = text.lineSequence().first().trim()
+    return if (line.length < text.length) "$line …" else line
+}
+
+/** All of what a permission's page shows as asked for: the input as sent, else the file or page it names. */
+internal fun permissionDetail(tool: ToolEntry): String? =
+    tool.rawInput?.trim()?.takeIf { it.isNotEmpty() } ?: buildPermissionRequestPresentation(tool).targetText
+
 private fun resolveInboxRowTitle(
     entry: WaitingRequestEntry,
     snapshot: RequestStore.Snapshot,
@@ -650,20 +665,13 @@ private fun resolveInboxRowTitle(
         is ThreadRequest.Permission -> {
             val tool = req.tool
             if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
-                val cmd = tool.rawInput
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.firstOrNull { it.isNotEmpty() }
+                val cmd = tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
                     ?: tool.displayTitle.trim().takeIf { it.isNotEmpty() }
                     ?: requestHeadline(req, entry.hostState.name)
                 cmd to true
             } else {
                 val presentation = buildPermissionRequestPresentation(tool)
-                val targetLine = presentation.targetText
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.firstOrNull { it.isNotEmpty() }
-                (targetLine ?: presentation.headline) to false
+                (presentation.targetText ?: presentation.headline) to false
             }
         }
         is ThreadRequest.Questions -> {

@@ -935,13 +935,13 @@ struct BotWorkRequestCard: View {
       }
 
       if let preview = subjectPreview {
-        Text(verbatim: preview)
-          .font(Typography.mono(12, relativeTo: .caption))
-          .foregroundStyle(Palette.ink2)
-          .lineLimit(3)
-          .padding(9)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        RequestScroll {
+          Text(verbatim: preview)
+            .font(Typography.mono(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
+        }
+        .padding(9)
+        .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
       }
 
       if entry.waits { AskedAccessRows(tool: entry.syntheticToolEntry) }
