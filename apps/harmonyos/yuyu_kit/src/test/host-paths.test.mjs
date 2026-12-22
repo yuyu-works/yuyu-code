@@ -1152,6 +1152,20 @@ test('a comparison waits for the check of the handshake, unless the relay drains
     t.mock.timers.tick(3000);
     assert.equal(f.link.times.rtt(`relay ${RELAY_URL}`), undefined);
   });
+  await t.test('draining while one waits', async t => {
+    const f = await timed(t, { [RELAY_URL]: [100, null], [HK]: [300] }, NO_IDLE_PINGS);
+    f.link.relayChanged();
+    t.mock.timers.tick(0);
+    await f.settled();
+    assert.equal(f.dialed(HK), 0);
+    f.current.drain();
+    t.mock.timers.tick(50);
+    await f.current.send({ type: 'pong' });
+    await until(() => !f.link.comparing);
+    await f.pass(0);
+    assert.equal(f.dialed(HK), 1);
+    assert.equal(f.current.path, HK);
+  });
 });
 
 test('link pairing with hanging LAN address starts relay after 250ms head start and cancels LAN socket', async t => {

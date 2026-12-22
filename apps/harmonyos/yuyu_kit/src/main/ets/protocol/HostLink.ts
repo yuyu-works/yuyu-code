@@ -1229,6 +1229,7 @@ export class HostLink {
     if (this.earlyCompareLink === current) {
       this.earlyCompareLink = null;
     }
+    if (!again) this.comparePending = false;
     this.comparing = true;
     const generation = this.pathGeneration;
     const superseded = (): boolean => generation !== this.pathGeneration || this.connection !== current ||
@@ -1247,13 +1248,14 @@ export class HostLink {
     const suspect = failing || isEarlyCompare;
     if (!suspect) {
       await current.pathChecked();
-      if (superseded()) {
+      if (superseded() || this.comparePending) {
         if (generation === this.pathGeneration) this.comparing = false;
         if (this.sending !== null) this.comparePending = true;
+        // One asked for meanwhile may be to leave a failing path, which waits for no check.
+        if (this.comparePending) this.compareSoon();
         return;
       }
     }
-    if (!again) this.comparePending = false;
     this.compares.started();
     const owns = host.relay !== undefined ? hostOwnRelays(host.relay, RELAY_URL) : [];
     const own = owns.length > 0 ? owns[0] : null;
