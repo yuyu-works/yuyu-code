@@ -42,7 +42,6 @@ export class DesktopChoices {
   jpeg = false;
   viewOnly = false;
   screen?: number;
-  trackpad?: boolean;
   /** The desktop that was in control when its connection failed. */
   lostId = '';
 }
@@ -206,8 +205,9 @@ export class RemoteDesktopViewer {
       if (issue) { this.close(issue); return; }
       this.state.phase = 'opening';
       this.publish();
+      // The phone shows the computer's own keys. A host that is not told otherwise swaps Ctrl and Command.
       const params: RemoteDesktopOpenParams = {
-        mode: choices.viewOnly ? 'view' : 'control', quality: choices.quality, localCursor: true,
+        mode: choices.viewOnly ? 'view' : 'control', quality: choices.quality, localCursor: true, mapPrimaryModifier: false,
       };
       if (choices.jpeg) params.codec = 'jpeg';
       if (choices.screen !== undefined) params.displayIndex = choices.screen;
@@ -273,8 +273,10 @@ export class RemoteDesktopViewer {
       const status = record(e.status);
       if (status) {
         const issue = desktopSetup(status);
+        const controller = record(status.activeController);
         if (issue) this.close(issue);
-        else if (this.ready && record(status.activeController) && record(status.activeController)?.viewerId !== this.id) {
+        // Without a controller, the owner shown here has left.
+        else if (this.ready && (controller ? controller.viewerId !== this.id : this.state.owner)) {
           this.mode('view', status);
         }
       }

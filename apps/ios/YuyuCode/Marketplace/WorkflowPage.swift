@@ -282,7 +282,7 @@ struct WorkflowPage: View {
           if !problem.at.isEmpty {
             Text(verbatim: problem.at).font(Typography.mono(12.5)).foregroundStyle(Palette.ink3)
           }
-          Text(verbatim: problem.message).font(Typography.scaled(14, relativeTo: .subheadline))
+          Text(verbatim: problem.shownMessage).font(Typography.scaled(14, relativeTo: .subheadline))
         }
       }
     } header: {

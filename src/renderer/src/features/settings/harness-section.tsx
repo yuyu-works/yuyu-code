@@ -53,6 +53,7 @@ import { adapterOnlyUpdate } from '@renderer/features/agents/updates'
 import { PANEL } from '@renderer/features/session/entries/helpers'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { useNow } from '@renderer/lib/use-now'
 import {
   awaitsPackage,
@@ -583,6 +584,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
   const [act, busy, error] = useAction()
   const r = readiness(status)
   const problem = harnessProblem(status)
+  const detail = statusDetail(status)
   const installed = isHarnessInstalled(status)
   const kind = installKind(status)
   const aboutKey = HARNESS_ABOUT[status.harnessId]
@@ -595,9 +597,9 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
 
       <div>
         {aboutKey && <p className="ui-sg-hint">{t(aboutKey)}</p>}
-        {r.kind !== 'failed' && r.kind !== 'missing' && status.detail && (
+        {r.kind !== 'failed' && r.kind !== 'missing' && detail && (
           <p className="ui-sg-hint" data-selectable="">
-            <WithCode text={status.detail} />
+            <WithCode text={detail} />
           </p>
         )}
         {ownNotice && <ProblemNotice status={status} problem={ownNotice} />}
@@ -1279,9 +1281,9 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
         </>
       }
     >
-      {updating
-        ? t('agents.update.failedBody')
-        : task.error && <span data-selectable="">{task.error}</span>}
+      {task.error && <div data-selectable="">{task.error}</div>}
+      {/* yuyu: The version from before may not work either, which the notice about it says. */}
+      {updating && !harnessProblem(status) && <div>{t('agents.update.failedBody')}</div>}
     </Notice>
   )
 }
@@ -1297,7 +1299,7 @@ function ProblemNotice({ status, problem }: { status: AgentStatus; problem: Harn
       }
     >
       <span data-selectable="">
-        <WithCode text={status.detail ?? problem.text} />
+        <WithCode text={statusDetail(status) ?? problem.text} />
       </span>
     </Notice>
   )

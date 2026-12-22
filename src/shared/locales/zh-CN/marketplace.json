@@ -551,6 +551,10 @@
         "name": "使用选中的图片",
         "description": "只能使用你为这个插件选中的图片，无法访问其他文件和文件夹。"
       },
+      "jobsSubmit": {
+        "name": "提交后台任务",
+        "description": "使用你配置好的服务发起远程请求，每次可能收费的请求在发出前都会请你确认。"
+      },
       "network": {
         "name": "网络",
         "description": "通过 https 连接 {{domain}}。"
@@ -4095,10 +4099,10 @@
       }
     },
     "review": {
-      "back": "你的发布",
+      "back": "你发布的内容",
       "crumb": "发布",
       "closedTitle": "此次发布已关闭",
-      "closedText": "请从“你的发布”或发布菜单重新开始检查并发布。",
+      "closedText": "请从“你发布的内容”或发布菜单重新开始检查并发布。",
       "installs_other": "{{count}} 次安装",
       "asked": "{{agent}} 请求发布此版本",
       "askedIn": "来自会话“{{session}}”。",

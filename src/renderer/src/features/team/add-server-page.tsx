@@ -146,7 +146,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   }, [])
 
   const runProbe = useCallback(
-    async (raw?: string) => {
+    async (raw?: string, keepFingerprint = false) => {
       const target = (raw ?? address).trim()
       if (!target) return
       const api = window.kettu?.instances
@@ -163,7 +163,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         // replacement must always be verified out-of-band by a human.
         if (result.comparison !== 'changed-mismatch' && result.importedFingerprint) {
           setExpectedFp(result.importedFingerprint)
-        } else {
+        } else if (!keepFingerprint) {
           setExpectedFp('')
         }
         const badCert =
@@ -171,11 +171,10 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
           result.comparison === 'invalid-expired' ||
           result.comparison === 'invalid-not-yet-valid' ||
           result.comparison === 'changed-mismatch'
-        if (result.ok || badCert) {
-          setStep('verify')
-        }
+        setStep(result.ok || badCert ? 'verify' : 'address')
       } catch (error) {
         if (probeSeqRef.current !== seq) return
+        setStep('address')
         setProbe({
           ok: false,
           normalizedOrigin: null,
@@ -280,6 +279,8 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         activate: true,
       })
       if (!result.ok) {
+        // A check holds for ten minutes. Do it again, so that trying again can work.
+        if (result.code === 'not-probed') await runProbe(probe.normalizedOrigin, true)
         setSaveError(t('teamInstances.addServer.errTrustFailed'))
         return
       }
@@ -314,6 +315,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     normalizedExpectedFp,
     probe,
     returnToInvite,
+    runProbe,
     t,
   ])
 
@@ -392,13 +394,17 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   // The name a server reports is its own word until the user trusts it: only the Company row shows it.
   const serverTitle = existingSaved?.name ?? targetHost
 
+  const notReached = probe?.errorCode === 'unreachable' || probe?.errorCode === 'timeout'
   const probeInlineError = (() => {
     if (!probe || probe.ok) return null
-    if (probe.errorCode === 'server-limit') {
-      return t('teamInstances.addServer.errServerLimit', { limit: MAX_COMPANY_SERVERS })
-    }
-    if (offline) return t('teamInstances.addServer.errOffline')
+    if (offline && notReached) return t('teamInstances.addServer.errOffline')
     switch (probe.errorCode) {
+      case 'server-limit':
+        return t('teamInstances.addServer.errServerLimit', { limit: MAX_COMPANY_SERVERS })
+      case 'official-service':
+        return t('teamInstances.addServer.errOfficialService')
+      case 'has-path':
+        return t('teamInstances.addServer.errHasPath')
       case 'http-not-allowed':
         return t('teamInstances.addServer.errHttp')
       case 'invalid-config':
@@ -486,11 +492,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
           </>
         )
       }
-      const isRetry = Boolean(
-        probe &&
-        !probe.ok &&
-        (probe.errorCode === 'unreachable' || probe.errorCode === 'timeout' || offline),
-      )
       return (
         <>
           <span className="yy-team-dock-note">{t('teamInstances.addServer.step1DockNote')}</span>
@@ -501,7 +502,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
             <Button size="md" disabled={probing || !address.trim()} onClick={() => void runProbe()}>
               {probing
                 ? t('teamInstances.addServer.stateConnecting')
-                : isRetry
+                : notReached
                   ? t('teamInstances.common.retry')
                   : t('teamInstances.common.next')}
             </Button>
@@ -537,7 +538,13 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     return (
       <>
         <span className="yy-team-dock-note">
-          {t('teamInstances.addServer.step2DockNote')}
+          {saveError ? (
+            <span className="yy-team-dock-error" role="alert">
+              {saveError}
+            </span>
+          ) : (
+            t('teamInstances.addServer.step2DockNote')
+          )}
           {needsManualPin && (
             <>
               <br />
@@ -931,7 +938,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                         label={t('teamInstances.addServer.itFpLabel')}
                         value={expectedFp}
                         mismatched={fpMismatch}
-                        errorText={saveError}
                         onChange={setExpectedFp}
                         onEnter={() => {
                           if (canTrust) void handleTrustAndProceed()

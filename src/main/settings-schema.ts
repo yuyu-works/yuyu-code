@@ -61,6 +61,7 @@ import {
   normalizeAppIcon,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
+  PET_CHOICES,
   TRAY_ICON_STYLES,
   isFontFamilyName,
   isLinkSite,
@@ -886,6 +887,8 @@ const SECTION_FIELDS = {
     reduceMotion: oneOf('system', 'always'),
     zoom: oneOf(...ZOOM_LEVELS),
     alwaysOnTop: isBoolean,
+    showPet: isBoolean,
+    pet: oneOf(...PET_CHOICES),
     sidebarStyle: oneOf(...SIDEBAR_STYLES),
     sidebarHover: isBoolean,
     sidebarAutoFollow: isBoolean,
@@ -958,6 +961,7 @@ const SECTION_FIELDS = {
     working: isStartedLimitValue,
     reports: isStartedLimitValue,
     unarchived: isStartedLimitValue,
+    topLevel: isBoolean,
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>

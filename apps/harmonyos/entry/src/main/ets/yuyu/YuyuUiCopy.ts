@@ -55,10 +55,13 @@ export interface YuyuUiCopy {
   requestFailed: string;
   planFallback: string;
   providerContextShort: string;
+  providerModelsMissing: string;
   syncAnotherDevice: string;
   agentFallback: string;
   genUiFallbackTitle: string;
   pluginSubmit: string;
+  thirdPartyNotices: string;
+  noticeLoadFailed: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -108,10 +111,13 @@ const EN: YuyuUiCopy = {
   requestFailed: 'Request failed',
   planFallback: 'Plan',
   providerContextShort: 'Ctx',
+  providerModelsMissing: 'No longer listed at the address. Pick the ones to remove.',
   syncAnotherDevice: 'Another device',
   agentFallback: 'Agent',
   genUiFallbackTitle: 'Interactive card',
   pluginSubmit: 'Submit',
+  thirdPartyNotices: 'Third-party notices',
+  noticeLoadFailed: 'Couldn’t load {name}',
 };
 
 const ZH: YuyuUiCopy = {
@@ -161,10 +167,13 @@ const ZH: YuyuUiCopy = {
   requestFailed: '请求失败',
   planFallback: '套餐',
   providerContextShort: '上下文',
+  providerModelsMissing: '供应商已不再列出这些模型，勾选要移除的。',
   syncAnotherDevice: '另一台设备',
   agentFallback: '智能体',
   genUiFallbackTitle: '交互卡片',
   pluginSubmit: '提交',
+  thirdPartyNotices: '第三方许可声明',
+  noticeLoadFailed: '无法加载 {name}',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */

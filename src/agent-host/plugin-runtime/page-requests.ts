@@ -8,6 +8,9 @@ import { invalidParams } from '../errors'
 import { PageDataError, parsePageParams } from './page-data'
 
 const INSTANCE = /^pg_[A-Za-z0-9_-]{16,64}$/
+const ACTION_ID = /^[A-Za-z0-9_-]{8,128}$/
+const JOB_ID = /^job_[A-Za-z0-9_-]{8,64}$/
+const CONSENT_TOKEN = /^[A-Za-z0-9_-]{16,128}$/
 const ITEM_ID = /^[A-Za-z0-9_.:-]{1,128}$/
 const MEDIA_REF = /^[a-z]{2,8}_[A-Za-z0-9_-]{8,128}$/
 
@@ -70,13 +73,51 @@ export function pageActionParams(params: unknown) {
   )
     throw invalidParams('values must be an object')
   const item = optionalMatching(o, 'item', ITEM_ID)
+  const actionId = optionalMatching(o, 'actionId', ACTION_ID)
   return {
     pluginId: matching(o, 'pluginId', PLUGIN_ID),
     instance: matching(o, 'instance', INSTANCE),
     revision,
     action: matching(o, 'action', PLUGIN_ACTION_ID),
+    ...(actionId === undefined ? {} : { actionId }),
     ...(values === undefined ? {} : { values: values as Record<string, unknown> }),
     ...(item === undefined ? {} : { item }),
+  }
+}
+
+export function jobConsentAnswerParams(params: unknown) {
+  const o = fields(params)
+  if (typeof o.allow !== 'boolean') throw invalidParams('allow must be a boolean')
+  if (o.revealConfirmed !== undefined && typeof o.revealConfirmed !== 'boolean') {
+    throw invalidParams('revealConfirmed must be a boolean')
+  }
+  return {
+    job: matching(o, 'job', JOB_ID),
+    token: matching(o, 'token', CONSENT_TOKEN),
+    allow: o.allow,
+    ...(o.revealConfirmed !== undefined ? { revealConfirmed: o.revealConfirmed } : {}),
+  }
+}
+
+export function pluginJobParams(params: unknown) {
+  const o = fields(params)
+  return {
+    pluginId: matching(o, 'pluginId', PLUGIN_ID),
+    job: matching(o, 'job', JOB_ID),
+  }
+}
+
+export function pluginJobRetryDownloadParams(params: unknown) {
+  const o = fields(params)
+  if (
+    o.index !== undefined &&
+    (typeof o.index !== 'number' || !Number.isInteger(o.index) || o.index < 0 || o.index >= 4)
+  ) {
+    throw invalidParams('index is not valid')
+  }
+  return {
+    ...pluginJobParams(params),
+    ...(o.index !== undefined ? { index: o.index } : {}),
   }
 }
 

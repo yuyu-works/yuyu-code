@@ -61,8 +61,6 @@ export interface DesktopStrings {
   retry: string;
   leave: string;
   takeOver: string;
-  request: string;
-  view: string;
   inUse: string;
   operator: string;
   stats: string;
@@ -75,7 +73,6 @@ export interface DesktopStrings {
   limited: string;
   asleep: string;
   compatibility: string;
-  reset: string;
 }
 
 const EN_DESKTOP: DesktopStrings = {
@@ -140,9 +137,7 @@ const EN_DESKTOP: DesktopStrings = {
   noRelay: 'No eligible desktop relay is configured.',
   retry: 'Retry',
   leave: 'Close',
-  takeOver: 'Take over',
-  request: 'Request control',
-  view: 'View only',
+  takeOver: 'Take Over',
   inUse: '%s has control',
   operator: 'An agent has control',
   stats: 'Connection details',
@@ -155,7 +150,6 @@ const EN_DESKTOP: DesktopStrings = {
   limited: 'An elevated window is blocking input.',
   asleep: 'Wake the display on the computer.',
   compatibility: 'Using compatibility video mode.',
-  reset: 'Reset zoom',
 };
 
 const ZH_DESKTOP: DesktopStrings = {
@@ -221,10 +215,8 @@ const ZH_DESKTOP: DesktopStrings = {
   retry: '重试',
   leave: '关闭',
   takeOver: '接管',
-  request: '申请控制',
-  view: '仅查看',
-  inUse: '%s 正在控制',
-  operator: '智能体正在控制',
+  inUse: '正在由 %s 控制',
+  operator: '正在由智能体控制',
   stats: '连接详情',
   speed: '码率',
   frames: '帧率',
@@ -235,40 +227,50 @@ const ZH_DESKTOP: DesktopStrings = {
   limited: '管理员窗口阻止了远程输入。',
   asleep: '请唤醒电脑显示器。',
   compatibility: '已切换到兼容视频模式。',
-  reset: '还原缩放',
 };
 
 export function desktopStrings(language: string): DesktopStrings {
   return language.toLowerCase().startsWith('zh') ? ZH_DESKTOP : EN_DESKTOP;
 }
 
-export interface RemoteDesktopToolbarCopy {
-  controls: string;
-  collapse: string;
+export interface DesktopControlsStrings {
+  windows: string;
+  desktop: string;
   keyboard: string;
-  closeKeyboard: string;
-  placeholder: string;
-  send: string;
+  controls: string;
+  left: string;
+  right: string;
+  middle: string;
+  wheel: string;
+  viewing: string;
+  taken: string;
+  takenByAgent: string;
+  waiting: string;
+  hidden: string;
+  disconnect: string;
+  rotate: string;
+  viewOnly: string;
+  display: string;
+  fit: string;
+  touch: string;
+  pointer: string;
+  buttons: string;
   shortcuts: string;
   copy: string;
   paste: string;
   undo: string;
   switchApp: string;
-  pastePhone: string;
-  noText: string;
-  pasteFailed: string;
-  release: string;
-  trackpad: string;
-  direct: string;
   quality: string;
   smooth: string;
   auto: string;
   crisp: string;
   native: string;
-  lock: string;
-  readOnly: string;
-  rotate: string;
-  display: string;
+  pastePhone: string;
+  noText: string;
+  pasteFailed: string;
+  release: string;
+  released: string;
+  hide: string;
   modifierHint: string;
   locked: string;
   active: string;
@@ -276,33 +278,44 @@ export interface RemoteDesktopToolbarCopy {
   enter: string;
 }
 
-const EN_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
-  controls: 'Controls',
-  collapse: 'Collapse toolbar',
+const EN_CONTROLS: DesktopControlsStrings = {
+  windows: 'All windows',
+  desktop: 'Desktop',
   keyboard: 'Keyboard',
-  closeKeyboard: 'Hide keyboard',
-  placeholder: 'Type or dictate text to send…',
-  send: 'Send',
+  controls: 'Controls',
+  left: 'Left mouse button',
+  right: 'Right mouse button',
+  middle: 'Middle mouse button',
+  wheel: 'Scroll wheel',
+  viewing: 'View only is on. Turn it off in Controls first.',
+  taken: '%s has control. Take over in Controls first.',
+  takenByAgent: 'An agent has control. Take over in Controls first.',
+  waiting: 'The desktop isn’t connected yet.',
+  hidden: 'Controls hidden. Tap with three fingers to bring them back.',
+  disconnect: 'Disconnect',
+  rotate: 'Rotate screen',
+  viewOnly: 'View only',
+  display: 'Switch display',
+  fit: 'Fit screen',
+  touch: 'Touch',
+  pointer: 'Pointer',
+  buttons: 'Show mouse buttons',
   shortcuts: 'Shortcuts',
   copy: 'Copy',
   paste: 'Paste',
   undo: 'Undo',
-  switchApp: 'Switch app',
-  pastePhone: 'Paste phone text to computer',
-  noText: 'No plain text to paste',
-  pasteFailed: 'Couldn’t paste text',
-  release: 'Release all keys',
-  trackpad: 'Trackpad',
-  direct: 'Direct touch',
+  switchApp: 'Switch App',
   quality: 'Quality',
   smooth: 'Smooth',
   auto: 'Auto',
   crisp: 'Crisp',
   native: 'Native',
-  lock: 'Lock',
-  readOnly: 'Read-only',
-  rotate: 'Rotate screen',
-  display: 'Display',
+  pastePhone: 'Paste the phone’s text',
+  noText: 'No plain text to paste',
+  pasteFailed: 'Couldn’t paste text',
+  release: 'Release all keys',
+  released: 'All keys released',
+  hide: 'Hide keyboard',
   modifierHint: 'Tap for the next key or click. Double-tap to lock.',
   locked: 'Locked',
   active: 'Active',
@@ -310,40 +323,51 @@ const EN_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
   enter: 'Enter',
 };
 
-const ZH_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
-  controls: '控制栏',
-  collapse: '收起工具栏',
+const ZH_CONTROLS: DesktopControlsStrings = {
+  windows: '展开所有窗口',
+  desktop: '显示桌面',
   keyboard: '键盘',
-  closeKeyboard: '收起键盘',
-  placeholder: '输入或听写要发送的文字…',
-  send: '发送',
+  controls: '操作',
+  left: '鼠标左键',
+  right: '鼠标右键',
+  middle: '鼠标中键',
+  wheel: '滚轮',
+  viewing: '现在是仅观看，先在「操作」里关掉。',
+  taken: '正在由 %s 控制，先在「操作」里接管。',
+  takenByAgent: '正在由智能体控制，先在「操作」里接管。',
+  waiting: '还没连上电脑。',
+  hidden: '按键已隐藏，三指点一下可以恢复。',
+  disconnect: '断开',
+  rotate: '旋转屏幕',
+  viewOnly: '仅观看',
+  display: '换显示器',
+  fit: '适合屏幕',
+  touch: '屏幕触控',
+  pointer: '鼠标指针',
+  buttons: '显示鼠标按键',
   shortcuts: '快捷键',
   copy: '复制',
   paste: '粘贴',
   undo: '撤销',
   switchApp: '切换应用',
-  pastePhone: '粘贴手机文字到电脑',
-  noText: '没有可粘贴的纯文本',
-  pasteFailed: '无法粘贴文字',
-  release: '释放所有按键',
-  trackpad: '触控板',
-  direct: '直触',
   quality: '画质',
   smooth: '流畅',
   auto: '自动',
   crisp: '清晰',
   native: '原画',
-  lock: '锁定',
-  readOnly: '只读',
-  rotate: '旋转屏幕',
-  display: '显示器',
-  modifierHint: '轻点用于下一次按键或点击，连点两次锁定。',
+  pastePhone: '粘贴手机上的文字',
+  noText: '没有可粘贴的纯文本',
+  pasteFailed: '无法粘贴文字',
+  release: '松开所有按键',
+  released: '已松开所有按键',
+  hide: '收起键盘',
+  modifierHint: '点一下管下一次按键或点击，连点两下锁住。',
   locked: '已锁定',
   active: '已启用',
   backspace: '退格',
   enter: '回车',
 };
 
-export function remoteDesktopToolbarCopy(language: string): RemoteDesktopToolbarCopy {
-  return language.toLowerCase().startsWith('zh') ? ZH_DESKTOP_TOOLBAR : EN_DESKTOP_TOOLBAR;
+export function desktopControlsStrings(language: string): DesktopControlsStrings {
+  return language.toLowerCase().startsWith('zh') ? ZH_CONTROLS : EN_CONTROLS;
 }

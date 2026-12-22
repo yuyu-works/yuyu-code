@@ -42,6 +42,7 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostWords } from '@renderer/lib/host-words'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -926,7 +927,10 @@ function MergeCard({
       title={t('merge.title')}
       body={
         <>
-          <span>{need.error ?? t('merge.body', { count: need.conflicts.length })}</span>
+          <span>
+            {hostWords(need.error, need.errorCode, need.errorParams) ??
+              t('merge.body', { count: need.conflicts.length })}
+          </span>
           {need.conflicts.length > 0 && (
             <span className="mt-1 flex flex-col font-mono text-code text-(--thread-muted)">
               {need.conflicts.map((file) => (

@@ -44,14 +44,29 @@ struct WelcomeView: View {
   @State private var forward = true
   @State private var failure: SignInFailure?
   @State private var pairing: PairingStart?
+  /// The pages on top of the steps, which add a company server.
+  @State private var serverPath: [AppRoute] = []
   @State private var restored = false
 
   private var step: OnboardingStep { steps.last ?? .welcome }
   private var previous: OnboardingStep? { steps.dropLast().last }
 
   var body: some View {
+    if app.teamInstancesEnabled {
+      NavigationStack(path: $serverPath) {
+        pages
+          .toolbar(.hidden, for: .navigationBar)
+          .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
+      }
+      .tint(Palette.control)
+    } else {
+      pages
+    }
+  }
+
+  private var pages: some View {
     GeometryReader { proxy in
-      let stage = onboardingStageHeight(step.stage, in: proxy)
+      let stage = onboardingStageHeight(design(in: proxy), in: proxy)
       ZStack(alignment: .top) {
         OnboardingInk.page
         OnboardingSky()
@@ -118,6 +133,14 @@ struct WelcomeView: View {
 
   // MARK: Steps
 
+  /// How tall the step's picture is drawn. It gives way to the link for a company server, so that both ways to
+  /// use the app still show whole.
+  private func design(in proxy: GeometryProxy) -> CGFloat {
+    guard step == .choose, app.teamInstancesEnabled else { return step.stage }
+    let screen = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
+    return min(step.stage, max(120, screen - 684))
+  }
+
   /// The step's picture on its patch of snow, in a card above the step's words.
   private var stageView: AnyView {
     switch step {
@@ -136,9 +159,11 @@ struct WelcomeView: View {
   @ViewBuilder private var content: some View {
     switch step {
     case .welcome:
-      OnboardingWelcome { go(.choose) }
+      OnboardingWelcome(start: start)
     case .choose:
-      OnboardingChoose(choice: choice, pick: pick, next: chosen)
+      OnboardingChoose(
+        choice: choice, pick: pick, next: chosen,
+        addCompanyServer: app.teamInstancesEnabled ? { addCompanyServer() } : nil)
     case .signIn:
       OnboardingSignIn(progress: progress(2), signIn: signIn)
     case .deviceLimit:
@@ -198,6 +223,20 @@ struct WelcomeView: View {
   }
 
   // MARK: What the steps do
+
+  /// Straight to the company's server where device management allows no other.
+  private func start() {
+    guard app.teamInstancesEnabled, let managed = app.instanceStore.managedConfig, !managed.allowOfficial else {
+      return go(.choose)
+    }
+    if managed.isMalformed { serverPath = [.you(.serverState)] } else { addCompanyServer() }
+  }
+
+  /// These steps end once the user is signed in to the server; until then they are there to go back to.
+  private func addCompanyServer() {
+    let flow = AddServerFlow(app: app, path: $serverPath, onboarding: true, finished: finish)
+    serverPath = [.addServer(flow.firstPage)]
+  }
 
   private func pick(_ way: OnboardingWay) {
     withAnimation(.easeInOut(duration: 0.45)) { choice = way }

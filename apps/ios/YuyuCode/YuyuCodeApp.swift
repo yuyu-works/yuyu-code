@@ -210,6 +210,7 @@ struct RootView: View {
       if opened != nil && app.sample != nil { app.exitSample() }
     }
     .linkConfirmation()
+    .environment(\.openURL, OpenURLAction { LinkConfirmation.shared.route($0) })
   }
 }
 

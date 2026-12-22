@@ -2,6 +2,7 @@ import { createElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { BotHandoffView, BotRequest, BotView } from '@shared/bots'
 import { PortRequestError } from '@shared/port-rpc'
 import {
   MAX_PROJECT_SCRIPTS,
@@ -10,10 +11,16 @@ import {
   type ProjectScriptErrorCode,
 } from '@shared/project-scripts'
 import type { SshAuditRecord } from '@shared/ssh-vault'
-import type { SshAccessEntry } from '@shared/thread'
+import type { BotReceiptJob, SshAccessEntry } from '@shared/thread'
 import { ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
+import { HandoffTaskRow } from '@renderer/features/bots/bot-handoff-task-row'
 import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
+import {
+  HandoffResultCard,
+  HandoffSentCard,
+} from '@renderer/features/session/entries/handoff-cards'
+import { PersonalWorkTicket } from '@renderer/features/session/entries/personal-routing-ticket'
 import { SshAccessCard } from '@renderer/features/session/entries/ssh-access-entry'
 import { GenUiNodeView } from '@renderer/features/session/genui/genui-nodes'
 import {
@@ -27,6 +34,8 @@ import { SessionWorkspacePopoverContent } from '@renderer/features/session/sessi
 import { SshAuditRecordRow } from '@renderer/features/settings/ssh-servers/ssh-audit-page'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { projectScriptErrorDescriptor, upsertProjectScript } from '@renderer/lib/workspace-popover'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import {
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
@@ -35,6 +44,7 @@ import {
 
 vi.mock('@renderer/components/ui/protected-surface', () => ({
   ProtectedSurface: ({ children }: { children?: ReactNode }) => children ?? null,
+  useProtectedContainer: () => undefined,
 }))
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -59,10 +69,14 @@ vi.mock('@renderer/lib/platform', () => ({
 
 const initialLocale = currentLocale()
 const initialRemoteDesktopState = { ...useRemoteDesktopSessionsStore.getInitialState() }
+const initialBotsState = { ...useBotsStore.getInitialState() }
+const initialHostsState = { ...useHostsStore.getInitialState() }
 
 afterEach(() => {
   applyLanguage(initialLocale)
   Object.assign(useRemoteDesktopSessionsStore.getInitialState(), initialRemoteDesktopState)
+  Object.assign(useBotsStore.getInitialState(), initialBotsState)
+  Object.assign(useHostsStore.getInitialState(), initialHostsState)
   vi.unstubAllGlobals()
 })
 
@@ -450,6 +464,329 @@ describe('renderer i18n regressions', () => {
 
       expect(refresh).not.toHaveBeenCalled()
       expect(onError).toHaveBeenCalledWith(expected)
+    },
+  )
+})
+
+describe('a job handed to a Bot that brought nothing back', () => {
+  const TITLE = 'Check the "May" books'
+  const CANCELLED = `Task "${TITLE}" was cancelled.`
+  const EXPIRED = `Task "${TITLE}" expired.`
+  /** What the host says of a part the cancelled work had handed on. */
+  const PARENT_CANCELLED = 'Parent task was cancelled.'
+  const OFFLINE: Partial<BotRequest> = {
+    status: 'expired',
+    error: 'Office Mac did not come back online within 24 hours.',
+    errorCode: 'bot_offline',
+    errorParams: { host: 'Office Mac', hours: 24 },
+  }
+  const NO_ANSWER: Partial<BotRequest> = {
+    status: 'expired',
+    error: 'No one answered within 24 hours.',
+    errorCode: 'bot_no_answer',
+    errorParams: { hours: 24 },
+  }
+  /** Work that is done and waits for the user to choose how it is delivered. */
+  const UNDECIDED: BotRequest['delivery'] = {
+    summary: 'Ready to merge',
+    checks: [],
+    checksMs: null,
+    rule: null,
+    steps: [],
+    base: 'main',
+    added: 12,
+    removed: 4,
+    files: 2,
+    reportedAt: 5_000,
+  }
+  const COPY = {
+    en: {
+      cancelled: 'Cancelled',
+      expired: 'Expired',
+      failed: ['could not finish', 'Couldn\u2019t finish', 'Not done'],
+      offline: 'Office Mac stayed offline',
+      noAnswer: 'No one answered within 24 hours',
+      queued: 'Waited in line for 24 hours without its turn',
+      giveToOther: ['Hand to another Bot', 'Reassign'],
+    },
+    'zh-CN': {
+      cancelled: '已取消',
+      expired: '过期了',
+      failed: ['没做成'],
+      offline: 'Office Mac 一直没上线',
+      noAnswer: '24 小时内没人回应',
+      queued: '排了 24 小时还没轮到',
+      giveToOther: ['交给别人', '改派'],
+    },
+  } as const
+
+  const request = (extra: Partial<BotRequest>): BotRequest => ({
+    id: 'req-1',
+    botId: 'bot-ops',
+    title: TITLE,
+    prompt: TITLE,
+    source: { kind: 'handoff', handoffId: 'ho-1' },
+    targetHostId: 'host-office',
+    targetHostName: 'Office Mac',
+    targetPlatform: 'darwin',
+    projectPath: '/work/books',
+    projectName: 'books',
+    agentId: 'claude-code',
+    model: null,
+    scope: { level: 'edit', web: true },
+    worktree: false,
+    branch: null,
+    sessionId: null,
+    status: 'failed',
+    summary: null,
+    error: null,
+    dedupKey: null,
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    startedAt: null,
+    endedAt: 5_000,
+    archivedAt: null,
+    ...extra,
+  })
+
+  /**
+   * Puts the job in the stores. `assistant: false` is a host with the feature off, and
+   * `kept: false` one whose ledger no longer has the job.
+   */
+  function seed(
+    work: Partial<BotRequest> | null,
+    {
+      assistant = true,
+      kept = true,
+      handoff = {},
+    }: { assistant?: boolean; kept?: boolean; handoff?: Partial<BotHandoffView> },
+  ): { bot: BotView; handoff: BotHandoffView } {
+    const view: BotHandoffView = {
+      id: 'ho-1',
+      fromBotId: 'bot-me',
+      toBotId: 'bot-ops',
+      fromSessionId: 's-me',
+      title: TITLE,
+      status: 'failed',
+      chain: ['bot-me', 'bot-ops'],
+      createdAt: 1_000,
+      endedAt: 5_000,
+      ...handoff,
+    }
+    const bot = (id: string, name: string, mainSessionId: string): BotView =>
+      ({
+        id,
+        name,
+        mainSessionId,
+        createdAt: 1_000,
+        handoffs: kept ? [view] : [],
+      }) as unknown as BotView
+    const me = bot('bot-me', 'Assistant', 's-me')
+    Object.assign(useBotsStore.getInitialState(), {
+      byId: { 'bot-me': me, 'bot-ops': bot('bot-ops', 'Ops', 's-ops') },
+      homes: { 'bot-me': null, 'bot-ops': null },
+      requestsById: work ? { 'req-1': request(work) } : {},
+      personalBotByHost: { '': 'bot-me' },
+    })
+    Object.assign(useHostsStore.getInitialState(), {
+      status: { self: { features: assistant ? ['personal-agent-v1'] : [] }, hosts: [] },
+    })
+    return { bot: me, handoff: view }
+  }
+
+  /** `sessionId` is the sender's, the assistant's chat unless a test names another. */
+  type CardOptions = Parameters<typeof seed>[1] & { sessionId?: string }
+
+  function resultCard(
+    result: string,
+    work: Partial<BotRequest> | null,
+    { sessionId = 's-me', ...options }: CardOptions = {},
+  ): string {
+    seed(work, options)
+    return render(
+      createElement(HandoffResultCard, {
+        sessionId,
+        handoff: {
+          id: 'ho-1',
+          botId: 'bot-ops',
+          name: 'Ops',
+          title: TITLE,
+          status: 'failed',
+          result,
+          tookMs: 0,
+        },
+      }),
+    )
+  }
+
+  function sentCard(
+    summary: string | null,
+    work: Partial<BotRequest> | null,
+    { sessionId = 's-me', ...options }: CardOptions = {},
+  ): string {
+    seed(work, options)
+    return render(
+      createElement(HandoffSentCard, {
+        sessionId,
+        entry: {
+          kind: 'bot_handoff',
+          id: 'entry-1',
+          handoffId: 'ho-1',
+          botId: 'bot-ops',
+          botName: 'Ops',
+          botHandle: 'ops',
+          botSessionId: null,
+          prompt: TITLE,
+          title: TITLE,
+          status: 'failed',
+          summary,
+          after: null,
+        },
+      }),
+    )
+  }
+
+  it.each(['en', 'zh-CN'] as const)(
+    'says Cancelled and asks for nothing more in %s',
+    (language) => {
+      applyLanguage(language)
+      const copy = COPY[language]
+      for (const html of [
+        resultCard(CANCELLED, { status: 'cancelled' }),
+        // Its request was run again since, or is gone, with all the host kept of the job.
+        resultCard(CANCELLED, { status: 'delivered' }),
+        resultCard(CANCELLED, { status: 'delivered', delivery: UNDECIDED }),
+        resultCard(CANCELLED, null),
+        resultCard(CANCELLED, null, { kept: false }),
+        sentCard(CANCELLED, { status: 'cancelled' }),
+      ]) {
+        expect(html).toContain(copy.cancelled)
+        expect(html).not.toContain('was cancelled')
+        for (const word of [...copy.failed, ...copy.giveToOther]) expect(html).not.toContain(word)
+      }
+    },
+  )
+
+  it.each(['en', 'zh-CN'] as const)('says why it expired in %s', (language) => {
+    applyLanguage(language)
+    const copy = COPY[language]
+    const job: BotReceiptJob = {
+      requestId: 'req-1',
+      title: TITLE,
+      agentId: 'claude-code',
+      targetHostId: 'host-office',
+      targetHostName: 'Office Mac',
+      projectPath: '/work/books',
+      projectName: 'books',
+      branch: null,
+      sessionId: null,
+      status: 'expired',
+    }
+    const ownWork = (work: Partial<BotRequest>): string => {
+      seed({ ...work, botId: 'bot-me', source: { kind: 'main' } }, {})
+      return render(createElement(PersonalWorkTicket, { botId: 'bot-me', sessionId: 's-me', job }))
+    }
+    for (const [work, reason, other] of [
+      [OFFLINE, copy.offline, copy.noAnswer],
+      [NO_ANSWER, copy.noAnswer, copy.offline],
+    ] as const) {
+      const givenOn = resultCard(EXPIRED, work, {
+        handoff: { reassignedTo: { kind: 'bot', botId: 'bot-qa', botName: 'QA', at: 6_000 } },
+      })
+      for (const html of [
+        resultCard(EXPIRED, work),
+        resultCard(EXPIRED, work, { kept: false }),
+        sentCard(EXPIRED, work),
+        ownWork(work),
+        givenOn,
+      ]) {
+        expect(html).toContain(copy.expired)
+        expect(html).toContain(reason)
+        expect(html).not.toContain(other)
+        expect(html).not.toContain('expired.')
+      }
+      expect(resultCard(EXPIRED, work)).toContain(copy.giveToOther[0])
+      expect(givenOn).not.toContain(copy.giveToOther[0])
+    }
+    // The Bot's own account stays under the reason.
+    const words = 'I will look at the books once it is back.'
+    const told = resultCard(words, OFFLINE)
+    expect(told).toContain(copy.offline)
+    expect(told).toContain(words)
+    // This one the host words in its own language, and its key words it in this one.
+    for (const error of [COPY.en.queued, COPY['zh-CN'].queued]) {
+      const line = resultCard(EXPIRED, {
+        status: 'expired',
+        error,
+        errorCode: 'bot.work.queueExpiredError',
+      })
+      expect(line).toContain(copy.queued)
+      expect(line).not.toContain(copy.offline)
+    }
+  })
+
+  it.each(['en', 'zh-CN'] as const)('keeps a Bot’s own words as a failure in %s', (language) => {
+    applyLanguage(language)
+    const words = 'The task was cancelled by the bank, so there is nothing to check.'
+    const html = resultCard(words, { status: 'failed', error: 'No statement.' })
+    expect(html).toContain(COPY[language].failed[0])
+    expect(html).toContain(words)
+    expect(html).toContain(COPY[language].giveToOther[0])
+  })
+
+  it.each(['en', 'zh-CN'] as const)(
+    'says the same of a job another Bot or a session handed out in %s',
+    (language) => {
+      applyLanguage(language)
+      const copy = COPY[language]
+      const words = 'The bank sent no statement.'
+      for (const sender of [{ assistant: false }, { sessionId: 's-own' }]) {
+        for (const html of [
+          resultCard(CANCELLED, { status: 'cancelled' }, sender),
+          resultCard(CANCELLED, null, sender),
+          sentCard(CANCELLED, { status: 'cancelled' }, sender),
+          sentCard(PARENT_CANCELLED, null, sender),
+        ]) {
+          expect(html).toContain(copy.cancelled)
+          expect(html).not.toContain('was cancelled')
+          for (const word of copy.failed) expect(html).not.toContain(word)
+        }
+        for (const [work, reason] of [
+          [OFFLINE, copy.offline],
+          [NO_ANSWER, copy.noAnswer],
+        ] as const) {
+          const back = resultCard(EXPIRED, work, sender)
+          expect(back).toContain(reason)
+          for (const html of [back, sentCard(EXPIRED, work, sender)]) {
+            expect(html).toContain(copy.expired)
+            expect(html).not.toContain('expired.')
+            for (const word of copy.failed) expect(html).not.toContain(word)
+          }
+        }
+        const back = resultCard(words, { status: 'failed' }, sender)
+        expect(back).toContain(words)
+        for (const html of [back, sentCard(words, { status: 'failed' }, sender)]) {
+          expect(copy.failed.some((word) => html.includes(word))).toBe(true)
+        }
+      }
+    },
+  )
+
+  it.each(['en', 'zh-CN'] as const)(
+    'tells a cancelled job from a failed one in the Tasks of every Bot in %s',
+    (language) => {
+      applyLanguage(language)
+      const copy = COPY[language]
+      const row = (work: Partial<BotRequest>, assistant: boolean): string =>
+        render(createElement(HandoffTaskRow, seed(work, { assistant })))
+      for (const assistant of [true, false]) {
+        const cancelled = row({ status: 'cancelled' }, assistant)
+        expect(cancelled).toContain(copy.cancelled)
+        for (const word of copy.failed) expect(cancelled).not.toContain(word)
+        const failed = row({ status: 'failed' }, assistant)
+        expect(copy.failed.some((word) => failed.includes(word))).toBe(true)
+        expect(failed).not.toContain(copy.cancelled)
+      }
     },
   )
 })

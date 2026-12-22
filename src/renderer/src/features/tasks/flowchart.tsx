@@ -77,6 +77,7 @@ import {
   outcomeTitle,
   pickedByText,
   pickLine,
+  pickReason,
   stepHostLabel,
   stepTitle,
   stepWord,
@@ -668,7 +669,7 @@ function StepCard({
             })
           : null
   const [see, again] = besideText(facts, index, t) ?? [null, null]
-  const reason = round?.reason ?? facts.waiting?.pick?.reason
+  const reason = pickReason(round) ?? pickReason(facts.waiting?.pick)
   const action = canOpenSession
     ? t('asking.open')
     : canPin

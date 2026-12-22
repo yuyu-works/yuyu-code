@@ -14,6 +14,7 @@ import type {
   InstanceRecovery,
   ManagedDevicePolicy,
   SavedInstanceRecord,
+  ServerProbeErrorCode,
 } from './types'
 
 /** Company servers a client saves at most, the same on every client. The official service is extra. */
@@ -68,6 +69,12 @@ export interface NormalizeOriginOptions {
   allowLoopbackHttp?: boolean
 }
 
+/** Bare hostnames (e.g. `yuyu.company.example`) default to https:// for convenience. */
+function parseAddress(trimmed: string): URL | null {
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
+  return URL.parse(/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`)
+}
+
 /**
  * Normalizes a server address into a canonical origin (`https://host[:port]`), rejecting
  * credentials, non-root paths, query strings, fragments, and plaintext non-loopback HTTP.
@@ -76,11 +83,7 @@ export function normalizeInstanceOrigin(
   raw: string,
   options?: NormalizeOriginOptions,
 ): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
-  // Bare hostnames (e.g. `yuyu.company.example`) default to https:// for convenience.
-  const withScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`
-  const parsed = URL.parse(withScheme)
+  const parsed = parseAddress(raw.trim())
   if (!parsed) return null
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
   if (parsed.pathname !== '/' && parsed.pathname !== '') return null
@@ -98,6 +101,15 @@ export function normalizeInstanceOrigin(
     return `http://${parsed.hostname.toLowerCase()}${port}`
   }
   return null
+}
+
+/** What to tell the user about text that is neither a server address nor setup text. */
+export function serverAddressError(raw: string): ServerProbeErrorCode {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('{') || /^yuyu:\/\//i.test(trimmed)) return 'invalid-config'
+  if (/^http:\/\//i.test(trimmed)) return 'http-not-allowed'
+  // An https address is refused only for what surrounds its origin: a path, a query or a user name.
+  return parseAddress(trimmed)?.protocol === 'https:' ? 'has-path' : 'invalid-url'
 }
 
 /** Parses three-part numeric semver (`major.minor.patch`) into integers, or null. */

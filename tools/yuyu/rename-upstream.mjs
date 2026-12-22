@@ -42,6 +42,9 @@ const replacedAvatars = new Set([
 ])
 
 export function renamePath(path) {
+  // Our Chinese READMEs are README.md, so a change to upstream's would conflict with a file we do
+  // not have. The sync still lists what changes in its English ones.
+  if (/(^|\/)README\.zh-CN\.md$/.test(path)) return null
   const rule = rules(path)
   const renamed = rule ? rule.renamePath(path) : path
   return replacedAvatars.has(renamed) ? null : renamed
@@ -78,7 +81,7 @@ function renameText(path, text) {
       .replaceAll('apps/ios/Kettu/', 'apps/ios/YuyuCode/')
       .replaceAll('/assets/kettu-', '/assets/yuyu-')
   }
-  if (/^apps\/(android|ios)\/(README(\.zh-CN)?|AGENTS|CLAUDE|SECURITY)\.md$/.test(path)) {
+  if (/^apps\/(android|ios)\/(README(\.en)?|AGENTS|CLAUDE|SECURITY)\.md$/.test(path)) {
     return text
       .replaceAll('assets/kettu-icon.svg', 'assets/yuyu-icon.svg')
       .replaceAll(':kettu-kit', ':yuyu-kit')

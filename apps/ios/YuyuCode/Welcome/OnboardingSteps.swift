@@ -253,6 +253,7 @@ struct OnboardingChoose: View {
   let choice: OnboardingWay?
   let pick: (OnboardingWay) -> Void
   let next: () -> Void
+  var addCompanyServer: (() -> Void)? = nil
 
   var body: some View {
     OnboardingContent(
@@ -290,6 +291,16 @@ struct OnboardingChoose: View {
       }
       .padding(.top, 12)
     } actions: {
+      if let addCompanyServer {
+        // Under the cards, where it shows however far they scroll.
+        Button(action: addCompanyServer) {
+          Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
+            .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.startText)
+      }
       Button("Continue", action: next).buttonStyle(.primary(.large, fill: true)).disabled(choice == nil)
     }
   }

@@ -146,6 +146,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
 
 // ============================================================================
@@ -3670,6 +3671,7 @@ private fun localizedPermissionFallback(key: String, zhFallback: String): String
 }
 
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+    option.wordedName?.let { return it }
     val trimmed = option.name.trim()
     val lowered = trimmed.lowercase(java.util.Locale.US)
     when (option.id) {

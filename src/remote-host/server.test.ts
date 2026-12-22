@@ -366,6 +366,7 @@ describe('a paired device', () => {
         'session-authorized-root',
         'session-existing-worktree',
         'session-settle',
+        'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
         'response-stream',
@@ -634,6 +635,7 @@ describe("a device's notifications", () => {
         'session-authorized-root',
         'session-existing-worktree',
         'session-settle',
+        'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
         'response-stream',
@@ -684,6 +686,7 @@ describe("a device's notifications", () => {
         'session-authorized-root',
         'session-existing-worktree',
         'session-settle',
+        'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
         'response-stream',
@@ -711,6 +714,7 @@ describe("a device's notifications", () => {
         'session-authorized-root',
         'session-existing-worktree',
         'session-settle',
+        'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
         'response-stream',
@@ -804,6 +808,7 @@ describe("a device's notifications", () => {
     await phone.port.request('sessions.show', { sessionIds: [] })
     ports[0]!.send(patch(1, 90 * 1024))
     await phone.port.request('sessions.show', { sessionIds: ['a'] })
+    await phone.ack()
     ports[0]!.send(patch(2, 300 * 1024))
     await phone.port.request('sessions.show', { sessionIds: ['a'] })
     expect(phone.port.events.map((event) => event.type)).toEqual([
@@ -3168,6 +3173,7 @@ describe('control lane file.read and file.archive', () => {
         'session-authorized-root',
         'session-existing-worktree',
         'session-settle',
+        'session-top-level',
       ]),
     )
 

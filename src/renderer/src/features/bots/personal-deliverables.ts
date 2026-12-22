@@ -251,7 +251,18 @@ export function resolveHandoffDisplayTarget(params: {
 }
 
 export type HandoffEffectiveTone =
-  'running' | 'queued' | 'waiting_host' | 'needs_you' | 'done' | 'failed' | 'expired' | 'reassigned'
+  | 'running'
+  | 'queued'
+  | 'waiting_host'
+  | 'needs_you'
+  | 'done'
+  | 'failed'
+  | 'expired'
+  | 'cancelled'
+  | 'reassigned'
+
+/** The endings a host reports as `failed` although nothing went wrong in the work. */
+export type HandoffEnding = 'expired' | 'cancelled'
 
 export type HandoffTaskGroup = 'you' | 'running' | 'queued' | 'host' | 'done'
 
@@ -260,9 +271,21 @@ export interface HandoffEffectiveState {
   taskGroup: HandoffTaskGroup
   linkedRequest: BotRequest | undefined
   primaryDispatch: BotHandoffDispatchRef | undefined
+  /**
+   * Set when a job reported as `failed` expired or was cancelled, also once it was run again or
+   * given to another Bot: its report stays in the chat.
+   */
+  ended?: HandoffEnding
 }
 
-const HOST_EXPIRED_SUMMARY_RE = /^Task\s+".+"\s+expired\.?$/i
+const HOST_ENDING_RE = /^(?:Task ".+"|Parent task) (expired|was cancelled)\.$/s
+
+/** Reads the sentence, always English, with which a host closes an expired or cancelled job. */
+export function readHostEnding(text: string | null | undefined): HandoffEnding | null {
+  const match = HOST_ENDING_RE.exec(text?.trim() ?? '')
+  if (!match) return null
+  return match[1] === 'expired' ? 'expired' : 'cancelled'
+}
 
 function requestUrgency(req: BotRequest): number {
   if (
@@ -297,7 +320,7 @@ function dispatchUrgency(status: BotHandoffDispatchRef['status']): number {
  * Derives the real user-facing state and Tasks panel group for an outgoing handoff by consulting
  * linked specialist `BotRequest` records (and `entry.dispatches` when live requests are absent).
  * Ensures handed-off jobs surface "Needs you", "Waiting for computer", "Queued", and localized
- * "Expired" instead of collapsing into generic "Working" or raw English "Failed".
+ * "Expired" and "Cancelled" instead of collapsing into generic "Working" or raw English "Failed".
  */
 export function resolveHandoffEffectiveState(params: {
   handoff?: BotHandoffView
@@ -346,20 +369,35 @@ export function resolveHandoffEffectiveState(params: {
         )[0]
       : undefined
 
+  const settledDone = handoff?.status === 'completed' || entry?.status === 'completed'
+  const settledFailed = !settledDone && (handoff?.status === 'failed' || entry?.status === 'failed')
+  const latestTerminal = [...linkedList]
+    .filter((req) => req.status === 'expired' || req.status === 'failed')
+    .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt))[0]
+  const hostEnding = readHostEnding(entrySummary ?? entry?.summary)
+  // The host's sentence counts first, because the user may have run the request again since. The
+  // urgency order puts `cancelled` last, so it only tells when no other job failed or expired.
+  const lastStatus =
+    hostEnding ?? latestTerminal?.status ?? primaryDispatch?.status ?? linkedRequest?.status
+  const ended =
+    settledFailed && (lastStatus === 'expired' || lastStatus === 'cancelled')
+      ? lastStatus
+      : undefined
+
   const reassignedTo = handoff?.reassignedTo ?? readReassignedTo(entry)
   if (reassignedTo) {
-    return { tone: 'reassigned', taskGroup: 'done', linkedRequest, primaryDispatch }
+    return {
+      tone: 'reassigned',
+      taskGroup: 'done',
+      linkedRequest: ended ? (latestTerminal ?? linkedRequest) : linkedRequest,
+      primaryDispatch,
+      ended,
+    }
   }
-
-  const rawSummary = (entrySummary ?? entry?.summary ?? '').trim()
-  const summaryLooksExpired = HOST_EXPIRED_SUMMARY_RE.test(rawSummary)
 
   // Settled handoffs take precedence over stale/historical linked requests so a completed
   // multi-dispatch handoff is never overwritten by an earlier `expired` or lagging request.
   // Only a `delivered` request awaiting a delivery choice (`choose`) keeps `needs_you`.
-  const settledFailed = handoff?.status === 'failed' || entry?.status === 'failed'
-  const settledDone = handoff?.status === 'completed' || entry?.status === 'completed'
-
   if (settledDone || settledFailed) {
     const chooseDeliveryReq = linkedList.find(
       (req) => req.status === 'delivered' && botDeliveryOutcome(req.delivery)?.kind === 'choose',
@@ -370,6 +408,7 @@ export function resolveHandoffEffectiveState(params: {
         taskGroup: 'you',
         linkedRequest: chooseDeliveryReq,
         primaryDispatch,
+        ended,
       }
     }
     if (settledDone) {
@@ -383,18 +422,12 @@ export function resolveHandoffEffectiveState(params: {
         primaryDispatch,
       }
     }
-    const latestTerminal = [...linkedList]
-      .filter((req) => req.status === 'expired' || req.status === 'failed')
-      .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt))[0]
-    const isExpired =
-      summaryLooksExpired ||
-      latestTerminal?.status === 'expired' ||
-      (!latestTerminal && primaryDispatch?.status === 'expired')
     return {
-      tone: isExpired ? 'expired' : 'failed',
+      tone: ended ?? 'failed',
       taskGroup: 'done',
       linkedRequest: latestTerminal ?? linkedRequest,
       primaryDispatch,
+      ended,
     }
   }
 
@@ -422,7 +455,7 @@ export function resolveHandoffEffectiveState(params: {
     }
     if (st === 'failed') {
       return {
-        tone: summaryLooksExpired ? 'expired' : 'failed',
+        tone: hostEnding === 'expired' ? 'expired' : 'failed',
         taskGroup: 'done',
         linkedRequest,
         primaryDispatch,
