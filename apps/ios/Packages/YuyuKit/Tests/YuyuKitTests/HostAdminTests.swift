@@ -128,6 +128,16 @@ private let settings: JSONValue = [
     await #expect(throws: ReportNotSubmitted(reason: "signed_out")) { try await client.submitReport("r1") }
   }
 
+  /// Without a way the computer picks it, as for a program it installs again.
+  @Test func asksForAnInstallByTheWayItNamesOrByNone() async throws {
+    let channel = RecordingChannel()
+    let client = HostClient(channel: channel)
+    try await client.installAgent("opencode")
+    try await client.installAgent("opencode", method: "npm")
+    #expect(channel.requests.map(\.method) == ["agents.install", "agents.install"])
+    #expect(channel.requests.map(\.params) == [["agentId": "opencode"], ["agentId": "opencode", "method": "npm"]])
+  }
+
   @Test func keepsTheHostsReportQuotaMessage() async {
     let channel = RecordingChannel([
       "host.submitReport": ["ok": false, "reason": "report_quota_exceeded", "message": "No room left."]

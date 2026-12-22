@@ -1022,6 +1022,7 @@ describe('Doubao CLI ACP launch', () => {
     expect(await detectAgent(DOUBAO, ctx)).toMatchObject({
       state: 'available',
       cli: { path: entry, version: '2.41.1' },
+      cliLauncher: cmd,
       spec: {
         command: ctx.node.nodePath,
         args: [entry, ...args],
@@ -1131,6 +1132,7 @@ describe('CODEX Windows npm shim, hoisted/stale platform packages, and standalon
     expect(found).toEqual({
       installed: { path: hoistedExe, version: '0.178.0', variable: null, problem: null },
       env: { CODEX_MANAGED_BY_NPM: '1', CODEX_MANAGED_PACKAGE_ROOT: codexPkgRoot },
+      launcher: codexCmd,
     })
   })
 

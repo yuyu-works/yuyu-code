@@ -408,6 +408,11 @@
     "about": {
       "doubao": "ByteDance’s official Doubao agent CLI for terminal and automation workflows.",
       "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+    },
+    "reinstall": {
+      "open": "Reinstall…",
+      "title": "Reinstall {{name}}",
+      "body": "The {{name}} on your computer can’t run. Yuyu Code installs it again in the background, the way it was installed before, and detects it again when it is done."
     }
   },
   "onboarding": {

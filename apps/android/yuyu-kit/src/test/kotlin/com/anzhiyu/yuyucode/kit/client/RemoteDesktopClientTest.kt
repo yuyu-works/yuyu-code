@@ -171,7 +171,6 @@ class RemoteDesktopClientTest {
             quality = RemoteDesktopQuality.CRISP,
             codec = RemoteDesktopCodec.H264,
             displayIndex = 0,
-            mapPrimaryModifier = true,
         )
         assertEquals("v-42", opened.viewerId)
         assertEquals(RemoteDesktopMode.VIEW, opened.mode)
@@ -187,7 +186,7 @@ class RemoteDesktopClientTest {
         assertEquals("crisp", openParams.str("quality"))
         assertEquals("h264", openParams.str("codec"))
         assertEquals(0, openParams.int("displayIndex"))
-        assertEquals(true, openParams.bool("mapPrimaryModifier"))
+        assertEquals(false, openParams.bool("mapPrimaryModifier"))
     }
 
     @Test

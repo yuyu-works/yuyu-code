@@ -1032,6 +1032,8 @@ export interface FoundCli {
    * harness's own CLI, so harness self-update commands must not be run against it.
    */
   customLauncher?: true
+  /** yuyu: The file on PATH that starts the program, when it is another one. */
+  launcher?: string
 }
 
 export interface FindCliContext {
@@ -1251,6 +1253,7 @@ async function askCli(
       ...(runner ? { runner } : {}),
       ...(runnerArgs ? { runnerArgs } : {}),
       ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
+      ...(found !== resolved.path ? { launcher: found } : {}),
     },
     desktopApp: false,
   }

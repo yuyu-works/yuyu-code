@@ -16,7 +16,7 @@ The template also accepts `--lang js`. Use a new directory whose name is a valid
 The generated README records the bundled contract digest. The form uses the existing API 1 view.
 Its fake provider saves a two-by-two grayscale image in plugin storage. It needs no account, network
 or credential. The seven cases exercise first use, a saved image, loading, failure, denial, full
-storage and an older host.
+storage and an older host. [Pages and paid jobs](#pages-and-paid-jobs) shows a case for a page.
 
 ### Editing and migration
 
@@ -34,7 +34,7 @@ A call can return `unknown_function`, `permission_denied`, `invalid_params`, `no
 `timeout`, `too_large`, `network_error`, `restricted`, `host_offline`, `unavailable` or `failed` in
 `error.code`. Check capabilities and handle denial before retrying a failed action. The
 reserved semantic theme names are `surface`, `text`, `muted`, `border`, `focus` and `danger`.
-The kit does not ship a renderer or enable new page capabilities.
+The kit does not ship a renderer: install the packed bundle in the app to see a page drawn.
 
 Existing API 1 projects can keep their current layout and local installation path. To try the kit,
 copy just the single entry to the project root and point the manifest script at
@@ -46,18 +46,56 @@ minimum before publication. Do not put real service details into fixtures.
 ### What runs
 
 `dev` installs a checked copy through the local installer in a temporary profile. It prints view
-IDs and kinds, capabilities and aggregate counters. Use `--theme light` or `--theme dark`, and
+IDs and kinds, page IDs, capabilities and aggregate counters. Use `--theme light` or `--theme dark`, and
 `--legacy` to simulate a missing information call. A save stages the next script and its views
 against a copy of temporary storage. Failed checks retain the last active instance. Changed
 declarations and high-risk reloads require stopping, reviewing and restarting. No previous approval
 carries over. No project test data is consulted in watch mode.
 
 `test` takes a list of cases in `tests.json` following `api/testing.d.ts`. Both modes use QuickJS,
-isolated storage and fake services. `--host` adds the client's view and action parsers. Each step
-checks the visible keys and selected field values. Counts cover matched requests for that case.
+isolated storage and fake services. `--host` adds the client's view, page and action parsers. Each
+step checks the visible keys and selected field values. Counts cover matched requests for that case.
+A step names an `event`, or a `tool` of the script to call as an agent does. A tool's text answer is
+checked as `text`.
 Only matching fake responses are available. A custom network target needs a declared URL setting
 and an explicit fixture value. Fake clock values never relax the runtime deadlines.
 
 `pack` writes a fresh directory. Inspect `bundle/` and its sibling `inventory.json` with per-file,
 package and normalized manifest digests and permission details. Only the manifest, compiled script
 and license enter the bundle. Packaging does not publish or approve the result.
+
+### Pages and paid jobs
+
+The kit plays the desktop app, so a plugin may require `yuyu.pages@1`, `yuyu.profiles@1` and
+`yuyu.jobs@1`. `check`, `dev` and `pack` ask each declared page for its first view. A case tests the
+rest: its `profiles` are the services the user set up, and its `jobs` say what becomes of each job
+the script submits, in order.
+
+```json
+[
+  {
+    "fixtures": {
+      "profiles": [{ "id": "mine", "label": "My service", "model": "image-1" }],
+      "jobs": [{ "consent": "confirm", "images": 2 }]
+    },
+    "steps": [
+      {
+        "event": "yuyu.page.action",
+        "payload": { "page": "studio", "action": "generate", "values": { "prompt": "A cat" } },
+        "keys": ["refresh"],
+        "expect": { "refresh": true }
+      }
+    ],
+    "posts": 1,
+    "requests": 1
+  }
+]
+```
+
+The app's own job code checks the request against the manifest and keeps the limits, so a wrong field
+fails here as it does in the app. After a step the kit answers the cost card and lets the job end,
+with `yuyu.job.changed` delivered, before the next step. A job without an entry in `jobs`, or with
+no `consent`, waits at its cost card, and nothing is sent. `posts` counts the confirmed requests: use
+it to prove that nothing is paid for twice. `"restart": true` on a step starts the script again first
+and keeps its storage and jobs. `"desktop": false` in the fixtures plays a computer without the
+desktop app.

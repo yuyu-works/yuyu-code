@@ -66,10 +66,14 @@ function elementToPath(tag, a) {
 
 const entries = []
 for (const [name, entry] of Object.entries(list)) {
-  const exportName = typeof entry === 'string' ? entry : entry.icon
   const fill = typeof entry === 'string' ? false : Boolean(entry.fill)
-  const file = join(huge, exportName.endsWith('Icon') ? exportName : `${exportName}Icon`) + '.js'
-  const { default: elements } = await import(pathToFileURL(file).href)
+  // { "elements": [...] } is a drawing that Hugeicons does not have, in the form it gives its own.
+  let elements = entry.elements
+  if (!elements) {
+    const exportName = typeof entry === 'string' ? entry : entry.icon
+    const file = join(huge, exportName.endsWith('Icon') ? exportName : `${exportName}Icon`) + '.js'
+    elements = (await import(pathToFileURL(file).href)).default
+  }
   const paths = []
   for (const [tag, a] of elements) {
     const d = elementToPath(tag, a)

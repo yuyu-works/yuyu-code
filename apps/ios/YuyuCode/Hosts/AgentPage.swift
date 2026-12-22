@@ -127,7 +127,7 @@ struct AgentPage: View {
         }
         .disabled(admin.settings == nil || busy)
       }
-      if AgentGuide.installKind(agent) == nil && !agent.installsPackage {
+      if agent.installKind == nil && !agent.installsPackage {
         if agent.providers != nil {
           ProvidersSection(
             host: host, agent: agent, adding: $addingProvider, keyFor: $providerKey, failure: $failure)

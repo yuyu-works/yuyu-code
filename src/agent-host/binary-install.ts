@@ -192,7 +192,15 @@ export interface InstallPlan extends AgentInstallMethod {
   tool: string | null
   archive?: ArchivePlan
   /** Direct release-manifest installation when no shell script route applies (e.g. Windows). */
-  manifest?: { spec: ManifestBinarySpec; url: string }
+  manifest?: { spec: ManifestBinarySpec; url: string; targetPath?: string }
+}
+
+/** yuyu: What installs a program that is there and does not run again, the way it was installed. */
+export interface ReinstallPlan
+  extends Omit<InstallPlan, 'id' | 'archive'>, Pick<UpdatePlan, 'first'> {
+  id: Exclude<ProgramMethod, 'archive'>
+  /** The folder its command is in. */
+  folder: string
 }
 
 export interface PlanContext {
@@ -480,7 +488,7 @@ export async function installPlans(
  * PATH afterwards. `npmPrefix` is `npm prefix -g`, asked only for the npm route.
  */
 export async function installedFolder(
-  plan: InstallPlan,
+  plan: InstallPlan | ReinstallPlan,
   installs: BinaryInstalls,
   ctx: { platform: Platform; home: string; npmPrefix(): Promise<string | null> },
 ): Promise<string | null> {
@@ -493,10 +501,11 @@ export async function installedFolder(
  * is npm's global prefix, which only the npm route needs.
  */
 export function routeFolder(
-  plan: InstallPlan,
+  plan: InstallPlan | ReinstallPlan,
   installs: BinaryInstalls,
   ctx: { platform: Platform; home: string; npmPrefix: string | null },
 ): string | null {
+  if ('folder' in plan) return plan.folder
   const p = platformPath(ctx.platform)
   switch (plan.id) {
     case 'archive':
@@ -652,6 +661,8 @@ export function globalInstallOf(
     /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above) ??
     /^(.+)\/v\d+\/[0-9a-f]{64}(?:\/|$)/.exec(above)
   if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
+  // yuyu: pnpm's store holds the files of every install, and names none.
+  if (/\/store\/v\d+\/links\//.test(above)) return null
   // npm keeps global packages in `<prefix>/lib/node_modules` off Windows.
   if (!windows && above.endsWith('/lib')) return { manager: 'npm', dir: original(at - 4) }
   return { manager: 'npm', dir: windows ? npmPrefixOf(file, npmPackage, platform) : null }
@@ -832,6 +843,18 @@ export function decodePnpmNativeShimTarget(
 }
 
 /**
+ * yuyu: The file that `<name>.exe`, the launcher bun writes on Windows, starts: the `<name>.bunx`
+ * beside it holds the path in UTF-16 up to a quote, from the folder above the launcher's.
+ * https://github.com/oven-sh/bun/blob/bun-v1.3.14/src/install/windows-shim/BinLinkingShim.zig
+ */
+export function bunShimTarget(bytes: Uint8Array, shim: string): string | null {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf16le')
+  const end = text.indexOf('"')
+  if (end <= 0) return null
+  return path.win32.resolve(path.win32.dirname(shim), '..', text.slice(0, end))
+}
+
+/**
  * The npm prefix a global package's file was installed under: the folder above its
  * `lib/node_modules`, or its `node_modules` on Windows. Null when the file is not in the package.
  */
@@ -855,6 +878,8 @@ export function npmPrefixOf(
 export interface UpdatePlan {
   command: string
   run: { program: string; args: string[] } | null
+  /** yuyu: What runs before it, whether it works out or not: removing a program that does not run. */
+  first?: { program: string; args: string[] }
   manifest?: { spec: ManifestBinarySpec; targetPath: string }
 }
 
@@ -903,6 +928,8 @@ export async function updatePlan(
     brewCask?: string | null
     /** The version a package manager installs; its newest when not given. */
     version?: string
+    /** yuyu: The program does not run, so it cannot update itself and may be the newest already. */
+    broken?: boolean
     /** yuyu: The version a tool says it is, or null when it does not answer. */
     versionOf?(program: string): Promise<string | null>
   },
@@ -910,7 +937,9 @@ export async function updatePlan(
   const { platform } = ctx
   switch (method) {
     case 'script': {
-      const selfPlan = selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
+      const selfPlan = ctx.broken
+        ? null
+        : selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
       if (selfPlan) return selfPlan
       if (platform === 'win32') {
         if (!installs.scriptWin) return null
@@ -938,7 +967,8 @@ export async function updatePlan(
       const name = caskName ?? installs.brew
       if (!name) return null
       const brew = await findCommand('brew', ctx)
-      const args = ['upgrade', ...(caskName ? ['--cask'] : []), name]
+      const verb = ctx.broken ? 'reinstall' : 'upgrade'
+      const args = [verb, ...(caskName ? ['--cask'] : []), name]
       return {
         command: formatCommand({ command: 'brew', args }, platform),
         run: brew ? { program: brew, args } : null,
@@ -947,14 +977,16 @@ export async function updatePlan(
     case 'winget': {
       if (!installs.winget) return null
       const winget = await findCommand('winget', ctx)
-      const args = ['upgrade', '--id', installs.winget, '-e']
+      const args = ctx.broken
+        ? ['install', '--id', installs.winget, '-e', '--force']
+        : ['upgrade', '--id', installs.winget, '-e']
       return {
         command: formatCommand({ command: 'winget', args }, platform),
         run: winget ? { program: winget, args: [...args, '--disable-interactivity'] } : null,
       }
     }
     case 'npm': {
-      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
+      if (!installs.npm || npmLeavesShim(installs, ctx.program, platform)) return null
       const args = [
         'install',
         '-g',
@@ -971,7 +1003,7 @@ export async function updatePlan(
     case 'pnpm':
     case 'bun':
     case 'yarn': {
-      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
+      if (!installs.npm || npmLeavesShim(installs, ctx.program, platform)) return null
       const tool = await findCommand(method, ctx)
       // yuyu: A pnpm that does not know the flag refuses the command and changes nothing, which beats
       // a program that does not run, so only a pnpm known to run every script goes without it. bun
@@ -979,21 +1011,40 @@ export async function updatePlan(
       const allow = method === 'pnpm' ? scriptsToRun(installs) : []
       const pnpm = allow.length > 0 && tool ? ((await ctx.versionOf?.(tool)) ?? null) : null
       const runsAll = !!pnpm && compareVersions(pnpm, PNPM_SKIPS_SCRIPTS) < 0
+      // yuyu: Not told to trust the package, bun is why its program does not run.
+      const trust = ctx.broken && method === 'bun' && !!installs.needsInstallScript
       const args = [
         ...GLOBAL_ADD[method],
         ...(ctx.globalDir && method !== 'bun' ? [DIR_FLAG[method], ctx.globalDir] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
         ...(runsAll ? [] : allow.map((name) => `--allow-build=${name}`)),
+        ...(trust ? ['--trust'] : []),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
+      const command = formatCommand({ command: method, args }, platform)
+      const run = tool ? { program: tool, args } : null
+      // yuyu: All three leave a version that is there as it is, so a broken one is removed first.
+      const remove = ctx.broken
+        ? uninstallPlan(method, installs.npm, ctx.globalDir ?? null, platform)
+        : null
+      if (!remove) return { command, run }
       return {
-        command: formatCommand({ command: method, args }, platform),
-        run: tool ? { program: tool, args } : null,
+        command: `${remove.command}; ${command}`,
+        run,
+        ...(tool ? { first: { program: tool, args: remove.args } } : {}),
       }
     }
     case 'archive':
       return null
   }
+}
+
+/**
+ * yuyu: Whether npm gives the program no native executable on Windows. One that npm put there and
+ * that is an `.exe` shows it does by now, and is updated.
+ */
+function npmLeavesShim(installs: BinaryInstalls, program: string, platform: Platform): boolean {
+  return platform === 'win32' && !!installs.npmUnsupportedOnWindows && !/\.exe$/i.test(program)
 }
 
 /** How pnpm, bun and yarn add and remove a global package. */

@@ -164,6 +164,31 @@ struct MenuMaxHeightCapLayout: Layout {
   }
 }
 
+/// Offers its child `room` less height than there is, or half where that is more.
+private struct RoomLeavingLayout: Layout {
+  let room: CGFloat
+
+  private func offer(_ proposal: ProposedViewSize) -> ProposedViewSize {
+    ProposedViewSize(width: proposal.width, height: proposal.height.map { max($0 - room, $0 / 2) })
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    subviews.first?.sizeThatFits(offer(proposal)) ?? .zero
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews.first?.place(at: bounds.origin, proposal: offer(proposal))
+  }
+}
+
+extension View {
+  /// Has content that scrolls start doing so early enough to leave `room` of the height free. It
+  /// still gets half where the height is short.
+  func leavingRoom(_ room: CGFloat) -> some View {
+    RoomLeavingLayout(room: room) { self }
+  }
+}
+
 /// Renders rows at their natural height when they fit and switches to a `ScrollView` once bounded,
 /// optionally scrolling the currently selected item into view on open.
 struct MenuAdaptiveScroll<Content: View>: View {

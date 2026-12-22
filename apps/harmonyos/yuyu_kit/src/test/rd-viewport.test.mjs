@@ -64,12 +64,34 @@ test('edge follow respects the inner 14% margin and can be disabled for host cur
   assert.deepEqual(fixed.withRemoteCursor(NaN, Infinity, false), fixed);
 });
 
-test('letterbox projection inverts the viewport and handles missing layout data', () => {
+test('each edge of a zoomed picture can be moved into the free part of the screen', () => {
+  // A toolbar covers the last tenth of the picture, and there is room before it.
+  const whole = new TrackpadViewport({ frame: { left: -0.2, top: 0, right: 0.9, bottom: 1 } });
+  const start = view => view.desktopToViewportNormalized(0, 0);
+  const end = view => view.desktopToViewportNormalized(1, 1);
+  assert.deepEqual([start(whole), end(whole)], [{ x: 0, y: 0 }, { x: 1, y: 1 }]);
+  const zoomed = whole.applyPinchZoom(2);
+  near(start(zoomed.applyDirectPan(9, 9)).x, -0.2);
+  near(start(zoomed.applyDirectPan(9, 9)).y, 0);
+  near(end(zoomed.applyDirectPan(-9, -9)).x, 0.9);
+  near(end(zoomed.applyDirectPan(-9, -9)).y, 1);
+  // It fits in there as long as it is not much larger, and then it cannot be moved.
+  const small = whole.applyPinchZoom(1.05);
+  near(end(small).x, 0.9);
+  assert.equal(small.applyDirectPan(9, 0).panX, small.panX);
+  // The pointer stays out from under the toolbar.
+  const pointer = view => view.desktopToViewportNormalized(view.cursorX, view.cursorY).x;
+  near(pointer(zoomed.withRemoteCursor(0.8, 0.5)), 0.9 - 0.14 * 1.1);
+  near(pointer(zoomed.withRemoteCursor(1, 0.5)), 0.9);
+  assert.deepEqual(zoomed.resetZoom(), whole);
+});
+
+test('projection inverts the viewport, also beside its unzoomed place, and handles missing layout data', () => {
   const zoomed = new TrackpadViewport({ zoom: 2, cursorX: 0.3, cursorY: 0.5 });
-  assert.deepEqual(zoomed.screenToDesktopNormalized(0, 0, 100, 0, 800, 600), { x: 0.25, y: 0.25 });
+  assert.deepEqual(zoomed.screenToDesktopNormalized(0, 0, 100, 0, 800, 600), { x: 0.1875, y: 0.25 });
   assert.deepEqual(zoomed.screenToDesktopNormalized(0, 0, 100, 0, 0, 600), { x: 0.3, y: 0.5 });
   for (const state of [zoomed, zoomed.applyDirectPan(0.3, 0.1), zoomed.applyPinchZoom(2)]) {
-    for (const x of [100, 250, 500, 900]) {
+    for (const x of [40, 100, 250, 500, 900]) {
       const desktop = state.screenToDesktopNormalized(x, 327, 100, 27, 800, 600);
       const projected = state.desktopToViewportNormalized(desktop.x, desktop.y);
       near(projected.x, (x - 100) / 800);
