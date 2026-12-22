@@ -117,7 +117,7 @@ struct HomeView: View {
           offline(filtered)
         }
         let queuedOfflineShares = app.pendingOfflineBotShares.filter { share in
-          hosts.contains { $0.id == share.destination.hostId }
+          hosts.contains { $0.id == share.destination.hostId && $0.supportsPersonalAgent }
         }
         if !queuedOfflineShares.isEmpty {
           let firstHost = app.host(queuedOfflineShares[0].destination.hostId)

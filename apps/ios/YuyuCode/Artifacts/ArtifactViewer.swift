@@ -102,14 +102,20 @@ final class ArtifactViewerModel {
     self.deliverable = deliverable
     self.host = host
     self.id = id
-    handler = ArtifactSchemeHandler(
-      client: host.client,
-      artifactId: id,
+    let scope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: deliverable?.sourceHostId,
       sessionId: deliverable?.sessionId
     )
+    handler = ArtifactSchemeHandler(
+      client: host.client,
+      artifactId: id,
+      sourceHostId: scope.hostId,
+      sessionId: scope.sessionId,
+      supportsPersonalAgent: { [weak host] in host?.supportsPersonalAgent ?? false }
+    )
     desktopView = ArtifactDesktopView.isOn(host.id, id)
-    handler.runtime = deliverable?.sourceHostId == nil
+    handler.runtime = scope.hostId == nil
     handler.reachable = { [weak host] in host?.state.isConnected ?? false }
     handler.onUnreachable = { [weak self] in self?.waitingForHost = true }
   }
@@ -162,8 +168,16 @@ final class ArtifactViewerModel {
   var head: Int? { max(summary?.version ?? 0, announced) > 0 ? max(summary?.version ?? 0, announced) : nil }
   var earlier: Int? { picked.flatMap { head != nil && $0 < head! ? $0 : nil } }
   var title: String { summary?.title ?? shown?.title ?? deliverable?.title ?? "" }
+  /// Capability-gated deliverable RPC scope (`hostId`, `sessionId`), always empty on legacy hosts.
+  var deliverableScope: PersonalAgentHelpers.DeliverableRPCScope {
+    PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: host.supportsPersonalAgent,
+      sourceHostId: deliverable?.sourceHostId,
+      sessionId: deliverable?.sessionId
+    )
+  }
   /// True when opened as a read-only Bot deliverable proxied from another computer.
-  var isRemoteDeliverable: Bool { deliverable?.sourceHostId?.isEmpty == false }
+  var isRemoteDeliverable: Bool { deliverableScope.hostId?.isEmpty == false }
   var isReadOnlyDeliverable: Bool { isRemoteDeliverable || (summary == nil && deliverable != nil && shown != nil) }
   var effectiveKind: ArtifactKind {
     if let kind = summary?.kind { return kind }
@@ -294,12 +308,13 @@ final class ArtifactViewerModel {
   }
 
   func read() async {
+    let scope = deliverableScope
     do {
       let content = try await host.client.readArtifact(
         id,
         version: picked ?? deliverable?.version ?? head,
-        hostId: deliverable?.sourceHostId,
-        sessionId: deliverable?.sessionId
+        hostId: scope.hostId,
+        sessionId: scope.sessionId
       )
       handler.remember(content)
       if case .file(let path) = initialPlace {
@@ -386,11 +401,12 @@ final class ArtifactViewerModel {
   }
 
   private func loadVersions() async {
+    let scope = deliverableScope
     versions =
       (try? await host.client.artifactVersions(
         id,
-        hostId: deliverable?.sourceHostId,
-        sessionId: deliverable?.sessionId
+        hostId: scope.hostId,
+        sessionId: scope.sessionId
       )) ?? versions
   }
 
@@ -1145,8 +1161,9 @@ struct ArtifactViewer: View {
     guard let shown = model.shown else { return }
     forwarding = true
     let kind = model.effectiveKind
-    let sourceHostId = model.deliverable?.sourceHostId
-    let sessionId = model.deliverable?.sessionId
+    let scope = model.deliverableScope
+    let sourceHostId = scope.hostId
+    let sessionId = scope.sessionId
     let artifactTitle = model.title.isEmpty ? shown.title : model.title
     Task {
       defer { forwarding = false }

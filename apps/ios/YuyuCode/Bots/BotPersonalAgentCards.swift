@@ -2060,6 +2060,11 @@ struct BotSendBackSheet: View {
   ) {
     exporting = true
     failure = nil
+    let scope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: host.supportsPersonalAgent,
+      sourceHostId: art.hostId,
+      sessionId: sessionId
+    )
     Task {
       defer { exporting = false }
       do {
@@ -2070,7 +2075,7 @@ struct BotSendBackSheet: View {
         case .web, .canvas:
           let pdf = try await ArtifactPDF(
             client: host.client, id: art.artifactId, version: art.version, title: art.title,
-            hostId: art.hostId, sessionId: sessionId
+            hostId: scope.hostId, sessionId: scope.sessionId
           ).renderData()
           data = pdf
         }
@@ -2090,6 +2095,11 @@ struct BotSendBackSheet: View {
     kind: ArtifactKind,
     sourceHostId: String?
   ) async throws -> URL? {
+    let scope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: host.supportsPersonalAgent,
+      sourceHostId: sourceHostId,
+      sessionId: sessionId
+    )
     let preferredFormat: ArtifactExportFormat =
       switch kind {
       case .document: .word
@@ -2105,14 +2115,14 @@ struct BotSendBackSheet: View {
         kind: kind,
         format: preferredFormat,
         title: title,
-        hostId: sourceHostId,
-        sessionId: sessionId
+        hostId: scope.hostId,
+        sessionId: scope.sessionId
       )
       return try ArtifactFiles.write(exported.data, title: exported.title, ext: exported.fileExtension)
     case .web, .canvas:
       let data = try await ArtifactPDF(
         client: host.client, id: id, version: version, title: title,
-        hostId: sourceHostId, sessionId: sessionId
+        hostId: scope.hostId, sessionId: scope.sessionId
       ).renderData()
       return try ArtifactFiles.write(data, title: title, ext: "pdf")
     }

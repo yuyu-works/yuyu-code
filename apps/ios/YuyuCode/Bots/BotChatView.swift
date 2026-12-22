@@ -713,7 +713,8 @@ struct BotChatView: View {
   }
 
   private var queuedOfflineSharesForBot: [PendingShare] {
-    app.pendingOfflineBotShares.filter { share in
+    guard host.supportsPersonalAgent else { return [] }
+    return app.pendingOfflineBotShares.filter { share in
       guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
       return destHostId == host.id && destBotId == botId
     }

@@ -595,6 +595,46 @@ public struct PushDeliverable: Codable, Hashable, Sendable {
 
 /// Pure Personal Agent helpers for Bot ordering, reassignment filtering, deep-link lookup, and quotes.
 public enum PersonalAgentHelpers {
+  /// Deliverable proxy RPC scope (`hostId`, `sessionId`) gated by `personal-agent-v1`.
+  public struct DeliverableRPCScope: Hashable, Sendable {
+    public let hostId: String?
+    public let sessionId: String?
+
+    public init(hostId: String?, sessionId: String?) {
+      self.hostId = hostId
+      self.sessionId = sessionId
+    }
+  }
+
+  /// Throws `HostRequestError(code: "unsupported")` unless the host advertises `personal-agent-v1`.
+  public static func requirePersonalAgentCapability(_ supported: Bool) throws {
+    guard supported else {
+      throw HostRequestError(
+        code: "unsupported",
+        message: "Personal Agent is not supported on this computer."
+      )
+    }
+  }
+
+  /// Returns the `(hostId, sessionId)` scope to pass on artifact proxy RPCs.
+  /// Always strips both parameters when `supportsPersonalAgent` is false so legacy hosts
+  /// never receive unsupported `hostId` / `sessionId` fields.
+  public static func deliverableRPCScope(
+    supportsPersonalAgent: Bool,
+    sourceHostId: String?,
+    sessionId: String?
+  ) -> DeliverableRPCScope {
+    guard supportsPersonalAgent else {
+      return DeliverableRPCScope(hostId: nil, sessionId: nil)
+    }
+    let cleanHost = sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanSession = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return DeliverableRPCScope(
+      hostId: (cleanHost?.isEmpty == false) ? cleanHost : nil,
+      sessionId: (cleanSession?.isEmpty == false) ? cleanSession : nil
+    )
+  }
+
   /// Places Personal Agent Bots first while preserving the relative order of all remaining items.
   public static func orderedFirst<Item>(
     _ items: [Item],

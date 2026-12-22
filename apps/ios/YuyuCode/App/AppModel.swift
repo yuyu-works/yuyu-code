@@ -1180,14 +1180,17 @@ final class AppModel {
         open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: chatId, revealRequestId: requestId)))
       }
       if let artifactId = query["artifact"], !artifactId.isEmpty {
-        let context = DeliverableArtifactContext(
-          sourceHostId: query["sourceHost"],
-          sessionId: query["session"],
-          assistantBotId: query["bot"] ?? targetHost.personalBotId,
-          title: query["title"],
-          version: query["version"].flatMap(Int.init),
-          kind: nil
-        )
+        let context: DeliverableArtifactContext? =
+          targetHost.supportsPersonalAgent
+          ? DeliverableArtifactContext(
+            sourceHostId: query["sourceHost"],
+            sessionId: query["session"],
+            assistantBotId: query["bot"] ?? targetHost.personalBotId,
+            title: query["title"],
+            version: query["version"].flatMap(Int.init),
+            kind: nil
+          )
+          : nil
         open(.artifact(hostId: hostId, id: artifactId, sheet: nil, place: nil, deliverable: context))
       }
     case "task":

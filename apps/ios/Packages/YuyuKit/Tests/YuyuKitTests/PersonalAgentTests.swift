@@ -731,4 +731,78 @@ struct PersonalAgentTests {
     let res = try JSONDecoder().decode(BotReassignResult.self, from: Data(resJSON.utf8))
     #expect(res.originalPromptUnavailable == true)
   }
+
+  @Test func capabilityGateBlocksPersonalAgentRPCsAndDropsDeliverableScopeParams() async throws {
+    // Hosts without `personal-agent-v1` must throw `unsupported` before calling new RPCs.
+    #expect(throws: HostRequestError.self) {
+      try PersonalAgentHelpers.requirePersonalAgentCapability(false)
+    }
+    do {
+      try PersonalAgentHelpers.requirePersonalAgentCapability(false)
+      Issue.record("expected unsupported error")
+    } catch let error as HostRequestError {
+      #expect(error.code == "unsupported")
+    }
+    try PersonalAgentHelpers.requirePersonalAgentCapability(true)
+
+    // Without `personal-agent-v1`, deliverable proxy scope must be stripped completely.
+    let legacyScope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: false,
+      sourceHostId: "h-office",
+      sessionId: "s-parent"
+    )
+    #expect(legacyScope.hostId == nil)
+    #expect(legacyScope.sessionId == nil)
+
+    // With `personal-agent-v1`, local and remote scopes pass through cleanly.
+    let localScope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: true,
+      sourceHostId: nil,
+      sessionId: "s-parent"
+    )
+    #expect(localScope.hostId == nil)
+    #expect(localScope.sessionId == "s-parent")
+
+    let remoteScope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: true,
+      sourceHostId: "h-office",
+      sessionId: "s-parent"
+    )
+    #expect(remoteScope.hostId == "h-office")
+    #expect(remoteScope.sessionId == "s-parent")
+
+    // Verify HostClient omits `hostId` and `sessionId` when given the gated legacy scope.
+    actor Recorder {
+      var calls: [(method: String, params: JSONValue)] = []
+      func record(_ method: String, _ params: JSONValue) { calls.append((method, params)) }
+    }
+    struct StubChannel: HostChannel {
+      let recorder: Recorder
+      func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        await recorder.record(method, params)
+        switch method {
+        case "artifacts.read": return ["title": "Doc", "version": 1, "html": "<p>ok</p>"]
+        case "artifacts.file": return ["bytes": .bytes(Data("ok".utf8))]
+        case "artifacts.versions": return .array([])
+        case "artifacts.export": return ["title": "Doc", "files": [["path": "d.docx", "bytes": .bytes(Data("ok".utf8))]]]
+        default: return .null
+        }
+      }
+    }
+
+    let recorder = Recorder()
+    let client = HostClient(channel: StubChannel(recorder: recorder))
+    _ = try await client.readArtifact("art_1", version: 1, hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
+    _ = try await client.artifactFile("art_1", version: 1, path: "document.md", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
+    _ = try await client.artifactVersions("art_1", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
+    _ = try await client.exportArtifact("art_1", version: 1, format: "docx", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
+
+    let calls = await recorder.calls
+    #expect(calls.count == 4)
+    for call in calls {
+      #expect(call.params.objectValue?["hostId"] == nil)
+      #expect(call.params.objectValue?["sessionId"] == nil)
+    }
+  }
 }

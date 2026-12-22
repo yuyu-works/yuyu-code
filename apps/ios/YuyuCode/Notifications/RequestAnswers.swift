@@ -283,14 +283,17 @@ extension NotificationsModel {
       primary.kind == .artifact,
       let artifactId = primary.artifactId, !artifactId.isEmpty
     {
-      let context = DeliverableArtifactContext(
-        sourceHostId: nil,
-        sessionId: notice.sessionId,
-        assistantBotId: notice.botId ?? host.personalBotId,
-        title: primary.title,
-        version: nil,
-        kind: nil
-      )
+      let context: DeliverableArtifactContext? =
+        host.supportsPersonalAgent
+        ? DeliverableArtifactContext(
+          sourceHostId: nil,
+          sessionId: notice.sessionId,
+          assistantBotId: notice.botId ?? host.personalBotId,
+          title: primary.title,
+          version: nil,
+          kind: nil
+        )
+        : nil
       app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil, place: nil, deliverable: context))
     }
   }

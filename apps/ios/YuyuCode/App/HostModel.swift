@@ -1651,6 +1651,7 @@ final class HostModel: Identifiable {
   /// Designates or clears this host's Personal Agent Bot and optionally updates its routing mode.
   @discardableResult
   func setPersonalBot(_ botId: String?, routingMode: BotRoutingMode? = nil) async throws -> BotPersonalState {
+    try PersonalAgentHelpers.requirePersonalAgentCapability(supportsPersonalAgent)
     let result = try await client.setPersonalBot(botId, routingMode: routingMode)
     cache.applyPersonalBotState(result)
     saveLists()
@@ -1660,6 +1661,7 @@ final class HostModel: Identifiable {
   /// Reassigns a Bot work request or handoff to another Bot or to self.
   @discardableResult
   func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    try PersonalAgentHelpers.requirePersonalAgentCapability(supportsPersonalAgent)
     let result = try await client.reassignBotWork(params)
     if let request = result.request {
       cache.apply(.botRequest(request))
