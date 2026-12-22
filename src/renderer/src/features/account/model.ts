@@ -1,18 +1,8 @@
-<<<<<<< HEAD
 import type { AccountProfile, AccountStatus } from '@shared/account'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import { NO_BALANCE_ENDPOINT_ERROR, type ModelProvider } from '@shared/providers'
-import type { ReconciledExternalCard } from '@shared/external-quotas'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { AccountStatus } from '@shared/account'
-import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import type { ReconciledExternalCard } from '@shared/external-quotas'
-=======
-import type { AccountStatus } from '@shared/account'
-import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { ExternalQuotaCardRoute, ReconciledExternalCard } from '@shared/external-quotas'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { resolveChosenHostFilter, type HostWorkspace } from '@shared/host-workspaces'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
@@ -114,7 +104,12 @@ export interface PlanCard {
   externalBrand?: string | null
   /** External source display title when this card originates from a plugin or HTTP provider. */
   externalSourceTitle?: string | null
-<<<<<<< HEAD
+  /** External quota source key for targeted refreshes on standalone external cards. */
+  externalSourceKey?: string | null
+  /** True when this external card represents a pooled multi-account summary. */
+  externalPooled?: boolean
+  /** Model Provider routes bound to or inherited by this card for provider-route matching. */
+  externalRoutes?: readonly ExternalQuotaCardRoute[]
   /** Set on the card of the custom API a session runs on, which has no plan windows. */
   api?: { providerId: string; reading: ApiReading }
 }
@@ -213,15 +208,6 @@ export function apiCard({
     hostScoped: false,
     api: { providerId, reading: apiReading(provider) },
   }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-  /** External quota source key for targeted refreshes on standalone external cards. */
-  externalSourceKey?: string | null
-  /** True when this external card represents a pooled multi-account summary. */
-  externalPooled?: boolean
-  /** Model Provider routes bound to or inherited by this card for provider-route matching. */
-  externalRoutes?: readonly ExternalQuotaCardRoute[]
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /** Rebuilds a native `PlanCard` after applying newer limits/balances from a merged external source. */
@@ -563,14 +549,10 @@ export interface RingCardRef {
   hostId: string | null
   agentId: AgentId
   email: string | null
-<<<<<<< HEAD
   /** The custom API of an `apiCard`, which only its own key matches. */
   providerId?: string
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** True when the kept card originates from an external quota source (matched strictly by key). */
   external?: boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /**
@@ -593,12 +575,8 @@ export function ringCardRef(card: PlanCard): RingCardRef {
     hostId: card.hostId,
     agentId: card.agentId,
     email: normalizedEmail(card.account),
-<<<<<<< HEAD
     ...(card.api ? { providerId: card.api.providerId } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     ...(card.externalSourceTitle ? { external: true } : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 }
 

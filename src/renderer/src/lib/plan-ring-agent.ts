@@ -11,21 +11,11 @@ import type { MainView } from '@renderer/stores/view'
 export interface ShownAgentTarget {
   hasAgent: boolean
   agent: { hostId: string | null; agentId: AgentId } | null
-<<<<<<< HEAD
   /**
    * The custom third-party API provider the viewed session or started Bot chat is routed to; null
    * on the agent's own sign-in. A New session or unsent Bot chat leaves it to the caller.
    */
-  providerId: string | null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** True when the viewed session or Bot chat is routed to a custom third-party API provider. */
-  customProvider: boolean
-=======
-  /** True when the viewed session or Bot chat is routed to a custom third-party API provider. */
-  customProvider: boolean
-  /** Active custom Model API provider resolved from session or pending-switch state, if any. */
   provider: SessionProviderView | null
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /** Active Bot chat target and associated session or empty-chat draft identifier. */
@@ -98,56 +88,26 @@ export interface ResolveShownAgentInput {
   pendingSwitch?: Pick<PendingSwitch, 'agentId' | 'provider'> | null
 }
 
-<<<<<<< HEAD
-function sessionProviderId(
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-function isCustomProviderSession(
-=======
 function resolveSessionActiveProvider(
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   pendingSwitch: Pick<PendingSwitch, 'agentId' | 'provider'> | null | undefined,
   sessionAgentId: AgentId | undefined,
   threadSession: Pick<SessionView, 'provider' | 'pendingProvider'> | undefined,
   summary: Pick<SessionSummary, 'provider'> | undefined,
-<<<<<<< HEAD
-): string | null {
-  if (pendingSwitch) return pendingSwitch.provider?.providerId ?? null
-  return (
-    resolveEffectiveProvider({
-      optimistic: undefined,
-      pendingProvider: threadSession?.pendingProvider,
-      localSwitch: null,
-      // A live session back on the agent's own sign-in says null, which an older summary must not
-      // undo.
-      sessionProvider:
-        threadSession?.provider === undefined ? summary?.provider : threadSession.provider,
-    })?.providerId ?? null
-  )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-): boolean {
-  if (pendingSwitch) return Boolean(pendingSwitch.provider)
-  return (
-    resolveEffectiveProvider({
-      optimistic: undefined,
-      pendingProvider: threadSession?.pendingProvider,
-      localSwitch: null,
-      sessionProvider: threadSession?.provider ?? summary?.provider,
-    }) !== null
-  )
-=======
 ): SessionProviderView | null {
   const effective = resolveEffectiveProvider({
     optimistic: undefined,
     pendingProvider: threadSession?.pendingProvider,
     localSwitch: null,
-    sessionProvider: threadSession?.provider ?? summary?.provider,
+    // A live session back on the agent's own sign-in says null, which an older summary must not
+    // undo.
+    sessionProvider:
+      threadSession?.provider === undefined ? summary?.provider : threadSession.provider,
   })
   if (pendingSwitch) {
     if (pendingSwitch.provider !== undefined) return pendingSwitch.provider
     return sessionAgentId && pendingSwitch.agentId === sessionAgentId ? effective : null
   }
   return effective
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /**
@@ -179,13 +139,7 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
     const sessionAgentId = threadSession?.agentId ?? summary?.agentId
     const agentId = resolvedPendingAgentId ?? sessionAgentId
     if (!agentId || project === undefined) {
-<<<<<<< HEAD
-      return { hasAgent: true, agent: null, providerId: null }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return { hasAgent: true, agent: null, customProvider: false }
-=======
-      return { hasAgent: true, agent: null, customProvider: false, provider: null }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      return { hasAgent: true, agent: null, provider: null }
     }
     const provider = resolveSessionActiveProvider(
       pendingSwitch,
@@ -199,25 +153,12 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
         hostId: hostOfPath(project),
         agentId,
       },
-<<<<<<< HEAD
-      providerId: sessionProviderId(pendingSwitch, threadSession, summary),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      customProvider: isCustomProviderSession(pendingSwitch, threadSession, summary),
-=======
-      customProvider: provider !== null,
       provider,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 
   if (main.kind === 'bot') {
-<<<<<<< HEAD
-    if (!bot) return { hasAgent: true, agent: null, providerId: null }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!bot) return { hasAgent: true, agent: null, customProvider: false }
-=======
-    if (!bot) return { hasAgent: true, agent: null, customProvider: false, provider: null }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (!bot) return { hasAgent: true, agent: null, provider: null }
     if (botChat?.activeChat && botChat.activeChat.sessionId === null) {
       return {
         hasAgent: true,
@@ -225,31 +166,17 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: botHostId,
           agentId: botEmptyAgentId ?? bot.agentId,
         },
-<<<<<<< HEAD
-        providerId: null,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        customProvider: false,
-=======
-        customProvider: false,
         provider: null,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     }
     const project = threadSession?.projectPath ?? summary?.projectPath
     const sessionAgentId = threadSession?.agentId ?? summary?.agentId
-<<<<<<< HEAD
-    const providerId = sessionProviderId(pendingSwitch, threadSession, summary)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const customProvider = isCustomProviderSession(pendingSwitch, threadSession, summary)
-=======
     const provider = resolveSessionActiveProvider(
       pendingSwitch,
       sessionAgentId,
       threadSession,
       summary,
     )
-    const customProvider = provider !== null
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     if (project !== undefined && sessionAgentId) {
       return {
         hasAgent: true,
@@ -257,14 +184,7 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: hostOfPath(project),
           agentId: resolvedPendingAgentId ?? sessionAgentId,
         },
-<<<<<<< HEAD
-        providerId,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        customProvider,
-=======
-        customProvider,
         provider,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     }
     return {
@@ -273,59 +193,22 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
         hostId: botHostId,
         agentId: resolvedPendingAgentId ?? bot.agentId,
       },
-<<<<<<< HEAD
-      providerId,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      customProvider,
-=======
-      customProvider,
       provider,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 
   if (main.kind === 'new') {
-<<<<<<< HEAD
     if (startingSession) {
       const { hostId = null, agentId } = startingSession
-      return { hasAgent: true, agent: { hostId, agentId }, providerId: null }
+      return { hasAgent: true, agent: { hostId, agentId }, provider: null }
     }
-    if (!main.agentId) return { hasAgent: true, agent: null, providerId: null }
+    if (!main.agentId) return { hasAgent: true, agent: null, provider: null }
     return {
       hasAgent: true,
       agent: { hostId: newSessionHostId, agentId: main.agentId },
-      providerId: null,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!main.agentId) return { hasAgent: true, agent: null, customProvider: false }
-    const hostId = main.noProject
-      ? (main.hostId ?? null)
-      : projectPath
-        ? hostOfPath(projectPath)
-        : (main.hostId ?? null)
-    return { hasAgent: true, agent: { hostId, agentId: main.agentId }, customProvider: false }
-=======
-    if (!main.agentId) {
-      return { hasAgent: true, agent: null, customProvider: false, provider: null }
-    }
-    const hostId = main.noProject
-      ? (main.hostId ?? null)
-      : projectPath
-        ? hostOfPath(projectPath)
-        : (main.hostId ?? null)
-    return {
-      hasAgent: true,
-      agent: { hostId, agentId: main.agentId },
-      customProvider: false,
       provider: null,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 
-<<<<<<< HEAD
-  return { hasAgent: false, agent: null, providerId: null }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  return { hasAgent: false, agent: null, customProvider: false }
-=======
-  return { hasAgent: false, agent: null, customProvider: false, provider: null }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  return { hasAgent: false, agent: null, provider: null }
 }

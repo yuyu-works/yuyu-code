@@ -20,6 +20,7 @@ import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
 import { shownHosts, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { useActiveCompanyInstance } from '@renderer/stores/instances'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import {
@@ -43,7 +44,9 @@ function choose(choice: string | null, hosts: readonly OtherHost[]): void {
  */
 export function HostFootBar() {
   const hosts = useOtherHosts()
-  if (isWeb || hosts.length === 0) return null
+  // yuyu: a company server's list shows no computers.
+  const company = useActiveCompanyInstance()
+  if (isWeb || hosts.length === 0 || company) return null
   return <FootBar hosts={hosts} />
 }
 

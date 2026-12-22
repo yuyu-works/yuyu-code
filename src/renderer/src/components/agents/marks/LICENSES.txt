@@ -400,29 +400,8 @@ APPENDIX: How to apply the Apache License to your work.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-CodeBuddy, DeepAgents, Nova and TRAE artwork: MIT.
-
-=======
-CodeBuddy, DeepAgents, DevEco Code, Nova and TRAE artwork: MIT.
-
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 MIT License
 
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-Copyright (c) 2023 LobeHub
-Copyright (c) LangChain, Inc.
-Copyright (c) 2026 Compass Agentic Platform
-
-=======
-Copyright (c) 2023 LobeHub
-Copyright (c) LangChain, Inc.
-Copyright (c) 2026 Compass Agentic Platform
-Copyright (c) 2025 opencode
-
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

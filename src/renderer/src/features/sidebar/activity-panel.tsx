@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/project-ownership'
@@ -795,7 +796,7 @@ export function ActivityPanel() {
           flat={flat}
         />
       )}
-      {isHosted && (
+      {(isHosted || TEAM_INSTANCES) && (
         <div className="ui-as-side__ws">
           <HostSwitcher />
         </div>
