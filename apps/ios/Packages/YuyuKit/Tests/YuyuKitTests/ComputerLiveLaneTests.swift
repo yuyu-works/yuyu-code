@@ -88,11 +88,14 @@ import Testing
 
   @Test func reportsOnlyRouteDiagnosticsAndSafeControlReasons() {
     let failure = DataLaneFailure(direct: .timedOut, peer: .negotiation, relay: .unavailable)
+    #expect(failure.restricted(.declined, p2p: nil).computerLiveReason == "relay_declined")
+    #expect(failure.restricted(.approvalTimeout, p2p: nil).computerLiveReason == "relay_approval_timeout")
     #expect(failure.restricted(.bandwidth("Node"), p2p: nil).computerLiveReason == "busy")
     #expect(failure.restricted(.streams(3), p2p: nil).computerLiveReason == "account-limit")
     #expect(failure.restricted(.disabledByHost, p2p: nil).computerLiveReason == "policy")
     #expect(failure.restricted(.hostSignedOut, p2p: nil).computerLiveReason == "signed-out")
     #expect(failure.restricted(.accountMismatch, p2p: nil).computerLiveReason == "account_mismatch")
+    #expect(failure.restricted(.nodeFailed("Node"), p2p: nil).computerLiveReason == "host_offline")
     #expect(
       HostRequestError(code: "forbidden", message: "private", reason: "unknown").computerLiveReason == "forbidden")
   }

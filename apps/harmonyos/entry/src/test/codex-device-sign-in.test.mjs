@@ -18,6 +18,8 @@ import {
 import { parseRichAgentList, parseRichAgentStatus } from '../main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { codexSignInSubtitle, codexSignInText } from '../main/ets/yuyu/YuyuCodexSignInText.ts';
 
 function createWireHarness() {
@@ -541,6 +543,8 @@ function createAppStoreSignInHarness() {
     ...kit,
     HostCallError,
     HostSessions,
+    normalizeLoadedDraft,
+    SessionSendCoordinator,
     LiveHost: StubLiveHost,
     accountSession: { state: { status: 'signedOut', reading: null }, relayToken: async () => null },
     relayRegions: {

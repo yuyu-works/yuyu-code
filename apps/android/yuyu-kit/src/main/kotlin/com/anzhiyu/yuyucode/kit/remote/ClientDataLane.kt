@@ -34,7 +34,7 @@ data class DataLaneAttempts(
     enum class Direct { NO_ADDRESS, FILTERED, UNREACHABLE, TIMED_OUT, HANDSHAKE_FAILED }
     enum class P2p { NO_CONTROL, UNSUPPORTED, NEGOTIATION_FAILED, HANDSHAKE_FAILED }
     enum class Relay {
-        NO_ROUTE, FAILED, DECLINED, BUSY, ACCOUNT_LIMIT, HOST_SIGNED_OUT, HOST_DISABLED,
+        NO_ROUTE, FAILED, DECLINED, APPROVAL_TIMEOUT, BUSY, ACCOUNT_LIMIT, HOST_SIGNED_OUT, HOST_DISABLED,
         FORBIDDEN, UNSUPPORTED, NODE_FAILED,
     }
 }
@@ -48,6 +48,7 @@ val HostRpcException.computerLiveReason: String
         computerLiveReasonCode(reason)?.takeUnless { it == "unknown" }?.let { return it }
         return when (dataLaneAttempts?.relay) {
             DataLaneAttempts.Relay.DECLINED -> "relay_declined"
+            DataLaneAttempts.Relay.APPROVAL_TIMEOUT -> "relay_approval_timeout"
             DataLaneAttempts.Relay.BUSY -> "busy"
             DataLaneAttempts.Relay.ACCOUNT_LIMIT -> "account-limit"
             DataLaneAttempts.Relay.HOST_SIGNED_OUT -> "signed-out"
@@ -416,6 +417,7 @@ class ClientDataLane(
             languageTag: String = Locale.getDefault().toLanguageTag(),
             onStage: ((DialStage) -> Unit)? = null,
             onClose: (HostRpcException) -> Unit = {},
+            consentTimeoutMs: Long = RD_APPROVAL_TIMEOUT_MS,
         ): Pair<ClientDataLane, MuxStream> {
             currentCoroutineContext().ensureActive()
             if (!viewerPattern.matches(viewerId)) {
@@ -429,7 +431,14 @@ class ClientDataLane(
             }
             val lane = dial(
                 via = via, ctx = context, policy = DataLaneRelayPolicy.NO_COMMUNITY, onStage = onStage,
-                rd = RdRelayRequest(viewerId, approveNode, languageTag, purpose = COMPUTER_LIVE_FEATURE, lost = onClose),
+                rd = RdRelayRequest(
+                    viewerId,
+                    approveNode,
+                    languageTag,
+                    purpose = COMPUTER_LIVE_FEATURE,
+                    consentTimeoutMs = consentTimeoutMs,
+                    lost = onClose,
+                ),
             )
             try {
                 currentCoroutineContext().ensureActive()

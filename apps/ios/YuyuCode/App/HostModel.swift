@@ -191,6 +191,9 @@ final class HostModel: Identifiable {
   /// Binary values cross the connection, so the composer can upload pictures and files.
   var carriesBytes: Bool { features.contains(ByteStreams.feature) }
 
+  /// Whether the host advertises `queue-reorder`, allowing queued messages to be reordered.
+  var supportsQueueReorder: Bool { QueueReorder.isSupported(features: features) }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 

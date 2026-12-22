@@ -50,6 +50,7 @@ export struct BotWorkRecordPage {
 
   onBack: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
 
   @State query: string = '';
   @State sourceFilter: RecordSourceFilter = 'all';
@@ -401,6 +402,9 @@ export struct BotWorkRecordPage {
           isDark: this.isDark,
           onDismiss: (): void => { this.inspectingRequest = null; },
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+          },
         });
       }
     }

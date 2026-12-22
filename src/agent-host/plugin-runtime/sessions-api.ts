@@ -4,7 +4,6 @@
 // starts is held to Auto at most and one it did not start gets nothing from it.
 
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
-import { START_MODE_CHARS, harnessOf, isAgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import { PluginCallError } from '@shared/plugin-host'
 import { pluginStarter } from '@shared/plugins'
@@ -15,15 +14,20 @@ import {
   LIST_DEFAULT,
   LIST_LIMIT,
   TEXT_CHARS,
-  TITLE_CHARS,
   startLimit,
   toolAgentStatus,
   type StartCandidate,
   type ToolDelivery,
   type ToolSession,
 } from '../session-tools'
-import { isRanked, startableModes, STARTED_MAX } from '../started-mode'
 import type { PluginApiCall } from './call'
+import {
+  parseSessionStartOptions,
+  sessionOptions,
+  sessionText,
+  validatePluginStartMode,
+  type SessionArgs,
+} from './session-params'
 
 const READ_DEFAULT = 5
 const READ_LIMIT = 20
@@ -92,32 +96,7 @@ export function sessionInfo(summary: SessionSummary): PluginSessionInfo {
   }
 }
 
-type Args = Record<string, unknown>
-
-function options(value: unknown, allowed: readonly string[], what: string): Args {
-  const given = value ?? {}
-  if (typeof given !== 'object' || Array.isArray(given)) {
-    throw new PluginCallError('invalid_params', `${what} must be an object`)
-  }
-  for (const key of Object.keys(given)) {
-    if (!allowed.includes(key))
-      throw new PluginCallError('invalid_params', `${what} has no option ${key.slice(0, 100)}`)
-  }
-  return given as Args
-}
-
-function text(o: Args, key: string, max: number): string {
-  const value = o[key]
-  if (typeof value !== 'string' || value.trim() === '' || value.length > max) {
-    throw new PluginCallError(
-      'invalid_params',
-      `${key} must be non-blank text of at most ${max} characters`,
-    )
-  }
-  return value
-}
-
-function whole(o: Args, key: string, min: number, max: number, fallback: number): number {
+function whole(o: SessionArgs, key: string, min: number, max: number, fallback: number): number {
   const value = o[key]
   if (value === undefined) return fallback
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
@@ -217,10 +196,7 @@ function reserveStartSlot(
 }
 
 /** The agent to start with: the one named, else the user's default; it must be able to start. */
-function startAgent(o: Args, deps: PluginSessionsDeps): AgentId {
-  const named = o.agent
-  if (named !== undefined && !isAgentId(named))
-    throw new PluginCallError('invalid_params', 'agent must be an agent id')
+function startAgent(named: AgentId | undefined, deps: PluginSessionsDeps): AgentId {
   const agentId = named ?? deps.defaultAgent()
   if (agentId === null)
     throw new PluginCallError('invalid_params', 'There is no default agent; name one with agent')
@@ -234,23 +210,6 @@ function startAgent(o: Args, deps: PluginSessionsDeps): AgentId {
   return agentId
 }
 
-/** A mode a session started for a plugin may have, which is never wider than Auto. */
-function startMode(o: Args, agentId: AgentId): string | undefined {
-  const mode = o.mode
-  if (mode === undefined) return undefined
-  if (typeof mode !== 'string' || mode === '' || mode.length > START_MODE_CHARS) {
-    throw new PluginCallError('invalid_params', 'mode must be a mode id')
-  }
-  const harness = harnessOf(agentId)
-  if (!isRanked(harness) || !startableModes(harness, STARTED_MAX).includes(mode)) {
-    throw new PluginCallError(
-      'invalid_params',
-      `${agentId} has no mode ${mode} that a plugin can start a session in`,
-    )
-  }
-  return mode
-}
-
 export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApiCall> {
   const recentStarts = new Map<string, RecordedStart[]>()
   const resolvePlatform = (): Platform =>
@@ -260,7 +219,7 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
     'sessions.list': {
       permission: 'sessions.summary',
       run: (_, [input]) => {
-        const o = options(input, ['project', 'includeArchived', 'limit'], 'The options')
+        const o = sessionOptions(input, ['project', 'includeArchived', 'limit'], 'The options')
         const project = o.project
         if (project !== undefined && typeof project !== 'string') {
           throw new PluginCallError('invalid_params', 'project must be a folder path')
@@ -286,8 +245,8 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
     'sessions.read': {
       permission: 'sessions.content',
       run: async (_, [input]) => {
-        const o = options(input, ['id', 'before', 'limit'], 'The options')
-        const id = text(o, 'id', 200)
+        const o = sessionOptions(input, ['id', 'before', 'limit'], 'The options')
+        const id = sessionText(o, 'id', 200)
         const before = o.before === undefined ? undefined : whole(o, 'before', 1, 1e9, 1)
         const limit = whole(o, 'limit', 1, READ_LIMIT, READ_DEFAULT)
         if (!deps.info(id)) throw new PluginCallError('not_found', `No session ${id}`)
@@ -308,24 +267,19 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
     'sessions.start': {
       permission: 'sessions.start',
       run: async ({ pluginId }, [input]) => {
-        const o = options(input, ['prompt', 'project', 'agent', 'mode', 'title'], 'The options')
-        const prompt = text(o, 'prompt', TEXT_CHARS)
-        const title = o.title === undefined ? undefined : text(o, 'title', TITLE_CHARS)
-        if (o.project !== undefined && typeof o.project !== 'string') {
-          throw new PluginCallError('invalid_params', 'project must be a folder path')
-        }
+        const parsed = parseSessionStartOptions(input)
         const slot = reserveStartSlot(pluginId, deps, recentStarts)
         try {
-          const agentId = startAgent(o, deps)
-          const mode = startMode(o, agentId)
+          const agentId = startAgent(parsed.agent, deps)
+          const mode = validatePluginStartMode(parsed.mode, agentId)
           // Only a project the user has: a session reads and edits the folder it starts in.
-          const projectPath = o.project === undefined ? null : deps.project(o.project as string)
+          const projectPath = parsed.project === undefined ? null : deps.project(parsed.project)
           const id = await deps.start(pluginId, {
-            prompt,
+            prompt: parsed.prompt,
             projectPath,
             agentId,
             ...(mode === undefined ? {} : { mode }),
-            ...(title === undefined ? {} : { title }),
+            ...(parsed.title === undefined ? {} : { title: parsed.title }),
           })
           slot.commit(id)
           return sessionInfo(deps.summary(id))
@@ -338,9 +292,9 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
     'sessions.send': {
       permission: 'sessions.start',
       run: async ({ pluginId }, [input]) => {
-        const o = options(input, ['id', 'text'], 'The options')
-        const id = text(o, 'id', 200)
-        const delivery = await deps.send(pluginId, id, text(o, 'text', TEXT_CHARS))
+        const o = sessionOptions(input, ['id', 'text'], 'The options')
+        const id = sessionText(o, 'id', 200)
+        const delivery = await deps.send(pluginId, id, sessionText(o, 'text', TEXT_CHARS))
         return { id, delivered: delivery.delivered }
       },
     },

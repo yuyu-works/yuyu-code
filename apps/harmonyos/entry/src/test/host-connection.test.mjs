@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import * as languageSync from '../main/ets/state/LanguagePreferenceSync.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 
 const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
@@ -250,6 +254,7 @@ function storeFixture() {
   const notices = [];
   const account = {
     state: { status: 'signedIn', reading: { account: { id: 'account-one' } } },
+    setLanguage() {},
     async relayToken() { return { token: 'fixture-relay-token' }; },
   };
   const regions = {
@@ -264,6 +269,7 @@ function storeFixture() {
     signedList: () => ({ key: 'fixture', payload: 'fixture', signature: 'fixture' }),
     preferredRegions: () => ['main'],
     accountChanged() { notices.push(['accountChanged']); },
+    networkChanged() { notices.push(['networkChanged']); },
     dialed(origin, attempt) { notices.push(['dialed', origin, attempt]); },
     async registerOwnRelays(relays) { notices.push(['own', relays]); },
     async adoptHostOwn(id, raw) { notices.push(['hostOwn', id, raw]); },
@@ -303,11 +309,15 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, HostCallError, withSessionChanges, withThread,
+  const deps = { ...kit, ...languageSync, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+    APPEARANCE_KEY_LANGUAGE: 'appearance.language',
+    writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
-    i18n: { System: { getSystemLanguage: () => 'en' } },
+    i18n: { System: { getSystemLanguage: () => 'en', setAppPreferredLanguage: () => {} } },
+    themeStore: { refreshLanguage: () => {} },
+    refreshAccount: async () => {},
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
     dialOwnRelayHost: async (target, dialer) => { f.ownDialCalls = (f.ownDialCalls ?? []).concat([{ target, dialer }]); return null; },
     ownRelayDiscoveryStore: {
@@ -343,7 +353,7 @@ function sessionFixture() {
   const calls = [];
   const cancelled = [];
   const client = new HostSessions(host.id, host.name, async raw => { calls.push(JSON.parse(raw)); },
-    update => store.receiveUpdate(host.id, update), id => cancelled.push(id));
+    update => store.receiveUpdate(host.id, update), id => cancelled.push(id), slow => store.setHostSlow(host.id, slow));
   store.clients.set(host.id, client);
   const send = message => link.callbacks.onReceive(JSON.stringify(message));
   const requests = method => calls.filter(req => req.method === method);
@@ -364,6 +374,55 @@ function sessionFixture() {
   }
   return { store, host, link, client, calls, cancelled, requests, send, answer, snapshots, shows, resync, reply };
 }
+
+test('host state pauses slow probes and resumes only for outstanding actions', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  const { store, client, host, link } = f;
+  store.savedHosts.set(host.id, host);
+  stubSessionRefresh(f);
+  const probes = () => f.requests('projects.noProject');
+  const resume = () => {
+    link.callbacks.onConnected(host, true, 'phone');
+    f.answer(f.shows().at(-1));
+  };
+  const request = client.wire.sessionAction('cancel', 's1');
+  const action = client.call(request);
+  t.after(async () => {
+    client.close();
+    await Promise.allSettled([action]);
+  });
+
+  for (const signal of ['reconnecting', 'unreachable', 'offline']) {
+    link.callbacks.onState(signal);
+    t.mock.timers.tick(2 * SLOW_LOOK_MS);
+    assert.equal(probes().length, 0, signal);
+    resume();
+  }
+  t.mock.timers.tick(SLOW_LOOK_MS);
+  assert.equal(probes().length, 1);
+  t.mock.timers.tick(SLOW_PING_MS);
+  assert.equal(store.isHostSlow(host.id), true);
+
+  link.callbacks.onState('reconnecting');
+  assert.deepEqual(f.cancelled, [probes()[0].id]);
+  assert.equal(client.isSlow, false);
+  assert.equal(store.isHostSlow(host.id), false);
+  resume();
+  t.mock.timers.tick(SLOW_LOOK_MS);
+  assert.equal(probes().length, 2);
+  t.mock.timers.tick(SLOW_PING_MS);
+  assert.equal(store.isHostSlow(host.id), true);
+
+  link.callbacks.onState('offline');
+  assert.deepEqual(f.cancelled, probes().map(probe => probe.id));
+  f.answer(request);
+  await action;
+  resume();
+  t.mock.timers.tick(2 * SLOW_LOOK_MS);
+  assert.equal(probes().length, 2);
+  assert.equal(store.isHostSlow(host.id), false);
+});
 
 test('session visibility retries a busy show after the previous empty set was accepted', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -436,7 +495,9 @@ test('session resync expires an unanswered snapshot and ignores the late reply',
   assert.equal(f.store.readySession, null);
   assert.equal(f.client.calls.size, 0);
   assert.equal(f.client.wire.pending.size, 0);
-  assert.deepEqual(f.cancelled, [expired.id]);
+  const probes = f.requests('projects.noProject');
+  assert.equal(probes.length, 1);
+  assert.deepEqual(f.cancelled.toSorted(), [expired.id, probes[0].id].toSorted());
   t.mock.timers.tick(1000);
   assert.equal(f.snapshots().length, 2);
   await f.reply(2, 'current');
@@ -539,14 +600,18 @@ test('session resync stops backing off when the watch closes', async t => {
   assert.equal(f.snapshots().length, 2);
 });
 
-test('session resync opts in again when resuming a ready session', async () => {
-  const f = sessionFixture();
+function stubSessionRefresh(f) {
   for (const method of ['refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
     'refreshArtifacts', 'refreshDevices', 'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows',
     'refreshBots', 'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
     'refreshStarState', 'reconcileHostUpdateOnConnect']) {
     f.store[method] = async () => {};
   }
+}
+
+test('session resync opts in again when resuming a ready session', async () => {
+  const f = sessionFixture();
+  stubSessionRefresh(f);
   f.store.showHost = () => {};
   f.store.connected(f.host, true, 'phone');
   assert.deepEqual(f.calls.find(r => r.method === 'sessions.show')?.params, { sessionIds: ['s1'], patchResync: true });
@@ -613,7 +678,7 @@ test('phone sign-in and reconnect never attempt to sign in a paired computer', a
   const f = daemonFixture();
   const id = f.host.id;
   f.store.connections.set(id, f.link);
-  f.store.clients.set(id, { wire: { identify() {}, show() {} }, cancelCalls() {}, async call() {} });
+  f.store.clients.set(id, { wire: { identify() {}, show() {} }, setConnected() {}, cancelCalls() {}, async call() {} });
   f.store.savedHosts.set(id, f.host);
   f.store.hosts = [f.host];
   f.store.hostOnline = () => true;
@@ -873,7 +938,7 @@ test('store forwards host relay information and resends preferences on every con
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, cancelCalls() {}, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, setConnected() {}, cancelCalls() {}, async call() {} });
   link.callbacks.onReceive(JSON.stringify({ type: 'relay.own', own: null }));
   assert.equal(f.notices[0][0], 'hostOwn');
   for (let round = 0; round < 2; round++) {
@@ -890,7 +955,7 @@ function listHost(f, id, answer) {
   const link = f.store.newLink(id);
   f.store.connections.set(id, link);
   let requests = 0;
-  const client = { wire: { identify() {}, show: () => ({ id: 0 }), listSessions: () => ({ id: ++requests }) }, cancelCalls() {}, call: answer };
+  const client = { wire: { identify() {}, show: () => ({ id: 0 }), listSessions: () => ({ id: ++requests }) }, setConnected() {}, cancelCalls() {}, call: answer };
   f.store.clients.set(id, client);
   return { link, client, host, requests: () => requests };
 }
@@ -1037,6 +1102,8 @@ test('computer UI uses connection states, reasons and account recovery controls'
 
 test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and relay.own notifies after adoption', async () => {
   const f = storeFixture();
+  f.store.networkChanged(true);
+  assert.equal(f.notices.some(notice => notice[0] === 'networkChanged'), true);
   f.store.accountChanged();
   assert.equal(f.notices.some(notice => notice[0] === 'accountChanged'), true);
   const link = f.store.newLink('host');
@@ -1055,7 +1122,7 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] }, lastRelay: 'https://hk.yuyu-code-relay.anzhiyu.com' };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, cancelCalls() {}, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, setConnected() {}, cancelCalls() {}, async call() {} });
   f.store.connected(host, true, 'phone');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(link.controls.length, 0);
@@ -1307,7 +1374,7 @@ test('AppStore sets authoritative relayIsOwn, preserves load metrics in refreshH
   const link = f.store.newLink('host-ip');
   link.loadSupported = true;
   f.store.connections.set('host-ip', link);
-  f.store.clients.set('host-ip', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, cancelCalls() {}, async call() {} });
+  f.store.clients.set('host-ip', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, setConnected() {}, cancelCalls() {}, async call() {} });
 
   // 1) Official bare-IP connection has relayIsOwn === false even without a loaded region name yet.
   const host = {
@@ -1564,4 +1631,65 @@ test('AppStore pairs through an own relay without requesting an account token', 
   assert.equal(f.notices.some((n) => n[0] === 'ownDiscovery'), true);
   await f.store.clearOwnRelayDiscoveryLink();
   assert.equal(f.clearedOwnLinks, 1);
+});
+
+test('AppStore language switch re-translates active fallback errors, does not resurrect cleared errors, and ticks usageFeed', async () => {
+  const f = storeFixture();
+  const hostCleared = 'host-cleared';
+  const hostActive = 'host-active';
+  f.store.languagePreference = 'en';
+  f.store.hostOnline = () => true;
+
+  for (const hostId of [hostCleared, hostActive]) {
+    const emptyFailureClient = {
+      wire: {
+        listRoutines: () => ({ method: 'routines.list' }),
+        listWorkflows: () => ({ method: 'workflows.list' }),
+        updatesCheck: () => ({ method: 'updates.check' }),
+      },
+      call: async () => { throw new Error('   '); },
+    };
+    f.store.clients.set(hostId, emptyFailureClient);
+    await f.store.refreshRoutines(hostId);
+    await f.store.refreshWorkflows(hostId);
+    await assert.rejects(() => f.store.checkHostUpdate(hostId));
+  }
+
+  assert.equal(f.store.routinesErrorByHost[hostCleared], 'Failed to load routines');
+  assert.equal(f.store.workflowsErrorByHost[hostCleared], 'Failed to load workflows');
+  assert.equal(f.store.hostUpdateErrorByHost[hostCleared], 'Check failed');
+  assert.equal(f.store.routinesErrorByHost[hostActive], 'Failed to load routines');
+  assert.equal(f.store.workflowsErrorByHost[hostActive], 'Failed to load workflows');
+  assert.equal(f.store.hostUpdateErrorByHost[hostActive], 'Check failed');
+
+  f.store.receiveUpdate(hostCleared, {
+    fullRoutines: [],
+    workflows: [],
+    updateStatus: { state: 'upToDate' },
+  });
+
+  assert.equal(f.store.routinesErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.workflowsErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.hostUpdateErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.routinesFallbackErrorByHost.has(hostCleared), false);
+  assert.equal(f.store.workflowsFallbackErrorByHost.has(hostCleared), false);
+  assert.equal(f.store.hostUpdateFallbackErrorByHost.has(hostCleared), false);
+
+  let usageTicks = 0;
+  f.store.usageFeed = { tick() { usageTicks++; } };
+
+  f.store.setLanguagePreference('zh-CN');
+
+  assert.equal(f.store.routinesErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.workflowsErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.hostUpdateErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.routinesErrorByHost[hostActive], '加载定时任务失败');
+  assert.equal(f.store.workflowsErrorByHost[hostActive], '加载工作流失败');
+  assert.equal(f.store.hostUpdateErrorByHost[hostActive], '检查更新失败');
+  assert.equal(usageTicks, 1);
+
+  f.store.setLanguagePreference('system');
+  assert.equal(usageTicks, 2);
+  f.store.onSystemLanguageChanged();
+  assert.equal(usageTicks, 3);
 });

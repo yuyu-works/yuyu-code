@@ -21,6 +21,11 @@ on:
         description: The release notes, in Markdown
         type: string
         required: true
+      allow_legacy_unkeyed_market:
+        description: Allow signing a pre-rollout legacy release without a Marketplace plugin public key
+        type: boolean
+        required: false
+        default: false
 
 run-name: Sign release run ${{ inputs.run }}
 
@@ -338,6 +343,7 @@ jobs:
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY_PEM }}
           NODE_KEY: ${{ secrets.NODE_KEY_PEM }}
+          ALLOW_LEGACY_UNKEYED_MARKET: ${{ inputs.allow_legacy_unkeyed_market && '1' || '' }}
         run: node tools/yuyu/release-sign.mjs "$RUNNER_TEMP/release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

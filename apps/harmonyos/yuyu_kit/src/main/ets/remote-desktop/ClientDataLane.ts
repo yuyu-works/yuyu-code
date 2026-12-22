@@ -11,7 +11,7 @@ import { hostOwnRelays, parseHostRelay, RELAY_URL } from '../protocol/Relay';
 import type { RelayEndpoint } from '../protocol/RelayDial';
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
-import { DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from './DataLane';
+import { COMPUTER_LIVE_FEATURE, DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from './DataLane';
 import type { LaneTarget } from './DataLane';
 import { RD_PLUGIN_ID, RD_RELAY_FEATURE, RdDenied, RdSession } from './RdRelay';
 import type { RdControl, RdFailure, RdRequest } from './RdRelay';
@@ -45,6 +45,7 @@ export class DataLaneFailure extends Error {
 
 export class DataLaneCancelled extends Error {}
 export class DataLaneForbidden extends Error {}
+export class DataLaneUnsupported extends Error {}
 export class LocalNetworkDenied extends Error {}
 class DialTimeout extends Error {}
 class AuthenticationFailed extends Error {}
@@ -190,14 +191,31 @@ function ownerDials(options: DataLaneOptions): Dial[] {
 
 function checkRetry(error: unknown, signal?: CancelSignal): void {
   checkCancelled(signal);
-  if (error instanceof DataLaneForbidden || error instanceof DataLaneCancelled) throw error;
+  if (error instanceof DataLaneForbidden || error instanceof DataLaneCancelled || error instanceof DataLaneUnsupported) {
+    throw error;
+  }
 }
+
+export interface ComputerLiveStreamPair {
+  readonly lane: ClientDataLane;
+  readonly stream: MuxStream;
+}
+
+export interface ComputerLiveDialRequest {
+  language?: string;
+  consent?: (name: string) => Promise<boolean>;
+}
+
+const COMPUTER_LIVE_VIEWER_UUID_RE = /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/;
 
 export class ClientDataLane {
   readonly route: DataLaneRoute;
+  readonly nodeName: string;
   private readonly reader: FrameReader;
   private readonly rd?: RdSession;
   private readonly rdFailure?: (reason: RdFailure) => DataLaneFailure;
+  private readonly computerLiveViewerId?: string;
+  private computerLiveOpened = false;
   private rdStreams = 0;
   private stopRd?: () => void;
   private readonly channel: EncryptedChannel;
@@ -211,7 +229,44 @@ export class ClientDataLane {
   private greet?: () => void;
   private rejectGreeting?: (error: Error) => void;
 
-  static async dial(options: DataLaneOptions, viewer?: RdRequest): Promise<ClientDataLane> {
+  /** Opens a dedicated data lane and single `computer-live` stream for one subscribed viewer. */
+  static async openComputerLive(
+    options: DataLaneOptions,
+    viewerId: string,
+    request?: ComputerLiveDialRequest,
+  ): Promise<ComputerLiveStreamPair> {
+    checkCancelled(options.signal);
+    if (!COMPUTER_LIVE_VIEWER_UUID_RE.test(viewerId)) {
+      throw new DataLaneForbidden('Invalid window viewer');
+    }
+    const rdRequest: RdRequest | undefined = options.rd !== undefined
+      ? {
+          viewerId,
+          purpose: COMPUTER_LIVE_FEATURE,
+          language: request?.language,
+          consent: request?.consent,
+        }
+      : undefined;
+    const lane = await ClientDataLane.dial(options, rdRequest, viewerId);
+    try {
+      checkCancelled(options.signal);
+      const stream = await lane.openStream(
+        { kind: 'core', service: 'computer-live' },
+        { meta: { v: 1, viewerId }, signal: options.signal },
+      );
+      checkCancelled(options.signal);
+      return { lane, stream };
+    } catch (error) {
+      lane.close(error instanceof Error ? error : new Error('Window stream failed'));
+      throw error;
+    }
+  }
+
+  static async dial(
+    options: DataLaneOptions,
+    viewer?: RdRequest,
+    computerLiveViewerId?: string,
+  ): Promise<ClientDataLane> {
     checkCancelled(options.signal);
     const key = decodeBase64Url(options.host.hostKey);
     if (!key || key.length !== 32 || encodeBase64Url(key) !== options.host.id) {
@@ -227,7 +282,7 @@ export class ClientDataLane {
       options.onStage?.('direct');
       try {
         const selected = await directRace(dials, options, key);
-        return await ClientDataLane.open(selected, options, 'direct');
+        return await ClientDataLane.open(selected, options, 'direct', undefined, undefined, computerLiveViewerId);
       } catch (error) {
         checkRetry(error, options.signal);
         direct = error instanceof DirectDialError ? error.reason : 'handshake';
@@ -241,7 +296,7 @@ export class ClientDataLane {
       try {
         const selected = await authenticate(signal => openPeer(signal, options.bypassPeerBackoff === true),
           options, key, options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? P2P_OPEN_TIMEOUT_MS + 6000);
-        return await ClientDataLane.open(selected, options, 'p2p');
+        return await ClientDataLane.open(selected, options, 'p2p', undefined, undefined, computerLiveViewerId);
       } catch (error) {
         checkRetry(error, options.signal);
         if (error instanceof P2pPunchError) {
@@ -258,7 +313,7 @@ export class ClientDataLane {
       try {
         const selected = await authenticate(dial, options, key,
           options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? 6000);
-        return await ClientDataLane.open(selected, options, 'ownRelay');
+        return await ClientDataLane.open(selected, options, 'ownRelay', undefined, undefined, computerLiveViewerId);
       } catch (error) {
         checkRetry(error, options.signal);
       }
@@ -269,19 +324,24 @@ export class ClientDataLane {
         new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams);
       try {
         if (!options.controlFeatures?.includes(DATA_LANE_FEATURE) ||
-          !options.controlFeatures.includes(RD_RELAY_FEATURE)) throw new RdDenied('unsupported');
+          !options.controlFeatures.includes(RD_RELAY_FEATURE) ||
+          (viewer.purpose === COMPUTER_LIVE_FEATURE && !options.controlFeatures.includes(COMPUTER_LIVE_FEATURE))) {
+          throw new RdDenied('unsupported');
+        }
+        if (viewer.purpose === COMPUTER_LIVE_FEATURE) options.onStage?.('rdRelay');
         const transport = await rd.connect(options.host.relay?.id ?? '', viewer, options.dialer,
           options.signal, options.dialTimeoutMs);
         rd.check();
         const selected = await authenticate(async () => transport, options, key, rd.signal,
           options.dialTimeoutMs ?? 6000);
-        const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure);
+        const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure, computerLiveViewerId);
         rd.check();
         options.onStage?.('rdRelay', rd.name);
         return lane;
       } catch (error) {
         rd.close();
         checkCancelled(options.signal);
+        if (error instanceof DataLaneUnsupported) throw error;
         throw failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
           error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
       }
@@ -290,10 +350,12 @@ export class ClientDataLane {
   }
 
   private constructor(selected: Authenticated, options: DataLaneOptions, route: DataLaneRoute,
-    rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure) {
+    rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure, computerLiveViewerId?: string) {
     this.rd = rd;
     this.rdFailure = failure;
+    this.computerLiveViewerId = computerLiveViewerId;
     this.route = route;
+    this.nodeName = rd?.name ?? '';
     this.reader = selected.reader;
     this.idleMs = options.idleTimeoutMs ?? DATA_LANE_IDLE_MS;
     this.onEnded = options.onEnded;
@@ -311,11 +373,15 @@ export class ClientDataLane {
   }
 
   private static async open(selected: Authenticated, options: DataLaneOptions,
-    route: DataLaneRoute, rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure): Promise<ClientDataLane> {
-    const lane = new ClientDataLane(selected, options, route, rd, failure);
+    route: DataLaneRoute, rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure,
+    computerLiveViewerId?: string): Promise<ClientDataLane> {
+    const lane = new ClientDataLane(selected, options, route, rd, failure, computerLiveViewerId);
     if (rd) lane.stopRd = rd.signal.onCancel(() => lane.close(new DataLaneCancelled()));
     const timer = setTimeout((): void => lane.close(new AuthenticationFailed()), options.welcomeTimeoutMs ?? 10000);
     const cancel = options.signal?.onCancel((): void => lane.close(new DataLaneCancelled()));
+    const features: string[] = [BYTES_FEATURE, DATA_LANE_FEATURE];
+    if (rd) features.push(RD_RELAY_FEATURE);
+    if (computerLiveViewerId !== undefined) features.push(COMPUTER_LIVE_FEATURE);
     try {
       checkCancelled(options.signal);
       rd?.check();
@@ -325,7 +391,7 @@ export class ClientDataLane {
         void lane.channel.send({ kind: 'json', value: {
           type: 'hello', role: 'data', protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
           client: { kind: 'harmonyos', version: options.appVersion, platform: options.osVersion },
-          features: rd ? [BYTES_FEATURE, DATA_LANE_FEATURE, RD_RELAY_FEATURE] : [BYTES_FEATURE, DATA_LANE_FEATURE],
+          features,
           ...(rd ? { rd: rd.binding, account: rd.account } : {}),
         } }).catch((): void => lane.close(new AuthenticationFailed()));
         void lane.read();
@@ -375,6 +441,10 @@ export class ClientDataLane {
       this.close(value.account !== this.rd.account ? new DataLaneForbidden() : new AuthenticationFailed());
       return;
     }
+    if (this.computerLiveViewerId !== undefined && !value.features.includes(COMPUTER_LIVE_FEATURE)) {
+      this.close(new DataLaneUnsupported('Host does not support computer-live-v1'));
+      return;
+    }
     parseHostWelcome(value, host);
     this.online = true;
     this.updateIdle(0);
@@ -392,7 +462,10 @@ export class ClientDataLane {
 
   private updateIdle(count: number): void {
     clearTimeout(this.idle);
-    if (this.rd && this.rdStreams > count) { this.close(); return; }
+    if ((this.rd && this.rdStreams > count) || (this.computerLiveOpened && count === 0)) {
+      this.close();
+      return;
+    }
     if (!this.ended && count === 0) this.idle = setTimeout((): void => this.close(), this.idleMs);
   }
 
@@ -400,6 +473,20 @@ export class ClientDataLane {
 
   openStream(target: LaneTarget, options: OpenStreamOptions): Promise<MuxStream> {
     if (this.ended) return Promise.reject(new Error('Data lane closed'));
+    if (this.computerLiveViewerId !== undefined) {
+      if (this.computerLiveOpened || target.kind !== 'core' || target.service !== 'computer-live' ||
+        options.meta?.v !== 1 || options.meta?.viewerId !== this.computerLiveViewerId) {
+        return Promise.reject(new DataLaneForbidden('Stream outside this window viewer'));
+      }
+      this.computerLiveOpened = true;
+      return this.mux.openStream(target, options).catch((error: Error) => {
+        this.close(error);
+        throw error;
+      });
+    }
+    if (target.kind === 'core' && target.service === 'computer-live') {
+      return Promise.reject(new DataLaneForbidden('A window needs its own connection'));
+    }
     if (!this.rd) return this.mux.openStream(target, options);
     const channel = this.rdStreams === 0 ? 'rd/control' : 'rd/video';
     if (this.rdStreams >= 2 || target.kind !== 'plugin' || target.pluginId !== RD_PLUGIN_ID ||
@@ -421,8 +508,11 @@ export class ClientDataLane {
     this.rd?.close();
     clearTimeout(this.idle);
     clearTimeout(this.heartbeat);
-    this.rejectGreeting?.(error instanceof DataLaneForbidden || error instanceof DataLaneCancelled
-      ? error : new AuthenticationFailed());
+    this.rejectGreeting?.(
+      error instanceof DataLaneForbidden || error instanceof DataLaneCancelled || error instanceof DataLaneUnsupported
+        ? error
+        : new AuthenticationFailed(),
+    );
     this.reader.end(error);
     this.mux.close(error);
     if (this.online) this.onEnded?.(error);

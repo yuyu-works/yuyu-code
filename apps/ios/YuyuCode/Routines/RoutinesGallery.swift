@@ -103,11 +103,12 @@
     private static func routine(
       _ id: String, _ name: String, prompt: String, agent: String = "claude-code", project: String? = tracker,
       model: String? = "claude-sonnet-5-5", schedule: JSONValue, level: String = "read", web: Bool = false,
-      enabled: Bool = true, state: String = "on", next: Double? = nil, pause: JSONValue = .null,
+      botId: String? = nil, enabled: Bool = true, state: String = "on", next: Double? = nil, pause: JSONValue = .null,
       active: JSONValue = .null, last: JSONValue = .null, failed: Int = 0
     ) -> JSONValue {
       [
         "id": .string(id), "name": .string(name), "prompt": .string(prompt), "agentId": .string(agent),
+        "botId": botId.map(JSONValue.string) ?? .null,
         "projectPath": project.map(JSONValue.string) ?? .null,
         "options": .array(model.map { [["id": "model", "value": .string($0)]] } ?? []),
         "trigger": ["kind": "schedule", "schedule": schedule],
@@ -179,7 +180,8 @@
         routine(
           "r-review", "Weekly review",
           prompt: "Summarize what changed in the project this week and what is still open.", agent: "codex",
-          model: "gpt-5.5", schedule: weekly([0], "20:00"), enabled: false, state: "off"),
+          model: "gpt-5.5", schedule: weekly([0], "20:00"), level: "commands", botId: "review",
+          enabled: false, state: "off"),
       ]
       out.runs = [
         "r-sweep": ["runs": [sweepRun, sweepLast], "older": nil],
@@ -264,6 +266,7 @@
         let (stream, events) = AsyncStream.makeStream(of: ChannelMessage.self)
         self.stream = stream
         self.events = events
+        events.yield(.features([Routine.botFullAccessFeature]))
         events.yield(.state(offline ? .hostOffline(since: Date(timeIntervalSinceNow: -20 * 3600)) : .connected))
       }
 
