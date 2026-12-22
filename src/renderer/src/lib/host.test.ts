@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import { PortRequestError } from '@shared/port-rpc'
 import {
@@ -20,6 +20,7 @@ import {
   dispatchManualCrossHostDelegation,
   dispatchShowOnHosts,
   errorLogSummary,
+  errorMessage,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -47,6 +48,7 @@ import {
   toHost,
 } from './host'
 import { onHost } from './host-paths'
+import { applyLanguage, currentLocale } from './i18n'
 import {
   agentName,
   agentsOn,
@@ -1475,6 +1477,27 @@ describe('remote lazy archived session qualification and routing', () => {
     expect(sessionHost('remote-arch-1')).toBeNull()
     expect(sessionHost('remote-arch-child')).toBeNull()
     expect(sessionHost('remote-arch-hit')).toBeNull()
+  })
+})
+
+describe('errorMessage', () => {
+  const initialLocale = currentLocale()
+  afterEach(() => applyLanguage(initialLocale))
+
+  it('words what a computer refused by the reason beside its text', () => {
+    const refused = (data?: unknown) =>
+      new PortRequestError({ code: 'conflict', message: 'The session is running', data })
+    const busy = refused({ reason: 'session.busy', params: { status: 'running' } })
+    applyLanguage('zh-CN')
+    expect(errorMessage(busy)).toBe('会话当前状态：正在运行')
+    applyLanguage('en')
+    expect(errorMessage(busy)).toBe('The session is running')
+
+    // A reason only a newer computer knows, one without what fills it in, and an older computer.
+    applyLanguage('zh-CN')
+    for (const data of [{ reason: 'session.melted' }, { reason: 'session.busy' }, undefined]) {
+      expect(errorMessage(refused(data))).toBe('The session is running')
+    }
   })
 })
 
