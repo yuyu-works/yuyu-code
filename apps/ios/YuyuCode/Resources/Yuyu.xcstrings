@@ -2628,17 +2628,6 @@
         }
       }
     },
-    "Voice": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "语音"
-          }
-        }
-      }
-    },
     "System": {
       "comment": "Yuyu-table override for system speech recognition ('系统识别'); distinct from Localizable.xcstrings ('跟随系统'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
@@ -4384,6 +4373,277 @@
           "stringUnit": {
             "state": "translated",
             "value": "控制"
+          }
+        }
+      }
+    },
+    "All windows": {
+      "comment": "Remote Desktop button that shows every window of the computer (Mission Control, Task View).",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开所有窗口"
+          }
+        }
+      }
+    },
+    "Desktop (remote desktop)": {
+      "comment": "Remote Desktop button that moves all windows aside to show the computer's desktop.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示桌面"
+          }
+        }
+      }
+    },
+    "Controls (remote desktop)": {
+      "comment": "Remote Desktop button that opens the panel with everything else.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controls"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
+          }
+        }
+      }
+    },
+    "Touch (remote desktop)": {
+      "comment": "A finger clicks right where it touches the computer's picture.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "屏幕触控"
+          }
+        }
+      }
+    },
+    "Pointer (remote desktop)": {
+      "comment": "A finger moves the computer's pointer, as on a trackpad.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pointer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠标指针"
+          }
+        }
+      }
+    },
+    "View only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅观看"
+          }
+        }
+      }
+    },
+    "Controlled by %@": {
+      "comment": "The device in control of the computer.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在由 %@ 控制"
+          }
+        }
+      }
+    },
+    "Switch display": {
+      "comment": "Shows another of the computer's displays.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换显示器"
+          }
+        }
+      }
+    },
+    "Fit screen": {
+      "comment": "Puts a zoomed picture back to its whole size.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适合屏幕"
+          }
+        }
+      }
+    },
+    "Show mouse buttons": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示鼠标按键"
+          }
+        }
+      }
+    },
+    "Switch App": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换应用"
+          }
+        }
+      }
+    },
+    "Picture quality": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画质"
+          }
+        }
+      }
+    },
+    "Crisp (remote desktop)": {
+      "comment": "Picture quality.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crisp"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清晰"
+          }
+        }
+      }
+    },
+    "Left mouse button": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠标左键"
+          }
+        }
+      }
+    },
+    "Right mouse button": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠标右键"
+          }
+        }
+      }
+    },
+    "Middle mouse button": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠标中键"
+          }
+        }
+      }
+    },
+    "Scroll wheel": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滚轮"
+          }
+        }
+      }
+    },
+    "Not connected to the computer yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有连上电脑。"
+          }
+        }
+      }
+    },
+    "View only is on. Turn it off in Controls.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在是仅观看。要操作电脑，请在“操作”里关掉它。"
+          }
+        }
+      }
+    },
+    "%@ is in control. To use the computer from here, take over in Controls.": {
+      "comment": "The device in control of the computer.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在由 %@ 控制。要在这里操作，请先在“操作”里接管。"
+          }
+        }
+      }
+    },
+    "This phone is only watching. To use the computer, take control in Controls.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在只能观看。要操作电脑，请先在“操作”里点“控制”。"
           }
         }
       }

@@ -4,10 +4,16 @@
 
   /// Remote Desktop on a painted computer screen, for its controls without a paired computer. A
   /// Debug build launched with `-KettuGallery remote-desktop` opens it as a tap on the entry does;
-  /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none.
-  /// What is typed or clicked goes nowhere. None is in a Release build.
+  /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none, and
+  /// `-KettuRemoteState` lists what else is different: `displays` for a second one, `controlled` for
+  /// another device in control, `windows` for a computer that is no Mac. What is typed or clicked goes
+  /// nowhere. None is in a Release build.
   enum RemoteDesktopGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "remote-desktop" }
+
+    static func has(_ state: String) -> Bool {
+      UserDefaults.standard.string(forKey: "KettuRemoteState")?.split(separator: ",").contains(Substring(state)) == true
+    }
 
     static let size = CGSize(width: 1512, height: 982)
 
@@ -64,7 +70,9 @@
           .systemGray,
         ]
         for (index, color) in icons.enumerated() {
-          fill(CGRect(x: dock.minX + 14 + CGFloat(index) * 70, y: dock.minY + 10, width: 58, height: 58), color, radius: 13)
+          fill(
+            CGRect(x: dock.minX + 14 + CGFloat(index) * 70, y: dock.minY + 10, width: 58, height: 58), color, radius: 13
+          )
         }
       }
     }
@@ -79,7 +87,9 @@
     ) {
       (text as NSString).draw(
         at: point,
-        withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular), .foregroundColor: color])
+        withAttributes: [
+          .font: UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular), .foregroundColor: color,
+        ])
     }
   }
 #endif

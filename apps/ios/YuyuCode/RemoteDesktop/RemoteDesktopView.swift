@@ -2,20 +2,33 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Full-screen native VideoToolbox Remote Desktop viewer for a paired desktop host.
+/// Full-screen native VideoToolbox Remote Desktop viewer for a paired desktop host. The computer's
+/// picture has the whole screen. Four buttons and the mouse's stay on it, and the panel has the rest.
 struct RemoteDesktopView: View {
   let host: HostModel
   let onClose: () -> Void
 
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @AppStorage("remoteDesktop.touchMode") private var touchMode = RemoteDesktopTouchMode.platformDefault
+  @AppStorage("remoteDesktop.mouseButtons") private var showsMouseKeys = true
   @State private var stream: RemoteDesktopStream
-  @State private var touchMode: RemoteDesktopTouchMode = .platformDefault
   @State private var viewport = RemoteDesktopViewport()
-  @State private var toolbarCollapsed = false
-  @State private var imeBarVisible = false
-  @State private var showingDiagnostics = false
+  /// Until the window tells, both sides stay clear of a camera cutout.
+  @State private var cutoutOnRight = true
+  @State private var panelOpen = false
+  @State private var typing = false
+  @State private var keyboardTop: CGFloat?
+  @State private var dictating = false
+  @State private var hint: Hint?
   @State private var orientationToken = UUID()
   @State private var rotationRefused = false
+
+  /// A word on why a button did nothing, which goes by itself.
+  private struct Hint: Equatable {
+    let id = UUID()
+    let text: String
+  }
 
   init(host: HostModel, onClose: @escaping () -> Void) {
     self.host = host
@@ -27,59 +40,21 @@ struct RemoteDesktopView: View {
     ZStack {
       Color.black.ignoresSafeArea()
 
-      RemoteDesktopCanvasView(
-        stream: stream,
-        touchMode: touchMode,
-        pictureSize: stream.pictureSize,
-        fallbackImage: stream.fallbackImage,
-        usingJpegFallback: stream.usingJpegFallback,
-        cursor: stream.cursor,
-        cursorIncluded: stream.cursorIncluded,
-        canControl: stream.canControl,
-        hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
-        viewport: $viewport
-      )
-      .ignoresSafeArea()
-
-      if !showsRouteCard && (!stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected) {
-        stateOverlay
+      GeometryReader { proxy in
+        let layout = layout(in: proxy)
+        screen(layout)
+          .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+          .ignoresSafeArea()
       }
+      .ignoresSafeArea(.keyboard)
 
-      VStack(spacing: 8) {
-        topHUD
-        if showingDiagnostics {
-          diagnosticsHUDCard
-            .padding(.horizontal, 12)
-            .transition(.move(edge: .top).combined(with: .opacity))
-        }
-        bannersStack
-        if showsRouteCard {
-          ScrollView {
-            stateOverlay
-              .frame(maxWidth: .infinity)
-              .padding(.horizontal, 12)
-              .padding(.vertical, 8)
-          }
-          .defaultScrollAnchor(.center, for: .alignment)
-          .scrollBounceBehavior(.basedOnSize)
-        } else {
-          Spacer(minLength: 0)
-        }
-        RemoteDesktopToolbar(
-          stream: stream,
-          touchMode: $touchMode,
-          collapsed: $toolbarCollapsed,
-          imeBarVisible: $imeBarVisible,
-          viewport: $viewport,
-          onRotate: rotate,
-          onDisconnect: disconnectAndClose
-        )
-      }
-      .padding(.top, 4)
-      .animation(.snappy(duration: 0.22), value: showingDiagnostics)
+      RemoteDesktopKeyboard(stream: stream, isUp: $typing, top: $keyboardTop)
+      RemoteDesktopVoice(stream: stream, isOpen: $dictating)
     }
+    .background(CutoutSide(isRight: $cutoutOnRight))
     .preferredColorScheme(.dark)
     .statusBarHidden(true)
+    .persistentSystemOverlays(.hidden)
     .yuyuVerticalBarDisabled()
     .onAppear {
       OrientationLock.allowLandscape(orientationToken)
@@ -101,448 +76,318 @@ struct RemoteDesktopView: View {
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       viewport.reset()
     }
-  }
-
-  // MARK: - Top Compact HUD
-
-  private var topHUD: some View {
-    HStack(spacing: 8) {
-      hostStatusChip
-
-      Spacer(minLength: 4)
-
-      if stream.displays.count > 1 {
-        displaySwitcherChip
-      }
-
-      touchModeChip
+    .onChange(of: stream.canControl) { _, canControl in
+      if !canControl { typing = false }
     }
-    .padding(.horizontal, 12)
-  }
-
-  private var hostStatusChip: some View {
-    Button {
-      showingDiagnostics.toggle()
-    } label: {
-      HStack(spacing: 7) {
-        Circle()
-          .fill(connectionDotColor)
-          .frame(width: 7.5, height: 7.5)
-        VStack(alignment: .leading, spacing: 0.5) {
-          HStack(spacing: 5) {
-            Text(verbatim: host.displayName)
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-              .foregroundStyle(.white)
-              .lineLimit(1)
-            if let badge = shortRouteBadge(stream.routeKind) {
-              Text(verbatim: badge)
-                .font(Typography.mono(9.5, relativeTo: .caption2))
-                .foregroundStyle(.white.opacity(0.9))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Color.white.opacity(0.15), in: Capsule())
-            }
-          }
-          if let name = stream.rdNodeName {
-            Text("Video via \(name)", tableName: "Yuyu")
-              .font(Typography.scaled(11, .medium, relativeTo: .caption))
-              .foregroundStyle(.white.opacity(0.9))
-              .lineLimit(1)
-          }
-          if let metricsLine {
-            Text(verbatim: metricsLine)
-              .font(Typography.mono(10.5, relativeTo: .caption2))
-              .foregroundStyle(.white.opacity(0.74))
-              .lineLimit(1)
-          }
-        }
-        Image(icon: .activity)
-          .font(Typography.icon(11.5, .semibold))
-          .foregroundStyle(showingDiagnostics ? Palette.switchOn : .white.opacity(0.65))
-      }
-      .padding(.horizontal, 11)
-      .padding(.vertical, 6)
-      .yuyuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+    .onChange(of: stream.controllerName) { _, name in
+      if name != nil { explain() }
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Stream diagnostics")
-  }
-
-  private var displaySwitcherChip: some View {
-    let total = stream.displays.count
-    let activePos = (stream.displays.firstIndex { $0.index == stream.activeDisplayIndex } ?? 0) + 1
-    return Menu {
-      ForEach(stream.displays) { display in
-        Button {
-          stream.selectDisplay(display.index)
-        } label: {
-          let label = display.name.isEmpty ? String(localized: "Display \(display.index + 1)") : display.name
-          let res = display.width > 0 && display.height > 0 ? " (\(display.width)×\(display.height))" : ""
-          if display.index == stream.activeDisplayIndex {
-            Label("\(label)\(res)", image: .check)
-          } else {
-            Text(verbatim: "\(label)\(res)")
-          }
-        }
-      }
-    } label: {
-      HStack(spacing: 5) {
-        if stream.isSwitchingDisplay {
-          ProgressView().controlSize(.mini).tint(.white)
-        } else {
-          Image(icon: .computer)
-            .font(Typography.icon(12.5, .medium))
-        }
-        Text("Display \(activePos)/\(total)")
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
-          .monospacedDigit()
-      }
-      .foregroundStyle(.white.opacity(0.95))
-      .padding(.horizontal, 10)
-      .frame(height: 32)
-      .yuyuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+    .task(id: hint) {
+      guard hint != nil else { return }
+      try? await Task.sleep(for: .seconds(3))
+      if !Task.isCancelled { withAnimation(motion) { hint = nil } }
     }
-    .menuOrder(.fixed)
   }
 
-  private var touchModeChip: some View {
-    Button {
-      touchMode = touchMode == .trackpad ? .direct : .trackpad
-    } label: {
-      HStack(spacing: 4) {
-        Image(icon: touchMode == .trackpad ? .cursor : .hand)
-          .font(Typography.icon(12, .medium))
-        Text(touchMode == .trackpad ? "Trackpad" : "Direct")
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
-      }
-      .foregroundStyle(.white.opacity(0.95))
-      .padding(.horizontal, 10)
-      .frame(height: 32)
-      .yuyuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Touch mode")
-    .accessibilityValue(touchMode == .trackpad ? String(localized: "Trackpad") : String(localized: "Direct"))
+  private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.24) }
+
+  private func layout(in proxy: GeometryProxy) -> RemoteDesktopLayout {
+    let safe = proxy.safeAreaInsets
+    return RemoteDesktopLayout(
+      size: CGSize(
+        width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom),
+      safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
+      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight)
   }
 
-  // MARK: - Diagnostics HUD Card
+  private func screen(_ layout: RemoteDesktopLayout) -> some View {
+    let sideways = layout.form == .sideways
+    return ZStack(alignment: .topLeading) {
+      RemoteDesktopCanvasView(
+        stream: stream,
+        touchMode: touchMode,
+        pictureSize: stream.pictureSize,
+        hasPicture: stream.hasRenderedFrame,
+        fallbackImage: stream.fallbackImage,
+        usingJpegFallback: stream.usingJpegFallback,
+        cursor: stream.cursor,
+        cursorIncluded: stream.cursorIncluded,
+        canControl: stream.canControl,
+        hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
+        showsMouseKeys: showsMouseKeys,
+        keyboardTop: keyboardTop,
+        covers: layout.covers,
+        viewport: $viewport
+      )
 
-  private var diagnosticsHUDCard: some View {
-    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-    return VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        HStack(spacing: 6) {
-          Image(icon: .activity)
-            .font(Typography.icon(13.5, .semibold))
-            .foregroundStyle(Palette.switchOn)
-          Text("Stream diagnostics")
-            .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
-            .foregroundStyle(.white)
-        }
-        Spacer()
-        Button {
-          showingDiagnostics = false
-        } label: {
-          Image(icon: .close)
-            .font(Typography.icon(12, .semibold))
-            .foregroundStyle(.white.opacity(0.72))
-            .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Close")
+      if showsState { stateOverlay(layout) }
+
+      if showsMouseKeys, stream.canControl, !showsState, !panelOpen, !typing, !dictating {
+        RemoteDesktopMouseKeys(layout: layout, stream: stream)
+          .transition(.opacity)
       }
 
-      if let node = stream.rdNodeName {
-        VStack(alignment: .leading, spacing: 3) {
-          Text("Video via \(node)", tableName: "Yuyu")
-          Text("Session via \(controlRoute)", tableName: "Yuyu")
-        }
-        .foregroundStyle(.white.opacity(0.9))
-        .font(Typography.scaled(12, .medium, relativeTo: .caption))
-        .fixedSize(horizontal: false, vertical: true)
-      }
+      if panelOpen { panelCloser }
 
-      LazyVGrid(
-        columns: [
-          GridItem(.flexible(), spacing: 10, alignment: .leading),
-          GridItem(.flexible(), spacing: 10, alignment: .leading),
-        ],
-        spacing: 8
-      ) {
-        diagnosticCell(label: "Transport", value: routeDisplayName(stream.routeKind))
-        diagnosticCell(label: "E2E RTT", value: formatMs(stream.displayRttMs))
-        diagnosticCell(label: "Encode", value: formatEncodeCell())
-        diagnosticCell(label: "Decode", value: formatMs(stream.displayDecodeMs))
-        diagnosticCell(label: "Frame rate", value: formatFps(stream.displayFps))
-        diagnosticCell(label: "Bitrate", value: formatBitrate(stream.displayBitrateBps))
-        diagnosticCell(label: "Est. bandwidth", value: formatBitrate(stream.displayEstimatedBandwidthBps))
-        diagnosticCell(label: "Resolution", value: formatResolution())
-        diagnosticCell(label: "IDR / min", value: "\(stream.displayIdrPerMin)")
-        diagnosticCell(label: "Dropped frames", value: "\(stream.displayDroppedFrames)")
-      }
-
-      Divider().overlay(Color.white.opacity(0.14))
-
-      HStack {
-        Text("Local cursor")
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
-          .foregroundStyle(.white.opacity(0.86))
-        Spacer()
-        Toggle(
-          "",
-          isOn: Binding(
-            get: { stream.localCursorEnabled },
-            set: { stream.setLocalCursor($0) }
-          )
+      if !typing, !dictating {
+        RemoteDesktopToolbar(
+          layout: layout, overPicture: layout.toolbarCoversPicture(in: viewport), canControl: stream.canControl,
+          panelOpen: panelOpen, onTap: tap
         )
-        .labelsHidden()
-        .tint(Palette.switchOn)
-        .scaleEffect(0.82, anchor: .trailing)
+        .transition(.opacity)
       }
+
+      ZStack {
+        if panelOpen {
+          RemoteDesktopPanel(
+            host: host, layout: layout, stream: stream, touchMode: $touchMode, showsMouseKeys: $showsMouseKeys,
+            onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
+            onDisconnect: disconnectAndClose, onClose: closePanel
+          )
+          .transition(reduceMotion ? .opacity : .move(edge: layout.form == .upright ? .bottom : .trailing))
+        }
+      }
+      .frame(
+        width: layout.panel.width, height: layout.panel.height, alignment: sideways ? .trailing : .bottom
+      )
+      .clipped()
+      .offset(x: layout.panel.minX, y: layout.panel.minY)
+
+      notices(layout)
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 12)
-    .frame(maxWidth: 340, alignment: .leading)
-    .yuyuGlass(in: shape, interactive: true, fallback: .darkOverlay)
-    .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .animation(motion, value: stream.canControl)
   }
 
-  private func diagnosticCell(label: LocalizedStringKey, value: String) -> some View {
-    VStack(alignment: .leading, spacing: 1.5) {
-      Text(label)
-        .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
-        .foregroundStyle(.white.opacity(0.58))
-      Text(verbatim: value)
-        .font(Typography.mono(12, relativeTo: .caption))
-        .foregroundStyle(.white.opacity(0.95))
-        .lineLimit(1)
+  /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
+  private var panelCloser: some View {
+    Color.clear
+      .contentShape(Rectangle())
+      .onTapGesture(perform: closePanel)
+      .gesture(DragGesture(minimumDistance: 10).onChanged { _ in closePanel() })
+      .accessibilityHidden(true)
+  }
+
+  // MARK: - Actions
+
+  private func tap(_ item: RemoteDesktopToolbar.Item) {
+    guard item == .controls || stream.canControl else { return explain() }
+    withAnimation(motion) {
+      panelOpen = item == .controls && !panelOpen
+      typing = item == .keyboard
+    }
+    switch item {
+    case .allWindows: stream.sendMacro(.allWindows)
+    case .desktop: stream.sendMacro(.desktop)
+    case .keyboard, .controls: break
     }
   }
 
-  // MARK: - Read-Only Takeover, Agent & Host Notice Banners
-
-  @ViewBuilder private var bannersStack: some View {
-    VStack(spacing: 6) {
-      if let agent = stream.agentOperator, !stream.phase.isEnded {
-        agentOperatorBanner(agent)
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
-
-      if stream.mode == .view, stream.viewerId != nil, !stream.phase.isEnded {
-        readOnlyBanner
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
-
-      if let notice = stream.notice {
-        noticeBanner(Text(verbatim: noticeText(notice))) { stream.dismissNotice() }
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
-
-      if rotationRefused {
-        noticeBanner(
-          Text(
-            "Couldn’t rotate the screen. Turn off Portrait Orientation Lock in Control Center, then turn your phone sideways.",
-            tableName: "Yuyu")
-        ) { rotationRefused = false }
-        .transition(.move(edge: .top).combined(with: .opacity))
-      }
-    }
-    .padding(.horizontal, 12)
-    .animation(.snappy(duration: 0.24), value: stream.mode)
-    .animation(.snappy(duration: 0.24), value: stream.activeController?.viewerId)
-    .animation(.snappy(duration: 0.24), value: stream.agentOperator?.sessionId)
-    .animation(.snappy(duration: 0.24), value: stream.notice?.id)
-    .animation(.snappy(duration: 0.24), value: rotationRefused)
+  private func closePanel() {
+    guard panelOpen else { return }
+    withAnimation(motion) { panelOpen = false }
   }
 
   private func rotate() {
+    closePanel()
     rotationRefused = false
     OrientationLock.toggleOrientation { rotationRefused = true }
   }
 
-  private func agentOperatorBanner(_ agent: RemoteDesktopAgentOperator) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    return HStack(spacing: 10) {
-      Image(icon: .bot)
-        .font(Typography.icon(15, .semibold))
-        .foregroundStyle(Palette.switchOn)
-
-      Text("\(agent.agentName) is using Computer Use on this computer. Taking control will pause the agent.")
-        .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
-        .foregroundStyle(.white.opacity(0.95))
-        .lineLimit(2)
-        .frame(maxWidth: .infinity, alignment: .leading)
+  private func dictate() {
+    withAnimation(motion) {
+      panelOpen = false
+      dictating = true
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 9)
-    .yuyuGlass(in: shape, interactive: false, tint: Palette.switchOn.opacity(0.16), fallback: .darkOverlay)
-    .overlay(shape.strokeBorder(Palette.switchOn.opacity(0.5), lineWidth: 0.8))
   }
 
-  private var readOnlyBanner: some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    return HStack(spacing: 10) {
-      Image(icon: .eye)
-        .font(Typography.icon(15, .semibold))
-        .foregroundStyle(Palette.paneYou)
-
-      Group {
-        if let controller = stream.activeController, stream.controlledByAnotherDevice {
-          let name = controller.deviceName.isEmpty ? String(localized: "Another device") : controller.deviceName
-          Text("Currently viewing read-only · \(name) is controlling")
-        } else {
-          Text("Currently viewing read-only")
-        }
+  /// Says why the dimmed buttons do nothing.
+  private func explain() {
+    let text =
+      if !stream.connectionState.isConnected || stream.viewerId == nil || stream.phase.isEnded {
+        RemoteDesktopText.string("Not connected to the computer yet.")
+      } else if stream.touchLocked {
+        RemoteDesktopText.string("View only is on. Turn it off in Controls.")
+      } else if let name = stream.controllerName {
+        RemoteDesktopText.string("\(name) is in control. To use the computer from here, take over in Controls.")
+      } else {
+        RemoteDesktopText.string("This phone is only watching. To use the computer, take control in Controls.")
       }
-      .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-      .foregroundStyle(.white.opacity(0.95))
-      .lineLimit(2)
-      .frame(maxWidth: .infinity, alignment: .leading)
-
-      Button {
-        if stream.controlledByAnotherDevice {
-          stream.takeOver()
-        } else {
-          stream.setTouchLocked(false)
-        }
-      } label: {
-        HStack(spacing: 5) {
-          if stream.isTakingOver {
-            ProgressView().controlSize(.mini).tint(.white)
-          }
-          if stream.controlledByAnotherDevice {
-            Text("Take Over")
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-          } else {
-            Text("Control (remote desktop)", tableName: "Yuyu")
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-          }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-        .background(Palette.paneYou, in: Capsule())
-      }
-      .buttonStyle(.plain)
-      .disabled(stream.isTakingOver)
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 9)
-    .yuyuGlass(in: shape, interactive: true, tint: Palette.paneYou.opacity(0.18), fallback: .darkOverlay)
-    .overlay(shape.strokeBorder(Palette.paneYou.opacity(0.55), lineWidth: 0.8))
+    withAnimation(motion) { hint = Hint(text: text) }
+    AccessibilityNotification.Announcement(text).post()
   }
 
-  private func noticeBanner(_ text: Text, onDismiss: @escaping () -> Void) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    let accent = Color(red: 0.96, green: 0.72, blue: 0.22)
-    return HStack(spacing: 10) {
-      Image(icon: .alert)
-        .font(Typography.icon(15, .semibold))
-        .foregroundStyle(accent)
-
-      text
-        .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
-        .foregroundStyle(.white.opacity(0.95))
-        .lineLimit(3)
-        .frame(maxWidth: .infinity, alignment: .leading)
-
-      Button(action: onDismiss) {
-        Image(icon: .close)
-          .font(Typography.icon(12, .semibold))
-          .foregroundStyle(.white.opacity(0.75))
-          .frame(width: 24, height: 24)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Dismiss notice")
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 9)
-    .yuyuGlass(in: shape, interactive: false, tint: accent.opacity(0.16), fallback: .darkOverlay)
-    .overlay(shape.strokeBorder(accent.opacity(0.55), lineWidth: 0.8))
+  private func disconnectAndClose() {
+    stream.stop()
+    onClose()
   }
 
-  // MARK: - Connection / Restriction / Ended Overlay
+  // MARK: - Notices
 
-  @ViewBuilder private var stateOverlay: some View {
-    let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-    VStack(spacing: 12) {
-      if let name = stream.pendingNodeName {
-        nodeConsent(name: name)
-      } else if !stream.connectionState.isConnected && !showsRouteCard {
-        ProgressView().tint(.white)
-        Text(verbatim: host.statusLabel)
-          .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+  private func notices(_ layout: RemoteDesktopLayout) -> some View {
+    let room = layout.free
+    let width = panelOpen && layout.form != .upright ? layout.panel.minX - room.minX : room.width
+    return VStack(spacing: 6) {
+      if let hint {
+        Text(verbatim: hint.text)
+          .font(.desktop(13.5, .medium))
           .foregroundStyle(.white)
           .multilineTextAlignment(.center)
-      } else {
-        switch stream.phase {
-        case .connecting:
-          ProgressView().tint(.white)
-          Text("Connecting to \(host.displayName)…")
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 10)
+          .yuyuGlass(
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: false, fallback: .darkOverlay
+          )
+          .allowsHitTesting(false)
+          .transition(.opacity)
+          .id(hint.id)
+      }
 
-        case .connectingP2p:
-          ProgressView().tint(.white)
-          Text("Establishing direct P2P connection to \(host.displayName)…")
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
+      if let agent = stream.agentOperator, !stream.phase.isEnded {
+        notice(
+          Text("\(agent.agentName) is using Computer Use on this computer. Taking control will pause the agent."),
+          icon: .bot, tint: Palette.switchOn
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
+      }
 
-        case .reconnectingP2p:
-          ProgressView().tint(.white)
-          Text("Direct P2P connection dropped. Reconnecting P2P…")
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
+      if let sent = stream.notice {
+        notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
 
-        case .paused:
-          Image(icon: .pause)
-            .font(Typography.icon(24, .medium))
-            .foregroundStyle(.white.opacity(0.85))
-          Text("Stream paused")
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-            .foregroundStyle(.white)
-
-        case .live:
-          EmptyView()
-
-        case .restricted(let info):
-          restrictionContent(info)
-
-        case .closed(let reason, _):
-          Image(icon: .unavailable)
-            .font(Typography.icon(24, .medium))
-            .foregroundStyle(.white.opacity(0.85))
-          Text(verbatim: closeReasonText(reason))
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
-          endedButtons(retryLabel: "Reconnect")
-
-        case .failed(let message):
-          Image(icon: .alertCircle)
-            .font(Typography.icon(24, .medium))
-            .foregroundStyle(Palette.dangerStrong)
-          Text(verbatim: message.isEmpty ? String(localized: "Unable to open remote desktop.") : message)
-            .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
-          endedButtons(retryLabel: "Reconnect")
-        }
+      if rotationRefused {
+        notice(
+          Text(
+            "Couldn’t rotate the screen. Turn off Portrait Orientation Lock in Control Center, then turn your phone sideways.",
+            tableName: "Yuyu"),
+          icon: .alert, tint: Self.warning
+        ) { rotationRefused = false }
+        .transition(.move(edge: .top).combined(with: .opacity))
       }
     }
-    .padding(.horizontal, 22)
-    .padding(.vertical, 18)
-    .frame(maxWidth: showsRouteCard ? 350 : 300)
-    .yuyuGlass(in: cardShape, interactive: true, fallback: .darkOverlay)
+    .frame(maxWidth: 480)
+    .padding(.horizontal, 12)
+    .padding(.top, 8)
+    .frame(width: max(0, width), alignment: .top)
+    .offset(x: room.minX, y: room.minY)
+    .animation(motion, value: stream.agentOperator?.sessionId)
+    .animation(motion, value: stream.notice?.id)
+    .animation(motion, value: rotationRefused)
+  }
+
+  private static let warning = Color(red: 0.96, green: 0.72, blue: 0.22)
+
+  private func notice(_ text: Text, icon: ImageResource, tint: Color, onDismiss: (() -> Void)? = nil) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    return HStack(spacing: 10) {
+      Image(icon: icon)
+        .font(Typography.icon(15, .semibold))
+        .foregroundStyle(tint)
+
+      text
+        .font(.desktop(13, .medium))
+        .foregroundStyle(.white.opacity(0.95))
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 9)
+
+      if let onDismiss {
+        Button(action: onDismiss) {
+          Image(icon: .close)
+            .font(Typography.icon(14, .semibold))
+            .foregroundStyle(.white.opacity(0.8))
+            .frame(width: RemoteDesktopLayout.touch, height: RemoteDesktopLayout.touch)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RemoteDesktopPressStyle())
+        .accessibilityLabel("Dismiss notice")
+      }
+    }
+    .padding(.leading, 12)
+    .padding(.trailing, onDismiss == nil ? 12 : 0)
+    .yuyuGlass(in: shape, interactive: onDismiss != nil, tint: tint.opacity(0.16), fallback: .darkOverlay)
+    .overlay(shape.strokeBorder(tint.opacity(0.5), lineWidth: 0.8))
+  }
+
+  // MARK: - Connection / Restriction / Ended Card
+
+  private var showsState: Bool {
+    showsRouteCard || !stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected
   }
 
   private var showsRouteCard: Bool {
     if case .restricted = stream.phase { return true }
     return stream.pendingNodeName != nil
+  }
+
+  private func stateOverlay(_ layout: RemoteDesktopLayout) -> some View {
+    ScrollView {
+      VStack(spacing: 12) { stateContent }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 18)
+        .frame(maxWidth: showsRouteCard ? 350 : 300)
+        .yuyuGlass(
+          in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, fallback: .darkOverlay
+        )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+    }
+    .defaultScrollAnchor(.center, for: .alignment)
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(width: layout.free.width, height: layout.free.height)
+    .offset(x: layout.free.minX, y: layout.free.minY)
+  }
+
+  @ViewBuilder private var stateContent: some View {
+    if let name = stream.pendingNodeName {
+      nodeConsent(name: name)
+    } else if !stream.connectionState.isConnected && !showsRouteCard {
+      progress(Text(verbatim: host.statusLabel))
+    } else {
+      switch stream.phase {
+      case .connecting:
+        progress(Text("Connecting to \(host.displayName)…"))
+      case .connectingP2p:
+        progress(Text("Establishing direct P2P connection to \(host.displayName)…"))
+      case .reconnectingP2p:
+        progress(Text("Direct P2P connection dropped. Reconnecting P2P…"))
+      case .paused:
+        Image(icon: .pause)
+          .font(Typography.icon(24, .medium))
+          .foregroundStyle(.white.opacity(0.85))
+        stateText(Text("Stream paused"))
+      case .live:
+        progress(Text("Connecting to \(host.displayName)…"))
+      case .restricted(let info):
+        restrictionContent(info)
+      case .closed(let reason, _):
+        Image(icon: .unavailable)
+          .font(Typography.icon(24, .medium))
+          .foregroundStyle(.white.opacity(0.85))
+        stateText(Text(verbatim: closeReasonText(reason)))
+        endedButtons(retryLabel: "Reconnect")
+      case .failed(let message):
+        Image(icon: .alertCircle)
+          .font(Typography.icon(24, .medium))
+          .foregroundStyle(Palette.dangerStrong)
+        stateText(Text(verbatim: message.isEmpty ? String(localized: "Unable to open remote desktop.") : message))
+        endedButtons(retryLabel: "Reconnect")
+      }
+    }
+  }
+
+  @ViewBuilder private func progress(_ text: Text) -> some View {
+    ProgressView().tint(.white)
+    stateText(text)
+  }
+
+  private func stateText(_ text: Text) -> some View {
+    text
+      .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+      .foregroundStyle(.white)
+      .multilineTextAlignment(.center)
   }
 
   private func nodeConsent(name: String) -> some View {
@@ -565,17 +410,9 @@ struct RemoteDesktopView: View {
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 12) {
-        Button("Cancel", role: .cancel, action: disconnectAndClose)
-          .buttonStyle(.bordered)
-        Button {
-          stream.resolveNodeApproval(true)
-        } label: {
-          Text("Use node", tableName: "Yuyu")
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(Palette.switchOn)
+        cardButton(Text("Cancel"), action: disconnectAndClose)
+        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) { stream.resolveNodeApproval(true) }
       }
-      .buttonBorderShape(.capsule)
     }
   }
 
@@ -666,143 +503,28 @@ struct RemoteDesktopView: View {
   }
 
   private func endedButtons(retryLabel: LocalizedStringKey) -> some View {
-    HStack(spacing: 10) {
-      Button("Close") {
-        disconnectAndClose()
-      }
-      .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
-      .foregroundStyle(.white.opacity(0.9))
-      .padding(.horizontal, 16)
-      .frame(height: 36)
-      .background(Color.white.opacity(0.14), in: Capsule())
-      .buttonStyle(.plain)
-
-      Button(retryLabel) {
-        stream.reconnect(bypassBackoff: true)
-      }
-      .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
-      .foregroundStyle(.white)
-      .padding(.horizontal, 16)
-      .frame(height: 36)
-      .background(Palette.switchOn, in: Capsule())
-      .buttonStyle(.plain)
+    HStack(spacing: 12) {
+      cardButton(Text("Close"), action: disconnectAndClose)
+      cardButton(Text(retryLabel), prominent: true) { stream.reconnect(bypassBackoff: true) }
     }
     .padding(.top, 4)
   }
 
-  // MARK: - Formatting & Copy Helpers
-
-  private var connectionDotColor: Color {
-    if !stream.connectionState.isConnected { return Palette.limitWarn }
-    switch stream.phase {
-    case .live: return Palette.online
-    case .connecting, .connectingP2p, .reconnectingP2p, .paused: return Palette.limitWarn
-    case .restricted: return Palette.limitWarn
-    case .closed, .failed: return Palette.dangerStrong
+  private func cardButton(_ name: Text, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      name
+        .font(.desktop(14.5, .semibold))
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 18)
+        .frame(minWidth: 88, minHeight: RemoteDesktopLayout.touch)
+        .background(prominent ? Palette.switchOn : .white.opacity(0.14), in: Capsule())
+        .contentShape(Capsule())
     }
+    .buttonStyle(RemoteDesktopPressStyle())
   }
 
-  private var metricsLine: String? {
-    var parts: [String] = []
-    if let rtt = stream.displayRttMs {
-      parts.append(String(format: "%.0f ms", max(1, rtt.rounded())))
-    } else if let decode = stream.displayDecodeMs {
-      parts.append(String(format: "%.0f ms", max(1, decode.rounded())))
-    }
-    if let fps = stream.displayFps, fps > 0 {
-      parts.append(String(format: "%.0f fps", fps.rounded()))
-    } else if stream.phase == .connecting || stream.phase == .connectingP2p || stream.phase == .reconnectingP2p {
-      parts.append(String(localized: "Connecting…"))
-    }
-    if stream.usingJpegFallback {
-      parts.append("JPEG")
-    }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
-
-  private var controlRoute: String {
-    switch host.activeRouteInfo.kind {
-    case .direct: return String(localized: "Direct")
-    case .ownRelay(_, let name, _): return name
-    case .officialRelay(let origin, _, _), .communityRelay(let origin, _, _):
-      guard let account = host.app?.account else { return String(localized: "Relay") }
-      return account.regionStatus.regionLabel(origin, main: account.services.relay) ?? String(localized: "Relay")
-    case .mainRelay: return String(localized: "Main relay")
-    case .disconnected: return host.statusLabel
-    }
-  }
-
-  private func shortRouteBadge(_ route: RemoteDesktopRouteKind?) -> String? {
-    switch route {
-    case .lanDirect: String(localized: "LAN")
-    case .direct: String(localized: "Direct")
-    case .p2p: "P2P"
-    case .ownRelay: String(localized: "Own Relay")
-    case .officialRelay: String(localized: "Official Relay")
-    case .ssh: "SSH"
-    case .local: String(localized: "Local")
-    case .relay: String(localized: "Relay")
-    case .rdRelay: yuyuText("Sponsored")
-    case nil: nil
-    }
-  }
-
-  private func yuyuText(_ key: String.LocalizationValue) -> String {
-    String(
-      localized: key, table: "Yuyu",
-      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
-  }
-
-  private func routeDisplayName(_ route: RemoteDesktopRouteKind?) -> String {
-    switch route {
-    case .lanDirect: String(localized: "LAN Direct")
-    case .direct: String(localized: "Direct")
-    case .p2p: String(localized: "P2P Direct")
-    case .ownRelay: String(localized: "Self-Hosted Relay")
-    case .officialRelay: String(localized: "Official Relay")
-    case .ssh: "SSH"
-    case .local: String(localized: "Local")
-    case .relay: String(localized: "Relay")
-    case .rdRelay: yuyuText("Sponsored node")
-    case nil: "—"
-    }
-  }
-
-  private func formatMs(_ value: Double?) -> String {
-    guard let value, value.isFinite, value >= 0 else { return "—" }
-    return String(format: "%.0f ms", max(0, value.rounded()))
-  }
-
-  private func formatFps(_ value: Double?) -> String {
-    guard let value, value.isFinite, value > 0 else { return "—" }
-    return String(format: "%.0f fps", value.rounded())
-  }
-
-  private func formatBitrate(_ bps: Double?) -> String {
-    guard let bps, bps.isFinite, bps > 0 else { return "—" }
-    if bps >= 1_000_000 {
-      return String(format: "%.1f Mbps", bps / 1_000_000)
-    }
-    return String(format: "%.0f Kbps", bps / 1_000)
-  }
-
-  private func formatEncodeCell() -> String {
-    let hwLabel = stream.displayHardwareEncoded ? String(localized: "HW") : String(localized: "SW")
-    if let ms = stream.displayEncodeMs {
-      return "\(hwLabel) · \(String(format: "%.0f ms", ms.rounded()))"
-    }
-    return hwLabel
-  }
-
-  private func formatResolution() -> String {
-    if let stats = stream.sessionStats, stats.width > 0, stats.height > 0 {
-      return "\(stats.width)×\(stats.height)"
-    }
-    if let size = stream.pictureSize, size.width > 0, size.height > 0 {
-      return "\(Int(size.width))×\(Int(size.height))"
-    }
-    return "—"
-  }
+  // MARK: - Copy
 
   private func stageName(_ stage: ClientDataLane.DialStage) -> String {
     switch stage {
@@ -825,9 +547,9 @@ struct RemoteDesktopView: View {
     case .encoderFallback:
       return String(localized: "Switched to compatibility video mode.")
     case .displayAsleep:
-      return yuyuText("The display on \(host.displayName) is asleep and could not be woken.")
+      return RemoteDesktopText.string("The display on \(host.displayName) is asleep and could not be woken.")
     case .noActiveDisplay:
-      return yuyuText("No active display is available on \(host.displayName).")
+      return RemoteDesktopText.string("No active display is available on \(host.displayName).")
     case .unknown:
       return notice.message.isEmpty ? notice.rawCode : notice.message
     }
@@ -847,10 +569,35 @@ struct RemoteDesktopView: View {
       String(localized: "Remote desktop session ended.")
     }
   }
+}
 
-  private func disconnectAndClose() {
-    stream.stop()
-    onClose()
+/// Tells which side of a phone held sideways its camera cutout is on. SwiftUI only knows that one of
+/// them has it, and does not hear of the phone being turned end over end.
+private struct CutoutSide: UIViewRepresentable {
+  @Binding var isRight: Bool
+
+  func makeUIView(context: Context) -> Reader { Reader() }
+
+  func updateUIView(_ view: Reader, context: Context) {
+    view.onChange = { if isRight != $0 { isRight = $0 } }
+  }
+
+  final class Reader: UIView {
+    var onChange: ((Bool) -> Void)?
+    private var watch: NSKeyValueObservation?
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      watch = window?.windowScene?.observe(\.effectiveGeometry, options: .initial) { [weak self] _, _ in
+        DispatchQueue.main.async { self?.read() }
+      }
+    }
+
+    /// The interface's left is the phone's right, where its top end is then.
+    private func read() {
+      guard let geometry = window?.windowScene?.effectiveGeometry else { return }
+      onChange?(geometry.interfaceOrientation == .landscapeLeft)
+    }
   }
 }
 
