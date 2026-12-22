@@ -174,7 +174,8 @@ internal fun resolveNoticeCardActionsMap(
                 primaryAction = if (retryable.cause == NoticeCauses.AGENT_STOPPED) null else NoticePrimaryAction.RETRY,
                 allowAgentSwitch = canSwitch || (
                     origin == SessionOrigin.USER && retryable.cause == NoticeCauses.TURN_FAILED &&
-                        lastTurn?.reason == LastTurn.Reason.FAILED && lastTurn.switchAgentNoticeId == retryable.id
+                        lastTurn?.reason == LastTurn.Reason.FAILED && lastTurn.rateLimited != true &&
+                        lastTurn.switchAgentNoticeId == retryable.id
                     ),
                 showUsageAction = retryable.cause == NoticeCauses.OUT_OF_CREDIT,
                 showCopyDetails = true,
@@ -263,4 +264,35 @@ private fun findLatestTurnResumableNotice(entries: List<ThreadEntry>): NoticeEnt
         }
     }
     return null
+}
+
+/** Bottom bar state when a session's worktree and branch were removed (#418). */
+internal data class WorktreeGoneBarState(
+    val showBar: Boolean,
+    val canRetryInNewWorktree: Boolean,
+    val canArchive: Boolean,
+)
+
+/**
+ * Resolves the composer-replacement bar once `summary.worktree.state == "gone"`, mirroring
+ * iOS `WorktreeGoneBar` and HarmonyOS `resolveWorktreeGoneBarState`:
+ * - When a failed `bot_work` session still offers Retry/Switch on a readable worktree record,
+ *   explains that Retry runs the request again in a new worktree.
+ * - Otherwise explains that the session can't continue, with Archive for top-level sessions.
+ */
+internal fun resolveWorktreeGoneBarState(
+    summary: SessionSummary?,
+    noticeActionsById: Map<String, NoticeCardActions>,
+): WorktreeGoneBarState {
+    val wt = summary?.worktree
+    if (summary == null || wt == null || wt.state != "gone") {
+        return WorktreeGoneBarState(showBar = false, canRetryInNewWorktree = false, canArchive = false)
+    }
+    val canRetryInNewWorktree = !wt.isUnreadable && summary.origin == SessionOrigin.BOT_WORK &&
+        noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY || it.allowAgentSwitch }
+    return WorktreeGoneBarState(
+        showBar = true,
+        canRetryInNewWorktree = canRetryInNewWorktree,
+        canArchive = summary.parentId.isNullOrBlank(),
+    )
 }

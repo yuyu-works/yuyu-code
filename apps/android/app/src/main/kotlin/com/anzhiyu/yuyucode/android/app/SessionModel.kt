@@ -2517,7 +2517,12 @@ class SessionModel(
         }
         val cur = _state.value
         if (cur.retryingTurn || cur.resumingTurn) return
-        if (switchAgent != null && (cur.isRunning || host.sessionSummary(ref.sessionId)?.canRetryBotWorkWithAgent != true)) return
+        val summary = host.sessionSummary(ref.sessionId)
+        if (summary?.archivedAt != null || summary?.worktree?.isUnreadable == true) return
+        if (switchAgent != null) {
+            if (cur.isRunning) return
+            if (summary?.isBotWork == true && summary.canRetryBotWorkWithAgent != true) return
+        }
         _state.update { it.copy(retryingTurn = true) }
         scope.launch {
             try {

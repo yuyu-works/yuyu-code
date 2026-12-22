@@ -531,10 +531,11 @@ fun PlanLimit.resetsSoon(now: Double): Boolean {
 /** 重置时间是否已过（窗口已重新开始）。 */
 fun PlanLimit.isStale(now: Double): Boolean = resetsAt?.let { it <= now } ?: false
 
-/** 当前窗口是否已耗尽且尚未重置。 */
+/** 当前窗口是否已耗尽且尚未重置（额外用量不阻断会话，无重置时间的限额池达到 REACHED 或 100% 也算已耗尽）。 */
 fun PlanLimit.isReached(now: Double): Boolean {
-    if (resetsAt == null || isStale(now)) return false
-    return state == PlanLimit.State.REACHED || round(usedPercent ?: 0.0) >= 100.0
+    if (extraUsage == true || isStale(now)) return false
+    if (state == PlanLimit.State.REACHED) return true
+    return usedPercent != null && round(usedPercent) >= 100.0
 }
 
 /** 限额窗口的时长（毫秒），用于排序；无法识别时返回 null。 */

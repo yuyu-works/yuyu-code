@@ -6,8 +6,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.AgentEntry
 import com.anzhiyu.yuyucode.kit.model.GitEntry
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -95,6 +97,93 @@ class NoticeCardLogicTest {
         assertFalse(actions(turn.copy(switchAgentNoticeId = "old")).allowAgentSwitch)
         assertFalse(actions(turn.copy(reason = LastTurn.Reason.LIMIT)).allowAgentSwitch)
         assertFalse(actions(turn, NoticeCauses.PROTOCOL_CONVERSION_FAILED).allowAgentSwitch)
+        assertFalse(actions(turn.copy(rateLimited = true)).allowAgentSwitch)
+    }
+
+    @Test
+    fun `worktree-gone bottom bar distinguishes retryable cleaned bot_work from unreadable or user sessions (#418)`() {
+        val cleaned = SessionWorktree(
+            path = "/tmp/wt/bot", branch = "yuyu/bot", base = "main", baseOid = "", state = "gone",
+        )
+        val unreadable = cleaned.copy(path = "", branch = "")
+        val botWork = SessionSummary(
+            id = "w", agentId = "codex", projectPath = "/p", status = SessionStatus.CLOSED,
+            origin = SessionOrigin.BOT_WORK, canRetryBotWorkWithAgent = true,
+            lastTurn = LastTurn(LastTurn.Reason.FAILED, 1.0), worktree = cleaned,
+        )
+        val retryActions = mapOf("n" to NoticeCardActions(primaryAction = NoticePrimaryAction.RETRY, allowAgentSwitch = true))
+
+        val botReadableBar = resolveWorktreeGoneBarState(botWork, retryActions)
+        assertTrue(botReadableBar.showBar)
+        assertTrue(botReadableBar.canRetryInNewWorktree)
+        assertTrue(botReadableBar.canArchive)
+
+        val botUnreadableBar = resolveWorktreeGoneBarState(botWork.copy(worktree = unreadable), emptyMap())
+        assertTrue(botUnreadableBar.showBar)
+        assertFalse(botUnreadableBar.canRetryInNewWorktree)
+        assertTrue(botUnreadableBar.canArchive)
+
+        val childSessionBar = resolveWorktreeGoneBarState(
+            botWork.copy(origin = SessionOrigin.USER, parentId = "parent-1"),
+            emptyMap(),
+        )
+        assertTrue(childSessionBar.showBar)
+        assertFalse(childSessionBar.canRetryInNewWorktree)
+        assertFalse(childSessionBar.canArchive)
+
+        val liveBar = resolveWorktreeGoneBarState(botWork.copy(worktree = cleaned.copy(state = "ready")), retryActions)
+        assertFalse(liveBar.showBar)
+    }
+
+    @Test
+    fun `quota limit card honors untimed live pools, extraUsage, transient rate limits, and gone worktrees (#399 #418)`() {
+        val now = 10_000.0
+        val untimedReached = PlanLimit(
+            window = "quota", label = "Usage", usedPercent = 100.0, resetsAt = null,
+            state = PlanLimit.State.REACHED, observedAt = now,
+        )
+        val extraUsageWindow = PlanLimit(
+            window = "seven_day", label = "Weekly", usedPercent = 100.0, resetsAt = now + 60_000.0,
+            state = PlanLimit.State.REACHED, observedAt = now, extraUsage = true,
+        )
+        val agentUntimed = AgentStatus(id = "antigravity", name = "Antigravity", state = "ready", limits = listOf(untimedReached))
+        val agentExtra = AgentStatus(id = "claude-code", name = "Claude", state = "ready", limits = listOf(extraUsageWindow))
+
+        // Live untimed REACHED quota pool (`resetsAt == null`) is treated as exhausted.
+        val liveUntimed = resolveComposerTightestLimitWindow(
+            "antigravity", null, listOf(agentUntimed), null, "gemini", emptyList(), now,
+        )
+        assertTrue(liveUntimed?.reached == true)
+
+        // Extra-usage overflow never triggers an exhausted limit card (live or via lastTurn fallback).
+        val liveExtra = resolveComposerTightestLimitWindow(
+            "claude-code", null, listOf(agentExtra), null, "opus", emptyList(), now,
+            lastTurn = LastTurn(
+                LastTurn.Reason.LIMIT, now - 1_000.0,
+                limit = LastTurn.Limit("seven_day", "Weekly", "Claude", now + 60_000.0),
+            ),
+        )
+        assertFalse(liveExtra?.reached == true)
+
+        // Transient rate-limited turn does not trigger limit card.
+        val transientTurn = LastTurn(
+            LastTurn.Reason.LIMIT, now - 1_000.0, rateLimited = true,
+            limit = LastTurn.Limit("quota", "Usage", "Antigravity"),
+        )
+        assertFalse(
+            resolveComposerTightestLimitWindow(
+                "antigravity", null, emptyList(), null, "gemini", emptyList(), now, lastTurn = transientTurn,
+            )?.reached == true,
+        )
+
+        // Gone worktree suppresses limit card.
+        val gone = SessionWorktree("/tmp/wt", "feat", "main", "", "gone")
+        assertEquals(
+            null,
+            resolveComposerTightestLimitWindow(
+                "antigravity", null, listOf(agentUntimed), null, "gemini", emptyList(), now, worktree = gone,
+            ),
+        )
     }
 
     @Test

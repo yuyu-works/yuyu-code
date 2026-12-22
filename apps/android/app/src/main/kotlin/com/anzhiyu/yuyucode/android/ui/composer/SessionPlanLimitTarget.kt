@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
+import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.holding
 import com.anzhiyu.yuyucode.kit.model.tightest
 
@@ -93,7 +94,9 @@ internal fun resolveComposerTightestLimitWindow(
     nowMs: Double,
     pendingModelOption: ConfigOption? = null,
     lastTurn: LastTurn? = null,
+    worktree: SessionWorktree? = null,
 ): CardWindow? {
+    if (worktree?.state == "gone" || worktree?.isUnreadable == true) return null
     val target = resolveSessionPlanLimitTarget(
         sessionAgentId = sessionAgentId,
         pendingSwitchAgentId = pendingSwitchAgentId,
@@ -107,10 +110,17 @@ internal fun resolveComposerTightestLimitWindow(
         agentOptions = agentOptions,
         pendingModelOption = pendingModelOption,
     )
-    val readings = target.agent?.limits.orEmpty().holding(activeModel)
-    val live = readings.tightest(nowMs)
-    if (live?.reached == true || target.isPendingSwitch || lastTurn?.reason != LastTurn.Reason.LIMIT) return live
+    val rawLimits = target.agent?.limits.orEmpty()
+    val readings = rawLimits.holding(activeModel)
+    val live = readings.filter { it.extraUsage != true }.tightest(nowMs)
+    if (live?.reached == true || target.isPendingSwitch) return live
+    if (lastTurn?.reason != LastTurn.Reason.LIMIT || lastTurn.rateLimited == true) return live
     val limit = lastTurn.limit ?: return live
+    val coveredByExtraUsage = rawLimits.any { l ->
+        l.window == limit.window && l.extraUsage == true &&
+            (l.resetsAt == null || (l.resetsAt.isFinite() && l.resetsAt > nowMs))
+    }
+    if (coveredByExtraUsage) return live
     if (readings.any { it.observedAt > lastTurn.endedAt } || limit.resetsAt?.let { it <= nowMs } == true) return live
     val stopped = PlanLimit(
         window = limit.window, label = limit.label, usedPercent = 100.0, resetsAt = limit.resetsAt,

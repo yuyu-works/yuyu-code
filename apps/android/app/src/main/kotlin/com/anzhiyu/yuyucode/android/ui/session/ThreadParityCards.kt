@@ -894,6 +894,11 @@ internal fun RateLimitThreadCard(
     onSwitchAgent: () -> Unit,
     onOpenUsage: () -> Unit,
     modifier: Modifier = Modifier,
+    backupName: String? = null,
+    backupRemainingPercent: Int? = null,
+    canSwitchAgent: Boolean = true,
+    retrying: Boolean = false,
+    onRetryWithBackup: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val windowTitle = remember(window, YuyuStrings.currentLocale) { planLimitBarName(window.limit) }
@@ -903,6 +908,7 @@ internal fun RateLimitThreadCard(
     val continuesText = remember(continuesAtMs) {
         continuesAtMs?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
     }
+    val hasBackup = !backupName.isNullOrBlank() && onRetryWithBackup != null
 
     YuyuCard(
         modifier = modifier
@@ -941,6 +947,15 @@ internal fun RateLimitThreadCard(
                 }
             }
 
+            if (hasBackup) {
+                val backupHint = if (backupRemainingPercent != null) {
+                    YuyuStrings.tf("Same-model account %@ is ready (%@%% left).", backupName!!, backupRemainingPercent.toString())
+                } else {
+                    YuyuStrings.tf("Same-model account %@ is ready.", backupName!!)
+                }
+                Text(text = backupHint, style = YuyuType.facts, color = colors.ink2)
+            }
+
             if (continuesText != null && onCancelContinue != null) {
                 Row(
                     modifier = Modifier
@@ -970,15 +985,29 @@ internal fun RateLimitThreadCard(
                 }
             }
 
+            if (hasBackup) {
+                YuyuButton(
+                    text = YuyuStrings.tf("Retry with %@", backupName!!),
+                    style = YuyuButtonStyle.Primary,
+                    icon = YuyuIcon.Refresh,
+                    compact = true,
+                    loading = retrying,
+                    enabled = !retrying,
+                    onClick = onRetryWithBackup!!,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 YuyuButton(
                     text = YuyuStrings.t("Switch agent"),
-                    style = YuyuButtonStyle.Primary,
+                    style = if (hasBackup) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
                     icon = YuyuIcon.Swap,
                     compact = true,
+                    enabled = canSwitchAgent && !retrying,
                     onClick = onSwitchAgent,
                     modifier = Modifier.weight(1f),
                 )

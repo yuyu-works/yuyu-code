@@ -1,9 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotWorkBackup
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
@@ -11,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionView
+import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -38,6 +42,98 @@ class BotWorkRetryTest {
         assertFalse(supportsBotWorkRetry(summary.copy(lastTurn = LastTurn(LastTurn.Reason.CANCELLED, 1.0)), session))
         assertFalse(supportsBotWorkRetry(summary, session.copy(origin = SessionOrigin.BOT_MAIN)))
         assertFalse(supportsBotWorkRetry(summary, session.copy(heldOutside = true)))
+        val unreadable = SessionWorktree(path = "", branch = "", base = "main", baseOid = "", state = "gone")
+        val cleaned = SessionWorktree(path = "/tmp/wt", branch = "yuyu/bot", base = "main", baseOid = "", state = "gone")
+        assertFalse(supportsBotWorkRetry(summary.copy(worktree = unreadable), session))
+        assertTrue(supportsBotWorkRetry(summary.copy(worktree = cleaned), session))
+    }
+
+    @Test
+    fun `selectLimitBackupAccount picks highest-remaining same-harness same-model account and carries effort (#399)`() {
+        assertEquals("claude-opus-4-6", normalizeCanonicalModelId("claude-opus-4-6[1m]/high"))
+        assertEquals("gpt-5.4", normalizeCanonicalModelId("gpt-5.4-20260301-xhigh"))
+        assertEquals("qwen-max", normalizeCanonicalModelId("qwen-max"))
+        assertEquals("", normalizeCanonicalModelId("default"))
+        assertEquals("", normalizeCanonicalModelId("auto"))
+
+        val now = 1_000_000.0
+        val sourceConfig = listOf(
+            ConfigOption(
+                id = "model",
+                name = "Model",
+                category = ConfigOption.Category.MODEL,
+                type = "select",
+                value = ConfigValue.Text("opus[1m]"),
+                choices = listOf(ConfigOption.Choice("opus[1m]", "Opus 4.6", modelId = "claude-opus-4-6")),
+            ),
+            ConfigOption(
+                id = "thought_level",
+                name = "Effort",
+                category = ConfigOption.Category.THOUGHT_LEVEL,
+                type = "select",
+                value = ConfigValue.Text("high"),
+                choices = listOf(
+                    ConfigOption.Choice("low", "Low"),
+                    ConfigOption.Choice("medium", "Medium"),
+                    ConfigOption.Choice("high", "High"),
+                ),
+            ),
+        )
+        val modelOpt = ConfigOption(
+            id = "model",
+            name = "Model",
+            category = ConfigOption.Category.MODEL,
+            type = "select",
+            value = ConfigValue.Text("opus"),
+            choices = listOf(ConfigOption.Choice("opus", "Opus 4.6", modelId = "claude-opus-4-6")),
+        )
+        val agentA = AgentStatus(
+            id = "claude-code~a", name = "Claude A", state = "ready",
+            limits = listOf(PlanLimit("five_hour", "5-hour", 60.0, now + 60_000.0, PlanLimit.State.OK, now)),
+        )
+        val agentB = AgentStatus(
+            id = "claude-code~b", name = "Claude B", state = "ready",
+            limits = listOf(PlanLimit("five_hour", "5-hour", 20.0, now + 60_000.0, PlanLimit.State.OK, now)),
+        )
+        val agentExhausted = AgentStatus(
+            id = "claude-code~c", name = "Claude C", state = "ready",
+            limits = listOf(PlanLimit("quota", "Usage", 100.0, null, PlanLimit.State.REACHED, now)),
+        )
+        val otherHarness = AgentStatus(id = "codex", name = "Codex", state = "ready")
+        val host = HostUiState(
+            id = "h", name = "Host",
+            agents = listOf(agentA, agentExhausted, otherHarness, agentB),
+            agentOptions = listOf(
+                AgentOptions(agentId = agentA.id, config = listOf(modelOpt)),
+                AgentOptions(
+                    agentId = agentB.id,
+                    config = listOf(
+                        modelOpt,
+                        ConfigOption(
+                            id = "thought_level",
+                            name = "Effort",
+                            category = ConfigOption.Category.THOUGHT_LEVEL,
+                            type = "select",
+                            value = ConfigValue.Text("low"),
+                            choices = listOf(ConfigOption.Choice("low", "Low"), ConfigOption.Choice("medium", "Medium")),
+                        ),
+                    ),
+                ),
+                AgentOptions(agentId = agentExhausted.id, config = listOf(modelOpt)),
+                AgentOptions(agentId = otherHarness.id, config = listOf(modelOpt)),
+            ),
+        )
+
+        val selected = host.selectLimitBackupAccount("claude-code", sourceConfig, null, now)
+        assertEquals("claude-code~b", selected?.agentId)
+        assertEquals(80, selected?.remainingPercent)
+        assertEquals(ConfigValue.Text("opus"), selected?.options?.get("model"))
+        assertEquals(ConfigValue.Text("medium"), selected?.options?.get("thought_level"))
+
+        // Switch agent execution retries immediately on notice card or limit turn, stages on idle end_turn.
+        assertTrue(shouldRetryImmediatelyOnAgentSwitch(SwitchAgentSource.NOTICE_CARD, false, LastTurn(LastTurn.Reason.END_TURN, 1.0), false))
+        assertTrue(shouldRetryImmediatelyOnAgentSwitch(SwitchAgentSource.LIMIT_CARD, false, LastTurn(LastTurn.Reason.LIMIT, 1.0), false))
+        assertFalse(shouldRetryImmediatelyOnAgentSwitch(SwitchAgentSource.LIMIT_CARD, false, LastTurn(LastTurn.Reason.END_TURN, 1.0), false))
     }
 
     @Test
