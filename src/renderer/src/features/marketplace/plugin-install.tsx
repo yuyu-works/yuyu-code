@@ -564,7 +564,6 @@ export function PluginConsent({
             <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
               {queued ? t('get.queue.skip') : t('common:actions.cancel')}
             </SetButton>
-<<<<<<< HEAD
             {needsUpgrade && !tooNew ? (
               <SetButton
                 size="md"
@@ -584,30 +583,9 @@ export function PluginConsent({
                 disabled={plan.blocked !== null}
                 onClick={() => void install()}
               >
-                {t('install.submit')}
+                {queued ? t('get.queue.installNext') : t('get.verb.install')}
               </SetButton>
             )}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            <SetButton
-              size="md"
-              variant="primary"
-              loading={busy}
-              disabled={plan.blocked !== null}
-              onClick={() => void install()}
-            >
-              {t('install.submit')}
-            </SetButton>
-=======
-            <SetButton
-              size="md"
-              variant="primary"
-              loading={busy}
-              disabled={plan.blocked !== null}
-              onClick={() => void install()}
-            >
-              {queued ? t('get.queue.installNext') : t('get.verb.install')}
-            </SetButton>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </div>
         </div>
       </SettingsDialogContent>
@@ -637,19 +615,13 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const held = plugin.held
-<<<<<<< HEAD
   const [shown] = useState(() => ({
     hostId: scope.hostId,
     pluginId: plugin.id,
     revision: held?.revision,
     token: held?.updateToken,
   }))
-  const [busy, setBusy] = useState<'apply' | 'stay' | null>(null)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const [busy, setBusy] = useState<'apply' | 'stay' | null>(null)
-=======
   const [busy, setBusy] = useState<'apply' | 'skip' | null>(null)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const [error, setError] = useState<string | null>(null)
   const [showUnchanged, setShowUnchanged] = useState(false)
   const id = useId()
@@ -672,14 +644,8 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
   const addedNative = held.native === true
   const hasAddedDetails =
     addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative
-<<<<<<< HEAD
-  const run = async (which: 'apply' | 'stay') => {
-    if (stale || busy) return
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const run = async (which: 'apply' | 'stay') => {
-=======
   const run = async (which: 'apply' | 'skip') => {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (stale || busy) return
     setBusy(which)
     setError(null)
     try {
@@ -811,36 +777,18 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
               {error}
             </p>
           )}
-<<<<<<< HEAD
-        </div>
-        <div className="mx-sheet-foot justify-end">
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
-=======
           <p className="k-plug-quiet">
             <Icon icon={InformationCircleIcon} size={13} />
             {next ? t('get.update.skipNote', { version: next }) : t('get.update.skipNoteNoVersion')}
           </p>
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        </div>
+        <div className="mx-sheet-foot justify-end">
           <SetButton
             size="md"
             variant="ghost"
-<<<<<<< HEAD
-            loading={busy === 'stay'}
-            disabled={stale || busy !== null}
-            onClick={() => void run('stay')}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            loading={busy === 'stay'}
-            disabled={busy !== null}
-            onClick={() => void run('stay')}
-=======
             loading={busy === 'skip'}
-            disabled={busy !== null}
+            disabled={stale || busy !== null}
             onClick={() => void run('skip')}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           >
             {t('get.update.skip')}
           </SetButton>

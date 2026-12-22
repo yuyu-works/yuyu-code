@@ -1,15 +1,7 @@
-<<<<<<< HEAD
 import { appName } from '@renderer/lib/yuyu-name'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-// Marketplace > Installed > Themes: 3-column mini-window theme cards (never a switch),
-// blue ring on the active theme, protected recovery alerts, file/folder install, and Theme Mix.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// Marketplace > Installed > Themes: 3-column mini-window theme cards (never a switch),
-// blue ring on the active theme, protected recovery alerts, file/folder install, and Theme Mix.
-=======
 // Marketplace > Installed > Themes: the theme in use as a full-width card, the others in two
 // columns of large cards (never a switch), protected recovery alerts, and Theme Mix.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import {
@@ -374,72 +366,15 @@ export function InstalledThemesSection({
         </div>
       )}
 
-<<<<<<< HEAD
-      <section className="mx-igroup">
-        <div className="mx-igroup__head">
-          <h2>{t('marketplace:appearance.subThemes')}</h2>
-          <span className="mx-igroup__n">{cardCount}</span>
-          {!compact && <div className="mx-igroup__acts">{installFromFileButton}</div>}
-        </div>
-
-        <div className="mk4-themes mk4-themes--installed">
-          {showBuiltIn && (
-            <ThemeCard
-              name={appName()}
-              theme={resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)}
-              publisherName={PRODUCT_NAME}
-              publisherVerified
-              factOverride={t('marketplace:themes.gallery.builtInFact')}
-              active={chosen === BUILTIN_THEME_ID && !failed}
-              onOpen={() => openThemeHome(BUILTIN_THEME_ID)}
-              onUse={() => void applyColorTheme(BUILTIN_THEME_ID)}
-            />
-          )}
-
-          {filtered.map((item) => {
-            const updateVer =
-              item.marketplace && !catalogOff
-                ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
-                : null
-            const effectiveTheme = resolveEffectiveTheme(themesState, item.id) ?? item.theme
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      <section className="mx-igroup">
-        <div className="mx-igroup__head">
-          <h2>{t('marketplace:appearance.subThemes')}</h2>
-          <span className="mx-igroup__n">{cardCount}</span>
-          {!compact && <div className="mx-igroup__acts">{installFromFileButton}</div>}
-        </div>
-
-        <div className="mk4-themes mk4-themes--installed">
-          {showBuiltIn && (
-            <ThemeCard
-              name="Kettu"
-              theme={resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)}
-              publisherName="Kettu"
-              publisherVerified
-              factOverride={t('marketplace:themes.gallery.builtInFact')}
-              active={chosen === BUILTIN_THEME_ID && !failed}
-              onOpen={() => openThemeHome(BUILTIN_THEME_ID)}
-              onUse={() => void applyColorTheme(BUILTIN_THEME_ID)}
-            />
-          )}
-
-          {filtered.map((item) => {
-            const updateVer =
-              item.marketplace && !catalogOff
-                ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
-                : null
-            const effectiveTheme = resolveEffectiveTheme(themesState, item.id) ?? item.theme
-=======
       {(() => {
         const cards = [
           ...(showBuiltIn
             ? [
                 {
                   id: BUILTIN_THEME_ID,
-                  name: 'Kettu',
+                  name: appName(),
                   theme: resolveEffectiveTheme(themesState, BUILTIN_THEME_ID),
-                  publisherName: 'Kettu',
+                  publisherName: PRODUCT_NAME,
                   publisherVerified: true,
                   factOverride: t('marketplace:v5.installed.themes.builtIn'),
                   version: null as string | null,
@@ -450,7 +385,6 @@ export function InstalledThemesSection({
               ]
             : []),
           ...filtered.map((item) => {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
             const publisherVerified = item.marketplace?.official === true
             return {
               id: item.id,

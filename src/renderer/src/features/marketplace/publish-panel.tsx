@@ -22,7 +22,7 @@ export function PublishPanel({
   onVisibility,
   handle,
   onHandle,
-  handleInvalid,
+  handleProblem,
   checks,
   languages,
   busy,
@@ -41,7 +41,8 @@ export function PublishPanel({
   /** The publisher name, asked only on the account's first publish. */
   handle: string | null
   onHandle: (value: string) => void
-  handleInvalid: boolean
+  /** Why the publisher name cannot be used; it holds Publish back. */
+  handleProblem: 'handleInvalid' | 'handleDigits' | null
   checks: CheckRow[]
   /** The line on languages: which are the publisher's and which machine translations. */
   languages: { title: string; line: string } | null
@@ -52,6 +53,8 @@ export function PublishPanel({
   onSubmit: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'session', 'common'])
+  // yuyu: the panel may open with no name to suggest; an empty one holds Publish back, unmarked.
+  const handleInvalid = handle?.trim() ? handleProblem : null
   return (
     <Dialog protected surface="publish" open onOpenChange={(open) => !open && !busy && onCancel()}>
       <SettingsDialogContent className="mx-sheet-dialog pp-panel">
@@ -93,7 +96,10 @@ export function PublishPanel({
                 <label htmlFor="pp-handle">{t('session:marketPublish.publisherName')}</label>
                 <small>{t('marketplace:publishPage.panel.handleOnce')}</small>
               </div>
-              <span className="pf-input pf-input--handle" data-invalid={handleInvalid || undefined}>
+              <span
+                className="pf-input pf-input--handle"
+                data-invalid={handleInvalid !== null || undefined}
+              >
                 <span aria-hidden="true">@</span>
                 <input
                   id="pp-handle"
@@ -102,13 +108,13 @@ export function PublishPanel({
                   spellCheck={false}
                   maxLength={32}
                   value={handle}
-                  aria-invalid={handleInvalid}
+                  aria-invalid={handleInvalid !== null}
                   onChange={(event) => onHandle(event.target.value.toLowerCase())}
                 />
               </span>
-              <p className="pp-help" data-invalid={handleInvalid || undefined}>
+              <p className="pp-help" data-invalid={handleInvalid !== null || undefined}>
                 {handleInvalid
-                  ? t('session:marketPublish.handleInvalid')
+                  ? t(`session:marketPublish.${handleInvalid}`)
                   : t('marketplace:publishPage.panel.handleHint')}
               </p>
             </section>
@@ -168,7 +174,7 @@ export function PublishPanel({
               size="md"
               variant="primary"
               loading={busy}
-              disabled={handleInvalid}
+              disabled={handleProblem !== null}
               onClick={onSubmit}
             >
               {submitLabel}

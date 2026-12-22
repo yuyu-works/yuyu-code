@@ -1075,7 +1075,12 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                       icon={published.icons?.[listing.id] ?? null}
                       line={[
                         kindWord(listing.kind, t),
-                        listing.current ?? t('publishFlow.listings.noVersion'),
+                        listing.current ??
+                          t(
+                            isWithdrawn(listing)
+                              ? 'published.listing.withdrawn'
+                              : 'publishFlow.listings.noVersion',
+                          ),
                         t('publishFlow.listings.installs', { count: listing.installs.total }),
                         listing.installs.week > 0
                           ? t('publishPage.list.week', { count: listing.installs.week })
@@ -1101,7 +1106,12 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                       icon={published.icons?.[listing.id] ?? null}
                       line={[
                         kindWord(listing.kind, t),
-                        listing.current ?? t('publishFlow.listings.noVersion'),
+                        listing.current ??
+                          t(
+                            isWithdrawn(listing)
+                              ? 'published.listing.withdrawn'
+                              : 'publishFlow.listings.noVersion',
+                          ),
                         t('publishFlow.listings.installs', { count: listing.installs.total }),
                       ].join(' · ')}
                       end={
@@ -1128,7 +1138,12 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                       icon={published.icons?.[listing.id] ?? null}
                       line={[
                         kindWord(listing.kind, t),
-                        listing.current ?? t('publishFlow.listings.noVersion'),
+                        listing.current ??
+                          t(
+                            isWithdrawn(listing)
+                              ? 'published.listing.withdrawn'
+                              : 'publishFlow.listings.noVersion',
+                          ),
                         t('publishPage.list.onYourComputers'),
                       ].join(' · ')}
                       end={

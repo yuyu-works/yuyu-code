@@ -61,17 +61,7 @@ import {
 } from './multi-host'
 import { usePluginRetryHost } from './plugin-hooks'
 import { PublishSheetHost } from './publish-sheet-host'
-<<<<<<< HEAD
-import { usePublishedStore, useShowsPublished, useCanPublishNow } from './published-hooks'
-import { useInstalledThemesForHost } from './theme-hooks'
-import { useWorkflows } from './workflow-actions'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { usePublishedStore } from './published-hooks'
-import { useInstalledThemesForHost } from './theme-hooks'
-import { useWorkflows } from './workflow-actions'
-=======
-import { usePublishedStore } from './published-hooks'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { usePublishedStore, useShowsPublished } from './published-hooks'
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
@@ -168,7 +158,6 @@ function MarketplaceShell({
   const { useMarketplaceStore } = scope
   const cloudOff = useCloudOffHere()
   const publishing = useShowsPublished()
-  const canPublish = useCanPublishNow()
 
   const lastInstalledTab = useViewStore((s) => s.marketplaceInstalledTab)
   const railMode = useMarketRailMode()
@@ -314,28 +303,6 @@ function MarketplaceShell({
     [item, tab, useMarketplaceStore],
   )
 
-<<<<<<< HEAD
-  const handlePublishFromRail = useCallback(() => {
-    if (!publishing || cloudOff) return
-    if (canPublish && signedIn) {
-      openPublishSheet()
-    } else {
-      handleSelectTab('published')
-    }
-  }, [publishing, canPublish, cloudOff, signedIn, handleSelectTab])
-
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const handlePublishFromRail = useCallback(() => {
-    if (cloudOff) return
-    if (signedIn) {
-      openPublishSheet()
-    } else {
-      handleSelectTab('published')
-    }
-  }, [cloudOff, signedIn, handleSelectTab])
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   useEffect(() => {
     if ((!publishing || cloudOff) && tab === 'published' && item === null) {
       setMarketplaceTab('all')
@@ -468,15 +435,7 @@ function MarketplaceShell({
     searchQuery: query,
     onSearchChange: handleSearchChange,
     onSelectTab: handleSelectTab,
-<<<<<<< HEAD
-    onPublish: handlePublishFromRail,
     showPublishing: publishing && !cloudOff,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    onPublish: handlePublishFromRail,
-    showPublishing: !cloudOff,
-=======
-    showPublishing: !cloudOff,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     disabled: chosenOffline,
     installedNeeds,
     installedNeedsBlocking,
@@ -534,7 +493,7 @@ function MarketplaceShell({
                   forceSearch
                   onOpenAddGithub={addController.openAddGithub}
                 />
-              ) : tab === 'published' && !cloudOff ? (
+              ) : tab === 'published' && publishing && !cloudOff ? (
                 <Suspense fallback={null}>
                   <YourListingsPage key={scope.hostId ?? 'local'} />
                 </Suspense>
@@ -546,39 +505,6 @@ function MarketplaceShell({
                   onOpenAddGithub={addController.openAddGithub}
                   onOpenImport={addController.openImportAgents}
                 />
-<<<<<<< HEAD
-              </Suspense>
-            ) : tab === 'published' && publishing && !cloudOff ? (
-              <Suspense fallback={null}>
-                <YourListingsPage key={scope.hostId ?? 'local'} />
-              </Suspense>
-            ) : (
-              <Directory
-                key={scope.hostId ?? 'local'}
-                tab={tab}
-                subtab={subtab ?? 'overview'}
-                onOpenAddGithub={addController.openAddGithub}
-                onOpenAddMcp={() => addController.openAddMcp('')}
-                onOpenImport={addController.openImportAgents}
-              />
-            )}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-              </Suspense>
-            ) : tab === 'published' && !cloudOff ? (
-              <Suspense fallback={null}>
-                <YourListingsPage key={scope.hostId ?? 'local'} />
-              </Suspense>
-            ) : (
-              <Directory
-                key={scope.hostId ?? 'local'}
-                tab={tab}
-                subtab={subtab ?? 'overview'}
-                onOpenAddGithub={addController.openAddGithub}
-                onOpenAddMcp={() => addController.openAddMcp('')}
-                onOpenImport={addController.openImportAgents}
-              />
-            )}
-=======
               )}
             </div>
             <QuickAgentsHost />
@@ -587,24 +513,7 @@ function MarketplaceShell({
             <SkillSheetHost />
             <BotAvatarChooserHost />
             {addController.dialogs}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </div>
-<<<<<<< HEAD
-          <QuickAgentsHost />
-          {canPublish && <PublishSheetHost />}
-          <NeedsInboxDrawer />
-          <PluginInstallHost />
-          <AddHostDialog open={addingHost} onOpenChange={setAddingHost} />
-          {addController.dialogs}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          <QuickAgentsHost />
-          <PublishSheetHost />
-          <NeedsInboxDrawer />
-          <PluginInstallHost />
-          <AddHostDialog open={addingHost} onOpenChange={setAddingHost} />
-          {addController.dialogs}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         </div>
       </div>
     </MarketRailContext.Provider>

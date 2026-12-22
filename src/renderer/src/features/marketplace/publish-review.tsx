@@ -18,10 +18,6 @@ import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import { pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
 import {
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  HANDLE,
-=======
   hasText,
   languageState,
   listingTextOf,
@@ -40,30 +36,18 @@ import {
   addUnsaved,
   clearUnsaved,
   DEFAULT_PUBLISH_VISIBILITY,
-  HANDLE,
   isPublishableKind,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   LISTING_ABOUT_CHARS,
   LISTING_CATEGORIES_MAX,
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
-<<<<<<< HEAD
-  lineLength,
-  lineProblem,
   publisherNameProblem,
-  suggestedPublisherName,
-  type ListingVisibility,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  lineLength,
-  lineProblem,
-  type ListingVisibility,
-=======
   reviewVersions,
   savesListingText,
+  suggestedPublisherName,
   type ListingChange,
   type MarketIconType,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   type MarketProblem,
   type MineListing,
   type PublishDraftEdits,
@@ -306,9 +290,9 @@ function blockOf(field: string | null | undefined): Block | null {
   }
 }
 
-/** The service said no to `link`, as one from before it took Anyone with the link does. */
-function linkRefused(message: string): boolean {
-  return /visibility must be/i.test(message) && !/\blink\b/.test(message)
+/** What a page offers for a visibility that was asked; one the service has no such choice for stays private. */
+function offeredVisibility(asked: string | null | undefined): PublishVisibility {
+  return asked === 'private' || asked === 'link' ? 'private' : DEFAULT_PUBLISH_VISIBILITY
 }
 
 /** How a skill is used once installed, per agent, as the item page says it. */
@@ -369,11 +353,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const [uploading, setUploading] = useState(false)
   const [notes, setNotes] = useState(flow.edits?.notes ?? stored?.notes ?? first?.notes ?? '')
   const [visibility, setVisibility] = useState<PublishVisibility>(
-    flow.edits?.visibility ??
-      stored?.visibility ??
-      (first?.visibility === 'private' || first?.visibility === 'link'
-        ? first.visibility
-        : DEFAULT_PUBLISH_VISIBILITY),
+    offeredVisibility(flow.edits?.visibility ?? stored?.visibility ?? first?.visibility),
   )
   const [handle, setHandle] = useState(flow.edits?.handle ?? first?.publisher?.suggested ?? '')
   const [mode, setMode] = useState<PublishMode>('edit')
@@ -455,12 +435,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     const ask = next.ask
     if (!ask) return
     if (!edited.current.notes) setNotes(ask.notes ?? '')
-    if (!edited.current.visibility)
-      setVisibility(
-        ask.visibility === 'private' || ask.visibility === 'link'
-          ? ask.visibility
-          : DEFAULT_PUBLISH_VISIBILITY,
-      )
+    if (!edited.current.visibility) setVisibility(offeredVisibility(ask.visibility))
     setHandle((kept) => kept || ask.publisher?.suggested || derivedHandle)
   }
 
@@ -515,62 +490,25 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const rows = ask ? checkRows(ask, problems, t) : []
   const failedRows = failedCount(rows)
 
-<<<<<<< HEAD
-  const nameIssue = fresh && (name.trim() === '' || lineLength(name) > LISTING_NAME_CHARS)
-  const lineIssue = fresh ? lineProblem(line) : null
-  const lineHintText =
-    lineIssue === 'long'
-      ? t('marketplace:publishFlow.review.lineLong', { count: LISTING_LINE_CHARS })
-      : lineIssue === 'empty'
-        ? t('marketplace:publishFlow.review.lineEmpty')
-        : lineIssue === 'multiline'
-          ? t('marketplace:publishFlow.review.lineMulti')
-          : t('marketplace:publishFlow.review.lineHint')
-  const handleIssue = ask?.publisher ? publisherNameProblem(handle.trim()) : null
-  // yuyu: the page may open with no name to suggest; an empty one holds Publish back, unmarked.
-  const handleWrong = handle.trim() === '' ? null : handleIssue
-  const ready =
-    ask !== null &&
-    problems.length === 0 &&
-    !checking &&
-    !nameIssue &&
-    lineIssue === null &&
-    handleIssue === null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const nameIssue = fresh && (name.trim() === '' || lineLength(name) > LISTING_NAME_CHARS)
-  const lineIssue = fresh ? lineProblem(line) : null
-  const lineHintText =
-    lineIssue === 'long'
-      ? t('marketplace:publishFlow.review.lineLong', { count: LISTING_LINE_CHARS })
-      : lineIssue === 'empty'
-        ? t('marketplace:publishFlow.review.lineEmpty')
-        : lineIssue === 'multiline'
-          ? t('marketplace:publishFlow.review.lineMulti')
-          : t('marketplace:publishFlow.review.lineHint')
-  const handleIssue = ask?.publisher ? !HANDLE.test(handle.trim()) : false
-  const ready =
-    ask !== null &&
-    problems.length === 0 &&
-    !checking &&
-    !nameIssue &&
-    lineIssue === null &&
-    !handleIssue
-=======
   // A service that keeps a listing's text with the listing gives each listing its categories;
   // only then does the page offer the blocks and the visibility that came with it.
-  const textApi = savesListingText(published?.mine)
+  // yuyu: text that was reviewed changes only with a version, from its files, so it is shown as
+  // the version has it and not edited here.
+  const textLocked = listing?.textLocked === true
+  const textMode: PublishMode = textLocked ? 'preview' : mode
+  const textApi = savesListingText(published?.mine) && !textLocked
   // An existing listing's text is written to it as each block is done, where the service can.
   const writesLive = textApi && listing !== null
   // What was changed and is not on the listing yet. Where edits save at once, the rest of a kept
   // draft is on the listing or older than it, so the listing's own fields show.
   const unsaved: UnsavedListing = flow.edits?.unsaved ?? stored?.unsaved ?? {}
-  const under = writesLive ? null : stored
+  const under = writesLive || textLocked ? null : stored
   const planText = plan?.listing ?? null
   // The text starts from the listing a new version belongs to, else from the files; a kept
   // draft lies over either, and what is typed now over that.
   const fromSource: ListingText | null = !ask
     ? null
-    : listing
+    : listing && !textLocked
       ? listingTextOf(listing.name, listing.description, listing.language, listing.locales)
       : listingTextOf(ask.item.name, ask.item.description, planText?.language, planText?.locales)
   const draftText = fromSource && under ? withDraftText(fromSource, under) : fromSource
@@ -580,7 +518,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ownAbout ??
     unsaved.about ??
     under?.about ??
-    (listing ? (listing.about ?? '') : (plan?.about ?? ''))
+    (listing && !textLocked ? (listing.about ?? '') : (plan?.about ?? ''))
   const categories =
     ownCategories ??
     unsaved.categories ??
@@ -801,6 +739,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   }
   /** Opens a block to edit, or none; a name or one line open until then is left. */
   const openBlock = (what: Editing, code = shownLanguage) => {
+    if (textLocked && what !== null) return
     const restored = leaveField()
     setEditing(what)
     if (!text || (what !== 'name' && what !== 'line')) return
@@ -999,7 +938,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       if (alive.current) setWriting(null)
     }
   }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
   const agentId = draft ? (draft.manifest.agent ?? draft.agentId?.split('~')[0]) : undefined
   const agentLabel = harnessName(agentId)
@@ -1089,7 +1027,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     }
   }
 
-  const left = text
+  const allLeft = text
     ? publishLeft({
         listing: text,
         interfaceLanguage: mine,
@@ -1102,12 +1040,16 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         ...(fresh && ownText === null && !stored && planText ? { issues: planText.issues } : {}),
       })
     : { blocking: [], suggested: [] }
-  const handleIssue = ask?.publisher ? !HANDLE.test(handle.trim()) : false
+  // yuyu: what is left of locked text cannot be done here.
+  const left = textLocked
+    ? { blocking: allLeft.blocking.filter((item) => item.id === 'checks'), suggested: [] }
+    : allLeft
+  const handleIssue = ask?.publisher ? publisherNameProblem(handle.trim()) : null
   const ready = ask !== null && left.blocking.length === 0 && !checking && writing === null
 
   /** What changed of an existing listing's text, which is saved before its new version. */
   const listingChange = (): ListingChange | null => {
-    if (!listing || !text) return null
+    if (!listing || !text || textLocked) return null
     const original = text.texts[text.original]
     const change: ListingChange = {}
     if (original && original.name.trim() !== listing.name) change.name = original.name.trim()
@@ -1275,10 +1217,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     } catch (error) {
       const message = errorMessage(error)
       setFailure({
-        message:
-          visibility === 'link' && linkRefused(message)
-            ? t('marketplace:publishPage.panel.linkUnsupported')
-            : message,
+        message: message,
         problems: problemsOf(error),
       })
     } finally {
@@ -1688,7 +1627,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       )
     }
     if (shownAbout.trim() === '') {
-      if (!edit) return <p className="pp-quiet">{t('marketplace:publishPage.readme.none')}</p>
+      if (!edit || textLocked)
+        return <p className="pp-quiet">{t('marketplace:publishPage.readme.none')}</p>
       return (
         <div className="pp-ed">
           <div className="pp-drop">
@@ -1753,7 +1693,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           body
         ) : (
           <Editable
-            mode={mode}
+            mode={textMode}
             label={t('marketplace:publishPage.block.readme')}
             onEdit={() => openBlock('readme')}
           >
@@ -1922,427 +1862,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         />
       )}
 
-<<<<<<< HEAD
-      <div className="pf-cols">
-        <div className="pf-main">
-          {fresh ? (
-            <>
-              <section className="pf-sec">
-                <Heading end={t('marketplace:publishFlow.review.lookWhere')}>
-                  {t('marketplace:publishFlow.review.look')}
-                </Heading>
-                <div className="pf-box pf-look">
-                  <DiscoverRowPreview
-                    tile={
-                      <ItemTile
-                        subject={listingSubject(
-                          { kind: ask.item.kind, harness: ask.item.harness, slug: ask.item.slug },
-                          icon,
-                        )}
-                      />
-                    }
-                    name={title}
-                    publisher={shownHandle ? `@${shownHandle}` : ''}
-                    kindLabel={kindName(ask.item.kind)}
-                    description={line}
-                  />
-                </div>
-              </section>
-
-              <section className="pf-sec">
-                <Heading>{t('marketplace:publishFlow.review.listing')}</Heading>
-                <div className="pf-box pf-form">
-                  {ask.publisher && (
-                    <Field
-                      label={t('session:marketPublish.publisherName')}
-                      htmlFor={`${id}-handle`}
-                      hint={t(
-                        handleWrong === null
-                          ? 'session:marketPublish.publisherHint'
-                          : `session:marketPublish.${handleWrong}`,
-                      )}
-                      invalid={handleWrong !== null}
-                    >
-                      <span
-                        className="pf-input pf-input--handle"
-                        data-invalid={handleWrong !== null || undefined}
-                      >
-                        <span aria-hidden="true">@</span>
-                        <input
-                          id={`${id}-handle`}
-                          type="text"
-                          autoComplete="off"
-                          spellCheck={false}
-                          maxLength={32}
-                          value={handle}
-                          aria-invalid={handleWrong !== null}
-                          onChange={(event) => {
-                            const next = event.target.value.toLowerCase()
-                            setHandle(next)
-                            updatePublishFlowEdits(id, { handle: next })
-                          }}
-                        />
-                      </span>
-                    </Field>
-                  )}
-                  <Field label={t('marketplace:publishFlow.review.name')} htmlFor={`${id}-name`}>
-                    <input
-                      id={`${id}-name`}
-                      className="pf-input"
-                      type="text"
-                      maxLength={LISTING_NAME_CHARS}
-                      value={name}
-                      aria-invalid={nameIssue}
-                      onChange={(event) => {
-                        const next = event.target.value
-                        edited.current.name = true
-                        setName(next)
-                        updatePublishFlowEdits(id, { name: next })
-                      }}
-                    />
-                  </Field>
-                  <Field
-                    label={t('marketplace:publishFlow.review.line')}
-                    htmlFor={`${id}-line`}
-                    end={`${lineLength(line)} / ${LISTING_LINE_CHARS}`}
-                    hint={lineHintText}
-                    invalid={lineIssue !== null}
-                  >
-                    <input
-                      id={`${id}-line`}
-                      className="pf-input"
-                      type="text"
-                      value={line}
-                      aria-invalid={lineIssue !== null}
-                      onChange={(event) => {
-                        const next = event.target.value.replace(/[\r\n]+/g, ' ')
-                        edited.current.line = true
-                        setLine(next)
-                        updatePublishFlowEdits(id, { line: next })
-                      }}
-                    />
-                  </Field>
-                  <Field
-                    label={
-                      <>
-                        {t('marketplace:publishFlow.review.about')}{' '}
-                        <span className="pf-field__opt">
-                          · {t('marketplace:publishFlow.review.optional')}
-                        </span>
-                      </>
-                    }
-                    htmlFor={`${id}-about`}
-                  >
-                    <textarea
-                      id={`${id}-about`}
-                      className="pf-input"
-                      rows={4}
-                      maxLength={LISTING_ABOUT_CHARS}
-                      value={about}
-                      onChange={(event) => {
-                        const next = event.target.value
-                        edited.current.about = true
-                        setAbout(next)
-                        updatePublishFlowEdits(id, { about: next })
-                      }}
-                    />
-                  </Field>
-                </div>
-              </section>
-
-              <section className="pf-sec">
-                <Heading>{t('marketplace:publishFlow.review.who')}</Heading>
-                <div
-                  className="pf-vis"
-                  role="radiogroup"
-                  aria-label={t('marketplace:publishFlow.review.who')}
-                >
-                  {(['public', 'private'] as const).map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      role="radio"
-                      aria-checked={visibility === option}
-                      className="pf-vis__card"
-                      data-on={visibility === option || undefined}
-                      onClick={() => {
-                        edited.current.visibility = true
-                        setVisibility(option)
-                        updatePublishFlowEdits(id, { visibility: option })
-                      }}
-                    >
-                      <Icon icon={VISIBILITY_ICON[option]} size={17} />
-                      <span>
-                        <b>{t(`session:marketPublish.visibility.${option}`)}</b>
-                        <small>
-                          {t(`marketplace:publishFlow.review.visibilityLine.${option}`)}
-                        </small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p className="pf-note">
-                  <Icon icon={Shield01Icon} size={14} />
-                  <span>{visibilityNote}</span>
-                </p>
-              </section>
-            </>
-          ) : (
-            <>
-              <section className="pf-sec">
-                <Heading
-                  end={
-                    asked && isHarness(agentId) ? (
-                      <span className="pf-by">
-                        <AgentMark agent={agentId} size={13} dot={null} />
-                        {t('marketplace:publishFlow.review.writtenBy', { agent: agentLabel })}
-                      </span>
-                    ) : null
-                  }
-                >
-                  {t('marketplace:publishFlow.review.whatsNew')}
-                </Heading>
-                <textarea
-                  id={`${id}-notes`}
-                  className="pf-input pf-notes"
-                  rows={4}
-                  maxLength={LISTING_NOTES_CHARS}
-                  aria-label={t('marketplace:publishFlow.review.whatsNew')}
-                  placeholder={t('session:marketPublish.notesPlaceholder')}
-                  value={notes}
-                  onChange={(event) => {
-                    const next = event.target.value
-                    edited.current.notes = true
-                    setNotes(next)
-                    updatePublishFlowEdits(id, { notes: next })
-                  }}
-                />
-              </section>
-              {ask.changes ? (
-                <ChangesCard ask={ask} />
-              ) : (
-                <section className="pf-sec">
-                  <Heading>{t('marketplace:publishFlow.review.uploads')}</Heading>
-                  <UploadsList ask={ask} />
-                </section>
-              )}
-            </>
-          )}
-
-          {ask.workflow && (
-            <section className="pf-sec">
-              <Heading>{t('marketplace:publishFlow.review.steps')}</Heading>
-              <div className="pf-box pf-flowchart">
-                <WorkflowChart workflow={ask.workflow} hostId={null} />
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      <div className="pf-cols">
-        <div className="pf-main">
-          {fresh ? (
-            <>
-              <section className="pf-sec">
-                <Heading end={t('marketplace:publishFlow.review.lookWhere')}>
-                  {t('marketplace:publishFlow.review.look')}
-                </Heading>
-                <div className="pf-box pf-look">
-                  <DiscoverRowPreview
-                    tile={
-                      <ItemTile
-                        subject={listingSubject(
-                          { kind: ask.item.kind, harness: ask.item.harness, slug: ask.item.slug },
-                          icon,
-                        )}
-                      />
-                    }
-                    name={title}
-                    publisher={shownHandle ? `@${shownHandle}` : ''}
-                    kindLabel={kindName(ask.item.kind)}
-                    description={line}
-                  />
-                </div>
-              </section>
-
-              <section className="pf-sec">
-                <Heading>{t('marketplace:publishFlow.review.listing')}</Heading>
-                <div className="pf-box pf-form">
-                  {ask.publisher && (
-                    <Field
-                      label={t('session:marketPublish.publisherName')}
-                      htmlFor={`${id}-handle`}
-                      hint={t('session:marketPublish.publisherHint')}
-                      invalid={handleIssue}
-                    >
-                      <span
-                        className="pf-input pf-input--handle"
-                        data-invalid={handleIssue || undefined}
-                      >
-                        <span aria-hidden="true">@</span>
-                        <input
-                          id={`${id}-handle`}
-                          type="text"
-                          autoComplete="off"
-                          spellCheck={false}
-                          maxLength={32}
-                          value={handle}
-                          aria-invalid={handleIssue}
-                          onChange={(event) => {
-                            const next = event.target.value.toLowerCase()
-                            setHandle(next)
-                            updatePublishFlowEdits(id, { handle: next })
-                          }}
-                        />
-                      </span>
-                    </Field>
-                  )}
-                  <Field label={t('marketplace:publishFlow.review.name')} htmlFor={`${id}-name`}>
-                    <input
-                      id={`${id}-name`}
-                      className="pf-input"
-                      type="text"
-                      maxLength={LISTING_NAME_CHARS}
-                      value={name}
-                      aria-invalid={nameIssue}
-                      onChange={(event) => {
-                        const next = event.target.value
-                        edited.current.name = true
-                        setName(next)
-                        updatePublishFlowEdits(id, { name: next })
-                      }}
-                    />
-                  </Field>
-                  <Field
-                    label={t('marketplace:publishFlow.review.line')}
-                    htmlFor={`${id}-line`}
-                    end={`${lineLength(line)} / ${LISTING_LINE_CHARS}`}
-                    hint={lineHintText}
-                    invalid={lineIssue !== null}
-                  >
-                    <input
-                      id={`${id}-line`}
-                      className="pf-input"
-                      type="text"
-                      value={line}
-                      aria-invalid={lineIssue !== null}
-                      onChange={(event) => {
-                        const next = event.target.value.replace(/[\r\n]+/g, ' ')
-                        edited.current.line = true
-                        setLine(next)
-                        updatePublishFlowEdits(id, { line: next })
-                      }}
-                    />
-                  </Field>
-                  <Field
-                    label={
-                      <>
-                        {t('marketplace:publishFlow.review.about')}{' '}
-                        <span className="pf-field__opt">
-                          · {t('marketplace:publishFlow.review.optional')}
-                        </span>
-                      </>
-                    }
-                    htmlFor={`${id}-about`}
-                  >
-                    <textarea
-                      id={`${id}-about`}
-                      className="pf-input"
-                      rows={4}
-                      maxLength={LISTING_ABOUT_CHARS}
-                      value={about}
-                      onChange={(event) => {
-                        const next = event.target.value
-                        edited.current.about = true
-                        setAbout(next)
-                        updatePublishFlowEdits(id, { about: next })
-                      }}
-                    />
-                  </Field>
-                </div>
-              </section>
-
-              <section className="pf-sec">
-                <Heading>{t('marketplace:publishFlow.review.who')}</Heading>
-                <div
-                  className="pf-vis"
-                  role="radiogroup"
-                  aria-label={t('marketplace:publishFlow.review.who')}
-                >
-                  {(['public', 'private'] as const).map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      role="radio"
-                      aria-checked={visibility === option}
-                      className="pf-vis__card"
-                      data-on={visibility === option || undefined}
-                      onClick={() => {
-                        edited.current.visibility = true
-                        setVisibility(option)
-                        updatePublishFlowEdits(id, { visibility: option })
-                      }}
-                    >
-                      <Icon icon={VISIBILITY_ICON[option]} size={17} />
-                      <span>
-                        <b>{t(`session:marketPublish.visibility.${option}`)}</b>
-                        <small>
-                          {t(`marketplace:publishFlow.review.visibilityLine.${option}`)}
-                        </small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p className="pf-note">
-                  <Icon icon={Shield01Icon} size={14} />
-                  <span>{visibilityNote}</span>
-                </p>
-              </section>
-            </>
-          ) : (
-            <>
-              <section className="pf-sec">
-                <Heading
-                  end={
-                    asked && isHarness(agentId) ? (
-                      <span className="pf-by">
-                        <AgentMark agent={agentId} size={13} dot={null} />
-                        {t('marketplace:publishFlow.review.writtenBy', { agent: agentLabel })}
-                      </span>
-                    ) : null
-                  }
-                >
-                  {t('marketplace:publishFlow.review.whatsNew')}
-                </Heading>
-                <textarea
-                  id={`${id}-notes`}
-                  className="pf-input pf-notes"
-                  rows={4}
-                  maxLength={LISTING_NOTES_CHARS}
-                  aria-label={t('marketplace:publishFlow.review.whatsNew')}
-                  placeholder={t('session:marketPublish.notesPlaceholder')}
-                  value={notes}
-                  onChange={(event) => {
-                    const next = event.target.value
-                    edited.current.notes = true
-                    setNotes(next)
-                    updatePublishFlowEdits(id, { notes: next })
-                  }}
-                />
-              </section>
-              {ask.changes ? (
-                <ChangesCard ask={ask} />
-              ) : (
-                <section className="pf-sec">
-                  <Heading>{t('marketplace:publishFlow.review.uploads')}</Heading>
-                  <UploadsList ask={ask} />
-                </section>
-              )}
-            </>
-          )}
-
-          {ask.workflow && (
-            <section className="pf-sec">
-              <Heading>{t('marketplace:publishFlow.review.steps')}</Heading>
-              <div className="pf-box pf-flowchart">
-                <WorkflowChart workflow={ask.workflow} hostId={null} />
-=======
       {newVersion && (
         <div className="pp-ver">
           <div>
@@ -2370,7 +1889,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                 <span className="pp-ie__cnt">
                   {notes.length} / {LISTING_NOTES_CHARS}
                 </span>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               </div>
             </div>
             {whyAt('notes')}
@@ -2404,11 +1922,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                           .join(t('marketplace:publishPage.version.joiner'))}
                 </span>
               </div>
-              <div>
-                <Icon icon={File01Icon} size={15} />
-                <b>{t('marketplace:publishPage.version.textRow')}</b>
-                <span>{t('marketplace:publishPage.version.textKept')}</span>
-              </div>
+              {!textLocked && (
+                <div>
+                  <Icon icon={File01Icon} size={15} />
+                  <b>{t('marketplace:publishPage.version.textRow')}</b>
+                  <span>{t('marketplace:publishPage.version.textKept')}</span>
+                </div>
+              )}
               <div>
                 <Icon icon={File01Icon} size={15} />
                 <b>{t('marketplace:publishPage.version.reviewRow')}</b>
@@ -2462,7 +1982,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
               />
             ) : (
               <Editable
-                mode={mode}
+                mode={textMode}
                 inline
                 label={t('marketplace:publishPage.block.name')}
                 onEdit={() => openBlock('name')}
@@ -2476,7 +1996,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
             <span>{kindName(ask.item.kind)}</span>
             {(categoryRequired || categories.length > 0) && (
               <CategoryPicker
-                mode={mode}
+                mode={textMode}
                 value={categories}
                 max={maxCategories}
                 open={categoryOpen}
@@ -2513,7 +2033,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
             ) : (
               <>
                 <Editable
-                  mode={mode}
+                  mode={textMode}
                   inline
                   label={t('marketplace:publishPage.block.line')}
                   onEdit={() => openBlock('line')}
@@ -2685,13 +2205,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           ]
             .filter(Boolean)
             .join(' · ')}
-          visibility={
-            fresh
-              ? visibility
-              : ask.visibility === 'private' || ask.visibility === 'link'
-                ? ask.visibility
-                : 'public'
-          }
+          visibility={fresh ? visibility : offeredVisibility(ask.visibility)}
           cards={
             fresh
               ? [
@@ -2700,15 +2214,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                     title: t('marketplace:publishPage.panel.public'),
                     line: t('marketplace:publishPage.panel.publicLine'),
                   },
-                  ...(textApi || visibility === 'link'
-                    ? [
-                        {
-                          value: 'link' as const,
-                          title: t('marketplace:publishPage.panel.link'),
-                          line: t('marketplace:publishPage.panel.linkLine'),
-                        },
-                      ]
-                    : []),
                   {
                     value: 'private',
                     title: t('marketplace:publishPage.panel.private'),
@@ -2727,7 +2232,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
             setHandle(next)
             updatePublishFlowEdits(id, { handle: next })
           }}
-          handleInvalid={handleIssue}
+          handleProblem={handleIssue}
           checks={rows}
           languages={{
             title: t('marketplace:publishPage.panel.langs', {

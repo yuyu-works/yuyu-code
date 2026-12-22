@@ -1,11 +1,4 @@
-<<<<<<< HEAD
-import { appName } from '@renderer/lib/yuyu-name'
-// Built into Kettu page: plain-language overview of Kettu's own tools, grouped with per-group
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// Built into Kettu page: plain-language overview of Kettu's own tools, grouped with per-group
-=======
 // Built into Kettu, the last tab of Installed: plain-language overview of Kettu's own tools, grouped with per-group
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 // switches, expandable individual tool controls, Preset menu, agent toggles, up-front vs on-demand
 // context readout, and external MCP client access.
 
@@ -38,19 +31,13 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
-<<<<<<< HEAD
 import { CLI_NAME } from '@shared/yuyu/brand'
+import type { CliAgentsCommand } from '@shared/cli-agents'
 import {
   EXTERNAL_MCP_SERVER_NAME,
   resolveExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { resolveExternalMcpSettings, type ExternalMcpStatus } from '@shared/external-mcp'
-=======
-import type { CliAgentsCommand } from '@shared/cli-agents'
-import { resolveExternalMcpSettings, type ExternalMcpStatus } from '@shared/external-mcp'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   BUILTIN_GROUP_SKILL,
   isBuiltinToolDisabled,
@@ -263,163 +250,6 @@ export function BuiltinToolsTab() {
     })
   }
 
-<<<<<<< HEAD
-  const body = (
-    <>
-      <header className="mx-hero">
-        <BrandIcon size={64} icon="kettu" className="k-mkt-kettu-tile" />
-        <div className="mx-hero__text">
-          <h1>{t('builtinPage.title')}</h1>
-          <div className="mx-hero__by">
-            <span className="mx-hero__pub">
-              {appName()}
-              <VerifiedBadge />
-            </span>
-            <span>{t('kettu.builtIn')}</span>
-            <span>{t('builtinPage.updatesWithKettu')}</span>
-          </div>
-          <p className="mx-hero__desc">{t('builtinPage.summary')}</p>
-        </div>
-        <div className="mx-hero__act">
-          <InstalledStatePill label={heroStateLabel} tone={allAgentsOff ? 'off' : 'ok'} />
-          <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  size="md"
-                  variant="ghost"
-                  aria-label={t('listing.more', { name: t('builtinPage.title') })}
-                  aria-expanded={moreOpen}
-                  icon={<Icon icon={MoreHorizontalIcon} size={16} />}
-                />
-              }
-            />
-            <PopoverContent align="end" sideOffset={6} className="mx-menu">
-              <div role="menu" aria-label={t('listing.more', { name: t('builtinPage.title') })}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'full', availableBuiltinGroups)
-                  }}
-                >
-                  <span>{t('builtinPage.turnAllOn')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'coding', availableBuiltinGroups)
-                  }}
-                >
-                  <span>
-                    {t('builtinPage.presetLabel')}: {t('builtinPage.presets.coding')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'minimal', availableBuiltinGroups)
-                  }}
-                >
-                  <span>
-                    {t('builtinPage.presetLabel')}: {t('builtinPage.presets.minimal')}
-                  </span>
-                </button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      </header>
-
-      <ItemFactsStrip facts={facts} />
-
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const body = (
-    <>
-      <header className="mx-hero">
-        <BrandIcon size={64} icon="kettu" className="k-mkt-kettu-tile" />
-        <div className="mx-hero__text">
-          <h1>{t('builtinPage.title')}</h1>
-          <div className="mx-hero__by">
-            <span className="mx-hero__pub">
-              Kettu
-              <VerifiedBadge />
-            </span>
-            <span>{t('kettu.builtIn')}</span>
-            <span>{t('builtinPage.updatesWithKettu')}</span>
-          </div>
-          <p className="mx-hero__desc">{t('builtinPage.summary')}</p>
-        </div>
-        <div className="mx-hero__act">
-          <InstalledStatePill label={heroStateLabel} tone={allAgentsOff ? 'off' : 'ok'} />
-          <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  size="md"
-                  variant="ghost"
-                  aria-label={t('listing.more', { name: t('builtinPage.title') })}
-                  aria-expanded={moreOpen}
-                  icon={<Icon icon={MoreHorizontalIcon} size={16} />}
-                />
-              }
-            />
-            <PopoverContent align="end" sideOffset={6} className="mx-menu">
-              <div role="menu" aria-label={t('listing.more', { name: t('builtinPage.title') })}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'full', availableBuiltinGroups)
-                  }}
-                >
-                  <span>{t('builtinPage.turnAllOn')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'coding', availableBuiltinGroups)
-                  }}
-                >
-                  <span>
-                    {t('builtinPage.presetLabel')}: {t('builtinPage.presets.coding')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'minimal', availableBuiltinGroups)
-                  }}
-                >
-                  <span>
-                    {t('builtinPage.presetLabel')}: {t('builtinPage.presets.minimal')}
-                  </span>
-                </button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      </header>
-
-      <ItemFactsStrip facts={facts} />
-
-=======
   return (
     <div className="k-mkt-listing">
       {!server.running && (
@@ -427,7 +257,6 @@ export function BuiltinToolsTab() {
           {t('kettu.notRunning')}
         </p>
       )}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       <div className="mx-cols">
         <div className="mx-main">
           <section>

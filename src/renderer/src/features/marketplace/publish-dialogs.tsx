@@ -279,7 +279,6 @@ function DetailsForm({ listing, onDone }: { listing: MineListing; onDone: () => 
   }
   const options: { value: ListingVisibility; label: string }[] = [
     { value: 'public', label: t('published.visibility.public') },
-    { value: 'link', label: t('published.visibility.link') },
     { value: 'private', label: t('published.visibility.private') },
     ...(listing.visibility === 'unlisted'
       ? [{ value: 'unlisted' as const, label: t('published.visibility.unlisted') }]

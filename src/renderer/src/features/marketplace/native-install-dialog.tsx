@@ -1,6 +1,7 @@
 // The confirmation a native plugin's Install opens: where it goes, who signed it, what it can do
 // and what the system asks for besides.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { Alert02Icon, ComputerIcon, Shield01Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -59,7 +60,7 @@ export function NativeInstallDialog({
       <SettingsDialogContent className="mx-sheet-dialog">
         <SettingsDialogHeader title={t('get.nativeSheet.title', { name: texts.title })}>
           {t('get.nativeSheet.byline', {
-            publisher: manifest.official ? 'Kettu' : manifest.publisher,
+            publisher: manifest.official ? PRODUCT_NAME : manifest.publisher,
             version: manifest.version,
           })}
         </SettingsDialogHeader>
