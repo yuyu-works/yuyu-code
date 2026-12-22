@@ -4,7 +4,7 @@
 import { classifyHost, isPublicIpAddress, normalizeHostName } from './network-host'
 import { PluginCallError } from './plugin-host'
 import type { PageJobState } from './plugin-pages'
-import type { PlatformOperation } from './plugin-platform'
+import { PLATFORM_LIMITS, type PlatformOperation } from './plugin-platform'
 import type { PluginSource } from './plugins'
 
 export const PLUGIN_JOB_EVENT = 'yuyu.job.changed' as const
@@ -273,6 +273,7 @@ interface RequestBinding {
 const REQUEST_FROM = /^request\.([A-Za-z_][A-Za-z0-9_-]{0,63})$/
 const REF_INDEX_FROM = /^refs\[(\d+)\]$/
 const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+const MAX_REFS = PLATFORM_LIMITS.mediaItems
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -298,10 +299,18 @@ function invalidParams(message: string): never {
   throw new PluginCallError('invalid_params', message)
 }
 
+interface RefChecks {
+  minItems: number
+  maxItems: number
+  requiredIndices: Set<number>
+  /** How many references the parameters have a place for. */
+  slots: number
+}
+
 function collectBindings(
   node: unknown,
   bindings: Map<string, RequestBinding>,
-  refChecks: { minItems: number; maxItems: number; requiredIndices: Set<number> },
+  refChecks: RefChecks,
   depth = 0,
 ): void {
   if (depth > 16 || node === null || node === undefined) return
@@ -340,12 +349,14 @@ function collectBindings(
     if (refMatch) {
       const idx = Number(refMatch[1])
       if (node.optional !== true && node.required !== false) refChecks.requiredIndices.add(idx)
+      refChecks.slots = Math.max(refChecks.slots, idx + 1)
       return
     }
     if (node.from === 'profile.model') return
   }
 
   if (node.each === 'refs') {
+    refChecks.slots = MAX_REFS
     if (typeof node.minItems === 'number' && Number.isInteger(node.minItems)) {
       refChecks.minItems = Math.max(refChecks.minItems, node.minItems)
     }
@@ -434,14 +445,20 @@ export function validateOperationRequest(
   model: string,
 ): ValidatedOperationRequest {
   if (!isPlainRecord(request)) invalidParams('request must be an object')
-  if (!Number.isInteger(refsCount) || refsCount < 0 || refsCount > 14) {
+  if (!Number.isInteger(refsCount) || refsCount < 0 || refsCount > MAX_REFS) {
     invalidParams('refs count is out of range')
   }
   if (!model || typeof model !== 'string') invalidParams('profile model is required')
 
   const bindings = new Map<string, RequestBinding>()
-  const refChecks = { minItems: 0, maxItems: 14, requiredIndices: new Set<number>() }
+  const refChecks: RefChecks = {
+    minItems: 0,
+    maxItems: MAX_REFS,
+    requiredIndices: new Set(),
+    slots: 0,
+  }
   collectBindings(operation.parameters, bindings, refChecks)
+  const maxRefs = Math.min(refChecks.maxItems, refChecks.slots)
 
   // Reject any extra undeclared fields supplied by the plugin script.
   for (const key of Object.keys(request)) {
@@ -454,8 +471,8 @@ export function validateOperationRequest(
   if (refsCount < refChecks.minItems) {
     invalidParams(`Operation requires at least ${refChecks.minItems} reference image(s)`)
   }
-  if (refsCount > refChecks.maxItems) {
-    invalidParams(`Operation accepts at most ${refChecks.maxItems} reference image(s)`)
+  if (refsCount > maxRefs) {
+    invalidParams(`Operation accepts at most ${maxRefs} reference image(s)`)
   }
   for (const idx of refChecks.requiredIndices) {
     if (idx >= refsCount) invalidParams(`Operation requires reference image at index ${idx}`)

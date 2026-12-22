@@ -264,6 +264,25 @@ describe('validateOperationRequest', () => {
       validateOperationRequest(OPENAI_MULTIPART_OP, { prompt: 'edit' }, 0, 'gpt-image-1'),
     ).toThrow()
   })
+
+  it('refuses reference images the operation has no place for', () => {
+    const accepts = (operation: PlatformOperation, refs: number) => () =>
+      validateOperationRequest(operation, { prompt: 'ok' }, refs, 'gpt-image-1')
+    expect(accepts(OPENAI_JSON_OP, 1)).toThrow()
+
+    const first: PlatformOperation = {
+      ...OPENAI_JSON_OP,
+      parameters: {
+        prompt: { from: 'request.prompt' },
+        image: { from: 'refs[0]', as: 'dataUrl' },
+        mask: { from: 'refs[1]', as: 'dataUrl', optional: true },
+      },
+    }
+    expect(accepts(first, 1)).not.toThrow()
+    expect(accepts(first, 2)).not.toThrow()
+    expect(accepts(first, 3)).toThrow()
+    expect(accepts(OPENAI_MULTIPART_OP, 14)).not.toThrow()
+  })
 })
 
 describe('StreamingJobJsonExtractor', () => {
