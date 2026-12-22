@@ -400,11 +400,27 @@ export struct SwarmLanesView {
       // Approval popover matching the desktop light/dark card with Reject / Approve buttons
       Column({ space: 6 }) {
         Row({ space: 8 }) {
-          Text(task.title)
-            .fontSize(13.5)
-            .fontWeight(600)
-            .fontColor(this.palette.ink)
-            .layoutWeight(1);
+          // However long a command is, the answers stay below it.
+          Scroll() {
+            Column({ space: 6 }) {
+              Text(task.title)
+                .fontSize(13.5)
+                .fontWeight(600)
+                .fontColor(this.palette.ink)
+                .width('100%');
+              if (task.ask !== undefined && task.ask.length > 0) {
+                Text(task.ask)
+                  .fontSize(12.5)
+                  .lineHeight(17.5)
+                  .fontColor(this.palette.ink2)
+                  .width('100%');
+              }
+            }
+            .width('100%');
+          }
+          .layoutWeight(1)
+          .constraintSize({ maxHeight: 200 })
+          .scrollBar(BarState.On);
           Text('\u00d7')
             .fontSize(16)
             .fontColor(this.palette.ink3)
@@ -413,14 +429,6 @@ export struct SwarmLanesView {
         }
         .width('100%')
         .alignItems(VerticalAlign.Top);
-
-        if (task.ask !== undefined && task.ask.length > 0) {
-          Text(task.ask)
-            .fontSize(12.5)
-            .lineHeight(17.5)
-            .fontColor(this.palette.ink2)
-            .width('100%');
-        }
 
         Row({ space: 8 }) {
           Blank().layoutWeight(1);

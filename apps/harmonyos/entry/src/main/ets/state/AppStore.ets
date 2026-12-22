@@ -6245,7 +6245,8 @@ export class AppStore {
 
   private setPendingBotAsk(fullId: string, ask: PendingBotAsk): void {
     const existing = this.botPendingAsks[fullId];
-    if (existing !== undefined && existing.requestId === ask.requestId && existing.headline === ask.headline) return;
+    if (existing !== undefined && existing.requestId === ask.requestId && existing.headline === ask.headline &&
+      existing.command === ask.command) return;
     const next: Record<string, PendingBotAsk> = {};
     for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];
     next[fullId] = ask;

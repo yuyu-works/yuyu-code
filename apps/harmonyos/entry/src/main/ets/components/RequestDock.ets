@@ -25,6 +25,7 @@ import {
   mcpChangeTurnsOn,
   parseMarkdown,
   permissionAllows,
+  permissionReasons,
   permissionRiskOf,
   permissionSubject,
   permissionTarget,
@@ -100,7 +101,13 @@ import { RoutineChangeDock } from './RoutineChangeCards';
 import { SshAccessDock, SshExecDock, SshRolloutDock } from './SshSessionCards';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
-import { permissionOptionLabel, planOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
+import {
+  permissionOptionLabel,
+  planOptionLabel,
+  RequestCountdown,
+  RequestReasonBar,
+  RequestSubject,
+} from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
@@ -1003,14 +1010,6 @@ export struct RequestDock {
     return '';
   }
 
-  private permissionDetailReason(perm: PermissionRequest): string {
-    const subj = permissionTarget(perm, this.folder) ?? perm.title;
-    if (perm.reason !== undefined && perm.reason.length > 0 && perm.reason !== subj) return perm.reason;
-    if (perm.description !== undefined && perm.description.length > 0 && perm.description !== subj) return perm.description;
-    if (perm.summary.length > 0 && perm.summary !== subj) return perm.summary;
-    return '';
-  }
-
   private mainAction(req: OpenRequest): DockActionSpec | undefined {
     return this.standardActions(req).find((a: DockActionSpec): boolean => a.role === 'main');
   }
@@ -1044,12 +1043,12 @@ export struct RequestDock {
         .constraintSize({ maxHeight: 150 })
         .clip(true);
       } else if (permissionSubject(perm, this.folder, this.lang).length > 0) {
-        Text(permissionSubject(perm, this.folder, this.lang))
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.ink)
-          .maxLines(5)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        RequestSubject({
+          subject: permissionSubject(perm, this.folder, this.lang),
+          palette: this.palette,
+          baseSize: 12.5,
+          textSizeIndex: this.textSizeIndex,
+        })
           .width('100%')
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .backgroundColor(this.palette.codeBlock)
@@ -1057,13 +1056,9 @@ export struct RequestDock {
           .border({ width: 0.5, color: this.palette.lineSubtle });
       }
 
-      if (this.permissionDetailReason(perm).length > 0) {
-        RequestReasonBar({
-          reason: this.permissionDetailReason(perm),
-          palette: this.palette,
-          textSizeIndex: this.textSizeIndex,
-        });
-      }
+      ForEach(permissionReasons(perm, this.folder), (reason: string) => {
+        RequestReasonBar({ reason, palette: this.palette, textSizeIndex: this.textSizeIndex });
+      }, (reason: string): string => reason);
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);

@@ -615,7 +615,7 @@ class NotificationController {
     let expandedText = copy.notifHiddenBody;
     if (showDetails) {
       if (isPermission && permission !== undefined) {
-        const cmd = (permission.command ?? permission.summary).trim();
+        const cmd = (permission.toolKind === 'execute' ? permission.command ?? '' : permission.summary).trim();
         bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permissionTitle(permission, language);
         expandedText = permission.description !== undefined && permission.description.length > 0
           ? `${bodyText}\n${permission.description}`

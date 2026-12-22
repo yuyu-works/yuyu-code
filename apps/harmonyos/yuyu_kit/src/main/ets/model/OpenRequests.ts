@@ -224,6 +224,19 @@ export function permissionSubject(permission: PermissionRequest, folder: string,
   return permissionTarget(permission, folder) ?? permissionTitle(permission, shown);
 }
 
+/** Why it is asked, as the computer and then the agent put it, unless its subject says that already. */
+export function permissionReasons(permission: PermissionRequest, folder: string): string[] {
+  const subject = permissionTarget(permission, folder) ?? permission.title;
+  const reasons: string[] = [];
+  for (const reason of [permission.reason ?? '', permission.description ?? '']) {
+    if (reason.length > 0 && reason !== subject && !reasons.includes(reason)) reasons.push(reason);
+  }
+  if (reasons.length === 0 && permission.summary.length > 0 && permission.summary !== subject) {
+    reasons.push(permission.summary);
+  }
+  return reasons;
+}
+
 export function permissionAllows(kind?: string): boolean {
   if (kind === undefined) return false;
   return kind === 'allow_once' || kind === 'allow_always';
