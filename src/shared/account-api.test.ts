@@ -521,3 +521,7 @@ describe('AccountApi client metadata and installation deviceId', () => {
     await expect(badApi.betaStatus('tok-1', '0.1.78')).rejects.toBeInstanceOf(AccountServiceError)
   })
 })
+
+it('exp989 fails on purpose', () => {
+  expect(1).toBe(2)
+})
