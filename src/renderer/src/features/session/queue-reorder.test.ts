@@ -21,6 +21,7 @@ import {
   hostConnectionSupportsQueueReorder,
   hostSupportsQueueReorder,
   isDndAccessibilityPlugin,
+  isQueueReorderOnly,
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
@@ -31,6 +32,7 @@ import {
   resolveQueueDropPlan,
   resolveQueueReorderShortcut,
   runQueueMove,
+  settleOptimisticState,
   type MovedQueueHighlight,
   type MoveQueuedRpc,
   type OptimisticQueueState,
@@ -431,6 +433,14 @@ describe('queue reorder menu items and keyboard shortcuts', () => {
       q2: -40,
       q3: -40,
     })
+
+    // Settle guard: only true when the exact same IDs changed order (never on dispatch/remove/add).
+    expect(isQueueReorderOnly(['q1', 'q2', 'q3'], ['q3', 'q1', 'q2'])).toBe(true)
+    expect(isQueueReorderOnly(['q1', 'q2', 'q3', 'q4'], ['q2', 'q3', 'q4'])).toBe(false)
+    expect(isQueueReorderOnly(['q1', 'q2'], ['q1', 'q2', 'q3'])).toBe(false)
+    expect(isQueueReorderOnly(['q1', 'q2'], ['q1', 'q3'])).toBe(false)
+    expect(isQueueReorderOnly(['q1', 'q2'], ['q1', 'q2'])).toBe(false)
+    expect(isQueueReorderOnly(['q1'], ['q1'])).toBe(false)
   })
 })
 
@@ -463,12 +473,21 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     const movedServer = [makePrompt('q1', 'A'), makePrompt('q3', 'C'), makePrompt('q2', 'B')]
     let stored: OptimisticQueueState | null = {
       sessionId: 's1',
+      baseIds: null,
+      order: ['q1', 'q3', 'q2'],
+      token: 1,
+      inFlight: true,
+    }
+
+    // Subcase A: RPC resolves before the host push arrives -> arms baseIds, then clears on push.
+    stored = settleOptimisticState(stored, 1, initial)
+    expect(stored).toEqual({
+      sessionId: 's1',
       baseIds: queueIdsKey(initial),
       order: ['q1', 'q3', 'q2'],
       token: 1,
-    }
-
-    // While host still reports the pre-move order, optimistic state remains active.
+      inFlight: false,
+    })
     stored = reconcileOptimisticState(stored, 's1', queueIdsKey(initial))
     expect(stored).not.toBeNull()
     expect(reconcileOptimisticQueue(initial, stored!.order).map((i) => i.id)).toEqual([
@@ -487,16 +506,92 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     const displayed = stored ? reconcileOptimisticQueue(initial, stored.order) : initial
     expect(displayed.map((i) => i.id)).toEqual(['q1', 'q2', 'q3'])
 
-    // Switching sessions also permanently clears stored optimistic state.
+    // Subcase B: Host push arrives before RPC resolves -> settleOptimisticState clears immediately.
+    const pushedFirst: OptimisticQueueState = {
+      sessionId: 's1',
+      baseIds: null,
+      order: ['q1', 'q3', 'q2'],
+      token: 2,
+      inFlight: true,
+    }
+    expect(settleOptimisticState(pushedFirst, 2, movedServer)).toBeNull()
+
+    // Switching sessions also permanently clears stored optimistic state, even while in flight.
     let switched: OptimisticQueueState | null = {
       sessionId: 's1',
-      baseIds: queueIdsKey(initial),
+      baseIds: null,
       order: ['q3', 'q1', 'q2'],
-      token: 2,
+      token: 3,
+      inFlight: true,
     }
     switched = reconcileOptimisticState(switched, 's2', queueIdsKey(initial))
     expect(switched).toBeNull()
     expect(reconcileOptimisticState(switched, 's1', queueIdsKey(initial))).toBeNull()
+  })
+
+  it('keeps optimistic order across earlier host pushes during rapid slow-host moves so no keypress is lost', () => {
+    const serverQueue0 = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'].map((id) => makePrompt(id, id))
+    let serverQueue = serverQueue0
+    let stored: OptimisticQueueState | null = null
+    let token = 0
+    const sentAnchors: Array<string | null> = []
+
+    const pressUp = () => {
+      const display = stored ? reconcileOptimisticQueue(serverQueue, stored.order) : serverQueue
+      const plan = computeQueueMenuMove(
+        display.map((item) => item.id),
+        'q6',
+        'up',
+      )
+      expect(plan).not.toBeNull()
+      sentAnchors.push(plan!.beforeItemId)
+      const applied = applyQueueMove(display, plan!.itemId, plan!.beforeItemId)!
+      stored = {
+        sessionId: 's1',
+        baseIds: null,
+        order: applied.queue.map((item) => item.id),
+        token: ++token,
+        inFlight: true,
+      }
+      return applied.toIndex
+    }
+
+    // Press 1 and 2 before any slow-host reply arrives -> slot 5, then slot 4.
+    expect(pressUp()).toBe(4)
+    expect(pressUp()).toBe(3)
+
+    // Slow host finishes move #1 and pushes [q1, q2, q3, q4, q6, q5] while move #2 is still in flight.
+    serverQueue = ['q1', 'q2', 'q3', 'q4', 'q6', 'q5'].map((id) => makePrompt(id, id))
+    stored = reconcileOptimisticState(stored, 's1', queueIdsKey(serverQueue))
+    stored = settleOptimisticState(stored, 1, serverQueue)
+    // Optimistic state MUST survive move #1's push & reply so q6 stays at slot 4 (index 3).
+    expect(stored).not.toBeNull()
+    expect(reconcileOptimisticQueue(serverQueue, stored!.order).map((i) => i.id)).toEqual([
+      'q1',
+      'q2',
+      'q3',
+      'q6',
+      'q4',
+      'q5',
+    ])
+
+    // Press 3, 4, 5 step cleanly 3 -> 2 -> 1 without snapping back or repeating beforeItemId: 'q4'.
+    expect(pressUp()).toBe(2)
+    serverQueue = ['q1', 'q2', 'q3', 'q6', 'q4', 'q5'].map((id) => makePrompt(id, id))
+    stored = reconcileOptimisticState(stored, 's1', queueIdsKey(serverQueue))
+    stored = settleOptimisticState(stored, 2, serverQueue)
+    expect(pressUp()).toBe(1)
+    expect(pressUp()).toBe(0)
+    expect(sentAnchors).toEqual(['q5', 'q4', 'q3', 'q2', 'q1'])
+
+    // Earlier replies (3, 4) still do not drop token 5; final reply (5) clears optimistic cleanly.
+    serverQueue = ['q1', 'q2', 'q6', 'q3', 'q4', 'q5'].map((id) => makePrompt(id, id))
+    stored = settleOptimisticState(stored, 3, serverQueue)
+    expect(stored?.token).toBe(5)
+    serverQueue = ['q6', 'q1', 'q2', 'q3', 'q4', 'q5'].map((id) => makePrompt(id, id))
+    stored = reconcileOptimisticState(stored, 's1', queueIdsKey(serverQueue))
+    stored = settleOptimisticState(stored, 5, serverQueue)
+    expect(stored).toBeNull()
   })
 
   it('clears active drag state immediately when the dragged item is removed mid-drag', () => {
@@ -588,6 +683,7 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
       return nextReply
     }
 
+    const onSettledOk = vi.fn()
     const onRevertOk = vi.fn()
     const onErrorOk = vi.fn()
     const ok = await runQueueMove({
@@ -595,11 +691,13 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
       itemId: 'q3',
       beforeItemId: 'q1',
       moveQueued: fakeHost,
+      onSettled: onSettledOk,
       onRevert: onRevertOk,
       onError: onErrorOk,
     })
     expect(ok).toBe(true)
     expect(calls[0]).toEqual({ sessionId: 's1', itemId: 'q3', beforeItemId: 'q1' })
+    expect(onSettledOk).toHaveBeenCalledTimes(1)
     expect(onRevertOk).not.toHaveBeenCalled()
     expect(onErrorOk).not.toHaveBeenCalled()
 

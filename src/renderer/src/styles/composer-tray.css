@@ -626,6 +626,8 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
 }
 .ks-qi[data-settling='moved'] {
   z-index: 2;
+  background: var(--ui-ccc-card);
+  transition: transform calc(180ms * var(--motion-scale)) var(--ease);
 }
 .ks-qi[data-settling='shift'] {
   z-index: 1;

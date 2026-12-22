@@ -45,9 +45,12 @@ export type MoveQueuedRpc = (
 
 export interface OptimisticQueueState {
   sessionId: string
-  baseIds: string
+  /** Server order snapshot recorded when the latest move settled, used to drop optimistic state once the host push arrives. */
+  baseIds: string | null
   order: string[]
   token: number
+  /** True while the latest reorder RPC is still in flight, so earlier host pushes cannot snap the list back. */
+  inFlight: boolean
 }
 
 export interface ActiveQueueDragState {
@@ -137,9 +140,37 @@ export function reconcileMovedHighlight(
 }
 
 /**
+ * Returns true only when `prevIds` and `nextIds` contain the exact same items in a different order.
+ * Dispatches, removals, and newly queued items return false so settle animations never fire when
+ * the list merely grows or shrinks.
+ */
+export function isQueueReorderOnly(
+  prevIds: readonly string[],
+  nextIds: readonly string[],
+): boolean {
+  if (prevIds.length !== nextIds.length || prevIds.length < 2) return false
+  let orderChanged = false
+  const prevCounts = new Map<string, number>()
+  for (let i = 0; i < prevIds.length; i += 1) {
+    const id = prevIds[i]!
+    if (id !== nextIds[i]) orderChanged = true
+    prevCounts.set(id, (prevCounts.get(id) ?? 0) + 1)
+  }
+  if (!orderChanged) return false
+  for (const id of nextIds) {
+    const remaining = prevCounts.get(id) ?? 0
+    if (remaining <= 0) return false
+    prevCounts.set(id, remaining - 1)
+  }
+  return true
+}
+
+/**
  * Reconciles stored optimistic state against the latest `(sessionId, serverIds)`.
- * Returns `null` once the session changes or the host queue moves off `baseIds`, ensuring an
- * earlier optimistic reorder cannot resurrect if the queue later returns to that prior order.
+ * While the latest move is still in flight, keeps the optimistic order across earlier host pushes
+ * (preventing snap-back and lost presses on slow remote hosts). Once settled, returns `null` as
+ * soon as the session changes or the host queue moves off `baseIds`, ensuring an earlier
+ * optimistic reorder cannot resurrect if the queue later returns to that prior order.
  */
 export function reconcileOptimisticState(
   optimistic: OptimisticQueueState | null,
@@ -147,8 +178,32 @@ export function reconcileOptimisticState(
   serverIds: string,
 ): OptimisticQueueState | null {
   if (!optimistic) return null
-  if (optimistic.sessionId !== sessionId || optimistic.baseIds !== serverIds) return null
+  if (optimistic.sessionId !== sessionId) return null
+  if (optimistic.inFlight) return optimistic
+  if (optimistic.baseIds !== serverIds) return null
   return optimistic
+}
+
+/**
+ * Marks `token` as settled after the host confirms `{ moved: true }`.
+ * Ignores stale completions when a newer move is already active. Clears optimistic state
+ * immediately if the latest server queue already matches the projected order; otherwise arms
+ * `baseIds` so the next host push clears it permanently.
+ */
+export function settleOptimisticState<T extends { id: string }>(
+  optimistic: OptimisticQueueState | null,
+  token: number,
+  serverQueue: readonly T[],
+): OptimisticQueueState | null {
+  if (!optimistic || optimistic.token !== token) return optimistic
+  const serverIds = queueIdsKey(serverQueue)
+  const projected = reconcileOptimisticQueue(serverQueue, optimistic.order)
+  if (queueIdsKey(projected) === serverIds) return null
+  return {
+    ...optimistic,
+    inFlight: false,
+    baseIds: serverIds,
+  }
 }
 
 /**
@@ -388,6 +443,7 @@ export async function runQueueMove(options: {
   itemId: string
   beforeItemId: string | null
   moveQueued?: MoveQueuedRpc
+  onSettled?: () => void
   onRevert: (reason: QueueMoveRevertReason) => void
   onError: (message: string) => void
 }): Promise<boolean> {
@@ -403,6 +459,7 @@ export async function runQueueMove(options: {
       options.onRevert('rejected')
       return false
     }
+    options.onSettled?.()
     return true
   } catch (error: unknown) {
     options.onRevert('error')

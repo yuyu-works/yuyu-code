@@ -71,6 +71,7 @@ import {
   computeQueueMenuMove,
   computeQueueSettleOffsets,
   isDndAccessibilityPlugin,
+  isQueueReorderOnly,
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
@@ -80,6 +81,7 @@ import {
   resolveQueueDropAtPoint,
   resolveQueueReorderShortcut,
   runQueueMove,
+  settleOptimisticState,
   useHostSupportsQueueReorder,
   type MovedQueueHighlight,
   type OptimisticQueueState,
@@ -311,9 +313,10 @@ export function QueueStack({
     onError(null)
     setOptimistic({
       sessionId,
-      baseIds: serverIds,
+      baseIds: null,
       order: applied.queue.map((entry) => entry.id),
       token,
+      inFlight: true,
     })
     if (movedHighlightTimer.current !== null) {
       clearTimeout(movedHighlightTimer.current)
@@ -339,6 +342,9 @@ export function QueueStack({
       sessionId,
       itemId,
       beforeItemId,
+      onSettled: () => {
+        setOptimistic((prev) => settleOptimisticState(prev, token, serverQueueRef.current))
+      },
       onRevert: (reason) => {
         setOptimistic((prev) => (prev && prev.token === token ? null : prev))
         setMovedHighlight((prev) => (prev && prev.token === token ? null : prev))
@@ -565,10 +571,12 @@ function QueueList({
   onMove: (itemId: string, beforeItemId: string | null) => number | null
 }) {
   const { t } = useTranslation('session')
+  const listRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const pendingFocusId = useRef<string | null>(null)
-  const prevIdsKeyRef = useRef<string | null>(null)
+  const hadFocusInListRef = useRef(false)
+  const prevIdsRef = useRef<readonly string[] | null>(null)
   const prevTopsRef = useRef<Map<string, number>>(new Map())
   const dropOriginRef = useRef<{ itemId: string; top: number } | null>(null)
   const settleMovedIdRef = useRef<string | null>(null)
@@ -617,26 +625,34 @@ function QueueList({
 
   const rows = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-qi') ?? [])
 
-  const measureRowContentTops = useCallback((): Map<string, number> => {
+  // Measure each row's viewport top compensated only by scrollTop (not boxRect.top). Because the
+  // tray is bottom-anchored, shrinking/growing at the top moves boxRect.top without moving rows
+  // on screen; viewport-based tops avoid spurious vertical bounces.
+  const measureRowViewportTops = useCallback((): Map<string, number> => {
     const tops = new Map<string, number>()
     const box = scroller.current
     if (!box) return tops
-    const boxRect = box.getBoundingClientRect()
     for (const el of box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]')) {
       const id = el.dataset.queueItemId
       if (!id) continue
-      tops.set(id, el.getBoundingClientRect().top - boxRect.top + box.scrollTop)
+      tops.set(id, el.getBoundingClientRect().top + box.scrollTop)
     }
     return tops
   }, [])
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && listRef.current?.contains(target)) return
+      hadFocusInListRef.current = false
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
       settleCleanupRef.current?.()
       settleCleanupRef.current = null
-    },
-    [],
-  )
+    }
+  }, [])
 
   const setDrop = useCallback((next: QueueDropSlot | null) => {
     if (sameDropSlot(dropTargetRef.current, next)) return
@@ -685,32 +701,50 @@ function QueueList({
 
   useLayoutEffect(() => {
     const focusId = pendingFocusId.current
-    if (!focusId) return
-    pendingFocusId.current = null
-    const el = rows().find((node) => node.dataset.queueItemId === focusId)
-    el?.focus({ preventScroll: true })
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [queue])
+    if (focusId) {
+      pendingFocusId.current = null
+      const el = rows().find((node) => node.dataset.queueItemId === focusId)
+      if (el) {
+        el.focus({ preventScroll: true })
+        el.scrollIntoView({ block: 'nearest' })
+        return
+      }
+    }
+    // Keep keyboard focus inside the list when a focused row leaves or reordering turns off (2 -> 1).
+    if (
+      hadFocusInListRef.current &&
+      !listRef.current?.contains(document.activeElement) &&
+      (document.activeElement === document.body || document.activeElement === null) &&
+      !document.querySelector('[data-tray-popover][data-open]')
+    ) {
+      const fallback = rows()[focused]
+      if (fallback) {
+        fallback.focus({ preventScroll: true })
+        fallback.scrollIntoView({ block: 'nearest' })
+      }
+    }
+  }, [canReorder, focused, queue])
 
   useLayoutEffect(() => {
     const box = scroller.current
-    const idsKey = queueIds.join('\0')
+    const prevIds = prevIdsRef.current
     if (!box) {
-      prevIdsKeyRef.current = idsKey
+      prevIdsRef.current = queueIds
       return
     }
-    if (prevIdsKeyRef.current === null) {
-      prevIdsKeyRef.current = idsKey
-      prevTopsRef.current = measureRowContentTops()
+    if (prevIds === null) {
+      prevIdsRef.current = queueIds
+      prevTopsRef.current = measureRowViewportTops()
       return
     }
-    if (prevIdsKeyRef.current === idsKey) {
+    if (prevIds.length === queueIds.length && prevIds.every((id, i) => id === queueIds[i])) {
       if (!settleCleanupRef.current) {
-        prevTopsRef.current = measureRowContentTops()
+        prevTopsRef.current = measureRowViewportTops()
       }
       return
     }
-    prevIdsKeyRef.current = idsKey
+    const reorderOnly = isQueueReorderOnly(prevIds, queueIds)
+    prevIdsRef.current = queueIds
     const prevTops = prevTopsRef.current
     const dropOrigin = dropOriginRef.current
     const movedId = settleMovedIdRef.current
@@ -720,10 +754,10 @@ function QueueList({
     settleCleanupRef.current?.()
     settleCleanupRef.current = null
 
-    const nextTops = measureRowContentTops()
+    const nextTops = measureRowViewportTops()
     prevTopsRef.current = nextTops
 
-    if (activeDraggingId !== null || isMotionReducedFor(box)) return
+    if (!reorderOnly || activeDraggingId !== null || isMotionReducedFor(box)) return
 
     const offsets = computeQueueSettleOffsets({ prevTops, nextTops, dropOrigin })
     if (offsets.size === 0) return
@@ -779,7 +813,7 @@ function QueueList({
     }
     const timer = setTimeout(cleanup, SETTLE_CLEANUP_MS)
     settleCleanupRef.current = cleanup
-  }, [activeDraggingId, measureRowContentTops, queueIds])
+  }, [activeDraggingId, measureRowViewportTops, queueIds])
 
   const handleDragStart = useCallback(
     (event: DragStartEvent) => {
@@ -812,9 +846,7 @@ function QueueList({
       const overlayEl = overlayRef.current
       const box = scroller.current
       const dropTop =
-        overlayEl && box
-          ? overlayEl.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
-          : null
+        overlayEl && box ? overlayEl.getBoundingClientRect().top + box.scrollTop : null
       draggingIdRef.current = null
       dropTargetRef.current = null
       lastPointerRef.current = null
@@ -825,13 +857,16 @@ function QueueList({
       // always matches the current queue and painted insertion line.
       const validated = reconcileActiveDrag(queueIdsRef.current, activeId, rawTarget).dropTarget
       if (!validated) return
-      prevTopsRef.current = measureRowContentTops()
+      prevTopsRef.current = measureRowViewportTops()
       dropOriginRef.current = dropTop !== null ? { itemId: validated.itemId, top: dropTop } : null
       settleMovedIdRef.current = validated.itemId
       const nextIndex = onMove(validated.itemId, validated.beforeItemId)
-      if (nextIndex !== null) setActive(nextIndex)
+      if (nextIndex !== null) {
+        pendingFocusId.current = validated.itemId
+        setActive(nextIndex)
+      }
     },
-    [measureRowContentTops, onMove],
+    [measureRowViewportTops, onMove],
   )
 
   const moveByAction = (itemId: string, action: QueueReorderAction, keepFocus: boolean) => {
@@ -841,7 +876,7 @@ function QueueList({
       action,
     )
     if (!plan) return
-    prevTopsRef.current = measureRowContentTops()
+    prevTopsRef.current = measureRowViewportTops()
     dropOriginRef.current = null
     settleMovedIdRef.current = plan.itemId
     const nextIndex = onMove(plan.itemId, plan.beforeItemId)
@@ -919,10 +954,20 @@ function QueueList({
 
   const listBody = (
     <div
+      ref={listRef}
       className="ks-qlist"
       data-compact={compact ? '' : undefined}
       data-reorderable={canReorder ? '' : undefined}
       data-queue-dragging={activeDraggingId !== null ? '' : undefined}
+      onFocusCapture={() => {
+        hadFocusInListRef.current = true
+      }}
+      onBlurCapture={(event) => {
+        const next = event.relatedTarget as Node | null
+        if (next && !event.currentTarget.contains(next)) {
+          hadFocusInListRef.current = false
+        }
+      }}
     >
       <div
         ref={scroller}
@@ -1173,9 +1218,25 @@ function QueueRowMenu({
 }) {
   const { t } = useTranslation('yuyu')
   const label = t('queueReorder.moreActions')
-  const finalFocus = useCallback(() => returnFocusRef.current ?? false, [returnFocusRef])
+  const skipReturnFocusRef = useRef(false)
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean, details?: { reason?: string }) => {
+      if (nextOpen) {
+        skipReturnFocusRef.current = false
+      } else {
+        const reason = details?.reason
+        skipReturnFocusRef.current = reason === 'outside-press' || reason === 'focus-out'
+      }
+      onOpenChange(nextOpen)
+    },
+    [onOpenChange],
+  )
+  const finalFocus = useCallback(
+    () => (skipReturnFocusRef.current ? false : (returnFocusRef.current ?? false)),
+    [returnFocusRef],
+  )
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+    <DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger
         render={
           <button
