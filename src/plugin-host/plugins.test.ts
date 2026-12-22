@@ -43,7 +43,7 @@ interface Setup {
   statuses: PluginStatus[][]
   forwarded: { pluginId: string; name: string; args: unknown[] }[]
   clock: { now: number }
-  wake(id: string, source: string): Promise<void>
+  wake(id: string, source: string, trigger?: string): Promise<void>
 }
 
 function setup(
@@ -73,10 +73,10 @@ function setup(
     now: () => clock.now,
     limits: { ...LIMITS, ...extraLimits },
   })
-  const plugin = (id: string): PluginScript => ({
+  const plugin = (id: string, trigger: string): PluginScript => ({
     id,
     scriptPath: `/${id}.js`,
-    activation: ['event:test'],
+    activation: [trigger],
   })
   return {
     manager,
@@ -84,9 +84,9 @@ function setup(
     statuses,
     forwarded,
     clock,
-    wake: (id, source) => {
+    wake: (id, source, trigger = 'event:test') => {
       scripts.set(`/${id}.js`, source)
-      return manager.activate(plugin(id), 'event:test')
+      return manager.activate(plugin(id, trigger), trigger)
     },
   }
 }
@@ -579,6 +579,32 @@ describe('limits', () => {
     await vi.waitFor(async () => expect(await manager.call('one', 'run', [], 'call')).toBe(200))
     expect(await manager.call('one', 'fail', [], 'call')).toBe('failed')
     expect(await manager.call('one', 'run', [], 'call')).toBe(200)
+  })
+
+  it('counts the larger calls of a sync plugin against the same total', async () => {
+    const held = Promise.withResolvers<string>()
+    const { manager, wake } = setup(
+      { 'network.fetch': () => held.promise },
+      { callMs: 2_000, memoryBytes: 64 * 1024 * 1024 },
+    )
+    await wake(
+      'sync',
+      `const codes = []
+       exports.send = (size) => {
+         kettu.call('network.fetch', 'x'.repeat(size))
+           .then(() => codes.push('ok'), (error) => codes.push(error.code))
+       }
+       exports.codes = () => codes`,
+      syncBackendTrigger('webdav'),
+    )
+    const size = PLUGIN_SYNC_MESSAGE_LIMIT_CHARS - 4
+    await manager.call('sync', 'send', [size], 'call')
+    await manager.call('sync', 'send', [size], 'call')
+    expect(await manager.call('sync', 'codes', [], 'call')).toEqual(['busy'])
+    held.resolve('sent')
+    await vi.waitFor(async () =>
+      expect(await manager.call('sync', 'codes', [], 'call')).toEqual(['busy', 'ok']),
+    )
   })
 
   it('parses the arguments of a call only as it starts', async () => {
