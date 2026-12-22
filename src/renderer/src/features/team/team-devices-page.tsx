@@ -237,10 +237,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     return code
   }
 
-  const askToRevoke = (dev: TeamDeviceRecord) => {
+  const askToRevoke = (dev: TeamDeviceRecord, saidLast = false) => {
     const isOwn = dev.accountId === detail.summary.myAccountId
     const isLast =
-      isOwn && devices.filter((d) => d.accountId === dev.accountId && d.kind in LIVE).length === 1
+      saidLast ||
+      (isOwn && devices.filter((d) => d.accountId === dev.accountId && d.kind in LIVE).length === 1)
     confirm({
       title: dev.isCurrentDevice
         ? t('teamWorkspace.devices.revokeThisTitle')
@@ -256,8 +257,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       action: t('teamWorkspace.devices.revokeDevice'),
       run: () =>
         void runAction(`revoke:${dev.deviceId}`, async () => {
-          const res = await window.kettu?.teams?.revokeDevice(teamId, dev.deviceId)
-          if (res && !res.ok) setError(formatTeamError(t, res.code))
+          const res = await window.kettu?.teams?.revokeDevice(teamId, dev.deviceId, isLast)
+          if (!res || res.ok) return
+          // Another device may have gone since this page was read.
+          if (res.code === 'last_device' && !isLast) askToRevoke(dev, true)
+          else setError(formatTeamError(t, res.code))
         }),
     })
   }

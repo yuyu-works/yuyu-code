@@ -1780,11 +1780,15 @@ export class TeamManager {
     if (!entry || entry.revoked) return true
 
     let fault = this.approvalFault(pending, replay)
-    if (!fault && pending.method4Preview) {
-      const { recovery: previewRecovery, companyFingerprint } = pending.method4Preview
+    if (!fault && pending.safetyCodeOnly) {
       const verifiedRecovery = replay.state.recovery === 2 ? 'company' : 'members-only'
       const kind5 = [...replay.state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
       const verifiedFingerprint = kind5 ? fingerprint({ sign: kind5.sign, kem: kind5.kem }) : null
+      // Asked again after a refusal, there was no preview. The user still has to see this first.
+      const { recovery: previewRecovery, companyFingerprint } = pending.method4Preview ?? {
+        recovery: verifiedRecovery,
+        companyFingerprint: verifiedFingerprint,
+      }
       const mismatch =
         previewRecovery !== verifiedRecovery || companyFingerprint !== verifiedFingerprint
       localState.method4Confirmation = {
@@ -1802,6 +1806,7 @@ export class TeamManager {
       await this.raiseScopeAlarm(ctx, http, teamId, localState, fault, message, undefined, head)
       await this.wipe(ctx, teamId, false)
       local.secrets = null
+      localState.safetyCodeOnly = true
       await this.saveState(ctx, teamId, localState)
       return false
     }
@@ -1815,6 +1820,7 @@ export class TeamManager {
   /**
    * Why the approval on the chain cannot be trusted, or null. The entry the invite named must be on
    * the chain, and an approval by safety code must be signed by the device that code came from.
+   * Without such an entry only a scan of this computer's own code needs no safety code.
    */
   private approvalFault(
     pending: StoredPendingEnrollment,
@@ -1831,8 +1837,9 @@ export class TeamManager {
       for (const op of commit.ops) {
         if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== pending.deviceId) continue
         if (!lockedApproverDeviceId || !lockedApproverSignB64) {
-          const byCode = Boolean(pending.method4Preview) || op.method === 2 || op.method === 4
-          return byCode ? 'invalid_signature' : null
+          const byCode = op.method === 2 || op.method === 4
+          const accepted = inviteAnchor ? !byCode : op.method === 1 && !pending.safetyCodeOnly
+          return accepted ? null : 'invalid_signature'
         }
         const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
         return signer &&
@@ -2293,7 +2300,7 @@ export class TeamManager {
       requestId: pe.requestId,
       deviceId: pe.deviceId,
       fingerprint: fingerprint({ sign: fromBase64(pe.signB64), kem: fromBase64(pe.kemB64) }),
-      qrPayload: pe.qrPayload,
+      qrPayload: pe.safetyCodeOnly ? null : pe.qrPayload,
       inviteId: pe.inviteId ?? null,
       hasLinkMac: pe.hasLinkMac,
       challenges: known?.challenges ?? [],
@@ -3797,7 +3804,6 @@ export class TeamManager {
         ctx: TeamTransportContext
         http: TeamHttpClient
         token: string
-        method: 3 | 4
         secretV?: Uint8Array
         anchor?: Head
       }
@@ -3814,7 +3820,6 @@ export class TeamManager {
         ctx,
         http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
         token: native.token,
-        method: native.method,
         ...(native.method === 3 &&
         native.secret &&
         native.hash !== undefined &&
@@ -3837,7 +3842,6 @@ export class TeamManager {
         ctx,
         http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
         token: web.token,
-        method: 4,
       }
     }
 
@@ -3859,7 +3863,6 @@ export class TeamManager {
         ctx,
         http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
         token: parts[0]!,
-        method: parsed.method,
         ...(parsed.method === 3 ? { secretV: parsed.secret, anchor: parsed.anchor } : {}),
       }
     } catch {
@@ -3911,34 +3914,20 @@ export class TeamManager {
   > {
     const resolved = await this.resolveInviteInput(rawInput, explicitInstanceId)
     if (!resolved.ok) return resolved
-    const { ctx, http, token, method, anchor } = resolved
+    const { ctx, http, token, anchor } = resolved
 
     const previewRes = await http.previewInvite(token)
     if (!previewRes.ok) return mapHttpError(previewRes)
     const p = previewRes.data
 
-    // Fetch full invite team chain using `hasMore` pagination.
-    const commits: StoredChainCommit[] = []
     let chainTeamId: string | undefined = p.teamId
-    let fromSeq = 0
-    let hasMore = true
-    while (hasMore) {
-      const chainRes = await http.fetchInviteChain(token, fromSeq)
-      if (!chainRes.ok) return mapHttpError(chainRes)
-      if (!chainTeamId && chainRes.data.teamId) chainTeamId = chainRes.data.teamId
-      for (const c of chainRes.data.commits) {
-        if (c.seq < commits.length) continue
-        commits.push({
-          seq: c.seq,
-          hashB64: c.hash,
-          bodyB64: c.body,
-          signatureB64: c.signature,
-          receiptB64: c.receipt,
-        })
-      }
-      fromSeq = commits.length
-      hasMore = chainRes.data.hasMore && chainRes.data.commits.length > 0
-    }
+    const pulled = await this.pullChain([], async (fromSeq) => {
+      const page = await http.fetchInviteChain(token, fromSeq)
+      if (page.ok) chainTeamId ||= page.data.teamId
+      return page
+    })
+    if (!pulled.ok) return mapHttpError(pulled)
+    const commits = pulled.chain
     if (!chainTeamId) return { ok: false, code: 'service' }
     const teamId = chainTeamId
 
@@ -3947,9 +3936,9 @@ export class TeamManager {
         this.checkTeamChain(ctx, teamId, commits),
       )
       const isDirected = p.requiresConfirmation === false
-      const effectiveMethod: 3 | 4 = method === 3 && isDirected && anchor ? 3 : 4
-      if (effectiveMethod === 3 && anchor) {
-        const anchoredRow = replay.verified[anchor[0]]
+      if (anchor) {
+        // Only a directed invite has a link that names an entry of the record.
+        const anchoredRow = isDirected ? replay.verified[anchor[0]] : undefined
         if (!anchoredRow || !equalBytes(anchoredRow.hash, anchor[1])) {
           return {
             ok: false,
@@ -3976,8 +3965,8 @@ export class TeamManager {
           companyRecoveryFingerprint: kind5
             ? fingerprint({ sign: kind5.sign, kem: kind5.kem })
             : null,
-          method: effectiveMethod,
-          anchorVerified: effectiveMethod === 3,
+          method: anchor ? 3 : 4,
+          anchorVerified: Boolean(anchor),
           expiresAt: p.expiresAt ?? '',
         },
       }
@@ -4142,10 +4131,12 @@ export class TeamManager {
       // Without a device of its own nothing saved here is trusted yet, a pause after a refused
       // approval included, so a new request starts from an empty record. Keys that would not open
       // may still belong to a device that is in.
+      const { safetyCodeOnly } = localState
       if (!keysUnread) {
         const cachedTeamName = params.teamName ?? localState.cachedTeamName
         await this.saveState(ctx, teamId, {
           ...emptyTeamState(),
+          ...(safetyCodeOnly ? { safetyCodeOnly } : {}),
           ...(cachedTeamName ? { cachedTeamName } : {}),
         })
       }
@@ -4165,7 +4156,11 @@ export class TeamManager {
         revealed: false,
         expiresAt: res.data.expiresAt,
         ...(method4Preview ? { method4Preview } : {}),
-        ...(inviteAnchor ? { inviteAnchor } : {}),
+        ...(inviteAnchor
+          ? { inviteAnchor }
+          : method4Preview || safetyCodeOnly || keysUnread
+            ? { safetyCodeOnly: true }
+            : {}),
       }
       await this.saveSecrets(ctx, teamId, existing, keysUnread)
       return { ok: true, data: { requestId, deviceId: devId, qrPayload } }

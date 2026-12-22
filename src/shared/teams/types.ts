@@ -44,6 +44,7 @@ export type TeamErrorCode =
   | 'device_limit'
   | 'too_many_requests'
   | 'owner_device'
+  | 'last_device'
   | 'storage_full'
   | 'validation'
   | 'needs_server'
@@ -201,7 +202,8 @@ export interface MyPendingEnrollmentView {
   requestId: string
   deviceId: string
   fingerprint: string
-  qrPayload: string
+  /** What another device of the account scans. Null when only a safety code counts. */
+  qrPayload: string | null
   inviteId: string | null
   hasLinkMac: boolean
   challenges: TeamSasChallengeView[]
@@ -544,7 +546,8 @@ export interface TeamsApi {
     memberAccountId: string,
     itemId: string,
   ): Promise<TeamActionResult<void>>
-  revokeDevice(teamId: string, deviceId: string): Promise<TeamActionResult<void>>
+  /** `last` says that the user knows that no approved device is left after this one. */
+  revokeDevice(teamId: string, deviceId: string, last?: boolean): Promise<TeamActionResult<void>>
   rotateScopeKeys(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
   recoverTeamWithCode(params: {
     teamId: string
