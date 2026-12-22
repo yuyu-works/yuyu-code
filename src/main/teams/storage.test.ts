@@ -1,14 +1,24 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IdentityCipher } from '../remote-identity'
 import {
+  emptyTeamSecrets,
   KeyringUnavailableError,
   readTeamRepoBindings,
   readTeamSecrets,
   readTeamState,
   teamDirPath,
+  TeamFileUnreadableError,
   wipeTeamSecretsAndCache,
   writeTeamRepoBindings,
   writeTeamSecrets,
@@ -156,5 +166,75 @@ describe('main team vault storage isolation and keyring guard', () => {
     expect((await readTeamState(tmpDir, storageKeyA, accountId, team2)).lockState.level).toBe(
       'locked',
     )
+  })
+
+  const cipher = fakeEncryptedCipher()
+  const secretsAt = (ofCipher = cipher) =>
+    readTeamSecrets(tmpDir, storageKeyA, accountId, team1, ofCipher)
+  const save = (teamKeys: Record<string, string>, unread = false) =>
+    writeTeamSecrets(
+      tmpDir,
+      storageKeyA,
+      accountId,
+      team1,
+      cipher,
+      { ...emptyTeamSecrets(), teamKeys },
+      unread,
+    )
+  const folder = () => teamDirPath(tmpDir, storageKeyA, accountId, team1)
+  const contents = () =>
+    readdirSync(folder())
+      .filter((name) => name.startsWith('secrets.enc'))
+      .map((name) => readFileSync(join(folder(), name), 'utf8'))
+
+  it('moves damaged keys aside, and a wipe takes that copy too', async () => {
+    await save({ '1': 'old' })
+    const damaged = contents()[0]!.slice(0, 40)
+    writeFileSync(join(folder(), 'secrets.enc.json'), damaged)
+    expect(await secretsAt()).toBeNull()
+    await save({ '2': 'new' })
+    expect(contents()).toContain(damaged)
+    expect((await secretsAt())?.teamKeys).toEqual({ '2': 'new' })
+    await wipeTeamSecretsAndCache(tmpDir, storageKeyA, accountId, team1, null)
+    expect(contents()).toEqual([])
+  })
+
+  it('writes over keys that the keyring refused only once they are aside', async () => {
+    await save({ '1': 'old' })
+    const [before] = contents()
+    const refusing: IdentityCipher = {
+      ...cipher,
+      decrypt: async () => {
+        throw new Error('This item cannot be decrypted')
+      },
+    }
+    await expect(secretsAt(refusing)).rejects.toBeInstanceOf(KeyringUnavailableError)
+    expect(contents()).toEqual([before])
+    await save({ '2': 'new' }, true)
+    expect(contents()).toContain(before)
+    expect((await secretsAt())?.teamKeys).toEqual({ '2': 'new' })
+  })
+
+  it('takes a file it could not read for neither an empty nor a damaged one', async () => {
+    await save({ '1': 'old' })
+    rmSync(join(folder(), 'secrets.enc.json'))
+    mkdirSync(join(folder(), 'secrets.enc.json'))
+    await expect(secretsAt()).rejects.toBeInstanceOf(TeamFileUnreadableError)
+    const newer = JSON.stringify({ version: 2 })
+    writeFileSync(join(folder(), 'state.json'), newer)
+    await expect(readTeamState(tmpDir, storageKeyA, accountId, team1)).rejects.toBeInstanceOf(
+      TeamFileUnreadableError,
+    )
+    expect(readFileSync(join(folder(), 'state.json'), 'utf8')).toBe(newer)
+  })
+
+  it('pauses a team whose record is damaged until it is read again', async () => {
+    await save({ '1': 'key' })
+    writeFileSync(join(folder(), 'state.json'), '{"version":1,"teamChain":[{')
+    const paused = { level: 'locked', reasonCode: 'state_damaged' }
+    for (let read = 0; read < 2; read++) {
+      const state = await readTeamState(tmpDir, storageKeyA, accountId, team1)
+      expect(state.lockState).toEqual(paused)
+    }
   })
 })
