@@ -12,7 +12,7 @@ import { isLocalHost } from '@shared/remote/address'
 import { generateKeyPair } from '@shared/remote/noise'
 import type { PairingPayload } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
-import { boot, startBoot } from '@renderer/boot/boot'
+import { boot, bootStyles, startBoot } from '@renderer/boot/boot'
 import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
@@ -222,6 +222,8 @@ async function showLockScreen(onUnlocked: () => Promise<void> | void): Promise<v
       }}
     />,
   )
+  // yuyu: our start screen would stay over the lock screen for good.
+  boot.leave()
 }
 
 async function bootUnlocked(): Promise<void> {
@@ -251,7 +253,8 @@ async function bootUnlocked(): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  await loadPlatformPrimitives()
+  // yuyu: a built page only preloads its style sheets, so without this it has none.
+  await Promise.all([loadPlatformPrimitives(), bootStyles()])
   lockManager.onChanged((next) => {
     lockEnabled = next.enabled
     lockAutoMinutes = next.autoLockMinutes
@@ -278,4 +281,8 @@ async function start(): Promise<void> {
   await bootUnlocked()
 }
 
-void start()
+// yuyu: a start that fails leaves the page to what it has.
+void start().catch((error: unknown) => {
+  boot.leave()
+  throw error
+})
