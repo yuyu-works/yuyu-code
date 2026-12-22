@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostConnection } from '@shared/remote/hosts'
@@ -43,15 +43,48 @@ function tempDir(): string {
   return dir
 }
 
-/** The host hears what comes through the relay `ms` late, as a relay far away; sends `sendMs`. */
+/** What a stopped clock shows; null while paths are timed by the machine's. */
+let clock: number | null = null
+
+/**
+ * Stops the clock until the test ends. Only `pass` moves it then, so a path is as fast as the test
+ * says and no answer is overdue, however long the machine stalls. Timers still fire in real time.
+ */
+function stopClock(): void {
+  clock = Date.now()
+  // Each look is a little later than the last, which tells a ping from the answer before it.
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => (clock! += 0.001))
+  cleanups.push(() => {
+    now.mockRestore()
+    clock = null
+  })
+}
+
+/** Moves a stopped clock on. */
+function pass(ms: number): void {
+  if (clock !== null) clock += ms
+}
+
+/**
+ * The host hears what comes through the relay `ms` late, as a relay far away; sends `sendMs`. On a
+ * stopped clock the first message, the handshake's, takes as long.
+ */
 function late(transport: Transport, ms: number, sendMs = 0): Transport {
+  let first = true
   return {
     ...transport,
     ...(sendMs > 0
       ? { send: (message: Uint8Array) => void setTimeout(() => transport.send(message), sendMs) }
       : {}),
     onMessage: (listener) =>
-      transport.onMessage((message) => void setTimeout(() => listener(message), ms)),
+      transport.onMessage(
+        (message) =>
+          void setTimeout(() => {
+            if (first) pass(ms + sendMs)
+            first = false
+            listener(message)
+          }, ms),
+      ),
     onClose: (listener) => transport.onClose(() => void setTimeout(listener, ms)),
   }
 }
@@ -62,6 +95,7 @@ function late(transport: Transport, ms: number, sendMs = 0): Transport {
  * first.
  */
 async function setup({ regions = false, sendsLate = 0 } = {}) {
+  stopClock()
   const relays = new FakeRelays()
   relays.accounts.set('host-token', 'account')
   relays.accounts.set('laptop-token', 'account')
@@ -329,6 +363,7 @@ describe('a device moving its session between paths', () => {
     'avoids reconnecting into a just-dropped low-RTT relay and moves off a penalized low-RTT relay onto a higher-RTT healthy backup',
     { timeout: 60_000 },
     async () => {
+      stopClock()
       const relays = new FakeRelays()
       relays.accounts.set('host-token', 'account')
       relays.accounts.set('laptop-token', 'account')
@@ -650,6 +685,7 @@ describe("the web client's link moving between relay regions", () => {
     'moves to a faster route, and off one that drains, losing and repeating nothing',
     { timeout: 60_000 },
     async () => {
+      stopClock()
       const hostDir = tempDir()
       const hostKey = await generateKeyPair()
       const browserKey = await generateKeyPair()
@@ -748,6 +784,7 @@ describe("the web client's link moving between relay regions", () => {
     'compares once for pings that keep coming back slow, and at once when woken',
     { timeout: 60_000 },
     async () => {
+      stopClock()
       const hostDir = tempDir()
       const hostKey = await generateKeyPair()
       const browserKey = await generateKeyPair()
@@ -776,26 +813,18 @@ describe("the web client's link moving between relay regions", () => {
       })
       cleanups.push(() => server.stop('stopping'))
 
-      // Once jittering, every other message the host hears comes 120 ms late, in order, so the
-      // route's median stays low and each of those pings is far slower than it while remaining
-      // well under the 500 ms keepalive answerMs budget.
-      const jitter = { on: false, baseline: 0, heard: 0, slow: 0, slowDone: 0 }
+      // Every message the host hears takes 10 ms, and once jittering every other one 120 ms, so
+      // the route's median stays low and each of those pings is far slower than it.
+      const jitter = { on: false, heard: 0, slow: 0 }
       const jittery = (transport: Transport): Transport => ({
         ...transport,
-        onMessage: (listener) => {
-          let queue = Promise.resolve()
-          return transport.onMessage((message) => {
-            const wait = jitter.on && ++jitter.heard % 2 === 0 ? 120 : 0
-            if (wait > 0) jitter.slow++
-            else if (!jitter.on) jitter.baseline++
-            queue = queue
-              .then(() => new Promise<void>((done) => setTimeout(done, wait)))
-              .then(() => {
-                if (wait > 0) jitter.slowDone++
-                listener(message)
-              })
-          })
-        },
+        onMessage: (listener) =>
+          transport.onMessage((message) => {
+            const slow = ++jitter.heard % 2 === 0 && jitter.on
+            if (slow) jitter.slow++
+            pass(slow ? 120 : 10)
+            listener(message)
+          }),
       })
       // Connecting and every comparison try the other route, which is down.
       const tries = { other: 0 }
@@ -827,7 +856,8 @@ describe("the web client's link moving between relay regions", () => {
         hostKey: hostKey.publicKey,
         key: browserKey,
         hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
-        keepalive: { quietMs: 25, answerMs: 500 },
+        // A ping every 150 ms, which is longer than a slow one takes.
+        keepalive: { quietMs: 0, answerMs: 150 },
       })
       cleanups.push(() => link.stop())
       link.start()
@@ -835,15 +865,15 @@ describe("the web client's link moving between relay regions", () => {
       const dialed = tries.other
       const compared = (): number => tries.other - dialed
       // A few quick pings first, so the route has a median to be slower than.
-      await expect.poll(() => jitter.baseline, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
+      await expect.poll(() => jitter.heard, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
 
       // However many come back slow, the routes are compared once within the gap.
       jitter.on = true
-      await expect.poll(() => jitter.slowDone, { timeout: 25_000 }).toBeGreaterThanOrEqual(5)
+      await expect.poll(() => jitter.slow, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
       await expect.poll(compared, { timeout: 15_000 }).toBe(1)
-      const slowAfterFirstCompare = jitter.slowDone
+      const slowAfterFirstCompare = jitter.slow
       await expect
-        .poll(() => jitter.slowDone, { timeout: 15_000 })
+        .poll(() => jitter.slow, { timeout: 15_000 })
         .toBeGreaterThanOrEqual(slowAfterFirstCompare + 2)
       expect(compared()).toBe(1)
 
