@@ -44,6 +44,12 @@ export type {
   TeamObjectContext,
   TeamScope,
 } from './crypto/TeamHpke';
+export * from './crypto/TeamSuite';
+export * from './crypto/TeamCommit';
+export * from './crypto/TeamChain';
+export * from './crypto/TeamIdentity';
+export * from './crypto/TeamObject';
+export * from './crypto/TeamLocal';
 export * from './protocol/ProtocolTypes';
 export * from './protocol/Relay';
 export * from './protocol/RelayDial';
@@ -107,6 +113,7 @@ export * from './model/ConfigOptions';
 export * from './model/ModelFacts';
 export * from './model/ArtifactPaper';
 export * from './model/SessionMenuModel';
+export * from './model/SessionFailureRecovery';
 export * from './model/PairingRequestQueue';
 export * from './model/ConnectionUiModel';
 export * from './model/ProjectIcon';
