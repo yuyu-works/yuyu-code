@@ -5,6 +5,7 @@ import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/cla
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
+import { MINIMAX } from './agents/minimax'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
@@ -1336,15 +1337,17 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
 })
 
 describe('install scripts that package managers skip unless named (#687)', () => {
+  // What each needs run: its own script, and MiniMax Code's database binding one more (#773).
   const NEED_THEIRS: Record<string, string> = {
     'claude-code': '@anthropic-ai/claude-code',
     opencode: '@opencode/cli',
     deveco: '@deveco/deveco-code',
     doubao: '@bytedance/doubao-cli',
+    minimax: '@minimax-ai/code,better-sqlite3',
   }
 
   it.each(['darwin', 'win32', 'linux'] as const)(
-    'lets npm run the script of the package it installs, and of no other, on %s',
+    'lets npm run the scripts a package needs, and no others, on %s',
     async (platform) => {
       const arch = platform === 'darwin' ? 'arm64' : 'x64'
       const found: Record<string, string> = {}
@@ -1355,9 +1358,9 @@ describe('install scripts that package managers skip unless named (#687)', () =>
         const update = await updatePlan(installs, 'npm', { ...ctx, program: id })
         for (const plan of [install, update]) {
           const allowed = plan?.run?.args.filter((arg) => /allow|trust/.test(arg)) ?? []
-          if (allowed.length > 0) found[id] = installs.npm
+          if (allowed.length > 0) found[id] = NEED_THEIRS[id] ?? installs.npm
           expect(allowed, id).toEqual(
-            plan && id in NEED_THEIRS ? [`--allow-scripts=${installs.npm}`] : [],
+            plan && id in NEED_THEIRS ? [`--allow-scripts=${NEED_THEIRS[id]}`] : [],
           )
         }
       }
@@ -1398,5 +1401,20 @@ describe('install scripts that package managers skip unless named (#687)', () =>
       args: ['global', 'add', '@opencode/cli@latest'],
       asked: [],
     })
+  })
+
+  it('names each package to pnpm in a flag of its own', async () => {
+    const plan = await updatePlan(MINIMAX.installs!, 'pnpm', {
+      ...planContext({ platform: 'linux', executables: ['/usr/bin/pnpm'] }),
+      program: '/home/alice/bin/mcode',
+      versionOf: async () => '12.30.1',
+    })
+    expect(plan?.run?.args).toEqual([
+      'add',
+      '-g',
+      '--allow-build=@minimax-ai/code',
+      '--allow-build=better-sqlite3',
+      '@minimax-ai/code@latest',
+    ])
   })
 })

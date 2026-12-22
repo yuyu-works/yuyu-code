@@ -110,9 +110,11 @@ export interface BinaryInstalls {
   /**
    * yuyu: The npm package is not whole until its own install script has run, which for most puts the
    * program in place. npm 12 and pnpm 10 skip install scripts, so the commands let this package's
-   * run, and no other's.
+   * run, and no other's but those `needsScriptsOf` names.
    */
   needsInstallScript?: boolean
+  /** yuyu: The dependencies whose install scripts it needs as well as its own. */
+  needsScriptsOf?: readonly string[]
   archive?: ArchiveRoute
   /** The routes in the vendor's order, the recommended first; archive, Homebrew, script, npm otherwise. */
   order?: AgentInstallMethod['id'][]
@@ -131,13 +133,20 @@ function npmSpec(installs: BinaryInstalls, at = installs.npmTag): string {
   return at ? `${installs.npm}@${at}` : (installs.npm ?? '')
 }
 
+/** yuyu: The packages whose install scripts an install has to run: none for most. */
+function scriptsToRun(installs: BinaryInstalls): string[] {
+  if (!installs.npm || !installs.needsInstallScript) return []
+  return [installs.npm, ...(installs.needsScriptsOf ?? [])]
+}
+
 /**
- * yuyu: Lets npm run the package's own install script. npm knows the flag since 11.16; an older one
- * runs every script anyway and ignores the flag, as long as `=` keeps its value from being taken
+ * yuyu: Lets npm run the install scripts the package needs. npm knows the flag since 11.16; an older
+ * one runs every script anyway and ignores the flag, as long as `=` keeps its value from being taken
  * for a package to install.
  */
-function allowScript(installs: BinaryInstalls): string[] {
-  return installs.needsInstallScript ? [`--allow-scripts=${installs.npm}`] : []
+function allowScripts(installs: BinaryInstalls): string[] {
+  const packages = scriptsToRun(installs)
+  return packages.length > 0 ? [`--allow-scripts=${packages.join(',')}`] : []
 }
 
 // yuyu: The first pnpm that skips install scripts. It knows --allow-build only since 10.4.
@@ -430,7 +439,7 @@ export async function installPlans(
       'install',
       '-g',
       ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
-      ...allowScript(installs),
+      ...allowScripts(installs),
       npmSpec(installs),
     ]
     const command = formatCommand({ command: 'npm', args: npmArgs }, platform)
@@ -937,7 +946,7 @@ export async function updatePlan(
         '-g',
         ...(ctx.npmPrefix ? ['--prefix', ctx.npmPrefix] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
-        ...allowScript(installs),
+        ...allowScripts(installs),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
       return {
@@ -953,14 +962,14 @@ export async function updatePlan(
       // yuyu: A pnpm that does not know the flag refuses the command and changes nothing, which beats
       // a program that does not run, so only a pnpm known to run every script goes without it. bun
       // remembers the packages it was told to trust, and yarn runs every script.
-      const allow = method === 'pnpm' && !!installs.needsInstallScript
-      const pnpm = allow && tool ? ((await ctx.versionOf?.(tool)) ?? null) : null
-      const allowed = allow && !(pnpm && compareVersions(pnpm, PNPM_SKIPS_SCRIPTS) < 0)
+      const allow = method === 'pnpm' ? scriptsToRun(installs) : []
+      const pnpm = allow.length > 0 && tool ? ((await ctx.versionOf?.(tool)) ?? null) : null
+      const runsAll = !!pnpm && compareVersions(pnpm, PNPM_SKIPS_SCRIPTS) < 0
       const args = [
         ...GLOBAL_ADD[method],
         ...(ctx.globalDir && method !== 'bun' ? [DIR_FLAG[method], ctx.globalDir] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
-        ...(allowed ? [`--allow-build=${installs.npm}`] : []),
+        ...(runsAll ? [] : allow.map((name) => `--allow-build=${name}`)),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
       return {
