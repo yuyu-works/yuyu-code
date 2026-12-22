@@ -599,6 +599,56 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await exists(record.path)).toBe(false)
   })
 
+  it('keeps the task folder while any repository has unmerged work off its branch (#847)', async () => {
+    const ws = path.join(dir, 'switched-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const wsReal = await realpath(ws)
+    const record = await worktrees.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB],
+      root: null,
+      base: 'main',
+      template: 'kettu/{slug}',
+      text: 'switched folder',
+    })
+    const [wtA, wtB] = record.repositories!
+    expect((await worktrees.inspect(wsReal, record)).merged).toBe(true)
+
+    git(wtB!.path, 'switch', '-q', '-c', 'fix/in-b')
+    const work = await commit(wtB!.path, 'work.txt', 'x\n')
+    const switched = await worktrees.inspect(wsReal, record)
+    expect(switched).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+    expect(switched.repositories!.map((entry) => [entry.repo, entry.merged])).toEqual([
+      [repoA, true],
+      [repoB, false],
+    ])
+
+    // It counts just as much in a repository that no longer has the task folder's branch.
+    git(repoB, 'branch', '-q', '-D', record.branch)
+    expect(await worktrees.inspect(wsReal, record)).toMatchObject({ unpushed: 1, merged: false })
+
+    // Commits on no branch at all keep the whole folder, not only their repository.
+    git(wtB!.path, 'switch', '-q', '--detach')
+    git(repoB, 'branch', '-q', '-D', 'fix/in-b')
+    const detached = await worktrees.inspect(wsReal, record)
+    expect(detached).toMatchObject({ unpushed: 1, merged: false })
+    await expect(
+      worktrees.remove(wsReal, record, { branch: 'keep', expected: detached }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    expect(await exists(wtA!.path)).toBe(true)
+    expect(git(wtB!.path, 'rev-parse', 'HEAD').trim()).toBe(work)
+
+    git(repoB, 'merge', '-q', '--ff-only', work)
+    const merged = await worktrees.inspect(wsReal, record)
+    expect(merged).toMatchObject({ unpushed: 0, merged: true })
+    expect(await worktrees.remove(wsReal, record, { branch: 'delete', expected: merged })).toEqual({
+      branchDeleted: true,
+    })
+    expect(await exists(record.path)).toBe(false)
+  })
+
   it('adds another repository at runtime on the same branch and runs per-repo copy + root setup env', async () => {
     const ws = path.join(dir, 'add-repo-ws')
     const repoA = await initRepo(path.join(ws, 'a'), 'main')

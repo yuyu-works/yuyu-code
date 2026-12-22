@@ -152,7 +152,9 @@ export interface WorktreeGit {
   inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection>
   /**
    * Removes the worktree, and its branch when asked and safe. Rejects with `conflict` when the
-   * worktree no longer matches `expected`, and never forces a dirty worktree away.
+   * worktree no longer matches `expected`, and never forces a dirty worktree away. Unless they are
+   * to be discarded, commits on no branch that a detached HEAD holds make it reject with
+   * `restricted`.
    */
   remove(
     projectPath: string,

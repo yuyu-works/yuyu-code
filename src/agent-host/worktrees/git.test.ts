@@ -243,6 +243,111 @@ describe('createWorktreeGit', () => {
     expect((await worktrees.inspect(project, record)).merged).toBe(true)
   })
 
+  describe('work off the branch the worktree was made with (#847)', () => {
+    it('counts a new branch as unmerged until it is in the base', async () => {
+      const record = await create('switched away')
+      const untouched = await worktrees.inspect(project, record)
+      expect(untouched.merged).toBe(true)
+
+      git(record.path, 'switch', '-q', '-c', 'fix/switched-away')
+      await commit(record.path, 'switched.txt', 'x\n')
+      expect(await worktrees.inspect(project, record)).toMatchObject({
+        branchExists: true,
+        head: record.baseOid,
+        uncommitted: 0,
+        unpushed: 1,
+        merged: false,
+      })
+
+      // Pushed for a pull request that is still open: nothing is unpushed, and nothing is merged.
+      git(record.path, 'push', '-q', '-u', 'origin', 'fix/switched-away')
+      expect(await worktrees.inspect(project, record)).toMatchObject({ unpushed: 0, merged: false })
+      await expect(
+        worktrees.remove(project, record, { branch: 'delete', expected: untouched }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      expect(git(record.path, 'branch', '--show-current').trim()).toBe('fix/switched-away')
+
+      git(project, 'merge', '-q', '--no-ff', '--no-edit', 'fix/switched-away')
+      const merged = await worktrees.inspect(project, record)
+      expect(merged).toMatchObject({ unpushed: 0, merged: true })
+      expect(
+        await worktrees.remove(project, record, { branch: 'delete', expected: merged }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(record.path)).toBe(false)
+      expect(git(project, 'branch', '--list', 'fix/switched-away')).not.toBe('')
+    })
+
+    it('still counts the branch it left, each commit once', async () => {
+      const record = await create('left behind')
+      await commit(record.path, 'left.txt', 'x\n')
+      git(record.path, 'switch', '-q', '--detach', 'main')
+      expect(await worktrees.inspect(project, record)).toMatchObject({ unpushed: 1, merged: false })
+
+      git(record.path, 'switch', '-q', '-c', 'fix/on-top', record.branch)
+      await commit(record.path, 'on-top.txt', 'x\n')
+      expect(await worktrees.inspect(project, record)).toMatchObject({ unpushed: 2, merged: false })
+    })
+
+    it('keeps commits that only a detached HEAD holds, unless they are discarded', async () => {
+      const record = await create('detached one')
+      git(record.path, 'switch', '-q', '--detach')
+      await commit(record.path, 'loose.txt', 'x\n')
+      const loose = git(record.path, 'rev-parse', 'HEAD').trim()
+      const state = await worktrees.inspect(project, record)
+      expect(state).toMatchObject({ uncommitted: 0, unpushed: 1, merged: false })
+      for (const branch of ['keep', 'delete'] as const) {
+        await expect(
+          worktrees.remove(project, record, { branch, expected: state }),
+        ).rejects.toMatchObject({ code: 'restricted' })
+      }
+      expect(git(record.path, 'rev-parse', 'HEAD').trim()).toBe(loose)
+
+      // A branch keeps them once the folder is gone.
+      git(record.path, 'branch', 'fix/loose')
+      expect(await worktrees.remove(project, record, { branch: 'keep', expected: state })).toEqual({
+        branchDeleted: false,
+      })
+      expect(await isThere(record.path)).toBe(false)
+
+      const thrownAway = await create('detached and thrown away')
+      git(thrownAway.path, 'switch', '-q', '--detach')
+      await commit(thrownAway.path, 'gone.txt', 'x\n')
+      expect(
+        await worktrees.remove(project, thrownAway, {
+          branch: 'discard',
+          expected: await worktrees.inspect(project, thrownAway),
+        }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(thrownAway.path)).toBe(false)
+    })
+
+    it('does not take what a stopped rebase has checked out for the work', async () => {
+      await commit(project, 'rebased.txt', 'base\n')
+      const record = await create('stopped rebase')
+      git(record.path, 'switch', '-q', '-c', 'fix/stopped-rebase')
+      await commit(record.path, 'rebased.txt', 'from the branch\n')
+      await commit(project, 'rebased.txt', 'from main\n')
+      expect(() => git(record.path, 'rebase', '-q', 'main')).toThrow()
+      git(record.path, 'reset', '-q', '--hard')
+      expect(git(record.path, 'rev-parse', 'HEAD')).toBe(git(project, 'rev-parse', 'main'))
+      expect(await worktrees.inspect(project, record)).toMatchObject({
+        uncommitted: 0,
+        merged: false,
+      })
+    })
+
+    it('has nothing to count on a branch without a commit', async () => {
+      const record = await create('unborn one')
+      git(record.path, 'switch', '-q', '--orphan', 'fresh-start')
+      expect(await worktrees.inspect(project, record)).toMatchObject({
+        head: record.baseOid,
+        uncommitted: 0,
+        unpushed: 0,
+        merged: true,
+      })
+    })
+  })
+
   it('handles a folder deleted outside Kettu and a branch that is gone', async () => {
     const record: WorktreeRecord = await create('gone one')
     await rm(record.path, { recursive: true, force: true })
