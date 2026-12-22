@@ -1021,11 +1021,15 @@ export class TeamManager {
     if (localState.method4Confirmation || (isLocked(localState, projectId) && !repairable)) {
       return { ok: false, code: 'scope_locked' }
     }
-    await this.withReceiptKeys(ctx, async () => {
-      const team = await this.checkTeamChain(ctx, teamId, localState.teamChain)
-      const chain = projectId && localState.projectChains[projectId]
-      if (chain) await this.checkProjectChain(ctx, teamId, projectId, chain, team)
-    })
+    try {
+      await this.withReceiptKeys(ctx, async () => {
+        const team = await this.checkTeamChain(ctx, teamId, localState.teamChain)
+        const chain = projectId && localState.projectChains[projectId]
+        if (chain) await this.checkProjectChain(ctx, teamId, projectId, chain, team)
+      })
+    } catch (err) {
+      return mapProtocolError(err)
+    }
     return { ok: true, ctx, http, secrets: { ...secrets, device }, localState }
   }
 

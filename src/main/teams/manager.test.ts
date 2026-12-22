@@ -2914,6 +2914,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(summaryOf(earlier, teamId)).toMatchObject({ connection: 'online', chainSeq: 1 })
   })
 
+  it('2 answers an action that needs a receipt key while it cannot ask for that', async () => {
+    const { teamId } = await bootstrapTeam(makeManager(ownerDir, ownerId))
+    const restarted = makeManager(ownerDir, ownerId, { omitReceiptPk: true })
+    drop = { path: /\/api\/v1\/instance$/, how: 'network' }
+    await restarted.syncAllTeams()
+    const offline = { ok: false, code: 'network' }
+    expect(await restarted.createInvite({ teamId, targetAccountId: memberId })).toEqual(offline)
+    expect(await restarted.startSasChallenge(teamId, generateUuidV4())).toEqual(offline)
+  })
+
   /** A computer that paused the team or the project when one answer with its record was wrong. */
   async function alarmed(which: 'team' | 'project') {
     const owner = makeManager(ownerDir, ownerId)
