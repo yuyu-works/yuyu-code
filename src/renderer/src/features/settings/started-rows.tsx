@@ -8,9 +8,26 @@ import {
 } from '@shared/started-sessions'
 import { parseStartedLimit, resolveStartedLimitCommit } from '@shared/settings-draft-input'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, SetInput } from './controls'
+import { ControlError, SetInput, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 import { useBlurCommitDraft } from './use-blur-commit-draft'
+
+/** Whether the sessions agents start from now on show at the top level. */
+export function TopLevelSwitch({ label }: { label: string }) {
+  const { useSettingsStore } = useHostScope()
+  const checked = useSettingsStore((s) => s.settings.startedSessions.topLevel)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(topLevel) => apply({ startedSessions: { topLevel } })}
+      />
+    </>
+  )
+}
 
 /** One optional limit as a number field (empty = unlimited): applies on Enter or blur, Esc reverts. */
 export function LimitField({ limit, label }: { limit: StartedLimitKey; label: string }) {

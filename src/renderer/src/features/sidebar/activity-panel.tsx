@@ -69,6 +69,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
+import { PluginSidebarGroup } from '@renderer/features/plugin-pages/sidebar-entries'
 import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { projectNameHints } from '@renderer/features/session/project-names'
@@ -1539,6 +1540,9 @@ export function ActivityPanel() {
         <HostSwitcher />
       </div>
       <HostSwitchBar />
+      {/* yuyu: plugin pages get rows here, as in the classic sidebar. The Activity bar has room for
+          an icon only, and a plugin's entry always says which plugin put it there. */}
+      <PluginSidebarGroup />
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">

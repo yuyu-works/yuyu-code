@@ -170,6 +170,10 @@ final class PairingModel {
 
   private func redeemShortCode(_ shortCode: String) {
     guard allows(.shortCode(shortCode)) else { return }
+    guard app.instancePolicy.allowsShortPairingCodes else {
+      step = .failed(.unreachable)
+      return
+    }
     task?.cancel()
     step = .resolving
     let base = app.account.services.account

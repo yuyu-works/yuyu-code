@@ -1435,6 +1435,7 @@ describe('MCP tool exposure by session role', () => {
         origin: 'user' | 'bot_main' | 'bot_work'
         startedBy: string | null
         parentId?: string | null
+        formerParentId?: string
         worktreePath?: string
       }
     > = {
@@ -1444,6 +1445,7 @@ describe('MCP tool exposure by session role', () => {
       'bot-work-inplace': { origin: 'bot_work', startedBy: null },
       'derived-child': { origin: 'user', startedBy: 'user-top', parentId: 'user-top' },
       'manual-child': { origin: 'user', startedBy: null, parentId: 'user-top' },
+      'moved-child': { origin: 'user', startedBy: null, formerParentId: 'user-top' },
       'remote-derived': { origin: 'user', startedBy: 'remote:host-b:parent-1', parentId: null },
     }
     const deps = {
@@ -1470,6 +1472,7 @@ describe('MCP tool exposure by session role', () => {
             status: 'ready',
             updatedAt: 1,
             parentId: role.parentId ?? null,
+            ...(role.formerParentId ? { formerParentId: role.formerParentId } : {}),
             startedBy: role.startedBy,
             archived: false,
             origin: role.origin,
@@ -1605,8 +1608,9 @@ describe('MCP tool exposure by session role', () => {
       expect(res.result.structuredContent).toMatchObject({ code: 'not_allowed' })
     }
 
-    // Manual child sub-session & remote-started derived session share the same create_bot-only Bot boundary.
-    for (const id of ['manual-child', 'remote-derived'] as const) {
+    // Manual child sub-session, also shown at the top level, & remote-started derived session share
+    // the same create_bot-only Bot boundary.
+    for (const id of ['manual-child', 'moved-child', 'remote-derived'] as const) {
       const sub = await listAndCall(id)
       expect(sub.listed).toContain('create_bot')
       expect(sub.listed).not.toContain('list_bots')

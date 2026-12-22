@@ -1624,7 +1624,7 @@ export class ArtifactService {
     return {
       origin: info.origin ?? 'user',
       isDerived: info.startedBy != null,
-      ...(info.parentId != null ? { isSubsession: true } : {}),
+      ...(info.parentId != null || info.formerParentId != null ? { isSubsession: true } : {}),
       ...(info.origin === 'bot_work'
         ? { hasWorktree: typeof info.worktreePath === 'string' && info.worktreePath !== '' }
         : {}),

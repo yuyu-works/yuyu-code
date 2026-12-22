@@ -47,10 +47,6 @@ const ALLOWED = new Map([
 
 // Known to fail, by the issue that tracks them. Remove a method here once its requests are right.
 const KNOWN_GAPS = new Map(Object.entries({
-  671: [
-    'remote.renameHost', 'remote.checkOwnRelay', 'remote.useOwnRelay', 'remote.closePairing',
-    'remote.answerPairing', 'remote.activity',
-  ],
   674: [
     'browser.takeOver', 'browser.navigate', 'browser.newTab', 'browser.closeTab', 'browser.reload',
     'browser.goBack', 'browser.goForward', 'browser.resize', 'browser.screenshot', 'browser.revokeAccess',

@@ -37,32 +37,37 @@ struct AboutView: View {
       }
 
       Section {
-        OutLink(
-          title: Text("Website"), icon: .globe, value: Text(verbatim: YuyuBrand.host), url: app.account.websiteURL)
-        HStack(spacing: 10) {
-          Link(destination: Self.sourceURL) {
-            HStack {
-              TwoLineLabel(title: Text(verbatim: "GitHub"), note: Text(verbatim: YuyuBrand.repository), icon: .github)
-              Spacer(minLength: 4)
+        if app.instancePolicy.allowsPublicLinks {
+          OutLink(
+            title: Text("Website"), icon: .globe, value: Text(verbatim: YuyuBrand.host), url: app.account.websiteURL)
+          HStack(spacing: 10) {
+            Link(destination: Self.sourceURL) {
+              HStack {
+                TwoLineLabel(
+                  title: Text(verbatim: "GitHub"), note: Text(verbatim: YuyuBrand.repository), icon: .github)
+                Spacer(minLength: 4)
+              }
+              .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            StarButton(small: true)
+            Link(destination: Self.sourceURL) {
+              Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
           }
-          .buttonStyle(.plain)
-          StarButton(small: true)
-          Link(destination: Self.sourceURL) {
-            Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
-          }
-          .buttonStyle(.plain)
-          .accessibilityHidden(true)
+          .foregroundStyle(Palette.ink)
+          OutLink(title: Text("Privacy"), icon: .shield, url: app.account.privacyURL)
         }
-        .foregroundStyle(Palette.ink)
-        OutLink(title: Text("Privacy"), icon: .shield, url: app.account.privacyURL)
         NavigationLink(value: AppRoute.you(.acknowledgements)) {
           Label("Acknowledgements", image: .doc)
         }
       } footer: {
-        FormFootnoteMark {
-          Text("\(app.star.viaText(app)) The row opens the repository.")
+        if app.instancePolicy.allowsPublicLinks {
+          FormFootnoteMark {
+            Text("\(app.star.viaText(app)) The row opens the repository.")
+          }
         }
       }
 

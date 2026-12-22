@@ -6182,6 +6182,16 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.settle']({ sessionId: '', settled: true }))
   })
 
+  it('validates sessions.setTopLevel parameters (#735)', () => {
+    expect(posix['sessions.setTopLevel']({ sessionId: 's1', topLevel: false, extra: 1 })).toEqual({
+      sessionId: 's1',
+      topLevel: false,
+    })
+    rejects(() => posix['sessions.setTopLevel']({ sessionId: 's1' }))
+    rejects(() => posix['sessions.setTopLevel']({ sessionId: 's1', topLevel: 'yes' }))
+    rejects(() => posix['sessions.setTopLevel']({ sessionId: '', topLevel: true }))
+  })
+
   it('validates bots.deleteRequests requestIds array (#4936)', () => {
     expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
       requestIds: ['req-1', 'req-2'],

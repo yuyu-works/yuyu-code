@@ -603,20 +603,23 @@ test('Owner-editable Remote Access D2 disconnect guard, HostSettings round-trip,
   // Owner-editable HostSettings parse & encode
   const parsedSettings = parseHostSettings({
     general: { defaultAgent: 'claude', sessionTitles: false },
-    remote: { enabled: true, relay: true, direct: true, directPort: 9443, terminal: false, preventSleep: true, discoverable: false },
+    remote: {
+      enabled: true, relay: true, direct: { enabled: true, web: false, port: 9443, addresses: [] },
+      terminal: false, preventSleep: 'always', discoverable: false,
+    },
   });
   assert.equal(parsedSettings?.general.sessionTitles, false);
   assert.equal(parsedSettings?.remote.terminal, false);
-  assert.equal(parsedSettings?.remote.preventSleep, true);
+  assert.equal(parsedSettings?.remote.preventSleep, 'always');
   assert.equal(parsedSettings?.remote.directPort, 9443);
 
   const patch = encodeHostSettingsPatch({
     general: { sessionTitles: true, defaultAgent: 'codex' },
-    remote: { terminal: true, preventSleep: false, directPort: 8888, discoverable: true },
+    remote: { terminal: true, directPort: 8888, discoverable: true },
   });
   assert.deepEqual(patch, {
     general: { defaultAgent: 'codex', sessionTitles: true },
-    remote: { terminal: true, preventSleep: false, discoverable: true, directPort: 8888 },
+    remote: { terminal: true, discoverable: true, direct: { port: 8888 } },
   });
 
   // HostLoad 5m / 15m / 1h rolling window filtering

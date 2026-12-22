@@ -1708,5 +1708,21 @@
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
       "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
     }
+  },
+  "topLevel": {
+    "move": "移到一级",
+    "moveSubSessions": "子会话都移到一级",
+    "moved": "已把「{{title}}」移到一级",
+    "movedMany_other": "已把 {{count}} 个会话移到一级",
+    "movedSome": "{{total}} 个会话中已有 {{done}} 个移到一级。{{error}}",
+    "cannotMove": "这个会话不能移到一级",
+    "closing": "这个会话或它的父会话正在归档或删除",
+    "parentGone": "原来的父会话已经归档或删除，放不回去",
+    "hasSubSessions": "它自己有了子会话，放不回去",
+    "setting": {
+      "name": "单独显示在一级",
+      "description": "打开后，智能体新开的会话直接显示在一级，不缩在父会话下面。以前开的不变。",
+      "keywords": "一级 顶层 子会话 父会话 单独显示 缩进 侧栏"
+    }
   }
 }

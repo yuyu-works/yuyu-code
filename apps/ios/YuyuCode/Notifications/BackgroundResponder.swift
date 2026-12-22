@@ -8,8 +8,8 @@ import UIKit
 /// When iOS wakes a terminated app in the background to perform a `LiveActivityIntent` or
 /// `UNNotificationResponse`, no SwiftUI scene is created, so awaiting `attachedApp()` would hang
 /// indefinitely. This responder reuses an already-connected live `HostModel` when available and
-/// otherwise dials a lightweight standalone `RemoteChannel` from persisted `KnownHostStore`,
-/// `DeviceKeyStore`, and `YuyuAccount`.
+/// otherwise dials a lightweight standalone `RemoteChannel` from the persisted `KnownHostStore`,
+/// `DeviceKeyStore` and account of the server this device uses, under that server's rules.
 enum BackgroundResponder {
   enum ConnectionError: Error {
     case unknownHost
@@ -37,23 +37,34 @@ enum BackgroundResponder {
     }
 
     let channel: RemoteChannel
+    var account: AccountModel?
     if let app {
       guard let known = app.knownHosts.hosts.first(where: { $0.signingId == signingHostId }) else {
         throw ConnectionError.unknownHost
       }
       channel = app.channel(to: known)
     } else {
-      let store = KnownHostStore()
+      let services = CloudServices.current
+      let servers = InstanceStore(officialOrigin: services.account.absoluteString)
+      let server =
+        YuyuBrand.TEAM_INSTANCES
+        ? servers.activeInstance : ServerInstance.official(origin: services.account.absoluteString)
+      let store = KnownHostStore(file: server.storageScope.knownHostsFile())
       guard let known = store.hosts.first(where: { $0.signingId == signingHostId }) else {
         throw ConnectionError.unknownHost
       }
-      channel = makeStandaloneChannel(to: known)
+      let standalone = AccountModel(
+        services: services, instance: server, policy: AppModel.policy(of: server, in: servers),
+        managedLockedSHA256: YuyuBrand.TEAM_INSTANCES ? servers.managedConfig?.lockedCertificateSHA256 : nil)
+      account = standalone
+      channel = makeStandaloneChannel(to: known, account: standalone)
     }
 
     let messages = channel.messages()
     let draining = Task { for await _ in messages {} }
     defer {
       draining.cancel()
+      account?.stop()
       Task { await channel.stop() }
     }
     let client = HostClient(channel: channel)
@@ -64,41 +75,12 @@ enum BackgroundResponder {
 
   /// Builds a lightweight standalone `RemoteChannel` for cold background intent execution.
   @MainActor
-  private static func makeStandaloneChannel(to host: KnownHost) -> RemoteChannel {
-    let services = CloudServices.current
-    let device = UIDevice.current
-    #if arch(arm64)
-      let arch = "arm64"
-    #else
-      let arch = "x86_64"
-    #endif
+  private static func makeStandaloneChannel(to host: KnownHost, account: AccountModel) -> RemoteChannel {
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-    let platform = device.canonicalPlatform
-    let accountClient = AccountClientInfo(
-      name: device.model, os: platform, arch: arch, version: version)
-    let language: @Sendable () -> String = {
-      (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
-    }
-    let core = YuyuAccount(
-      service: AccountService(base: services.account), client: accountClient, language: language)
-    let accountId = core.launchStatus.account?.profile.id
-    let preference = RelayPreference(rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let regions = RelayRegionService(
-      main: services.relay, keys: services.regionKeys,
-      file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
-      accessToken: { await core.accessToken(refused: $0) },
-      exchange: { try await core.relayToken() },
-      preference: preference,
-      officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey))
-    let relayAccess = RemoteChannel.RelayAccess(
-      main: services.relay,
-      token: { await regions.token(refused: $0) },
-      regions: regions,
-      allowed: { UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true })
-    let clientInfo = ClientInfo(version: version ?? "0.0.0", platform: platform)
+    let client = ClientInfo(version: version ?? "0.0.0", platform: UIDevice.current.canonicalPlatform)
     let deviceKeys = DeviceKeyStore.shared
     return RemoteChannel(
-      host: host, client: clientInfo, deviceKey: { try deviceKeys.key() }, relay: relayAccess,
-      account: { accountId })
+      host: host, client: client, deviceKey: { try deviceKeys.key() }, relay: account.relayAccess,
+      account: account.signedInId.read)
   }
 }

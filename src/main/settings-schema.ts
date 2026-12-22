@@ -961,6 +961,7 @@ const SECTION_FIELDS = {
     working: isStartedLimitValue,
     reports: isStartedLimitValue,
     unarchived: isStartedLimitValue,
+    topLevel: isBoolean,
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>

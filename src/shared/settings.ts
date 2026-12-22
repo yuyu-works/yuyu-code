@@ -35,7 +35,7 @@ import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 export type { HostWorkspace }
-import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
+import { DEFAULT_STARTED_SESSIONS, type StartedSessionSettings } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
   DEFAULT_SIDEBAR_STYLE,
@@ -448,7 +448,7 @@ export interface SettingsFile {
     customModelTiers: Record<string, CustomModelTier>
   }
   // How far a session's agent may go starting sessions through Kettu's session tools.
-  startedSessions: StartedSessionLimits
+  startedSessions: StartedSessionSettings
   // Host-wide Bot concurrency cap and agent handoff toggle.
   bots: BotGlobalSettings
   // source: where updates come from; GitHub only never reaches Kettu's download service.
@@ -1262,7 +1262,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     customModels: {},
     customModelTiers: {},
   },
-  startedSessions: { ...DEFAULT_STARTED_LIMITS },
+  startedSessions: { ...DEFAULT_STARTED_SESSIONS },
   bots: { ...DEFAULT_BOT_GLOBAL_SETTINGS },
   updates: {
     automatic: 'download',
