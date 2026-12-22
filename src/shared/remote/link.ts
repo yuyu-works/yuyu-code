@@ -357,6 +357,8 @@ export interface HostLinkOptions {
   retryDelay?: (failures: number) => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /** When routes left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
+  compareAgainMs?: number
   /** WebRTC peer-to-peer backend for direct NAT traversal; null/absent disables P2P. */
   peers?: PeerSystem | null
   /** Reports anonymous aggregate P2P punch outcomes for the daily relay report. */
@@ -405,7 +407,10 @@ export class HostLink {
   private comparing: Promise<boolean> | null = null
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
-  private readonly compares = new CompareTimer(() => void this.compare())
+  private readonly compares = new CompareTimer((again) => {
+    // A relay picked meanwhile makes it a comparison like any other.
+    void this.compare(false, undefined, again && !this.asked)
+  })
   /** The connection a move left, until its move is welcomed or it takes the session back. */
   private aside: Aside | null = null
   /** Active outbound P2P offers keyed by attempt id. */
@@ -1021,9 +1026,9 @@ export class HostLink {
   }
 
   /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: Session): Promise<boolean> {
+  private compare(failing = false, earlySession?: Session, again = false): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession).finally(() => {
+    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; without a session the next welcome looks at it.
       if (this.asked && this.session) this.compareSoon(0)
@@ -1039,9 +1044,14 @@ export class HostLink {
   /**
    * Opens the other routes to a finished handshake each, for their round trips, and moves the
    * session to the best when it is clearly better by composite score. Respects a manually
-   * selected relay route while keeping direct routes preferred over any relay.
+   * selected relay route while keeping direct routes preferred over any relay. With `again`, opens
+   * only the routes left in doubt.
    */
-  private async compareNow(failing: boolean, earlySession?: Session): Promise<boolean> {
+  private async compareNow(
+    failing: boolean,
+    earlySession: Session | undefined,
+    again: boolean,
+  ): Promise<boolean> {
     const session = this.session
     if (this.stopped || this.connecting || this.taking || !session) return false
     const suspect = failing || earlySession !== undefined
@@ -1049,7 +1059,9 @@ export class HostLink {
     if (!suspect) this.asked = false
     if (!resumable(session) || this.resumeToken === null) return false
     const preferred = this.options.preferredRelay?.() ?? null
-    const allOthers = this.routes().filter((route) => route.key !== session.route.key)
+    const allOthers = this.routes().filter(
+      ({ key }) => key !== session.route.key && (!again || this.times.inDoubt(key)),
+    )
     const others =
       !suspect && preferred !== null
         ? !session.route.relay || session.route.key === preferred
@@ -1096,7 +1108,13 @@ export class HostLink {
         target = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
       }
     }
-    for (const path of opened) if (path !== target) path.opened.channel.close()
+    for (const path of opened) {
+      if (path === target) continue
+      path.opened.channel.close()
+      if (moving && !again && this.times.doubt(path, target ?? current)) {
+        this.compares.again(this.options.compareAgainMs)
+      }
+    }
     if (!target) return false
     await this.move(target.opened, target)
     return true

@@ -89,12 +89,34 @@ function late(transport: Transport, ms: number, sendMs = 0): Transport {
   }
 }
 
+/** The handshake takes `ms` by the stopped clock alone, and the test no longer. */
+function takes(transport: Transport, ms: number): Transport {
+  let first = true
+  return {
+    ...transport,
+    onMessage: (listener) =>
+      transport.onMessage((message) => {
+        if (first) pass(ms)
+        first = false
+        listener(message)
+      }),
+  }
+}
+
+/** Long enough for several more looks, were any to come `SECOND_LOOK` after another. */
+const SECOND_LOOK = 30
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10 * SECOND_LOOK))
+
 /**
  * A host on the relay at MAIN, which it hears through 250 ms late and sends through `sendsLate` ms
- * late, and with `regions` also on HK, which it hears at once; the device then ranks both, MAIN
- * first.
+ * late, and with `regions` also on HK, which it hears at once unless `hkTakes` gives the n-th
+ * handshake there a time; the device then ranks both, MAIN first.
  */
-async function setup({ regions = false, sendsLate = 0 } = {}) {
+async function setup({
+  regions = false,
+  sendsLate = 0,
+  hkTakes = () => 0,
+}: { regions?: boolean; sendsLate?: number; hkTakes?: (n: number) => number } = {}) {
   stopClock()
   const relays = new FakeRelays()
   relays.accounts.set('host-token', 'account')
@@ -126,6 +148,9 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     changed: () => {},
     log,
   })
+  // What the device opens to HK and LAN, in order, and what of it to HK is over.
+  const opened: string[] = []
+  const over: string[] = []
   const relay = new RelayHost({
     main: MAIN,
     id: relayId,
@@ -133,14 +158,15 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     openSocket: relays.openSocket,
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
-      void webSocketTransport(socket, true).then((transport) =>
-        server.accept(
-          socket.url.startsWith(HK.replace('https', 'wss'))
-            ? transport
-            : late(transport, 250, sendsLate),
-          'official-relay',
-        ),
-      ),
+      void webSocketTransport(socket, true).then((transport) => {
+        if (!socket.url.startsWith(HK.replace('https', 'wss'))) {
+          return server.accept(late(transport, 250, sendsLate), 'official-relay')
+        }
+        transport.onClose(() => over.push('hk'))
+        opened.push('hk')
+        const n = opened.filter((to) => to === 'hk').length
+        server.accept(takes(transport, hkTakes(n)), 'official-relay')
+      }),
     profile: () => null,
     changed: () => {},
     log,
@@ -195,6 +221,7 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     pairing: () => {},
     log,
     connect: async (address) => {
+      opened.push('lan')
       if (!lan.up || address.host !== LAN.host) throw new Error('No route to the host')
       const [deviceEnd, hostEnd] = memoryTransports()
       lan.ends.push(hostEnd)
@@ -211,6 +238,7 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     timeoutMs: 5000,
     networkCheckMs: null,
     compareAfterMs: 50,
+    compareAgainMs: SECOND_LOOK,
   })
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
@@ -228,7 +256,8 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     main
       .filter((message) => (message as { type?: unknown }).type === 'event')
       .map((message) => (message as { event: { n: number } }).event.n)
-  return { relays, server, client, lan, via, connection, events, states }
+  const keys = { hostKey: hostKey.publicKey, key: laptopKey }
+  return { relays, server, client, keys, opened, over, lan, via, connection, events, states }
 }
 
 /** The device's regions: the host's in the plan's order, by their round trips unknown. */
@@ -243,6 +272,52 @@ function deviceRegions(plan: RelayRegion[]): ClientRegions {
     allowed: (urls) => urls,
     regionName: (url) => names[url] ?? null,
   }
+}
+
+/**
+ * A browser's link to a host by a relay 250 ms away. Once connected it has two more: one is down,
+ * and the n-th handshake by the other takes what `thereTakes` gives.
+ */
+function browserLink(
+  { server, keys }: Awaited<ReturnType<typeof setup>>,
+  thereTakes: (n: number) => number,
+) {
+  // What the link opens to those two, in order, and what of it is over.
+  const opened: string[] = []
+  const over: string[] = []
+  const accepted = (ms: number, ended = (): void => {}): Transport => {
+    const [deviceEnd, hostEnd] = memoryTransports()
+    hostEnd.onClose(ended)
+    server.accept(takes(hostEnd, ms), 'official-relay')
+    return deviceEnd
+  }
+  const here: LinkRoute = { key: 'relay here', relay: true, dial: async () => accepted(250) }
+  const down: LinkRoute = {
+    key: 'relay down',
+    relay: true,
+    dial: async () => {
+      opened.push('down')
+      throw new Error('The region is down')
+    },
+  }
+  const there: LinkRoute = {
+    key: 'relay there',
+    relay: true,
+    dial: async () => {
+      opened.push('there')
+      const n = opened.filter((to) => to === 'there').length
+      return accepted(thereTakes(n), () => over.push('there'))
+    },
+  }
+  const link: HostLink = new HostLink({
+    dial: here.dial,
+    routes: () => (link.state.kind === 'connected' ? [here, down, there] : [here]),
+    ...keys,
+    hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+    compareAgainMs: SECOND_LOOK,
+  })
+  cleanups.push(() => link.stop())
+  return { link, opened, over }
 }
 
 describe('a device moving its session between paths', () => {
@@ -358,6 +433,34 @@ describe('a device moving its session between paths', () => {
       expect(t.states).toEqual(['online'])
     },
   )
+
+  it(
+    'moves to a faster region once a second handshake shows the first was held up',
+    { timeout: 60_000 },
+    async () => {
+      const t = await setup({ regions: true, hkTakes: (n) => (n === 1 ? 600 : 0) })
+      t.client.start()
+      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: MAIN })
+
+      // The host's address it hears of does not answer, which one try settles.
+      t.server.setAddresses([LAN])
+      await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: HK })
+      expect(t.opened.slice(0, 3)).toEqual(['lan', 'hk', 'hk'])
+      expect(t.states).toEqual(['online'])
+    },
+  )
+
+  it('tries a region that is slow twice and then stays', { timeout: 60_000 }, async () => {
+    const t = await setup({ regions: true, hkTakes: () => 600 })
+    t.client.start()
+    await expect.poll(t.connection, { timeout: 15_000 }).toMatchObject({ relay: MAIN })
+
+    t.client.regionsChanged(false)
+    await expect.poll(() => t.over, { timeout: 15_000 }).toEqual(['hk', 'hk'])
+    await settled()
+    expect(t.opened).toEqual(['hk', 'hk'])
+    expect(t.connection()).toMatchObject({ relay: MAIN })
+  })
 
   it(
     'avoids reconnecting into a just-dropped low-RTT relay and moves off a penalized low-RTT relay onto a higher-RTT healthy backup',
@@ -889,4 +992,30 @@ describe("the web client's link moving between relay regions", () => {
       await expect.poll(() => left, { timeout: 15_000 }).toBe(true)
     },
   )
+
+  it(
+    'moves to a faster route once a second handshake shows the first was held up',
+    { timeout: 60_000 },
+    async () => {
+      const { link, opened } = browserLink(await setup(), (n) => (n === 1 ? 600 : 0))
+      link.start()
+      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay here')
+
+      link.recheckRoutes()
+      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay there')
+      expect(opened).toEqual(['down', 'there', 'there'])
+    },
+  )
+
+  it('tries a route that is slow twice and then stays', { timeout: 60_000 }, async () => {
+    const { link, opened, over } = browserLink(await setup(), () => 600)
+    link.start()
+    await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay here')
+
+    link.recheckRoutes()
+    await expect.poll(() => over, { timeout: 15_000 }).toEqual(['there', 'there'])
+    await settled()
+    expect(opened).toEqual(['down', 'there', 'there'])
+    expect(link.currentRoute?.key).toBe('relay here')
+  })
 })

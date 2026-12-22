@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  COMPARE_AGAIN_MS,
   CompareTimer,
   FAILURE_BASE_PENALTY_MS,
   FAILURE_WINDOW_MS,
@@ -30,14 +31,19 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** A timer whose comparisons open their handshakes as soon as they run, as a device's do. */
-function timer(): { compares: CompareTimer; runs: () => number } {
+/**
+ * A timer whose comparisons open their handshakes as soon as they run, as a device's do; `again`
+ * counts those that try only the paths in doubt.
+ */
+function timer(): { compares: CompareTimer; runs: () => number; again: () => number } {
   let runs = 0
-  const compares: CompareTimer = new CompareTimer(() => {
+  let seconds = 0
+  const compares: CompareTimer = new CompareTimer((again) => {
     runs++
+    if (again) seconds++
     compares.started()
   })
-  return { compares, runs: () => runs }
+  return { compares, runs: () => runs, again: () => seconds }
 }
 
 describe('composite stability scoring and cooldown math', () => {
@@ -183,6 +189,68 @@ describe('composite stability scoring and cooldown math', () => {
   })
 })
 
+describe('a handshake that may have been held up', () => {
+  const current: PathRef = { key: 'relay far', relay: true }
+  const other: PathRef = { key: 'relay near', relay: true }
+  const direct: PathRef = { key: 'direct lan', relay: false }
+
+  /** The current path 200 ms away, and the others with the samples given. */
+  function timed(samples: Record<string, number[]> = {}): PathTimes {
+    const times = new PathTimes()
+    for (const [key, kept] of Object.entries({ [current.key]: [200, 200, 200], ...samples })) {
+      for (const ms of kept) times.sample(key, ms)
+    }
+    return times
+  }
+
+  it.each([
+    ['a relay timed for the first time', other, []],
+    ['a direct path timed for the first time', direct, []],
+    ['a relay that was fast before', other, [40, 42, 41]],
+  ])('counts only when the next is no faster: %s', (_name, path, before) => {
+    const times = timed({ [path.key]: before })
+    times.sample(path.key, 450)
+    expect(shouldMove(current, path, times, false)).toBe(false)
+    expect(times.doubt(path, current)).toBe(true)
+    expect(times.inDoubt(path.key)).toBe(true)
+
+    times.sample(path.key, 40)
+    expect(times.inDoubt(path.key)).toBe(false)
+    expect(shouldMove(current, path, times, false)).toBe(true)
+  })
+
+  it('takes a path that is slow twice for slow, and doubts it no more', () => {
+    const times = timed({ [other.key]: [450] })
+    expect(times.doubt(other, current)).toBe(true)
+    times.sample(other.key, 460)
+    expect(times.rtt(other.key)).toBe(450)
+    expect(shouldMove(current, other, times, false)).toBe(false)
+
+    times.sample(other.key, 470)
+    expect(times.doubt(other, current)).toBe(false)
+    expect(times.rtt(other.key)).toBe(460)
+  })
+
+  it('doubts no path that could not win anyway', () => {
+    // The current one is near enough that nothing is clearly better.
+    const near = timed({ [other.key]: [450] })
+    for (let i = 0; i < 5; i++) near.sample(current.key, 60)
+    expect(near.doubt(other, current)).toBe(false)
+    expect(near.rtt(other.key)).toBe(450)
+
+    // One slow answer, which makes that one look worse than it is, changes nothing.
+    near.sample(current.key, 450)
+    expect(near.doubt(other, current)).toBe(false)
+
+    // Its penalty for a failure is larger than what it could win.
+    const failed = timed({ [other.key]: [450] })
+    failed.failed(other.key)
+    expect(failed.doubt(other, current)).toBe(false)
+
+    expect(timed().doubt(other, current)).toBe(false)
+  })
+})
+
 describe('when a device compares its paths', () => {
   it('compares once per gap however many pings in a row come back slow', () => {
     const { compares, runs } = timer()
@@ -244,9 +312,24 @@ describe('when a device compares its paths', () => {
     expect(runs()).toBe(1)
   })
 
+  it('tries what a comparison left in doubt once more, unless another comes first', () => {
+    const { compares, runs, again } = timer()
+    compares.again()
+    vi.advanceTimersByTime(COMPARE_AGAIN_MS - 1)
+    expect(runs()).toBe(0)
+    vi.advanceTimersByTime(1)
+    expect([runs(), again()]).toEqual([1, 1])
+
+    compares.again()
+    compares.soon(1_000)
+    vi.advanceTimersByTime(COMPARE_AGAIN_MS)
+    expect([runs(), again()]).toEqual([2, 1])
+  })
+
   it('compares no more once stopped', () => {
     const { compares, runs } = timer()
     compares.soon(1_000)
+    compares.again()
     compares.stop()
     vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS)
     expect(runs()).toBe(0)
