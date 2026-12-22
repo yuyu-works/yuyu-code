@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Writes the Bot avatar figures for the phone apps from the desktop app's own: every set, preset,
-// state and outfit as the desktop renders it at rest, compiled to fills and strokes in the figure's
-// grid, and each palette's colors. A figure's colors name the palette's part they take (its body,
+// Writes the Bot avatar figures for the phone apps from the desktop app's own: every set, preset
+// and state as the desktop renders it at rest, compiled to fills and strokes in the figure's grid,
+// and each palette's colors. No figure wears an outfit any more: a key names only "none", which
+// is where the apps fall back to for any other. A figure's colors name the palette's part they take (its body,
 // accent or badge) or the theme's tertiary text, so each app colors them itself; the plush set's
 // felt is an image pair that bot-felt.mjs exports, laid in where the desktop lays it. The names of
 // the sets, characters, outfits and palettes go from the desktop's catalogs into the iOS and
@@ -67,7 +68,6 @@ function figureCss() {
     plush: rule(".ym-figure[data-set='blob']", '--ym-plush'),
     pausedFade: Number(rule(".ym-figure[data-state='paused'] .ym-fig", 'opacity')),
     slump: rule('.ym-slump[data-slump]', 'transform'),
-    text: rule('.ym-z', 'color'),
     white: rule('.ym-white', 'background'),
     felt,
     dye: rule('.ym-felt--dye', 'background-color'),
@@ -88,7 +88,7 @@ const color = colorReader({
 })
 
 const STATES = ['idle', 'working', 'needs', 'paused', 'done', 'unread']
-/** The sizes the desktop draws differently: a full figure, and up to 30 px only its face. */
+/** The sizes the desktop draws differently: up to 30 px a plush blob leaves out its props. */
 const SIZES = { l: 64, s: 30 }
 
 const paths = new Map()
@@ -116,27 +116,15 @@ for (const set of BOT_AVATAR_SETS) {
   for (const preset of BOT_AVATAR_PRESETS) {
     for (const state of STATES) {
       for (const [size, px] of Object.entries(SIZES)) {
-        // Only full geometric monsters wear an outfit.
-        const outfits = set === 'geo' && size === 'l' ? BOT_AVATAR_OUTFITS : ['none']
-        for (const outfit of outfits) {
-          const html = renderToStaticMarkup(
-            createElement(BotFigure, {
-              preset,
-              set,
-              outfit,
-              state,
-              size: px,
-              marks: false,
-              quiet: false,
-            }),
-          )
-          const figure = compileFigure(html, { color, css, feltPad: FELT_PAD })
-          figures[`${set}/${preset}/${state}/${outfit}/${size}`] = {
-            v: figure.view,
-            ...(figure.fade === null ? {} : { fade: figure.fade }),
-            fig: figure.fig.map(layerOf),
-            over: figure.over.map(layerOf),
-          }
+        const html = renderToStaticMarkup(
+          createElement(BotFigure, { preset, set, state, size: px, marks: false, quiet: false }),
+        )
+        const figure = compileFigure(html, { color, css, feltPad: FELT_PAD })
+        figures[`${set}/${preset}/${state}/none/${size}`] = {
+          v: figure.view,
+          ...(figure.fade === null ? {} : { fade: figure.fade }),
+          fig: figure.fig.map(layerOf),
+          over: figure.over.map(layerOf),
         }
       }
     }

@@ -44,10 +44,11 @@ test('every set draws each preset, state and size as a figure of its own', () =>
         assert.equal(monster.fade < 1, state === 'paused', where);
         assert.equal(plush.fade < 1, state === 'paused', where);
       }
+      // No monster wears an outfit any more: a stored one draws the monster as it is.
       const bare = library.figure('geo', preset, state, 'none', false);
-      for (const outfit of BOT_AVATAR_OUTFITS.filter((id) => id !== 'none')) {
+      for (const outfit of BOT_AVATAR_OUTFITS) {
         const dressed = library.figure('geo', preset, state, outfit, false);
-        assert.notStrictEqual(dressed, bare, `${preset} ${state} ${outfit}`);
+        assert.strictEqual(dressed, bare, `${preset} ${state} ${outfit}`);
       }
     }
   }
@@ -73,7 +74,7 @@ test('plush bodies start with a single dye mask before shading in every palette'
   }
 });
 
-test('only full-size monsters wear an outfit, and what a set lacks is drawn as the monster', () => {
+test('no figure wears an outfit, and what a set lacks is drawn as the monster', () => {
   const library = shipped();
   const figure = (set, preset, state, outfit, compact = false) =>
     library.figure(set, preset, state, outfit, compact);
