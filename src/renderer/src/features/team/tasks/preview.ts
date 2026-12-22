@@ -16,8 +16,10 @@ export interface RunChoice {
 }
 
 export interface RunPreview {
-  /** The last answer. While `checking`, it is still of the choice before. */
+  /** The last answer. */
   preview: TeamTaskRunPreview | null
+  /** The choice it is of, which is one before while `checking` and when that failed. */
+  of: RunChoice | null
   error: TeamTaskErrorCode | null
   checking: boolean
   check: () => void
@@ -30,32 +32,25 @@ export function useRunPreview(task: TeamTaskSummary, choice: RunChoice | null): 
   const providerId = choice?.model?.providerId
   const modelId = choice?.model?.modelId
   const [times, setTimes] = useState(0)
-  const [answer, setAnswer] = useState<{
-    of: string
-    preview: TeamTaskRunPreview | null
-    error: TeamTaskErrorCode | null
-  } | null>(null)
+  const [answer, setAnswer] = useState<
+    (Pick<RunPreview, 'preview' | 'of' | 'error'> & { to: string }) | null
+  >(null)
   const wanted = JSON.stringify([taskId, revision, permission, providerId, modelId, times])
   const check = useCallback(() => setTimes((n) => n + 1), [])
 
   useEffect(() => {
     if (!permission) return
     let over = false
+    const model = providerId && modelId ? { providerId, modelId } : null
     void ask((client) =>
-      client.previewRun({
-        teamId,
-        projectId,
-        taskId,
-        permission,
-        ...(providerId && modelId ? { model: { providerId, modelId } } : {}),
-      }),
+      client.previewRun({ teamId, projectId, taskId, permission, ...(model ? { model } : {}) }),
     ).then((result) => {
       if (over) return
-      setAnswer((prev) => ({
-        of: wanted,
-        preview: result.ok ? result.data : (prev?.preview ?? null),
-        error: result.ok ? null : result.code,
-      }))
+      setAnswer((prev) =>
+        result.ok
+          ? { to: wanted, preview: result.data, of: { permission, model }, error: null }
+          : { preview: null, of: null, ...prev, to: wanted, error: result.code },
+      )
     })
     return () => {
       over = true
@@ -80,8 +75,9 @@ export function useRunPreview(task: TeamTaskSummary, choice: RunChoice | null): 
 
   return {
     preview,
-    error: answer?.of === wanted ? answer.error : null,
-    checking: permission !== undefined && answer?.of !== wanted,
+    of: answer?.of ?? null,
+    error: answer?.to === wanted ? answer.error : null,
+    checking: permission !== undefined && answer?.to !== wanted,
     check,
   }
 }

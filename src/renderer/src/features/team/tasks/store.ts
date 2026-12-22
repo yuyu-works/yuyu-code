@@ -46,6 +46,8 @@ export interface TaskDraft {
   reviewerId: string | null
   permission: TeamTaskPermission
   priority: TeamTaskPriority
+  /** Which version of the task a change of it started from. */
+  base: number | null
 }
 
 /** A result as it is being checked. What is switched off keeps its text and is not sent. */
@@ -149,9 +151,9 @@ async function readPages(
 
 export async function readOpenTasks(teamId: string, projectId: string): Promise<void> {
   await read('open', projectId, () => readPages({ teamId, projectId, statuses: OPEN }))
-  const tasks = useTaskStore.getState().open[projectId]?.data?.tasks ?? []
-  for (const task of tasks.filter(needsDetail).slice(0, MOST_DETAILS)) {
-    readOnce(task, task.revision)
+  const list = useTaskStore.getState().open[projectId]?.data
+  for (const task of (list?.tasks ?? []).filter(needsDetail).slice(0, MOST_DETAILS)) {
+    readOnce(task, task.revision, list?.connection === 'online')
   }
 }
 
@@ -162,20 +164,47 @@ export function readClosedTasks(teamId: string, projectId: string, pages: number
   )
 }
 
-export function readTask(ref: TeamTaskRef): Promise<void> {
+export async function readTask(ref: TeamTaskRef): Promise<void> {
   const { teamId, projectId, taskId } = ref
-  return read('details', taskId, () => ask((client) => client.get({ teamId, projectId, taskId })))
+  await read('details', taskId, () => ask((client) => client.get({ teamId, projectId, taskId })))
+  // The list may be older. What it says is what a dialog of it would change.
+  useTaskStore.setState((s) => {
+    const task = s.details[taskId]?.data?.task
+    const listed = s.open[projectId]?.data?.tasks.find((one) => one.taskId === taskId)
+    return task && listed && listed.revision < task.revision ? { open: listsWith(s, task) } : s
+  })
+}
+
+/** The lists with a task as it now stands, on top of its project's where that did not have it. */
+function listsWith({ open }: TaskStore, task: TeamTaskSummary): TaskStore['open'] {
+  const list = open[task.projectId]
+  if (!list?.data) return open
+  const { tasks } = list.data
+  const next = tasks.some((one) => one.taskId === task.taskId)
+    ? tasks.map((one) => (one.taskId === task.taskId ? task : one))
+    : [task, ...tasks]
+  return { ...open, [task.projectId]: { ...list, data: { ...list.data, tasks: next } } }
 }
 
 const MOST_DETAILS = 24
-/** What each task was at when its detail was last asked for, so that no failed read repeats. */
-const asked = new Map<string, number>()
+const MOST_TRIES = 3
+/** What each task was at when its detail was last asked for, and whether that worked. */
+const asked = new Map<string, { at: number; tries: number; failed: boolean }>()
 
-/** `at`: its revision, or when it last changed where only that is known. */
-function readOnce(ref: TeamTaskRef, at: number): void {
-  if (asked.get(ref.taskId) === at) return
-  asked.set(ref.taskId, at)
-  void readTask(ref)
+/**
+ * `at`: its revision, or when it last changed where only that is known. A read that failed is
+ * tried again when the list next comes from the server, since a row can hide that somebody
+ * declined, but not for ever.
+ */
+function readOnce(ref: TeamTaskRef, at: number, isOnline: boolean): void {
+  const last = asked.get(ref.taskId)
+  const tries = last?.at === at ? last.tries : 0
+  if (last?.at === at && !(last.failed && isOnline && tries < MOST_TRIES)) return
+  const one = { at, tries: isOnline ? tries + 1 : tries, failed: false }
+  asked.set(ref.taskId, one)
+  void readTask(ref).then(() => {
+    one.failed = !!useTaskStore.getState().details[ref.taskId]?.error
+  })
 }
 
 /** Whether a task's row says more than its summary has: who gave it or declined it, which try. */
@@ -223,14 +252,17 @@ async function readInbox(teamId: string): Promise<void> {
   const isLatest = takeTurn('inbox')
   const result = await ask((client) => client.inbox())
   if (!result.ok || !isLatest()) return
-  const { items } = result.data
+  const { items, servers } = result.data
   useTaskStore.setState({ inbox: items })
   // An alert does not tell a task that somebody declined from one that nobody has claimed yet.
   const { open } = useTaskStore.getState()
   const alerts = items.filter(
     (one) => one.teamId === teamId && one.kind === 'unclaimed_lead_alert' && !open[one.projectId],
   )
-  for (const one of alerts.slice(0, MOST_DETAILS)) readOnce(one, one.updatedAt)
+  for (const one of alerts.slice(0, MOST_DETAILS)) {
+    const server = servers.find(({ instanceId }) => instanceId === one.instanceId)
+    readOnce(one, one.updatedAt, server?.connection === 'online')
+  }
 }
 
 // ---- Reading again what is on a page ----
@@ -413,30 +445,11 @@ export function useWaiting(
 function putTask(detail: TeamTaskDetail): void {
   const { task } = detail
   takeTurn(`details:${task.taskId}`)
-  asked.set(task.taskId, task.revision)
-  useTaskStore.setState((s) => {
-    const list = s.open[task.projectId]
-    const tasks = list?.data?.tasks
-    return {
-      details: { ...s.details, [task.taskId]: { data: detail, error: null } },
-      ...(list?.data && tasks
-        ? {
-            open: {
-              ...s.open,
-              [task.projectId]: {
-                ...list,
-                data: {
-                  ...list.data,
-                  tasks: tasks.some((one) => one.taskId === task.taskId)
-                    ? tasks.map((one) => (one.taskId === task.taskId ? task : one))
-                    : [task, ...tasks],
-                },
-              },
-            },
-          }
-        : {}),
-    }
-  })
+  asked.set(task.taskId, { at: task.revision, tries: 0, failed: false })
+  useTaskStore.setState((s) => ({
+    details: { ...s.details, [task.taskId]: { data: detail, error: null } },
+    open: listsWith(s, task),
+  }))
 }
 
 type Command =

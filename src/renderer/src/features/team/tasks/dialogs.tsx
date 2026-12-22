@@ -196,7 +196,7 @@ export function AssignDialog({
   const presence = usePresence(project.teamId, open ? project.projectId : null)
   const detail = useTaskStore((s) => s.details[task.taskId]?.data)
   const { sending, failure, send } = useSending()
-  const [to, setTo] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(null)
   const [reviewerId, setReviewerId] = useState(task.reviewer?.accountId ?? NOBODY)
   const [knows, setKnows] = useState(false)
 
@@ -208,6 +208,10 @@ export function AssignDialog({
   const others = people
     .filter((person) => person.accountId !== assignee?.accountId)
     .toSorted((a, b) => rank(a) - rank(b))
+  // Somebody else may have given it to the one picked, or put it back, while this was open.
+  const isChoice =
+    picked === NOBODY ? assignee !== null : others.some((p) => p.accountId === picked)
+  const to = isChoice ? picked : null
   const attempt = task.attempt ?? (detail ? lastAttempt(detail) : null)
 
   return (
@@ -249,7 +253,7 @@ export function AssignDialog({
           className="yy-task-pick gap-0"
           aria-label={t('change.to')}
           value={to}
-          onValueChange={(next) => setTo(next as string)}
+          onValueChange={(next) => setPicked(next as string)}
         >
           {others.map((person) => {
             const { text, tone } = presenceWord(t, presence, person.accountId)

@@ -14,7 +14,7 @@ import {
   TEAM_TASK_PRIORITIES,
   type TeamTaskContent,
   type TeamTaskDetail,
-  type TeamTaskPriority,
+  type TeamTaskSummary,
 } from '@shared/teams'
 import { Segmented } from '@renderer/features/settings/controls'
 import { openTeamProject, openTeamResources, openTeamTasks } from '@renderer/stores/view'
@@ -59,7 +59,13 @@ const FULL_COMMIT = /^[0-9a-f]{40}$/i
 
 const PRIORITY_TEXT = { 1: 'make.p1', 2: 'make.p2', 3: 'make.p3', 4: 'make.p4' } as const
 
-function blankDraft(content?: TeamTaskContent, priority?: TeamTaskPriority): TaskDraft {
+interface Editing {
+  task: TeamTaskSummary
+  content: TeamTaskContent
+}
+
+function draftOf(editing: Editing | null): TaskDraft {
+  const content = editing?.content
   return {
     title: content?.title ?? '',
     description: content?.description ?? '',
@@ -67,7 +73,8 @@ function blankDraft(content?: TeamTaskContent, priority?: TeamTaskPriority): Tas
     assigneeId: null,
     reviewerId: null,
     permission: content?.permission ?? 'commands',
-    priority: priority ?? TEAM_TASK_DEFAULT_PRIORITY,
+    priority: editing?.task.priority ?? TEAM_TASK_DEFAULT_PRIORITY,
+    base: editing?.task.contentVersion ?? null,
   }
 }
 
@@ -75,13 +82,15 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
   const t = useTaskText()
   const { team, project, lead, names } = scope
   const { teamId, projectId } = project
-  const editing = detail?.content ? { task: detail.task, content: detail.content } : null
+  const editing: Editing | null = detail?.content
+    ? { task: detail.task, content: detail.content }
+    : null
   const draftId = editing ? editing.task.taskId : projectId
-  const saved = blankDraft(editing?.content, editing?.task.priority)
+  const saved = draftOf(editing)
   const draft = useTaskStore((s) => s.taskDrafts[draftId]) ?? saved
   const set = (change: Partial<TaskDraft>) => keepTaskDraft(draftId, { ...draft, ...change })
   const presence = usePresence(teamId, projectId)
-  const { sending, failure, send } = useSending()
+  const { sending, failure, send, clear } = useSending()
   const nameRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => nameRef.current?.focus(), [])
@@ -133,6 +142,12 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
   const blocked =
     isViewOnly(team.summary, project, detail) ||
     (detail !== null && !detail.allowed.includes('update_content'))
+  // Somebody else changed the task since this change of it began, and saving would undo that.
+  const rival =
+    editing && draft.base !== editing.task.contentVersion
+      ? (detail?.steps.findLast((step) => step.action === 'update_content')?.by ??
+        editing.task.creator)
+      : null
 
   const submit = async () => {
     const content: TeamTaskContent = {
@@ -187,6 +202,27 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
             <>
               <ScopeNotices team={team} project={project} read={detail} />
               {detail && <TaskNotices detail={detail} lead={lead} />}
+              {rival && !blocked && (
+                <Banner
+                  tone="warn"
+                  title={t('make.changedTitle', { name: names.startName(rival) })}
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        clear()
+                        keepTaskDraft(draftId, null)
+                        nameRef.current?.focus()
+                      }}
+                    >
+                      {t('make.changedTake')}
+                    </Button>
+                  }
+                >
+                  {t('make.changedBody')}
+                </Banner>
+              )}
               {detail && blocked && !isViewOnly(team.summary, project, detail) && (
                 <Banner title={t(lead ? 'make.startedTitle' : 'make.leadOnlyTitle')}>
                   {lead && t('make.startedBody')}
@@ -234,7 +270,11 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
           }
           dock={
             <>
-              <DockNote failure={failure}>
+              <DockNote
+                failure={failure}
+                // What was typed here is still here, unlike on a page that shows the new version.
+                reason={failure?.code === 'task_changed' ? t('make.changedSave') : undefined}
+              >
                 {blocked
                   ? viewOnlyText(t, team, detail)
                   : (missing ??

@@ -58,7 +58,6 @@ import { stateText, taskTitle, viewOnlyText, whenText } from './say'
 import { command, putRun, useRuns, useSending, useTaskStore } from './store'
 import { failureText, useTaskText, type TaskTranslate } from './text'
 
-const COST: readonly TeamTaskRunProblem[] = ['model_missing', 'model_not_allowed']
 const READ: readonly TeamTaskRunProblem[] = [
   'repository_count',
   'repository_unbound',
@@ -93,7 +92,7 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const viewOnly = isViewOnly(team.summary, project, detail)
   const isReadable = content !== null && !task.lock
   const isOpen = isReadable && !viewOnly
-  const { preview, error, checking, check } = useRunPreview(task, isOpen ? choice : null)
+  const { preview, of, error, checking, check } = useRunPreview(task, isOpen ? choice : null)
   const pick = (next: Partial<RunChoice>) => {
     clear()
     setChoice((prev) => ({ ...prev, ...next }))
@@ -210,7 +209,7 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                   ? viewOnlyText(t, team, detail)
                   : isBusy
                     ? t('accept.busyTitle')
-                    : canRun && preview && problems.length > 0 && !checking
+                    : canRun && !checking && (error || problems.length > 0)
                       ? t('errors.run_blocked')
                       : t('accept.privacy', { name: names.startName(by) })}
               </DockNote>
@@ -250,17 +249,18 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
           {showsHow && (
             <>
               <Head title={t(byHandOnly ? 'accept.byHandHead' : 'accept.head')} />
-              {!preview ? (
-                error ? (
-                  <Banner
-                    icon={Alert02Icon}
-                    tone="warn"
-                    title={t('accept.checkFailed')}
-                    action={<Again checking={checking} onClick={check} />}
-                  >
-                    {failureText(t, { code: error })}
-                  </Banner>
-                ) : (
+              {error && (
+                <Banner
+                  icon={Alert02Icon}
+                  tone="warn"
+                  title={t('accept.checkFailed')}
+                  action={<Again checking={checking} onClick={check} />}
+                >
+                  {failureText(t, { code: error })}
+                </Banner>
+              )}
+              {!preview || !of ? (
+                !error && (
                   <TeamCard>
                     <Checking label={t('accept.checking')} />
                   </TeamCard>
@@ -270,6 +270,7 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
               ) : (
                 <HowItRuns
                   preview={preview}
+                  of={of}
                   choice={choice}
                   checking={checking}
                   isOff={viewOnly}
@@ -391,26 +392,26 @@ function ByHand({ preview }: { preview: TeamTaskRunPreview }) {
   )
 }
 
+/** `isChecked`: the preview's problems are about the model that is picked now. */
 function costRow(
   t: TaskTranslate,
-  preview: TeamTaskRunPreview,
+  { problems, models, support }: TeamTaskRunPreview,
+  picked: RunChoice['model'],
+  isChecked: boolean,
 ): { title: string; note: string; bad: boolean } {
-  const provider = preview.models.find((m) => m.providerId === preview.model?.providerId)
+  const provider = models.find((m) => m.providerId === picked?.providerId)
   const host = provider ? hostOf(provider.origin) : ''
-  if (preview.problems.includes('model_not_allowed') && provider) {
+  if (isChecked && problems.includes('model_not_allowed') && provider) {
     return { title: t('accept.modelNotAllowed', { host }), note: t('accept.costPick'), bad: true }
   }
-  if (preview.problems.includes('model_missing')) {
-    return preview.models.some((m) => !m.unavailable)
+  if (isChecked && problems.includes('model_missing')) {
+    return models.some((m) => !m.unavailable)
       ? { title: t('accept.costTitle'), note: t('accept.costPick'), bad: false }
       : { title: t('accept.modelNone'), note: t('accept.modelNoneBody'), bad: true }
   }
   return {
     title: t('accept.costTitle'),
-    note: t('accept.costBody', {
-      agent: agentName(preview.support.harnessId as AgentId),
-      host,
-    }),
+    note: t('accept.costBody', { agent: agentName(support.harnessId as AgentId), host }),
     bad: false,
   }
 }
@@ -467,8 +468,13 @@ function loadRow(
   }
 }
 
+function modelKey(model: RunChoice['model']): string {
+  return model ? `${model.providerId}\n${model.modelId}` : ''
+}
+
 function HowItRuns({
   preview,
+  of,
   choice,
   checking,
   isOff,
@@ -478,6 +484,8 @@ function HowItRuns({
   onLink,
 }: {
   preview: TeamTaskRunPreview
+  /** The choice that preview is of. */
+  of: RunChoice
   choice: RunChoice
   checking: boolean
   /** Nothing can be asked now, so this is what the last check found. */
@@ -493,16 +501,18 @@ function HowItRuns({
   const { problems, repository, resources, models, manifest, permission } = preview
   const has = (list: readonly TeamTaskRunProblem[]) => problems.some((p) => list.includes(p))
 
-  const cost = costRow(t, preview)
+  // What was found for another choice says nothing about this one.
+  const isModelChecked = modelKey(of.model) === modelKey(choice.model)
+  const isLevelChecked = of.permission === choice.permission
+  const picked = choice.model ?? preview.model
+  const cost = costRow(t, preview, picked, isModelChecked)
   const read = readRow(t, preview, creator)
   const load = loadRow(t, preview)
   const files = manifest?.repository.repoInstructions ?? []
-  const picked = choice.model ?? preview.model
-  const key = (model: RunChoice['model']) => (model ? `${model.providerId}\n${model.modelId}` : '')
   const most = permission.requested
   const left = permissionOf(permission.effective)
   const again = <Again checking={checking} disabled={isOff} onClick={onCheck} />
-  const isDenied = problems.includes('permission_denied')
+  const isDenied = isLevelChecked && problems.includes('permission_denied')
   const runningId = useRuns()?.find((run) => !run.endedAt && run.taskId !== preview.taskId)?.taskId
   const busyWith = useTaskStore((s) => {
     if (!runningId) return null
@@ -526,17 +536,17 @@ function HowItRuns({
         </Banner>
       )}
       <TeamCard>
-        <FactRow icon={CpuIcon} bad={has(COST) && cost.bad} title={cost.title} note={cost.note}>
+        <FactRow icon={CpuIcon} bad={cost.bad} title={cost.title} note={cost.note}>
           {models.some((m) => !m.unavailable) ? (
             <SettingSelect
               label={t('accept.model')}
               className="yy-task-model"
               disabled={isOff}
-              value={key(picked)}
+              value={modelKey(picked)}
               placeholder={t('accept.model')}
               options={models.flatMap((m, i) =>
                 (m.unavailable ? m.modelIds.slice(0, 1) : m.modelIds).map((modelId, j) => ({
-                  value: key({ providerId: m.providerId, modelId }),
+                  value: modelKey({ providerId: m.providerId, modelId }),
                   label: m.unavailable ? m.name : modelId,
                   hint: m.unavailable
                     ? t(
@@ -653,7 +663,7 @@ function HowItRuns({
                     first: t(ALLOW_TEXT[choice.permission]),
                     second: t('accept.allowCapped', { level: t(ALLOW_WORD[most]) }),
                   })}
-              {!checking && !isWithin(choice.permission, left) && (
+              {isLevelChecked && !isWithin(choice.permission, left) && (
                 <span className="block">
                   {t('accept.allowLess', { level: t(ALLOW_WORD[left]) })}
                 </span>

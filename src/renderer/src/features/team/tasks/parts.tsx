@@ -357,15 +357,18 @@ export function PeopleList({
 /** The dock's line: why the last thing did not work, or else what comes next. */
 export function DockNote({
   failure,
+  reason,
   children,
 }: {
   failure?: TeamTaskFailure | null
+  /** In place of the words every page has for that failure. */
+  reason?: string
   children?: ReactNode
 }) {
   const t = useTaskText()
   return failure ? (
     <span className="yy-team-dock-note yy-team-dock-error" role="alert">
-      {failureText(t, failure)}
+      {reason ?? failureText(t, failure)}
     </span>
   ) : (
     <span className="yy-team-dock-note" role="status">

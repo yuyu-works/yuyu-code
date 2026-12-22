@@ -118,6 +118,8 @@ export function TaskBoard({
     groups.set(group, [...(groups.get(group) ?? []), { task, turn }])
   }
   const over = (closed.data?.tasks ?? []).filter((task) => matchesFilter(task, filter, lead))
+  /** The task as it is now, since somebody else may change it while a dialog asks about it. */
+  const listed = ({ taskId }: TeamTaskSummary) => tasks.find((task) => task.taskId === taskId)
   const blocked = !project || !list || isViewOnly(team.summary, project, list)
   const why = blocked && list ? viewOnlyText(t, team, list) : undefined
 
@@ -371,7 +373,7 @@ export function TaskBoard({
         <AssignDialog
           key={assigning.asked.key}
           scope={scope}
-          task={assigning.asked.about}
+          task={(assigning.asked.open && listed(assigning.asked.about)) || assigning.asked.about}
           open={assigning.asked.open}
           onClose={assigning.close}
         />

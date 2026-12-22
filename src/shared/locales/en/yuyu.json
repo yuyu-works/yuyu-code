@@ -1559,6 +1559,10 @@
       "people": "People in the project",
       "peopleNote": "Shows only whether they can take it, not which computer they use or what they’re doing.",
       "leadOnlyTitle": "Only a project lead can change this task",
+      "changedTitle": "{{name}} just changed the task",
+      "changedBody": "Saving replaces those changes with yours.",
+      "changedTake": "Use the new version",
+      "changedSave": "Not saved. Someone just changed this task, so take a look and try again.",
       "startedTitle": "Work has started, so the task can’t be changed now",
       "startedBody": "Stop it or wait for the result. Then you can change it and assign it again."
     },

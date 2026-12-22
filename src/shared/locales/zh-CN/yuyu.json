@@ -1546,6 +1546,10 @@
       "people": "项目里的人",
       "peopleNote": "只显示能不能接，不显示在用哪台电脑、在做什么。",
       "leadOnlyTitle": "只有项目负责人能改这个任务",
+      "changedTitle": "{{name}}刚改了任务",
+      "changedBody": "你一保存，就会盖掉新改的内容。",
+      "changedTake": "换成新的",
+      "changedSave": "没保存：别人刚改过这个任务。看一眼再点。",
       "startedTitle": "已经开始做了，现在改不了",
       "startedBody": "等结果出来，或者先收回来，再改、再派。"
     },

@@ -156,6 +156,10 @@
     justify-content: flex-start;
   }
 
+  .yy-task-list > .k-ov-topbar > .k-ov-topbar__center:empty {
+    display: none;
+  }
+
   /* Only the first line makes room for the window's own buttons. */
   .yy-task-list > .k-ov-topbar[data-cornered] > .k-ov-topbar__center {
     margin-left: calc(12px - var(--corner-inset));

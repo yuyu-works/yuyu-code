@@ -1,7 +1,7 @@
 // What a lead can do to a task on whichever page it has: change it, give it to somebody else or
 // call it off. The page's own next step is not here.
 
-import type { TeamTaskDetail } from '@shared/teams'
+import type { TeamTaskDetail, TeamTaskSummary } from '@shared/teams'
 import { isWeb } from '@renderer/lib/platform'
 import { openTeamTasks } from '@renderer/stores/view'
 import { Button } from '../team-parts'
@@ -61,17 +61,18 @@ export function AssignButton({
   again?: boolean
 }) {
   const t = useTaskText()
-  const assigning = useAsked<null>()
+  const assigning = useAsked<TeamTaskSummary>()
   return (
     <>
-      <Button size="md" variant={variant} onClick={() => assigning.ask(null)}>
+      <Button size="md" variant={variant} onClick={() => assigning.ask(task)}>
         {t(again || task.assignee ? 'task.reassign' : 'task.assign')}
       </Button>
       {assigning.asked && (
         <AssignDialog
           key={assigning.asked.key}
           scope={scope}
-          task={task}
+          // While it goes away it does not turn to what it has just changed.
+          task={assigning.asked.open ? task : assigning.asked.about}
           open={assigning.asked.open}
           onClose={assigning.close}
         />
