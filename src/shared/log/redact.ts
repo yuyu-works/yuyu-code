@@ -24,11 +24,15 @@ const SIGN_IN_PARAM = /([?&](?:code|state|code_challenge)=)[^&\s"'#]+/gi
 // The scheme here and the name below have a length limit: without one, a long run of such
 // characters is scanned again from every word in it.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,64}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
-// A name like api_key, token or password, then `=` or `:`, then its value. A quoted name is
-// matched with its closing quote, as in JSON. A value never starts an object or array, whose own
-// names are checked one by one, so masked JSON still parses.
-const NAMED_SECRET =
-  /((?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]{0,64}(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)([^\s"'\\&,;{}[\]]+)/gi
+// A name like api_key, token or password, then `=` or `:`. A quoted name is matched with its closing
+// quote, as in JSON; in JSON within JSON, backslashes stand before each quote.
+const SECRET_NAME =
+  /(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]{0,64}(\\*["'])?\s*[:=]\s*/gi
+const OPENING_QUOTE = /(\\*)(["'])/y
+const NEXT_QUOTE = /(?<!\\)(\\*)(["'])/g
+// A value without quotes ends before any quote. It never starts an object or array, whose own names
+// are checked one by one, so masked JSON still parses.
+const BARE_VALUE = /(?:[^\s"'\\&,;{}[\]]|\\+(?![\\"']))+/y
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
 
@@ -59,6 +63,55 @@ function maskJsonHeaders(text: string): string {
     } while (depth > 0)
     start = token.lastIndex
     header.lastIndex = start
+  }
+  return out + text.slice(start)
+}
+
+/**
+ * How many of the `count` backslashes before a quote are its own: none for a string's own quotes, 1
+ * in a string within it, then 3 and 7. The others are text, where each is written twice or more.
+ */
+function quoteEscapes(count: number): number {
+  return ((count + 1) & -(count + 1)) - 1
+}
+
+/** Where a string that starts at `from` ends: before its closing quote or that of one around it. */
+function stringEnd(text: string, from: number, quote: string, escapes: number): number {
+  NEXT_QUOTE.lastIndex = from
+  for (let next; (next = NEXT_QUOTE.exec(text));) {
+    const before = quoteEscapes(next[1]!.length)
+    const ends = next[2] === quote ? before <= escapes : quote === "'"
+    if (ends) return NEXT_QUOTE.lastIndex - 1 - before
+  }
+  return text.length
+}
+
+/** The start and end of the value at `at`, which are the same when there is none. */
+function valueAt(text: string, at: number, quotedName: boolean): [number, number] {
+  OPENING_QUOTE.lastIndex = at
+  const opening = OPENING_QUOTE.exec(text)
+  if (!opening) {
+    BARE_VALUE.lastIndex = at
+    return [at, BARE_VALUE.test(text) ? BARE_VALUE.lastIndex : at]
+  }
+  const from = OPENING_QUOTE.lastIndex
+  // After a name without quotes, this may be the end of the string the name is in.
+  if (!quotedName && /^(?:[\s,;:)\]}]|$)/.test(text.charAt(from))) return [from, from]
+  return [from, stringEnd(text, from, opening[2]!, quoteEscapes(opening[1]!.length))]
+}
+
+function maskNamedSecrets(text: string): string {
+  let out = ''
+  let start = 0
+  SECRET_NAME.lastIndex = 0
+  for (let name; (name = SECRET_NAME.exec(text));) {
+    // A name within the last value counts when its own value is after it, as when that one was cut
+    // before its closing quote.
+    if (SECRET_NAME.lastIndex < start) continue
+    const [from, to] = valueAt(text, SECRET_NAME.lastIndex, name[1] !== undefined)
+    if (from === to || PLAIN_VALUE.test(text.slice(from, to))) continue
+    out += text.slice(start, from) + REDACTED
+    start = to
   }
   return out + text.slice(start)
 }
@@ -101,9 +154,7 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
       .replace(JWT, REDACTED)
       .replace(SIGN_IN_PARAM, (_, prefix: string) => `${prefix}${REDACTED}`)
       .replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
-      .replace(NAMED_SECRET, (match, name: string, value: string) =>
-        PLAIN_VALUE.test(value) ? match : `${name}${REDACTED}`,
-      )
+    out = maskNamedSecrets(out)
     for (const home of homes) out = out.replace(home, '~')
     return out
   }

@@ -85,16 +85,35 @@ describe('createRedactor', () => {
     )
   })
 
-  it('masks configured values and named fields inside serialized log records', () => {
-    const configured = 'plugin-configured-secret-123'
-    const redact = createRedactor({ secrets: () => [configured] })
-    const record = JSON.stringify({
-      message: `configured=${configured} {"access_token":"json-field-secret-456"}`,
-    })
-    const masked = JSON.parse(redact(record)) as { message: string }
-    expect(masked.message).not.toContain(configured)
-    expect(masked.message).not.toContain('json-field-secret-456')
-    expect(masked.message).toContain(REDACTED)
+  const PASSWORDS = ['hunter2hunter2', 'one two, three', 'a&b;c{d}e[f]', "it's", 'a"b"c', 'a\\b\\']
+
+  it.each(PASSWORDS)('masks the whole of %j under its name in JSON, however deep', (password) => {
+    let text = JSON.stringify({ user: 'ann', password, port: 22 })
+    for (let depth = 0; depth < 4; depth++) {
+      const parts = redact(text).split(REDACTED)
+      expect(parts).toHaveLength(2)
+      let masked: unknown = redact(text)
+      while (typeof masked === 'string') masked = Object.values(JSON.parse(masked)).at(-1)
+      expect(masked).toBe(22)
+      expect(parts[0]).toMatch(/password\\*":\\*"$/)
+      expect(parts[1]).toMatch(/^\\*",\\*"port/)
+      text = JSON.stringify({ level: 'info', message: text })
+    }
+  })
+
+  it.each([
+    ['token=abc\\def failed', `token=${REDACTED} failed`],
+    ['token="abc def" failed', `token="${REDACTED}" failed`],
+    ["--token='abc' --next", `--token='${REDACTED}' --next`],
+    ['sent "token=abc" to it', `sent "token=${REDACTED}" to it`],
+    ['token="abc def', `token="${REDACTED}`],
+    ["token='abc def", `token='${REDACTED}`],
+    ['token="abc... password="def" failed', `token="${REDACTED}"${REDACTED}" failed`],
+    ['{"token":"","name":"ann"}', '{"token":"","name":"ann"}'],
+    ['there is no token:', 'there is no token:'],
+  ])('keeps a record JSON when its message is %s', (message, masked) => {
+    const record = { message, data: { name: 'x' } }
+    expect(JSON.parse(redact(JSON.stringify(record)))).toEqual({ ...record, message: masked })
   })
 
   it.each([
@@ -125,6 +144,18 @@ describe('createRedactor', () => {
   ])('is quick on a long run of %s', (part, length) => {
     const text = part.repeat(length / part.length)
     expect(quickly(text)).toBe(text)
+  })
+
+  it.each([
+    ['pwd="', ''],
+    ["pwd='", '"'],
+    ['pwd:\\"', ''],
+    ['pwd=\\\\', '"'],
+    ['\\', '"'],
+    ['"\\', '"'],
+  ])('is quick on a long value of %s', (part, end) => {
+    const text = `token="x${part.repeat((512 * 1024) / part.length)}${end}`
+    expect(quickly(text)).toMatch(/^token="<redacted>/)
   })
 
   it('masks a header value cut off inside a string to the end, and is quick', () => {
