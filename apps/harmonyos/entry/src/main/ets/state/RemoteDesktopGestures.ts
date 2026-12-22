@@ -15,6 +15,11 @@ export interface DesktopGestureSink {
 const TAP_WINDOW = 320;
 const SLOP = 6;
 
+// With direct touch the finger is the pointer. A viewer follows the computer's own, unless the picture has it.
+export function showsDesktopPointer(trackpad: boolean, control: boolean, cursorIncluded: boolean): boolean {
+  return trackpad || (!control && !cursorIncluded);
+}
+
 function distance(a: TrackpadPoint, b: TrackpadPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }

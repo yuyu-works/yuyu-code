@@ -33,6 +33,7 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   zcode: 'Z.ai',
   kiro: 'Amazon',
   trae: 'ByteDance',
+  doubao: 'ByteDance',
 }
 
 export function useAction(): [(run: () => Promise<unknown>) => void, boolean, string | null] {

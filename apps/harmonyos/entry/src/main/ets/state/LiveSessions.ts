@@ -687,6 +687,8 @@ interface PendingRequest {
   request: LiveSessionRequest;
   listEvents: WireObject[];
   removed: boolean;
+  /** The last summary its session sent since the request, which the content in the answer can predate. */
+  summary?: WireObject;
   listSyncEpoch: number;
 }
 
@@ -4527,6 +4529,9 @@ export class LiveSessions {
           };
         }
         const summary = object(event.summary);
+        for (const pending of this.pending.values()) {
+          if (pending.request.params?.sessionId === summary.id) pending.summary = summary;
+        }
         const prepared = optionalObject(summary.prepared);
         const current = this.threads.get(identifier(summary.id));
         if (current !== undefined) {
@@ -5666,7 +5671,7 @@ export class LiveSessions {
       }
       if (reset) this.optimistic.get(sessionId)?.reset();
       this.optimistic.get(sessionId)?.reconcile(thread.entries, this.deviceId);
-      const update = this.publishThread(sessionId, thread);
+      const update = this.publishThread(sessionId, thread, pending.summary);
       this.buffered.delete(sessionId);
       return update;
     }
@@ -5826,9 +5831,10 @@ export class LiveSessions {
       }) };
   }
 
-  private publishThread(sessionId: string, raw: WireThread): LiveSessionUpdate {
+  // The list keeps what a later summary says over the content.
+  private publishThread(sessionId: string, raw: WireThread, later?: WireObject): LiveSessionUpdate {
     const thread = this.mapThread(raw);
-    const merged: WireObject = { ...this.summaries.get(sessionId), ...raw.session };
+    const merged: WireObject = { ...this.summaries.get(sessionId), ...raw.session, ...later };
     const summary = this.mapSummary(merged);
     this.threads.set(sessionId, raw);
     this.summaries.set(sessionId, merged);
