@@ -29,6 +29,7 @@ import {
   lineLength,
   lineProblem,
   publisherNameProblem,
+  suggestedPublisherName,
   type ListingVisibility,
   type MarketProblem,
   type PublishResult,
@@ -444,20 +445,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     }
   }, [id])
 
-  const derivedHandle = (() => {
-    const raw =
-      publishedAccount?.name?.trim() ||
-      (account?.state === 'signed-in' ? account.account.name?.trim() : '') ||
-      publishedAccount?.email?.split('@')[0] ||
-      (account?.state === 'signed-in' ? account.account.email?.split('@')[0] : '') ||
-      ''
-    const clean = raw
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 32)
-    return publisherNameProblem(clean) === null ? clean : ''
-  })()
+  const derivedHandle = suggestedPublisherName(
+    publishedAccount,
+    account?.state === 'signed-in' ? account.account : null,
+  )
 
   /** Takes a check's answer: the plan, and the text of a first publish that was not changed. */
   const adopt = (next: PublishPlan) => {
@@ -904,9 +895,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                       label={t('session:marketPublish.publisherName')}
                       htmlFor={`${id}-handle`}
                       hint={t(
-                        handleIssue === 'handleDigits'
-                          ? 'session:marketPublish.handleDigits'
-                          : 'session:marketPublish.publisherHint',
+                        handleIssue === null || handle.trim() === ''
+                          ? 'session:marketPublish.publisherHint'
+                          : `session:marketPublish.${handleIssue}`,
                       )}
                       invalid={handleIssue !== null}
                     >

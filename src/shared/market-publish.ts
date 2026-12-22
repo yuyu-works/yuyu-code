@@ -90,6 +90,24 @@ export function publisherNameProblem(handle: string): 'handleInvalid' | 'handleD
   if (!HANDLE.test(handle)) return 'handleInvalid'
   return NUMBER_LIKE.test(handle) ? 'handleDigits' : null
 }
+
+/**
+ * The publisher name a first publish offers, shaped from the first account that has a name. The
+ * name goes public, so an account without one is offered nothing: the part of an email address
+ * before the "@" can be a phone or account number.
+ */
+export function suggestedPublisherName(
+  ...accounts: (Pick<MarketAccount, 'name'> | null | undefined)[]
+): string {
+  const name = accounts.map((account) => account?.name?.trim()).find(Boolean) ?? ''
+  const handle = name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .slice(0, 32)
+    .replace(/^-+|-+$/g, '')
+  return publisherNameProblem(handle) === null ? handle : ''
+}
+
 /** A listing's opaque id, 10 base32 characters as a share's. */
 export const LISTING_ID = /^[a-z2-7]{10}$/
 /** A directory page's cursor as the service gives it, base64; passed on only as it came. */

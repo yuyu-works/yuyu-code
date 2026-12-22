@@ -10,6 +10,7 @@ import {
   lineProblem,
   marketAccountIdentity,
   sameMarketAccount,
+  suggestedPublisherName,
   type MarketAccount,
   type MarketPublished,
 } from './market-publish'
@@ -188,6 +189,22 @@ describe('publisherNameProblem', () => {
     expect(publisherNameProblem('42-ada')).toBeNull()
     expect(publisherNameProblem('-ada')).toBe('handleInvalid')
     expect(publisherNameProblem('')).toBe('handleInvalid')
+  })
+})
+
+describe('suggestedPublisherName', () => {
+  const unnamed: MarketAccount = { name: null, email: 'ada.king@example.com' }
+
+  it('offers nothing to an account without a name, so no part of its email goes public', () => {
+    expect(suggestedPublisherName(unnamed, { ...unnamed, name: '  ' })).toBe('')
+    expect(suggestedPublisherName(null, undefined)).toBe('')
+  })
+
+  it('shapes the first account name there is, and drops one that cannot be a publisher name', () => {
+    expect(suggestedPublisherName(unnamed, { ...unnamed, name: ' Ada King! ' })).toBe('ada-king')
+    expect(suggestedPublisherName({ name: `${'a'.repeat(31)} b` })).toBe('a'.repeat(31))
+    expect(suggestedPublisherName({ name: '138 0013 8000' })).toBe('')
+    expect(suggestedPublisherName({ name: '张三' })).toBe('')
   })
 })
 
