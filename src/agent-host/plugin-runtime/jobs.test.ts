@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
-import type { PluginJobConsentAsk } from '@shared/plugin-jobs'
+import { PLUGIN_JOB_LIMITS, type PluginJobConsentAsk } from '@shared/plugin-jobs'
 import type { ProcessedImage } from '@shared/plugin-media'
 import type { PlatformOperation, PluginPlatform } from '@shared/plugin-platform'
 import type { PluginCallContext } from './call'
@@ -587,12 +587,18 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     })
     await vi.waitFor(() => {
       expect(jobs.get('p0123456789ab', { job: j3.job }).state).toBe('awaitingConsent')
+      expect(latestConsent()!.token).not.toBe(a3.token)
     })
     // 3rd job was NOT sent automatically!
     expect(exec).toHaveBeenCalledTimes(2)
 
-    // Changing profile revision invalidates consent on confirmation
+    // The card asked again is as new as the first one was.
     const a3Reask = latestConsent()!
+    await expect(
+      jobs.answerConsent({ job: j3.job, token: a3Reask.token, allow: true }, 'win-1'),
+    ).rejects.toThrow()
+
+    // Changing profile revision invalidates consent on confirmation
     setProfile(2, 'bind-2')
     advance(600)
     const stale = await jobs.answerConsent(
@@ -703,7 +709,7 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
         'win-1',
       )
       await vi.waitFor(() => {
-        expect(env2.jobs.get('p0123456789ab', { job: j.job }).state).toBe('failed')
+        expect(env2.jobs.get('p0123456789ab', { job: j.job }).state).toBe('unknown')
       })
       expect(env2.jobs.get('p0123456789ab', { job: j.job }).failureCode).toBe(code)
       expect(pollFn).toHaveBeenCalledTimes(1)
@@ -1024,5 +1030,347 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     expect(distinct.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect(distinct.filter((r) => r.status === 'rejected')).toHaveLength(1)
     expect(events.filter((ev) => ev.type === 'plugins.jobConsentAsked')).toHaveLength(3)
+  })
+})
+
+const PLUGIN = 'p0123456789ab'
+const TWO_ITEMS: JobExecuteReply = {
+  ok: true,
+  sent: true,
+  outputs: [
+    { index: 0, kind: 'url', url: 'https://images.example.com/0.png?sig=abc' },
+    { index: 1, kind: 'url', url: 'https://images.example.com/1.png?sig=def' },
+  ],
+}
+
+type Env = Awaited<ReturnType<typeof setup>>
+
+function submit(env: Env, key: string, extra?: Record<string, unknown>) {
+  return env.jobs.submit(env.actionCtx(key), {
+    profile: 'prof-1',
+    revision: 1,
+    operation: 'create',
+    request: { prompt: key, count: 1 },
+    ...extra,
+  })
+}
+
+async function confirmed(env: Env, key: string, extra?: Record<string, unknown>): Promise<string> {
+  const { job } = await submit(env, key, extra)
+  env.advance(600)
+  const { token } = env.latestConsent()!
+  await env.jobs.answerConsent({ job, token, allow: true }, 'win-1')
+  return job
+}
+
+const reaches = (jobs: PluginJobs, job: string, state: string) =>
+  vi.waitFor(() => expect(jobs.get(PLUGIN, { job }).state).toBe(state))
+
+describe('one paid request per confirmation', () => {
+  it('sends once when a second confirmation is still being checked', async () => {
+    const env = await setup()
+    const { job } = await submit(env, 'twice')
+    env.advance(600)
+    const { token } = env.latestConsent()!
+    const check = env.prepareProfile.getMockImplementation()!
+    const late = Promise.withResolvers<void>()
+    env.prepareProfile.mockImplementationOnce(check).mockImplementationOnce(async (input) => {
+      await late.promise
+      return check(input)
+    })
+
+    const first = env.jobs.answerConsent({ job, token, allow: true }, 'win-1')
+    const second = env.jobs.answerConsent({ job, token, allow: true }, 'win-1')
+    expect(await first).toEqual({ outcome: 'accepted' })
+    await reaches(env.jobs, job, 'succeeded')
+    late.resolve()
+
+    expect(await second).toEqual({ outcome: 'stale' })
+    await env.jobs.flush()
+    expect(env.jobs.get(PLUGIN, { job }).state).toBe('succeeded')
+    expect(env.executeJob).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['declined', 'cancelled', 'expired'] as const)(
+    'sends nothing when the job is %s while its confirmation is being checked',
+    async (outcome) => {
+      const env = await setup()
+      const { job } = await submit(env, outcome)
+      env.advance(600)
+      const { token } = env.latestConsent()!
+      const check = env.prepareProfile.getMockImplementation()!
+      const late = Promise.withResolvers<void>()
+      env.prepareProfile.mockImplementationOnce(async (input) => {
+        await late.promise
+        return check(input)
+      })
+
+      const confirm = env.jobs.answerConsent({ job, token, allow: true }, 'win-1')
+      if (outcome === 'declined') {
+        await env.jobs.answerConsent({ job, token, allow: false }, 'win-1')
+      } else if (outcome === 'cancelled') {
+        await env.jobs.cancel(PLUGIN, { job })
+      } else {
+        env.advance(90_000)
+        env.jobs.pendingConsents('win-1')
+      }
+      late.resolve()
+
+      expect(await confirm).toEqual({ outcome: 'stale' })
+      await env.jobs.flush()
+      expect(env.jobs.get(PLUGIN, { job }).state).toBe(outcome)
+      expect(env.executeJob).not.toHaveBeenCalled()
+    },
+  )
+
+  it('sends nothing when the job is cancelled before its request leaves the host', async () => {
+    let cancelled: Promise<unknown> | undefined
+    const env = await setup({
+      emitPluginEvent: (_plugin, _event, payload) => {
+        const { job, state } = payload as { job: string; state: string }
+        if (state === 'submitting') cancelled = env.jobs.cancel(PLUGIN, { job })
+      },
+    })
+    const job = await confirmed(env, 'cancel-at-once')
+    await reaches(env.jobs, job, 'cancelled')
+    await cancelled
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(env.executeJob).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing when the submission cannot be recorded first', async () => {
+    const env = await setup()
+    const { job } = await submit(env, 'no-record')
+    env.advance(600)
+    // A folder in the file's place makes every later save fail.
+    const file = path.join(env.dir, 'jobs.json')
+    await rm(file)
+    await mkdir(path.join(file, 'in-the-way'), { recursive: true })
+
+    const { token } = env.latestConsent()!
+    await env.jobs.answerConsent({ job, token, allow: true }, 'win-1')
+    await reaches(env.jobs, job, 'failed')
+    expect(env.jobs.get(PLUGIN, { job }).sent).toBeUndefined()
+    expect(env.executeJob).not.toHaveBeenCalled()
+  })
+})
+
+describe('saved jobs that cannot be read', () => {
+  it.each([
+    ['cut short', '{"version":1,"jobs":[{"job":"job_01'],
+    ['of another shape', JSON.stringify({ version: 1, jobs: [{ job: 'job_0123456789' }] })],
+  ])('sets a file %s aside instead of writing over it', async (_name, text) => {
+    const env = await setup()
+    const file = path.join(env.dir, 'jobs.json')
+    await writeFile(file, text)
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+    await jobs.submit(env.actionCtx('after'), {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'create',
+      request: { prompt: 'after', count: 1 },
+    })
+    const aside = (await readdir(env.dir)).filter((name) => name.includes('.corrupt-'))
+    expect(aside).toHaveLength(1)
+    expect(await readFile(path.join(env.dir, aside[0]!), 'utf8')).toBe(text)
+  })
+
+  it('takes no job while the file cannot be opened', async () => {
+    const env = await setup()
+    const file = path.join(env.dir, 'jobs.json')
+    await rm(file, { force: true })
+    await mkdir(file)
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+    await expect(
+      jobs.submit(env.actionCtx('unread'), {
+        profile: 'prof-1',
+        revision: 1,
+        operation: 'create',
+        request: { prompt: 'unread', count: 1 },
+      }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+  })
+})
+
+describe('downloads and status checks of one job', () => {
+  it('fetches a failed item once however often a retry is asked for, one at a time', async () => {
+    let active = 0
+    let most = 0
+    let failing = true
+    const downloadItem = vi.fn<PluginJobsDeps['downloadItem']>(async () => {
+      most = Math.max(most, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      active--
+      return failing
+        ? { ok: false, errorCode: 'connection_failed' }
+        : { ok: true, image: SAMPLE_IMAGE }
+    })
+    const env = await setup({ executeJob: async () => TWO_ITEMS, downloadItem })
+    const job = await confirmed(env, 'retry-often')
+    await reaches(env.jobs, job, 'failed')
+    expect(downloadItem).toHaveBeenCalledTimes(2)
+
+    failing = false
+    most = 0
+    await Promise.all([0, 1, 0, 1].map((index) => env.jobs.retryDownload(PLUGIN, { job, index })))
+    expect(env.jobs.get(PLUGIN, { job }).state).toBe('succeeded')
+    expect(downloadItem).toHaveBeenCalledTimes(4)
+    expect(most).toBe(1)
+  })
+
+  it('checks a job only while its result is open, and never twice at once', async () => {
+    const answer = Promise.withResolvers<JobExecuteReply>()
+    const pollJob = vi.fn<PluginJobsDeps['pollJob']>(async () => answer.promise)
+    const env = await setup({
+      executeJob: async () => ({
+        ok: true,
+        sent: true,
+        serverJobId: 'srv-1',
+        pollStatus: 'pending',
+      }),
+      pollJob,
+    })
+    const job = await confirmed(env, 'check', { operation: 'create-async' })
+    await vi.waitFor(() => expect(pollJob).toHaveBeenCalledTimes(1))
+    await env.jobs.hostCheckStatus(PLUGIN, job, 'win-1')
+    expect(pollJob).toHaveBeenCalledTimes(1)
+
+    answer.resolve({
+      ok: true,
+      sent: true,
+      pollStatus: 'done',
+      outputs: [{ index: 0, kind: 'image', image: SAMPLE_IMAGE }],
+    })
+    await reaches(env.jobs, job, 'succeeded')
+    const [item] = env.jobs.get(PLUGIN, { job }).items
+    await env.jobs.hostCheckStatus(PLUGIN, job, 'win-1')
+    expect(pollJob).toHaveBeenCalledTimes(1)
+    expect(env.jobs.get(PLUGIN, { job }).items).toEqual([item])
+  })
+})
+
+describe('temporary results and storage', () => {
+  it('drops results and signed links once they expire, without a restart', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const env = await setup({
+        executeJob: async () => ({
+          ok: true,
+          sent: true,
+          outputs: [
+            { index: 0, kind: 'image', image: SAMPLE_IMAGE },
+            { index: 1, kind: 'url', url: 'https://images.example.com/1.png?sig=abc' },
+          ],
+        }),
+        downloadItem: async () => ({ ok: false, errorCode: 'connection_failed' }),
+      })
+      const job = await confirmed(env, 'expires')
+      await reaches(env.jobs, job, 'partial')
+      await env.jobs.flush()
+      const urls = path.join(env.dir, 'pending-urls.json')
+      expect(await readFile(urls, 'utf8')).toContain('sig=abc')
+      expect(await readdir(path.join(env.dir, 'outputs', job))).toContain('img-0.png')
+
+      env.advance(15 * 60_000 + 1_000)
+      vi.advanceTimersByTime(15 * 60_000 + 1_000)
+      await vi.waitFor(() =>
+        expect(env.jobs.get(PLUGIN, { job }).items[0]).toEqual({
+          index: 0,
+          state: 'missing',
+          width: 64,
+          height: 64,
+          mime: 'image/png',
+        }),
+      )
+      await vi.waitFor(async () => expect(await readFile(urls, 'utf8')).not.toContain('sig=abc'))
+      await expect(readdir(path.join(env.dir, 'outputs', job))).rejects.toThrow()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('removes what a crash left between a response and its result', async () => {
+    const env = await setup()
+    const job = await confirmed(env, 'leftovers')
+    await reaches(env.jobs, job, 'succeeded')
+    await env.jobs.flush()
+    const outputs = path.join(env.dir, 'outputs', job)
+    await writeFile(path.join(outputs, 'response-1.bin'), '{"data":[{"url":"https://x/?sig=abc"}]}')
+    await writeFile(path.join(outputs, 'raw-1.bin'), 'raw')
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+    expect((await readdir(outputs)).sort()).toEqual(['img-0.png', 'thumb-0.webp'])
+  })
+
+  /** The saved state with the first item's size replaced, as a folder of large results has it. */
+  async function resizeFirstItem(env: Env, bytes: number, patch: object = {}): Promise<void> {
+    const file = path.join(env.dir, 'jobs.json')
+    const saved = JSON.parse(await readFile(file, 'utf8')) as {
+      jobs: { items: { bytes: number }[] }[]
+    }
+    saved.jobs[0]!.items[0]!.bytes = bytes
+    Object.assign(saved.jobs[0]!, patch)
+    await writeFile(file, JSON.stringify(saved))
+  }
+
+  it('gives the space of expired results back', async () => {
+    const env = await setup()
+    await reaches(env.jobs, await confirmed(env, 'large'), 'succeeded')
+    env.jobs.stop()
+    await env.jobs.flush()
+    await resizeFirstItem(env, PLUGIN_JOB_LIMITS.pluginLibraryBytes)
+    env.advance(20 * 60_000)
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+    await expect(submit({ ...env, jobs }, 'again')).resolves.toMatchObject({
+      state: 'awaitingConsent',
+    })
+  })
+
+  it('counts what unfinished jobs may still write', async () => {
+    const env = await setup()
+    const library = { collection: 'studio' }
+    await reaches(env.jobs, await confirmed(env, 'kept', library), 'succeeded')
+    env.jobs.stop()
+    await env.jobs.flush()
+    // Room for one job of four outputs, not for two.
+    const four = 4 * PLUGIN_JOB_LIMITS.maxOutputFileBytes
+    await resizeFirstItem(env, PLUGIN_JOB_LIMITS.pluginLibraryBytes - four - 1)
+
+    const running = Promise.withResolvers<JobExecuteReply>()
+    const jobs = new PluginJobs({ ...env.makeDeps(), executeJob: () => running.promise })
+    activeInstances.push(jobs)
+    await jobs.recover()
+    const next = { ...env, jobs }
+    const request = { prompt: 'four', count: 4 }
+    await reaches(jobs, await confirmed(next, 'first', { request }), 'submitting')
+    await expect(submit(next, 'second', { request })).rejects.toMatchObject({ code: 'too_large' })
+  })
+
+  it('names the format of the picture that stands in for a missing thumbnail', async () => {
+    const env = await setup()
+    const job = await confirmed(env, 'thumbnail')
+    await reaches(env.jobs, job, 'succeeded')
+    await env.jobs.flush()
+    const ref = env.jobs.get(PLUGIN, { job }).items[0]!.ref!
+    expect(await env.jobs.readOutputThumbnail(PLUGIN, ref)).toMatchObject({ mime: 'image/webp' })
+
+    await rm(path.join(env.dir, 'outputs', job, 'thumb-0.webp'))
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+    const original = await jobs.readOutputThumbnail(PLUGIN, ref)
+    expect(original).toMatchObject({ mime: 'image/png' })
+    expect(new Uint8Array(original!.bytes)).toEqual(SAMPLE_IMAGE.data)
   })
 })

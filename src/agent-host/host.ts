@@ -11438,9 +11438,10 @@ export class AgentHost {
         const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
         if (!origin) return null
         if (ref.startsWith('pjo_')) {
-          const outBytes = await this.pluginJobs.readOutputThumbnail(pluginId, ref)
-          if (!outBytes) return null
-          return { dataUrl: `data:image/webp;base64,${Buffer.from(outBytes).toString('base64')}` }
+          const output = await this.pluginJobs.readOutputThumbnail(pluginId, ref)
+          if (!output) return null
+          const base64 = Buffer.from(output.bytes).toString('base64')
+          return { dataUrl: `data:${output.mime};base64,${base64}` }
         }
         try {
           const bytes = Buffer.from(this.pluginMedia.thumbnail(origin, ref))

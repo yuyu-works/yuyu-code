@@ -3,7 +3,7 @@
 // crash/restart recovery without duplicate billing.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { HostEvent } from '@shared/agent-host'
 import { PluginCallError } from '@shared/plugin-host'
@@ -28,6 +28,7 @@ import {
 import { MEDIA_LIMITS, type ProcessedImage } from '@shared/plugin-media'
 import type { PlatformOperation, PlatformProfile, PluginPlatform } from '@shared/plugin-platform'
 import { hasPermission, type PluginSource } from '@shared/plugins'
+import { corruptName, renameWithRetry } from '../storage'
 import type { PluginCallContext } from './call'
 import type { MediaOrigin } from './media'
 
@@ -236,6 +237,13 @@ const RUNNING_STATES: ReadonlySet<PluginJobState> = new Set([
   'running',
   'downloading',
 ])
+const STATES: ReadonlySet<PluginJobState> = new Set([
+  'awaitingConsent',
+  'queued',
+  ...RUNNING_STATES,
+  ...TERMINAL_STATES,
+])
+const RESULT_FILE_RE = /^(?:img|thumb)-\d+\.(?:png|jpg|webp)$/
 
 function digest(...parts: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -251,18 +259,28 @@ function extForMime(mime: ProcessedImage['mime']): string {
   return 'png'
 }
 
-async function writeAtomicJson(filePath: string, data: unknown): Promise<void> {
+/** Flushes before the rename, so that a file in place is a whole one. Only the user can read it. */
+async function writeAtomic(filePath: string, data: string | Uint8Array): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true })
   const tmp = `${filePath}.${randomBytes(6).toString('hex')}.tmp`
-  await writeFile(tmp, JSON.stringify(data), { mode: 0o600 })
-  await rename(tmp, filePath)
+  try {
+    const file = await open(tmp, 'w', 0o600)
+    try {
+      await file.writeFile(data)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    await renameWithRetry(tmp, filePath)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
-async function writeAtomicBytes(filePath: string, bytes: Uint8Array): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${randomBytes(6).toString('hex')}.tmp`
-  await writeFile(tmp, bytes, { mode: 0o600 })
-  await rename(tmp, filePath)
+/** One that cannot be removed now is tried again at the next start. */
+async function removeLeftover(file: string): Promise<void> {
+  await rm(file, { force: true }).catch(() => {})
 }
 
 async function readJsonSafe<T>(filePath: string): Promise<T | null> {
@@ -272,6 +290,35 @@ async function readJsonSafe<T>(filePath: string): Promise<T | null> {
   } catch {
     return null
   }
+}
+
+function isStoredJob(value: unknown): value is StoredJob {
+  return (
+    isPlainRecord(value) &&
+    typeof value.job === 'string' &&
+    JOB_ID_RE.test(value.job) &&
+    typeof value.pluginId === 'string' &&
+    STATES.has(value.state as PluginJobState) &&
+    Array.isArray(value.items) &&
+    value.items.every(isPlainRecord) &&
+    Array.isArray(value.errors) &&
+    isPlainRecord(value.operationSpec)
+  )
+}
+
+function parseState(text: string): PersistedState | null {
+  let state: unknown
+  try {
+    state = JSON.parse(text)
+  } catch {
+    return null
+  }
+  return isPlainRecord(state) &&
+    state.version === 1 &&
+    Array.isArray(state.jobs) &&
+    state.jobs.every(isStoredJob)
+    ? (state as unknown as PersistedState)
+    : null
 }
 
 export class PluginJobs {
@@ -289,10 +336,14 @@ export class PluginJobs {
     { path: string; thumbPath: string; mime: string }
   >()
   private readonly submitTails = new Map<string, Promise<void>>()
+  private readonly retryTails = new Map<string, Promise<void>>()
   private persistChain = Promise.resolve()
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null
   private pumping = false
   private pumpAgain = false
   private stopped = false
+  /** What the saved jobs are is unknown, so none is taken and nothing is written over them. */
+  private unreadable = false
 
   constructor(private readonly deps: PluginJobsDeps) {
     this.now = deps.now ?? Date.now
@@ -306,7 +357,10 @@ export class PluginJobs {
     return path.join(this.deps.dir, 'pending-urls.json')
   }
 
-  private persist(): Promise<void> {
+  /** Saves the jobs, and resolves to whether they reached the disk. */
+  private persist(): Promise<boolean> {
+    if (this.unreadable) return Promise.resolve(false)
+    this.armSweep()
     const payload: PersistedState = {
       version: 1,
       jobs: [...this.jobs.values()],
@@ -314,28 +368,56 @@ export class PluginJobs {
       consentLog: Object.fromEntries(this.consentLog),
     }
     const urlsSnapshot = structuredClone(this.pendingUrls)
-    this.persistChain = this.persistChain
-      .then(async () => {
-        await writeAtomicJson(this.stateFile, payload)
-        await writeAtomicJson(this.pendingUrlsFile, urlsSnapshot)
-      })
-      .catch((error: unknown) => {
-        this.deps.log?.(
-          'warn',
-          `Failed to persist plugin jobs: ${error instanceof Error ? error.message : String(error)}`,
-        )
-      })
-    return this.persistChain
+    const saved = this.persistChain.then(async () => {
+      try {
+        await writeAtomic(this.stateFile, JSON.stringify(payload))
+        await writeAtomic(this.pendingUrlsFile, JSON.stringify(urlsSnapshot))
+        return true
+      } catch (error) {
+        this.warn('Failed to persist plugin jobs', error)
+        return false
+      }
+    })
+    this.persistChain = saved.then(() => {})
+    return saved
+  }
+
+  private warn(message: string, error: unknown): void {
+    this.deps.log?.('warn', `${message}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  /** The saved jobs, or null for none. A file with anything else in it is moved aside. */
+  private async readState(): Promise<PersistedState | null> {
+    let text: string
+    try {
+      text = await readFile(this.stateFile, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    const state = parseState(text)
+    if (state) return state
+    const aside = corruptName(this.stateFile, this.now())
+    await renameWithRetry(this.stateFile, aside)
+    this.deps.log?.('warn', `The saved plugin jobs are damaged; kept as ${path.basename(aside)}`)
+    return null
   }
 
   /** Loads persisted jobs & dedup table and reconciles interrupted states without duplicate billing. */
   async recover(): Promise<void> {
-    const stored = await readJsonSafe<PersistedState>(this.stateFile)
+    let stored: PersistedState | null
+    try {
+      stored = await this.readState()
+    } catch (error) {
+      this.unreadable = true
+      this.warn('Could not read the plugin jobs', error)
+      return
+    }
     const urls = await readJsonSafe<PendingUrlsStore>(this.pendingUrlsFile)
     if (urls && isPlainRecord(urls)) this.pendingUrls = urls
 
     const now = this.now()
-    if (stored && stored.version === 1 && Array.isArray(stored.jobs)) {
+    if (stored) {
       if (isPlainRecord(stored.dedup)) {
         for (const [k, v] of Object.entries(stored.dedup)) {
           if (v && typeof v.jobId === 'string' && typeof v.contentDigest === 'string') {
@@ -354,24 +436,19 @@ export class PluginJobs {
         }
       }
       for (const job of stored.jobs) {
-        if (!job || typeof job.job !== 'string') continue
         this.jobs.set(job.job, job)
         await this.reconcileOutputFiles(job)
       }
+    }
+    for (const name of await readdir(this.deps.dir).catch(() => [] as string[])) {
+      if (name.endsWith('.tmp')) await removeLeftover(path.join(this.deps.dir, name))
     }
 
     const toResumePoll: StoredJob[] = []
     const toResumeDownload: StoredJob[] = []
 
     for (const job of this.jobs.values()) {
-      // Purge expired temporary non-library results.
-      if (job.tempExpiresAt && job.tempExpiresAt <= now && !job.collection) {
-        await this.cleanupJobFiles(job.job, true)
-        job.items = job.items.map((item) =>
-          item.state === 'ready' ? { ...item, state: 'missing', ref: undefined } : item,
-        )
-        job.tempExpiresAt = undefined
-      }
+      if (this.resultsEnd(job) <= now) await this.dropResults(job)
 
       if (job.state === 'awaitingConsent') {
         if (!job.consentExpiresAt || job.consentExpiresAt <= now) {
@@ -423,6 +500,10 @@ export class PluginJobs {
   private async reconcileOutputFiles(job: StoredJob): Promise<void> {
     const outDir = path.join(this.deps.dir, 'outputs', job.job)
     const names = await readdir(outDir).catch(() => [] as string[])
+    // A crash can leave a response behind, which may hold signed links.
+    for (const name of names) {
+      if (!RESULT_FILE_RE.test(name)) await removeLeftover(path.join(outDir, name))
+    }
     for (const item of job.items) {
       if (item.state !== 'ready' || !item.ref) continue
       const match = names.find((name) => name.startsWith(`img-${item.index}.`))
@@ -442,18 +523,25 @@ export class PluginJobs {
    * cost confirmation card. Requires a live originating user action or trusted tool invocation.
    */
   submit(context: PluginCallContext, rawInput: unknown): Promise<PluginJobSubmitResult> {
-    const pluginId = context.pluginId
-    const prev = this.submitTails.get(pluginId) ?? Promise.resolve()
-    const run = prev.then(() => this.submitSerialized(context, rawInput))
+    return this.inTurn(this.submitTails, context.pluginId, () =>
+      this.submitSerialized(context, rawInput),
+    )
+  }
+
+  /** Runs `task` once the plugin's earlier ones in `tails` have settled. */
+  private inTurn<T>(
+    tails: Map<string, Promise<void>>,
+    pluginId: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const run = (tails.get(pluginId) ?? Promise.resolve()).then(task)
     const tail = run.then(
       () => {},
       () => {},
     )
-    this.submitTails.set(pluginId, tail)
+    tails.set(pluginId, tail)
     void tail.finally(() => {
-      if (this.submitTails.get(pluginId) === tail) {
-        this.submitTails.delete(pluginId)
-      }
+      if (tails.get(pluginId) === tail) tails.delete(pluginId)
     })
     return run
   }
@@ -464,6 +552,9 @@ export class PluginJobs {
   ): Promise<PluginJobSubmitResult> {
     if (this.stopped) {
       throw new PluginCallError('unavailable', 'Plugin host is stopping')
+    }
+    if (this.unreadable) {
+      throw new PluginCallError('unavailable', 'The saved jobs cannot be read')
     }
     const { pluginId, permissions, invocation } = context
     if (!this.deps.isDesktopApp()) {
@@ -643,7 +734,7 @@ export class PluginJobs {
         for (let i = 0; i < images.length; i++) {
           const img = images[i]!
           const filePath = path.join(inputDir, `ref-${i}.${extForMime(img.mime)}`)
-          await writeAtomicBytes(filePath, img.data)
+          await writeAtomic(filePath, img.data)
           inputFiles.push({ path: filePath, mime: img.mime, bytes: img.data.byteLength })
           thumbnails.push({
             index: i + 1,
@@ -852,7 +943,8 @@ export class PluginJobs {
     }
 
     if (input.allow) {
-      if (now - job.createdAt < PLUGIN_JOB_LIMITS.consentArmMs) {
+      const askedAt = job.consentExpiresAt - PLUGIN_JOB_LIMITS.consentTimeoutMs
+      if (now - askedAt < PLUGIN_JOB_LIMITS.consentArmMs) {
         throw new PluginCallError('busy', 'Confirmation button is not armed yet')
       }
       if (job.remoteMasked && input.revealConfirmed !== true) {
@@ -863,6 +955,10 @@ export class PluginJobs {
       }
       // Re-verify installation, permissions, and profile binding before accepting.
       const stillValid = await this.verifyStillAuthorized(job)
+      // Another answer, a cancellation or the timeout may have settled the card meanwhile.
+      if (this.currentState(job) !== 'awaitingConsent' || job.consentToken !== input.token) {
+        return { outcome: 'stale' }
+      }
       if (!stillValid) {
         this.clearConsentTimer(job.job)
         job.consentToken = undefined
@@ -945,14 +1041,22 @@ export class PluginJobs {
     if (!job || job.pluginId !== pluginId || !job.serverJobId || !job.operationSpec.poll) {
       return job && job.pluginId === pluginId ? this.toCardView(job) : null
     }
-    const wasRunning = RUNNING_STATES.has(job.state)
-    await this.runSinglePoll(job)
-    if (wasRunning && !RUNNING_STATES.has(job.state)) void this.pump()
+    // A settled job has nothing left to ask for, and a request under way answers for this one.
+    if (this.activeCalls.has(job.job)) return this.toCardView(job)
+    if (job.state === 'running') {
+      this.clearPollTimer(job.job)
+      await this.runPollLoop(job)
+    } else if (job.state === 'unknown') {
+      await this.runSinglePoll(job)
+    }
     return this.toCardView(job)
   }
 
   /** Resolves a verified job output thumbnail/image for a trusted local plugin page. */
-  async readOutputThumbnail(pluginId: string, ref: string): Promise<Uint8Array | null> {
+  async readOutputThumbnail(
+    pluginId: string,
+    ref: string,
+  ): Promise<{ mime: string; bytes: Uint8Array } | null> {
     const entry = this.outputFiles.get(ref)
     if (!entry) return null
     // Verify ownership across jobs
@@ -962,7 +1066,10 @@ export class PluginJobs {
         j.items.some((item) => item.ref === ref && item.state === 'ready'),
     )
     if (!owned) return null
-    return readFile(entry.thumbPath).catch(() => null)
+    const bytes = await readFile(entry.thumbPath).catch(() => null)
+    // The picture itself stands in for a thumbnail that is gone.
+    const mime = entry.thumbPath === entry.path ? entry.mime : 'image/webp'
+    return bytes && { mime, bytes }
   }
 
   /** Called when a plugin is disabled, updated, or uninstalled. */
@@ -1003,6 +1110,7 @@ export class PluginJobs {
     this.jobTimers.clear()
     for (const timer of this.pollTimers.values()) clearTimeout(timer)
     this.pollTimers.clear()
+    if (this.sweepTimer) clearTimeout(this.sweepTimer)
     for (const callId of this.activeCalls.values()) {
       try {
         this.deps.abortCall(callId)
@@ -1080,10 +1188,15 @@ export class PluginJobs {
           }
 
           // Atomically commit `submitting` to disk BEFORE dispatching to main so a crash after this
-          // point never duplicates a paid request on restart.
+          // point never duplicates a paid request on restart. Without that record nothing is sent.
           this.setState(candidate, 'submitting')
-          await this.persist()
-          void this.executeSubmitted(candidate)
+          const recorded = await this.persist()
+          if (recorded) {
+            void this.executeSubmitted(candidate)
+          } else if (this.currentState(candidate) === 'submitting') {
+            this.setState(candidate, 'failed', { failureCode: 'unavailable' })
+            await this.cleanupInputs(candidate)
+          }
         }
       } while (this.pumpAgain && !this.stopped)
     } finally {
@@ -1095,7 +1208,6 @@ export class PluginJobs {
     const callId = randomUUID()
     this.activeCalls.set(job.job, callId)
     const outDir = path.join(this.deps.dir, 'outputs', job.job)
-    await mkdir(outDir, { recursive: true })
 
     const jobTimer = setTimeout(() => {
       if (this.activeCalls.get(job.job) === callId) {
@@ -1106,6 +1218,9 @@ export class PluginJobs {
     this.jobTimers.set(job.job, jobTimer)
 
     try {
+      await mkdir(outDir, { recursive: true })
+      // The last point where a cancellation still means that nothing was sent.
+      if (this.stopped || job.state !== 'submitting') return
       const reply = await this.deps.executeJob({
         callId,
         jobId: job.job,
@@ -1129,7 +1244,7 @@ export class PluginJobs {
       })
 
       // Late reply MUST NEVER flip a cancelled job back to succeeded/partial.
-      if (this.stopped || job.state === 'cancelled') return
+      if (this.stopped || this.currentState(job) === 'cancelled') return
 
       if (reply.sent) job.sent = true
 
@@ -1167,7 +1282,7 @@ export class PluginJobs {
 
       await this.applyOutputs(job, reply.outputs ?? [])
     } catch {
-      if (!this.stopped && job.state !== 'cancelled') {
+      if (!this.stopped && this.currentState(job) !== 'cancelled') {
         this.setState(job, job.sent ? 'unknown' : 'failed', {
           failureCode: 'connection_failed',
         })
@@ -1227,7 +1342,6 @@ export class PluginJobs {
     const callId = randomUUID()
     this.activeCalls.set(job.job, callId)
     const outDir = path.join(this.deps.dir, 'outputs', job.job)
-    await mkdir(outDir, { recursive: true })
     const remaining =
       deadline !== undefined ? deadline - this.now() : PLUGIN_JOB_LIMITS.networkTimeoutMs
     const timeoutMs =
@@ -1235,6 +1349,7 @@ export class PluginJobs {
         ? Math.min(PLUGIN_JOB_LIMITS.networkTimeoutMs, remaining)
         : PLUGIN_JOB_LIMITS.networkTimeoutMs
     try {
+      await mkdir(outDir, { recursive: true })
       const reply = await this.deps.pollJob({
         callId,
         jobId: job.job,
@@ -1262,7 +1377,8 @@ export class PluginJobs {
         if (code === 'connection_failed' || code === 'timeout') {
           return false
         }
-        this.setState(job, 'failed', { failureCode: code })
+        // A check that fails says nothing of the job, which the service may still finish.
+        this.setState(job, 'unknown', { failureCode: code })
         await this.persist()
         return true
       }
@@ -1405,8 +1521,14 @@ export class PluginJobs {
     }
   }
 
-  private async retryDownloadInternal(job: StoredJob, index: number): Promise<void> {
-    if (job.state === 'cancelled' || job.state === 'awaitingConsent' || job.state === 'queued') {
+  /** Retries of a plugin run one after another, so a repeated one finds the item there. */
+  private retryDownloadInternal(job: StoredJob, index: number): Promise<void> {
+    return this.inTurn(this.retryTails, job.pluginId, () => this.retryInTurn(job, index))
+  }
+
+  private async retryInTurn(job: StoredJob, index: number): Promise<void> {
+    if (job.items.some((item) => item.index === index && item.state === 'ready')) return
+    if (job.state === 'cancelled' || !TERMINAL_STATES.has(job.state)) {
       throw new PluginCallError('invalid_params', 'Job cannot retry download in its current state')
     }
     const entry = this.pendingUrls[job.job]?.[String(index)]
@@ -1490,8 +1612,8 @@ export class PluginJobs {
     const imgPath = path.join(outDir, `img-${index}.${extForMime(image.mime)}`)
     const thumbPath = path.join(outDir, `thumb-${index}.webp`)
     // Write image + thumbnail atomically BEFORE updating the job record.
-    await writeAtomicBytes(imgPath, image.data)
-    await writeAtomicBytes(thumbPath, image.thumbnail)
+    await writeAtomic(imgPath, image.data)
+    await writeAtomic(thumbPath, image.thumbnail)
     const ref = 'pjo_' + randomBytes(18).toString('base64url')
     this.outputFiles.set(ref, { path: imgPath, thumbPath, mime: image.mime })
     return {
@@ -1517,11 +1639,7 @@ export class PluginJobs {
     const wasRunning = RUNNING_STATES.has(job.state)
     const wasSent = job.sent || wasRunning
     this.clearConsentTimer(job.job)
-    const pollTimer = this.pollTimers.get(job.job)
-    if (pollTimer) {
-      clearTimeout(pollTimer)
-      this.pollTimers.delete(job.job)
-    }
+    this.clearPollTimer(job.job)
     job.consentToken = undefined
     const activeCall = this.activeCalls.get(job.job)
     if (activeCall) {
@@ -1576,12 +1694,17 @@ export class PluginJobs {
     let pluginItems = 0
     let hostBytes = 0
     for (const j of this.jobs.values()) {
-      const used = j.items.reduce((sum, item) => sum + (item.bytes ?? 0), 0)
-      const count = j.items.filter((i) => i.state === 'ready').length
+      const ready = j.items.filter((item) => item.state === 'ready')
+      // What an unfinished job may still write is taken already.
+      const open = TERMINAL_STATES.has(j.state) ? 0 : Math.max(0, j.maxOutputs - ready.length)
+      const used = ready.reduce(
+        (sum, item) => sum + (item.bytes ?? 0),
+        open * PLUGIN_JOB_LIMITS.maxOutputFileBytes,
+      )
       hostBytes += used
       if (j.pluginId === pluginId) {
         pluginBytes += used
-        pluginItems += count
+        pluginItems += ready.length + open
       }
     }
     if (
@@ -1616,6 +1739,12 @@ export class PluginJobs {
     this.consentTimers.delete(jobId)
   }
 
+  private clearPollTimer(jobId: string): void {
+    const timer = this.pollTimers.get(jobId)
+    if (timer) clearTimeout(timer)
+    this.pollTimers.delete(jobId)
+  }
+
   private expireConsent(job: StoredJob): void {
     if (job.state !== 'awaitingConsent') return
     this.clearConsentTimer(job.job)
@@ -1625,13 +1754,65 @@ export class PluginJobs {
     this.notifyConsentSettled(job.job, 'expired')
   }
 
-  private purgeExpiredPendingUrls(now: number): void {
+  /** Forgets the links that ran out, and returns the jobs they were of. */
+  private purgeExpiredPendingUrls(now: number): string[] {
+    const jobs: string[] = []
     for (const [jobId, entries] of Object.entries(this.pendingUrls)) {
-      for (const [idx, entry] of Object.entries(entries)) {
-        if (entry.expiresAt <= now) delete entries[idx]
-      }
+      const expired = Object.keys(entries).filter((idx) => entries[idx]!.expiresAt <= now)
+      if (expired.length) jobs.push(jobId)
+      for (const idx of expired) delete entries[idx]
       if (Object.keys(entries).length === 0) delete this.pendingUrls[jobId]
     }
+    return jobs
+  }
+
+  /** When a job's results are due to go: never for a library's, nor while more are fetched. */
+  private resultsEnd(job: StoredJob): number {
+    return job.collection || RUNNING_STATES.has(job.state)
+      ? Infinity
+      : (job.tempExpiresAt ?? Infinity)
+  }
+
+  private async dropResults(job: StoredJob): Promise<void> {
+    job.tempExpiresAt = undefined
+    job.items = job.items.map((item) => {
+      if (item.state !== 'ready') return item
+      if (item.ref) this.outputFiles.delete(item.ref)
+      return { ...item, state: 'missing', ref: undefined, bytes: undefined }
+    })
+    await this.cleanupJobFiles(job.job, true)
+  }
+
+  /** Sets the one timer for the next temporary result or signed link that runs out. */
+  private armSweep(): void {
+    if (this.sweepTimer) clearTimeout(this.sweepTimer)
+    this.sweepTimer = null
+    const next = Math.min(
+      ...[...this.jobs.values()].map((job) => this.resultsEnd(job)),
+      ...Object.values(this.pendingUrls).flatMap((entries) =>
+        Object.values(entries).map((entry) => entry.expiresAt),
+      ),
+    )
+    if (this.stopped || next === Infinity) return
+    this.sweepTimer = setTimeout(() => void this.sweep(), Math.max(0, next - this.now()))
+    this.sweepTimer.unref?.()
+  }
+
+  private async sweep(): Promise<void> {
+    const now = this.now()
+    const changed = new Set(this.purgeExpiredPendingUrls(now))
+    for (const job of this.jobs.values()) {
+      if (this.resultsEnd(job) > now) continue
+      await this.dropResults(job)
+      changed.add(job.job)
+    }
+    for (const id of changed) {
+      const job = this.jobs.get(id)
+      if (!job) continue
+      this.touch(job)
+      this.broadcastJob(job)
+    }
+    await this.persist()
   }
 
   private async cleanupInputs(job: StoredJob): Promise<void> {
