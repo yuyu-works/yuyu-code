@@ -3,7 +3,12 @@
 // dispatch pipeline, offline pending queues, concurrency/daily/plan guardrails,
 // event-driven merged reports, and @Bot handoff flows.
 
-import { template, type NoticeTemplates, type ErrorTemplate } from '@shared/message-templates'
+import {
+  template,
+  type ErrorTemplate,
+  type MessageTemplate,
+  type NoticeTemplates,
+} from '@shared/message-templates'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { realpathSync, type Stats } from 'node:fs'
 import { lstat, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
@@ -337,7 +342,7 @@ import {
 } from '../errors'
 import { checkWorktreeBase } from '../worktrees/names'
 import { validateTargetWorktreeRepositories } from '../worktrees/task-folder'
-import { t, tEnglish, tYuyu } from '../i18n'
+import { t, tEnglish, titled, tYuyu } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
@@ -1280,6 +1285,17 @@ function setWorkError(
   request.errorParams = errorParams
 }
 
+/** What a job waits on the user for, with the template of a title Kettu wrote. */
+interface WaitingTitle {
+  title: string
+  titleTemplate?: MessageTemplate
+}
+
+function setWaitingTitle(request: BotRequest, waiting: WaitingTitle | null): void {
+  request.waitingTitle = waiting?.title ?? null
+  request.waitingTitleTemplate = waiting?.titleTemplate
+}
+
 /** 显式返工重新武装前的任务字段快照，用于失败回滚与并发防覆盖。 */
 interface BotRequestReworkSnapshot extends ErrorTemplate {
   token: symbol
@@ -2074,7 +2090,7 @@ export class BotManager {
       botRequestId: string
       mainSessionId: string
       entryId: string
-      title: string
+      waiting: WaitingTitle
     }
   >()
   /** Index of escalated work-session requests by permission requestId for fast answer routing. */
@@ -8437,7 +8453,7 @@ export class BotManager {
       chatSessionId: this.chatSessionOfRequest(bot, req),
       escalatedSessionId: null,
       escalatedEntryId: null,
-      waitingTitle: null,
+      waiting: null,
       wakeDispatched: false,
     }
 
@@ -8657,8 +8673,8 @@ export class BotManager {
     })
     return {
       entryId: tracked.escalatedEntryId ?? '',
-      title:
-        tracked.waitingTitle ?? defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle),
+      title: (tracked.waiting ?? workWaitingTitle(tracked.snapshot, tracked.workSessionTitle))
+        .title,
     }
   }
 
@@ -8821,8 +8837,8 @@ export class BotManager {
       const assistant = this.assistantAsking(req)
       let changed = false
       if (nextEscalated) {
-        if (req.waitingTitle !== nextEscalated.waitingTitle) {
-          req.waitingTitle = nextEscalated.waitingTitle
+        if (req.waitingTitle !== nextEscalated.waiting?.title) {
+          setWaitingTitle(req, nextEscalated.waiting)
           changed = true
         }
         if (req.escalatedEntryId !== nextEscalated.escalatedEntryId) {
@@ -9082,7 +9098,7 @@ export class BotManager {
       workSessionId: info.workSessionId,
       workSessionTitle: info.workSessionTitle,
       botId: info.botId,
-      waitingTitle: info.app.name,
+      waiting: { title: info.app.name },
       mirror: (mainSessionId) =>
         this.deps.sessions.mirrorComputerAppToBotMain?.(
           mainSessionId,
@@ -9108,7 +9124,7 @@ export class BotManager {
       workSessionId: info.workSessionId,
       workSessionTitle: info.workSessionTitle,
       botId: info.botId,
-      waitingTitle: 'Computer Use setup',
+      waiting: titled('bot.work.computerSetup'),
       mirror: (mainSessionId) =>
         this.deps.sessions.mirrorComputerSetupToBotMain?.(
           mainSessionId,
@@ -9126,7 +9142,7 @@ export class BotManager {
       workSessionId: string
       workSessionTitle: string
       botId: string
-      waitingTitle: string
+      waiting: WaitingTitle
       mirror: (mainSessionId: string) => Promise<string | null>
     },
   ): Promise<void> {
@@ -9161,12 +9177,12 @@ export class BotManager {
       botRequestId: req?.id ?? '',
       mainSessionId,
       entryId,
-      title: params.waitingTitle,
+      waiting: params.waiting,
     })
     if (!req) return
     const prevStatus = req.status
     req.status = 'waiting_user'
-    req.waitingTitle = params.waitingTitle
+    setWaitingTitle(req, params.waiting)
     req.escalatedEntryId = entryId
     req.escalatedSessionId = mainSessionId
     req.updatedAt = this.now()
@@ -9198,12 +9214,12 @@ export class BotManager {
     )
     let changed = false
     if (nextPerm) {
-      req.waitingTitle = nextPerm.waitingTitle
+      setWaitingTitle(req, nextPerm.waiting)
       req.escalatedEntryId = nextPerm.escalatedEntryId
       req.escalatedSessionId = nextPerm.escalatedSessionId
       changed = true
     } else if (nextComp) {
-      req.waitingTitle = nextComp.title
+      setWaitingTitle(req, nextComp.waiting)
       req.escalatedEntryId = nextComp.entryId
       req.escalatedSessionId = nextComp.mainSessionId
       changed = true
@@ -9278,7 +9294,7 @@ export class BotManager {
 
   private async escalateTrackedPermission(
     tracked: TrackedWorkPermission,
-    options?: { title?: string; reason?: string },
+    options?: Partial<WaitingTitle> & { reason?: string },
   ): Promise<void> {
     const key = workPermissionKey(tracked.workSessionId, tracked.snapshot.requestId)
     if (this.workPermissions.get(key) !== tracked) return
@@ -9286,9 +9302,10 @@ export class BotManager {
     const bot = this.bots.get(tracked.botId)
     const req = this.requests.get(tracked.botRequestId)
     if (!bot || !req) return
-    const waitingTitle =
-      options?.title?.trim().slice(0, 120) ||
-      defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
+    const title = options?.title?.trim().slice(0, 120)
+    const waiting = title
+      ? { title, titleTemplate: options?.titleTemplate }
+      : workWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
     let mainSessionId = this.assistantChatOfJob(req)
     let entryId = mainSessionId
       ? await this.addWorkCard(mainSessionId, tracked, options?.reason, bot)
@@ -9340,12 +9357,12 @@ export class BotManager {
     tracked.state = 'escalated'
     tracked.escalatedSessionId = mainSessionId
     tracked.escalatedEntryId = entryId
-    tracked.waitingTitle = waitingTitle
+    tracked.waiting = waiting
     this.escalatedByRequestId.set(tracked.snapshot.requestId, tracked)
 
     const prevStatus = req.status
     req.status = 'waiting_user'
-    req.waitingTitle = waitingTitle
+    setWaitingTitle(req, waiting)
     req.escalatedEntryId = entryId
     req.escalatedSessionId = mainSessionId
     req.updatedAt = this.now()
@@ -13124,9 +13141,7 @@ export class BotManager {
     tracked.state = 'handling'
     tracked.escalatedEntryId = null
     tracked.escalatedSessionId = null
-    await this.escalateTrackedPermission(tracked, {
-      ...(tracked.waitingTitle ? { title: tracked.waitingTitle } : {}),
-    })
+    await this.escalateTrackedPermission(tracked, tracked.waiting ?? {})
   }
 
   /** Restores the archived chat whose session is `sessionId`; false when no Bot keeps it. */
@@ -22359,7 +22374,7 @@ export class BotManager {
             this.clearTrackedWorkPermissionsSync(request, 'withdrawn')
             const remainingEscalated = this.firstEscalatedWorkPermission(request.sessionId)
             if (remainingEscalated) {
-              request.waitingTitle = remainingEscalated.waitingTitle
+              setWaitingTitle(request, remainingEscalated.waiting)
               request.escalatedEntryId = remainingEscalated.escalatedEntryId
               request.escalatedSessionId = remainingEscalated.escalatedSessionId
               keepWaitingForInFlightAnswer =
@@ -25921,7 +25936,7 @@ interface TrackedWorkPermission {
   /** Where the card was added, which can be the main chat after its own chat was archived. */
   escalatedSessionId: string | null
   escalatedEntryId: string | null
-  waitingTitle: string | null
+  waiting: WaitingTitle | null
   wakeDispatched: boolean
 }
 
@@ -26063,19 +26078,28 @@ function isWorkPermissionAlreadySettledError(error: unknown): boolean {
   return candidate.code === 'not_found' || candidate.data?.reason === ALREADY_ANSWERED
 }
 
-function defaultWorkWaitingTitle(
+function workWaitingTitle(
   snapshot: BotWorkPermissionSnapshot,
   fallbackTitle: string,
-): string {
-  const firstQuestion = snapshot.permission.questions?.[0]
-  if (firstQuestion?.header?.trim()) return firstQuestion.header.trim().slice(0, 120)
-  if (firstQuestion?.question?.trim()) return firstQuestion.question.trim().slice(0, 120)
-  if (snapshot.permission.plan !== undefined) return `Review plan · ${fallbackTitle}`.slice(0, 120)
-  if (snapshot.permission.elicitation) {
-    return `${snapshot.permission.elicitation.server} · ${snapshot.toolTitle}`.slice(0, 120)
+): WaitingTitle {
+  const { permission, toolTitle, toolTitleTemplate } = snapshot
+  const cut = (text = '') => text.trim().slice(0, 120)
+  const question = permission.questions?.[0]
+  const asked = cut(question?.header) || cut(question?.question)
+  if (asked) return { title: asked }
+  if (permission.plan !== undefined) {
+    return titled('bot.work.reviewPlan', { title: cut(fallbackTitle) })
   }
-  if (snapshot.toolTitle.trim()) return snapshot.toolTitle.trim().slice(0, 120)
-  return fallbackTitle.slice(0, 120)
+  if (permission.elicitation) {
+    const { server } = permission.elicitation
+    return {
+      title: cut(`${server} · ${toolTitle}`),
+      titleTemplate:
+        toolTitleTemplate && template('joined.dot', { first: server, rest: toolTitleTemplate }),
+    }
+  }
+  const title = cut(toolTitle)
+  return title ? { title, titleTemplate: toolTitleTemplate } : { title: cut(fallbackTitle) }
 }
 
 /** What a work session's request asks, drawn as an event line in the chat it wakes. */

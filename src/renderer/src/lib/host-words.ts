@@ -3,6 +3,7 @@
 // it was. Called as the text is shown, so that it follows a switch of language.
 
 import type { AgentStatus } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
 import type { MessageTemplate } from '@shared/message-templates'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import { codedText, listText, marketReason, ruleText, templateText } from '@shared/template-text'
@@ -80,6 +81,14 @@ export function optionName(
 export function toolTitle(tool: { title: string; titleTemplate?: MessageTemplate | null }): string {
   const locale = currentLocale()
   return templateText(tool.titleTemplate, locale) ?? displayToolTitle(tool.title, locale)
+}
+
+/** What a Bot's job waits on the user for, or null for one that says nothing. */
+export function waitingWords(
+  request: Pick<BotRequest, 'waitingTitle' | 'waitingTitleTemplate'>,
+): string | null {
+  const { waitingTitle: title, waitingTitleTemplate: titleTemplate } = request
+  return title ? toolTitle({ title, titleTemplate }) : null
 }
 
 /** What a tool's text says: the access an agent asks for is a list, worded here. */

@@ -1,5 +1,3 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
-import { currentLocale } from '@renderer/lib/i18n'
 import {
   memo,
   useCallback,
@@ -91,7 +89,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
-import { hostWords } from '@renderer/lib/host-words'
+import { hostWords, waitingWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -1754,8 +1752,7 @@ function TaskRow({
       ? t('tasks.interruptedMeta')
       : choosing
         ? request.delivery?.summary || request.title
-        : displayToolTitle(request.waitingTitle ?? '', currentLocale()) ||
-          t('tasks.approvalWaitingHint')
+        : (waitingWords(request) ?? t('tasks.approvalWaitingHint'))
 
     return (
       <div
@@ -2552,7 +2549,7 @@ function TaskDetail({
   const workingDetail = interruptedWaiting
     ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
     : approvalWaiting || released
-      ? displayToolTitle(request.waitingTitle ?? t('tasks.steps.waitingAnswer'), currentLocale())
+      ? (waitingWords(request) ?? t('tasks.steps.waitingAnswer'))
       : sessionLost
         ? t('tasks.stepSessionLost')
         : status === 'failed' || status === 'cancelled' || status === 'expired'

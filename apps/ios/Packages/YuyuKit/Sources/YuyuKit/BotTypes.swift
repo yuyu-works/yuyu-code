@@ -2022,6 +2022,8 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   public var queueAt: Double?
   public var inPlace: Bool?
   public var waitingTitle: String?
+  /// For a waiting title Kettu wrote; counts only beside one. See `shownWaitingTitle`.
+  public var waitingTitleTemplate: HostMessage?
   public var escalatedEntryId: String?
   public var escalatedSessionId: String?
   public var delivery: BotDelivery?
@@ -2201,6 +2203,7 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     queueAt = try c.decodeIfPresent(Double.self, forKey: .queueAt)
     inPlace = try c.decodeIfPresent(Bool.self, forKey: .inPlace)
     waitingTitle = try c.decodeIfPresent(String.self, forKey: .waitingTitle)
+    waitingTitleTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .waitingTitleTemplate)
     escalatedEntryId = try c.decodeIfPresent(String.self, forKey: .escalatedEntryId)
     escalatedSessionId = try c.decodeIfPresent(String.self, forKey: .escalatedSessionId)
     delivery = try? c.decodeIfPresent(BotDelivery.self, forKey: .delivery)

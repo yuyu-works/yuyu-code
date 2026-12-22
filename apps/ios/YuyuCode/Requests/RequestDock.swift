@@ -327,7 +327,7 @@ enum PermissionSubject {
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
     case .search, .fetch, .think:
       let subject = tool.semanticSubject
-      return subject.isEmpty ? tool.title : subject
+      return subject.isEmpty ? tool.displayTitle : subject
     default:
       return tool.rawInput ?? tool.displayTitle
     }

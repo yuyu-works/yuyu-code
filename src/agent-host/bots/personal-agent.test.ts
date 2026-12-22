@@ -1849,7 +1849,7 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
   })
 
   /** An assistant whose chat handed a quote to Quotes, whose work asks the user something. */
-  async function handOutAndAsk(requestId: string) {
+  async function handOutAndAsk(requestId: string, asked: Partial<BotWorkPermissionSnapshot> = {}) {
     const assistant = await manager.create({
       name: 'My Assistant',
       handle: 'me',
@@ -1870,7 +1870,10 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       text: 'Quote Acme from the January price list.',
     })
     const job = (await manager.list()).requests.find((item) => item.id === handed.requestId)!
-    await manager.onWorkPermissionRequested(question(job.sessionId!, quotes.id, requestId))
+    await manager.onWorkPermissionRequested({
+      ...question(job.sessionId!, quotes.id, requestId),
+      ...asked,
+    })
     return { assistant, quotes, own: own.sessionId, chat: chat.sessionId, job }
   }
 
@@ -1943,6 +1946,27 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       await manager.answerEscalatedWorkRequest(own, 'ask-2', { optionId: 'without' })
       expect((await requestOf(job.id)).status, how).toBe('running')
     }
+  })
+
+  it('keeps the key of what a job waits on when its question moves', async () => {
+    const toolTitle = 'https network access to example.com'
+    const toolTitleTemplate = {
+      key: 'codex.approval.networkTitle',
+      params: { protocol: 'https', host: 'example.com' },
+    } as const
+    const options = [{ id: 'once', name: 'Allow once', kind: 'allow_once' as const }]
+    const permission = { requestId: 'ask-4', options }
+    const { own, chat, job } = await handOutAndAsk('ask-4', {
+      toolTitle,
+      toolTitleTemplate,
+      permission,
+    })
+    const waits = { waitingTitle: toolTitle, waitingTitleTemplate: toolTitleTemplate }
+    expect(await requestOf(job.id)).toMatchObject({ ...waits, escalatedSessionId: chat })
+
+    await manager.setPersonal({ botId: null })
+    expect(await requestOf(job.id)).toMatchObject({ ...waits, escalatedSessionId: own })
+    expect(addWorkRequestSpy.mock.calls.at(-1)?.[1]).toMatchObject({ toolTitle, toolTitleTemplate })
   })
 
   it('leaves a job another Bot handed out to the chat of the Bot doing it', async () => {
