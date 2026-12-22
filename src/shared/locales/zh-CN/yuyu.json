@@ -948,7 +948,6 @@
       "working": "{{count}} 件在做",
       "queued": "{{count}} 件排队",
       "waitingHost": "{{count}} 件等电脑",
-      "needsYou_one": "{{count}} 件等你",
       "needsYou_other": "{{count}} 件等你",
       "failed": "{{count}} 件没做成",
       "done": "{{count}} 件交回了"
@@ -1120,7 +1119,6 @@
       "scopeOverviewTitle": "当前可自动派活的常驻 Bot",
       "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；私密或关闭自动派活的 Bot 会跳过。",
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
-      "scopeOverviewSkipped_one": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）",
       "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
     }
   }
