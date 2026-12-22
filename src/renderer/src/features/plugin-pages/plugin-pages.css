@@ -1892,10 +1892,8 @@
 }
 
 .kpp-cost-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
   padding: 1px 6px;
+  overflow-wrap: anywhere;
   border: var(--hairline) solid var(--border-default);
   border-radius: var(--radius-xs);
   background: var(--bg-surface);
