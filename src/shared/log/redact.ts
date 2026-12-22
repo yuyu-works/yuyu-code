@@ -12,13 +12,14 @@ const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const AUTH_HEADER =
-  /\b((?:(?:proxy-)?authorization|x-goog-api-key|x-api-key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;]+/gi
+  /\b((?:(?:proxy-)?authorization|x-goog-api-key|x-api-key|yuyu-session-proof)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;]+/gi
 const HTTP_URL = /\bhttps?:\/\/[^\s"\\<>]+/gi
 const SIGNATURE_PARAM =
   /[?&](?:sig|sign|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|x-oss-signature|x-cos-signature|ossaccesskeyid|auth_key)=/i
 const PARAM_WITH_PROSE = /^[^=]+=[\x21-\x7e]+([\p{Script=Han}\u3000-\u303f\uff00-\uffef]+)$/u
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
+const YUYU_TOKEN = /\byc[ar]_[A-Za-z0-9_-]{16,}/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
 // Tried only at the first `eyJ` in a run of such characters: where it fails, a later one does too.
 const JWT =
@@ -193,6 +194,7 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
       .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
       .replace(API_KEY, REDACTED)
       .replace(GITHUB_TOKEN, REDACTED)
+      .replace(YUYU_TOKEN, REDACTED)
       .replace(AWS_KEY, REDACTED)
       .replace(JWT, REDACTED)
       .replace(SIGN_IN_PARAM, (_, prefix: string) => `${prefix}${REDACTED}`)
