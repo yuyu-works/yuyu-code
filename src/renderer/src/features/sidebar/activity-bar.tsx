@@ -48,6 +48,7 @@ import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
 import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
+import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -293,10 +294,12 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
 
 function ActivityMoreButton({
   nav,
+  pluginEntries,
   signalsInput,
   tabIndex,
 }: {
   nav: SidebarNavModel
+  pluginEntries: ReturnType<typeof usePluginSidebarEntries>
   signalsInput: ActivityPageSignalsInput
   tabIndex: number
 }) {
@@ -306,13 +309,14 @@ function ActivityMoreButton({
     () => resolveHiddenPagesBadge(nav.hiddenPages, signalsInput),
     [nav.hiddenPages, signalsInput],
   )
+  const pluginActive = pluginEntries.hidden.some((entry) => entry.key === pluginEntries.activeKey)
   const button = (
     <button
       type="button"
       data-ab-item="more"
       tabIndex={tabIndex}
       aria-label={t('nav.moreAria')}
-      aria-current={nav.moreActive ? 'page' : undefined}
+      aria-current={nav.moreActive || pluginActive ? 'page' : undefined}
       data-open={open ? '' : undefined}
       className="kettu-ab-btn"
     >
@@ -330,6 +334,9 @@ function ActivityMoreButton({
         marketplaceSignal={nav.marketplaceSignal}
         onOpenMarketplace={nav.openMarketplaceSmart}
         onOpenChange={setOpen}
+        pluginPages={pluginEntries.hidden}
+        activePluginKey={pluginEntries.activeKey}
+        pluginHostId={pluginEntries.hostId}
       />
       <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
         <span>{nav.labels.more}</span>
@@ -472,6 +479,8 @@ function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
 export function ActivityBar() {
   const { t } = useTranslation('sidebar')
   const nav = useSidebarNavModel()
+  const pluginEntries = usePluginSidebarEntries()
+  const hasMore = nav.hiddenPages.length > 0 || pluginEntries.hidden.length > 0
   const usageDetail = useUsageTooltipText()
   const barRef = useRef<HTMLElement>(null)
   const [focusedItem, setFocusedItem] = useState<string>('newSession')
@@ -542,7 +551,7 @@ export function ActivityBar() {
     const valid = new Set<string>([
       'newSession',
       ...nav.visiblePages,
-      ...(nav.hiddenPages.length > 0 ? ['more'] : []),
+      ...(hasMore ? ['more'] : []),
       'insecure',
       'lockWeb',
       'planRing',
@@ -553,7 +562,7 @@ export function ActivityBar() {
     if (valid.has(focusedItem)) return focusedItem
     if (nav.active && valid.has(nav.active)) return nav.active
     return 'newSession'
-  }, [focusedItem, nav.active, nav.hiddenPages.length, nav.visiblePages])
+  }, [focusedItem, hasMore, nav.active, nav.visiblePages])
 
   const tabIndexOf = (id: string) => (tabStop === id ? 0 : -1)
   const isDragging = dragPreview !== null
@@ -616,8 +625,13 @@ export function ActivityBar() {
             )
           })}
         </SortableList>
-        {nav.hiddenPages.length > 0 && (
-          <ActivityMoreButton nav={nav} signalsInput={signalsInput} tabIndex={tabIndexOf('more')} />
+        {hasMore && (
+          <ActivityMoreButton
+            nav={nav}
+            pluginEntries={pluginEntries}
+            signalsInput={signalsInput}
+            tabIndex={tabIndexOf('more')}
+          />
         )}
       </div>
 
