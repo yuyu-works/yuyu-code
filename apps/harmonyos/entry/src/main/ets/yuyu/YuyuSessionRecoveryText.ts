@@ -102,6 +102,33 @@ export function botWorkStartFailedTitleText(language: string, authRequired: bool
   return isZh(language) ? '失败' : 'Failed';
 }
 
+/**
+ * What RateLimitCard's buttons do and when: "Retry with" runs the stopped turn now, a switched agent
+ * waits for the next message. The desktop's words (`session.limitReached`) with the moment added.
+ */
+export function limitCardNoteText(
+  language: string,
+  canSwitchAgent: boolean,
+  backupName: string,
+  backupPercent: number | null,
+): string {
+  const zh = isZh(language);
+  if (backupName.length > 0) {
+    const left = backupPercent === null ? '' : (zh ? `（剩余 ${backupPercent}%）` : ` (${backupPercent}% left)`);
+    return zh
+      ? `检测到同模型可用账号 ${backupName}${left}，可以马上重试。切换智能体则从你的下一条消息开始。`
+      : `Same-model account ${backupName} is ready${left} and can retry now. Another agent takes over from your next message.`;
+  }
+  if (canSwitchAgent) {
+    return zh
+      ? '可以换一个智能体在这个会话里继续，从你的下一条消息开始。'
+      : 'Another agent can carry on in this session from your next message.';
+  }
+  return zh
+    ? '可等待限额重置，或打开用量查看各账号额度。'
+    : 'Wait for the limit to reset, or view usage across your accounts.';
+}
+
 /** Localized window heading for RateLimitCard, including 5h, 7d, and quota pool stops. */
 export function rateLimitWindowNameText(language: string, window: string, fallbackLabel: string): string {
   const zh = isZh(language);
