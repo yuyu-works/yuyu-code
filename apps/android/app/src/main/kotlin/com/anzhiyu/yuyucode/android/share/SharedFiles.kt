@@ -80,25 +80,39 @@ internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
     return SharedCopies(files, tooLarge, unreadable)
 }
 
-/** Moves a cached share copy into persistent filesDir so offline pending shares survive cache eviction. */
-internal fun SharedFile.promoteToPersistentShareCopy(context: Context): SharedFile {
-    val src = File(path)
-    val persistentRoot = File(context.filesDir, PERSISTENT_FOLDER)
+/**
+ * Copies a cached share file into a persistent directory so offline pending shares survive cache
+ * eviction, while keeping the original cache copy intact so ShareActivity retries or target
+ * switches never lose attachments.
+ */
+internal fun promoteShareFileToPersistentDir(
+    sharedFile: SharedFile,
+    cacheRoot: File,
+    persistentRoot: File,
+): SharedFile {
+    val src = File(sharedFile.path)
     val persistentCanonical = persistentRoot.canonicalPath + File.separator
-    if (src.canonicalPath.startsWith(persistentCanonical)) return this
-    val cacheRoot = File(context.cacheDir, FOLDER).canonicalPath + File.separator
-    if (!src.canonicalPath.startsWith(cacheRoot) || !src.isFile) return this
+    if (src.canonicalPath.startsWith(persistentCanonical)) return sharedFile
+    val cacheCanonical = cacheRoot.canonicalPath + File.separator
+    if (!src.canonicalPath.startsWith(cacheCanonical) || !src.isFile) return sharedFile
     val targetDir = File(persistentRoot, UUID.randomUUID().toString()).apply { mkdirs() }
     val target = File(targetDir, src.name)
     return try {
         src.copyTo(target, overwrite = true)
-        discard(context)
-        copy(path = target.path)
+        sharedFile.copy(path = target.path)
     } catch (_: Exception) {
         targetDir.deleteRecursively()
-        this
+        sharedFile
     }
 }
+
+/** Copies a cached share copy into persistent filesDir so offline pending shares survive cache eviction. */
+internal fun SharedFile.promoteToPersistentShareCopy(context: Context): SharedFile =
+    promoteShareFileToPersistentDir(
+        sharedFile = this,
+        cacheRoot = File(context.cacheDir, FOLDER),
+        persistentRoot = File(context.filesDir, PERSISTENT_FOLDER),
+    )
 
 private fun isAllowedShareCopy(context: Context, target: File): Boolean {
     val canonical = runCatching { target.canonicalPath }.getOrNull() ?: return false

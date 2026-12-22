@@ -1943,7 +1943,7 @@ class AppModel(val context: Context) {
         val persistentFiles = withContext(Dispatchers.IO) {
             sharedFiles.map { it.promoteToPersistentShareCopy(context) }
         }
-        return pendingBotShareDispatcher.submit(
+        val outcome = pendingBotShareDispatcher.submit(
             hostId = hostId,
             hostName = hostName,
             botId = botId,
@@ -1951,7 +1951,20 @@ class AppModel(val context: Context) {
             text = text,
             sharedFiles = persistentFiles,
             accountId = currentSignedInAccountId(),
+            discardOnImmediateFailure = true,
         )
+        // Once sent or persisted in the outbox, discard the temporary cacheDir copies (keeping them
+        // intact on immediate failure so ShareActivity can retry or switch destination safely).
+        if (outcome !is SubmitBotShareOutcome.Failed && sharedFiles.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                sharedFiles.forEachIndexed { idx, src ->
+                    if (persistentFiles.getOrNull(idx)?.path != src.path) {
+                        src.discard(context)
+                    }
+                }
+            }
+        }
+        return outcome
     }
 
     /** Retries a queued or failed locally stored Bot share on demand. */

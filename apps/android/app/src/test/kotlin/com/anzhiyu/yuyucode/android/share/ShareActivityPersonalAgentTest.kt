@@ -97,4 +97,58 @@ class ShareActivityPersonalAgentTest {
             ),
         )
     }
+
+    @Test
+    fun `promoting shared file preserves original cache copy and immediate failure leaves no orphan outbox row`() = kotlinx.coroutines.test.runTest {
+        val root = java.nio.file.Files.createTempDirectory("yuyu-share-promote").toFile()
+        try {
+            val cacheRoot = java.io.File(root, "shared-in")
+            val persistentRoot = java.io.File(root, "pending-share-files")
+            val srcDir = java.io.File(cacheRoot, "copy-1").apply { mkdirs() }
+            val srcFile = java.io.File(srcDir, "quote.pdf").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val original = com.anzhiyu.yuyucode.android.app.SharedFile(srcFile.path, "quote.pdf", "application/pdf")
+
+            val promoted = promoteShareFileToPersistentDir(original, cacheRoot, persistentRoot)
+            assertTrue(promoted.path != original.path)
+            assertTrue(java.io.File(promoted.path).isFile)
+            // Original cacheDir file MUST remain readable for retry or switching targets in ShareActivity.
+            assertTrue(srcFile.isFile)
+            assertEquals(4, srcFile.readBytes().size)
+
+            val discarded = mutableListOf<com.anzhiyu.yuyucode.android.app.SharedFile>()
+            val storage = object : PendingBotShareStorage {
+                var items = emptyList<PendingBotShare>()
+                override fun read() = items
+                override fun write(items: List<PendingBotShare>) { this.items = items }
+            }
+            val store = PendingBotShareStore(storage)
+            val dispatcher = PendingBotShareDispatcher(
+                store = store,
+                isHostOnline = { true },
+                deliver = { PendingBotShareDeliveryResult.PermanentFailure("Bot paused") },
+                discardFiles = { files ->
+                    discarded += files
+                    files.forEach { java.io.File(it.path).parentFile?.deleteRecursively() }
+                },
+            )
+
+            val outcome = dispatcher.submit(
+                hostId = "h1",
+                hostName = "Mac",
+                botId = "bot-1",
+                botName = "Quotes",
+                text = "Quote",
+                sharedFiles = listOf(promoted),
+                discardOnImmediateFailure = true,
+            )
+            assertTrue(outcome is SubmitBotShareOutcome.Failed)
+            // No orphan FAILED row remains in outbox, persistent copy is cleaned up, original cache copy survives.
+            assertTrue(store.snapshot().isEmpty())
+            assertEquals(listOf(promoted), discarded)
+            assertFalse(java.io.File(promoted.path).exists())
+            assertTrue(srcFile.isFile)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

@@ -271,6 +271,7 @@ class PendingBotShareDispatcher(
         text: String,
         sharedFiles: List<SharedFile>,
         accountId: String? = null,
+        discardOnImmediateFailure: Boolean = false,
     ): SubmitBotShareOutcome {
         val item = PendingBotShare(
             accountId = accountId,
@@ -291,7 +292,12 @@ class PendingBotShareDispatcher(
             when (val res = deliverOne(item.id)) {
                 is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
                 is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
-                is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
+                is SingleOutcome.Failed -> {
+                    if (discardOnImmediateFailure) {
+                        store.remove(item.id)?.let { discardFiles(it.sharedFiles) }
+                    }
+                    SubmitBotShareOutcome.Failed(res.item, res.reason)
+                }
                 SingleOutcome.Missing -> SubmitBotShareOutcome.QueuedOffline(item)
             }
         }

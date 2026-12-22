@@ -1263,8 +1263,8 @@ private fun ShareSheetScreen(
                             ) {
                                 is SubmitBotShareOutcome.Sent -> {
                                     submitting = false
-                                    val chatId = target.bot.defaultChat?.id ?: "main"
-                                    onAddToDraft(AppRoute.BotChat(target.hostId, target.bot.id, chatId))
+                                    // `bots.sendMain` always appends to the Bot's main conversation.
+                                    onAddToDraft(AppRoute.BotChat(target.hostId, target.bot.id, "main"))
                                 }
                                 is SubmitBotShareOutcome.QueuedOffline -> {
                                     submitting = false
