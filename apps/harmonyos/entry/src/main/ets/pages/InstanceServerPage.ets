@@ -4,7 +4,6 @@
 
 import {
   AccountViewState,
-  displayHostOfOrigin,
   formatCertificateDate,
   initialAccountState,
   OFFICIAL_INSTANCE_ID,
@@ -20,6 +19,7 @@ import {
   INSTANCE_STATE_KEY,
   instanceStore,
   InstanceViewSnapshot,
+  managedServerName,
 } from '../state/InstanceStore';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -84,17 +84,9 @@ export struct InstanceServerPage {
       isActive: record.id === this.instanceState.activeId,
       accountStatus: this.account.status,
       accountError: this.account.error,
-      hostDisplay: displayHostOfOrigin(record.origin),
       lastConnectedAtMs: record.lastCheckedAtMs,
       nowMs: Date.now(),
     }, this.strings.language);
-  }
-
-  private activeCompanyServer(): SavedInstanceRecord | null {
-    if (this.instanceState.activeId === OFFICIAL_INSTANCE_ID) {
-      return null;
-    }
-    return this.instanceState.activeInstance;
   }
 
   private handleSelect(record: SavedInstanceRecord): void {
@@ -157,9 +149,11 @@ export struct InstanceServerPage {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
         Text(
-          this.instanceState.managedLocked && this.instanceState.activeId !== OFFICIAL_INSTANCE_ID
-            ? formatInstanceTemplate(this.copy().serverManagedOnlyHint, 'server', this.instanceState.activeInstance.name)
-            : this.copy().serverOfficialSubtitle,
+          this.instanceState.personalAllowed
+            ? this.copy().serverOfficialSubtitle
+            : formatInstanceTemplate(
+              this.copy().serverManagedOnlyHint, 'server', managedServerName(this.instanceState),
+            ),
         )
           .fontSize(this.ts(13))
           .fontColor(this.palette().ink3)
@@ -183,10 +177,10 @@ export struct InstanceServerPage {
       width: this.instanceState.activeId === OFFICIAL_INSTANCE_ID ? 1 : 0.5,
       color: this.instanceState.activeId === OFFICIAL_INSTANCE_ID ? this.palette().control : this.palette().line,
     })
-    .opacity(this.instanceState.managedLocked && this.instanceState.activeId !== OFFICIAL_INSTANCE_ID ? 0.5 : 1)
+    .opacity(this.instanceState.personalAllowed ? 1 : 0.5)
     .accessibilityGroup(true)
     .onClick((): void => {
-      if (this.instanceState.managedLocked && this.instanceState.activeId !== OFFICIAL_INSTANCE_ID) {
+      if (!this.instanceState.personalAllowed) {
         return;
       }
       const official = this.instanceState.instances.find(
@@ -238,8 +232,7 @@ export struct InstanceServerPage {
               ),
             )
               .fontSize(this.ts(12))
-              .fontColor(this.palette().ink3)
-              .maxLines(1);
+              .fontColor(this.palette().ink3);
           }
         }
         .alignItems(HorizontalAlign.Start)
@@ -257,7 +250,8 @@ export struct InstanceServerPage {
 
       Divider().color(this.palette().lineSubtle).strokeWidth(0.5);
 
-      Row({ space: 8 }) {
+      // Two lines rather than a clipped label where the text is large or the screen narrow.
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 5 }) {
             YuyuIcon({ icon: 'shield', iconSize: 13.5, tint: this.palette().ink2 });
@@ -267,7 +261,8 @@ export struct InstanceServerPage {
               .fontColor(this.palette().ink);
           }
         }
-        .height(32)
+        .height(36)
+        .responseRegion({ x: 0, y: -4, width: '100%', height: 44 })
         .padding({ left: 10, right: 10 })
         .borderRadius(9)
         .backgroundColor(this.palette().subtle)
@@ -275,10 +270,24 @@ export struct InstanceServerPage {
           this.onOpenVerifyCert(record.origin, true);
         });
 
-        Blank();
+        if (!this.instanceState.managedLocked) {
+          Button({ type: ButtonType.Normal }) {
+            Text(this.copy().serverRemoveAction)
+              .fontSize(this.ts(13))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().danger);
+          }
+          .height(36)
+          .responseRegion({ x: 0, y: -4, width: '100%', height: 44 })
+          .padding({ left: 10, right: 10 })
+          .borderRadius(9)
+          .backgroundColor(Color.Transparent)
+          .onClick((): void => {
+            this.confirmRemove(record);
+          });
+        }
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
+      .width('100%');
     }
     .width('100%')
     .padding(14)
@@ -363,33 +372,27 @@ export struct InstanceServerPage {
             }
             .width('100%');
 
-            if (!this.instanceState.managedLocked) {
-              YuyuButton({
-                text: this.copy().serverAddCompanyAction,
-                icon: 'plus',
-                buttonStyle: 'primary',
-                palette: this.palette(),
-                textSizeIndex: this.store.textSizeIndex,
-                onTap: (): void => this.onOpenAddServer(),
-              })
-                .margin({ top: 4 });
+            YuyuButton({
+              text: this.copy().serverAddCompanyAction,
+              icon: 'plus',
+              buttonStyle: 'primary',
+              palette: this.palette(),
+              textSizeIndex: this.store.textSizeIndex,
+              enabledState: !this.instanceState.managedLocked,
+              onTap: (): void => this.onOpenAddServer(),
+            })
+              .margin({ top: 4 });
+          }
 
-              if (this.activeCompanyServer() !== null || this.companyInstances().length === 1) {
-                YuyuButton({
-                  text: this.copy().serverRemoveAction,
-                  buttonStyle: 'danger',
-                  palette: this.palette(),
-                  textSizeIndex: this.store.textSizeIndex,
-                  onTap: (): void => {
-                    const target = this.activeCompanyServer() ?? this.companyInstances()[0];
-                    if (target !== undefined && target !== null) {
-                      this.confirmRemove(target);
-                    }
-                  },
-                })
-                  .margin({ top: 8 });
-              }
-            }
+          if (this.instanceState.managedLocked) {
+            Text(
+              formatInstanceTemplate(this.copy().serverManagedAddHint, 'server', managedServerName(this.instanceState)),
+            )
+              .fontSize(this.ts(12.5))
+              .lineHeight(this.ts(18))
+              .fontColor(this.palette().ink3)
+              .textAlign(TextAlign.Center)
+              .width('100%');
           }
         }
         .width('100%');
