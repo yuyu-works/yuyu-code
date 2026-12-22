@@ -1673,10 +1673,6 @@ function Body({
         : everyHour,
     [everyHour, inOne, currency, several],
   )
-  // The heatmap always ends today, so a new day reads the figures again, whether or not usage
-  // arrives.
-  const day = useClock(dayOf)
-  useEffect(() => usageDayTurned(day), [day])
   // In tokens whatever the metric: the kinds of token and the cost.
   const facts = useMemo(() => figures(days, range), [days, range])
   const everyFact = useMemo(() => figures(everyDay, range), [everyDay, range])

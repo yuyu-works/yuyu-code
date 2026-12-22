@@ -187,19 +187,16 @@ export function CancelTaskDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t('menu.cancelTitle', { title: task.title })}</AlertDialogTitle>
           <AlertDialogDescription>
-            {task.branch ? t('menu.cancelBodyBranch') : t('menu.cancelBody')}
+            {mayArchive
+              ? task.branch
+                ? t('menu.cancelArchiveBodyBranch')
+                : t('menu.cancelArchiveBody')
+              : task.branch
+                ? t('menu.cancelBodyBranch')
+                : t('menu.cancelBody')}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {mayArchive
-            ? task.branch
-              ? t('menu.cancelArchiveBodyBranch')
-              : t('menu.cancelArchiveBody')
-            : task.branch
-              ? t('menu.cancelBodyBranch')
-              : t('menu.cancelBody')}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
             {t('menu.cancelConfirm')}
