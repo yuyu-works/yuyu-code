@@ -89,6 +89,9 @@ struct PressScale: ButtonStyle {
 
 /// Over the dock while the user reads further up: who waits below, and a tap back to its card.
 struct WaitingBelowChip: View {
+  /// As the round button's, from the tap area, which reaches 4 pt past the capsule.
+  static let gap = JumpButton.gap - 4
+
   let agentName: String
   let action: () -> Void
 
@@ -103,7 +106,8 @@ struct WaitingBelowChip: View {
       .padding(.horizontal, 14)
       .frame(height: 36)
       .raised(.popover, in: Capsule())
-      .contentShape(Capsule())
+      .frame(height: 44)
+      .contentShape(Rectangle())
     }
     .buttonStyle(PressScale(scale: 0.95))
     .accessibilityHint(Text("Goes to the request"))
