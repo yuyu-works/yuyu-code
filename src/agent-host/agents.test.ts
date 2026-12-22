@@ -1384,6 +1384,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
 
       // When npm reports a newer version, `claude update` is offered; if it exits 0 without
       // advancing the version, updateSkipped converges to true so the popup stops looping.
+      // yuyu: And the user is told that nothing changed (#774).
       npmLatest = '2.1.345'
       await agents.checkUpdates()
       await vi.waitFor(() => {
@@ -1394,9 +1395,14 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
       })
       expect(agents.status('claude-code').updateSkipped).toBe(false)
 
-      await agents.updateCli('claude-code')
+      await expect(agents.updateCli('claude-code')).rejects.toThrow(
+        'The update command reported no error, but the version is 2.1.341, not 2.1.345.',
+      )
       expect(ranPrograms).toEqual([{ program: claudePath, args: ['update'] }])
-      expect(agents.status('claude-code').updateSkipped).toBe(true)
+      expect(agents.status('claude-code')).toMatchObject({
+        updateSkipped: true,
+        task: { kind: 'update', state: 'failed' },
+      })
     } finally {
       homedirSpy.mockRestore()
       await agents.stopAll()
@@ -8647,18 +8653,34 @@ describe('a harness that cannot be looked for', () => {
   })
 })
 
-describe('a package whose program its install script puts in place (#687)', () => {
+describe('installs and updates by the package manager a program came from', () => {
   const NOT_RUN = 'opencode could not be started: spawn ENOEXEC'
+  const HOUR = 60 * 60_000
+  const PNPM_HASH = '3111fef87e941e471bcc6687110383058e154fef0e476eb15783389638fccfe9'
 
-  /** OpenCode from npm, or none yet, and an npm that leaves what `after` says of each install. */
-  async function openCodeFromNpm(options: {
+  /** OpenCode from npm or pnpm, or none yet, and what `after` says each install leaves. */
+  async function openCodeFrom(options: {
+    manager?: 'npm' | 'pnpm'
     installed?: string
     after(spec: string): CliVersion
     skipsScripts?: boolean
+    /** What `pnpm config get minimumReleaseAge` prints. */
+    waits?: string
+    /** What `npm view` prints of when a version was published. */
+    released?: string
   }) {
+    const manager = options.manager ?? 'npm'
     const root = await realpath(await tempFolder('yuyu-npm-scripts-'))
-    const file = path.join(root, 'lib/node_modules/@opencode/cli/bin/opencode.exe')
+    const pnpmDir = path.join(root, 'pnpm/global')
+    const modules =
+      manager === 'npm' ? path.join(root, 'lib') : path.join(pnpmDir, 'v11', PNPM_HASH)
+    const file = path.join(modules, 'node_modules/@opencode/cli/bin/opencode.exe')
     const program = path.join(root, 'bin/opencode')
+    const pnpm = path.join(root, 'bin/pnpm')
+    if (manager === 'pnpm') {
+      await mkdir(path.dirname(pnpm), { recursive: true })
+      await writeFile(pnpm, '', { mode: 0o755 })
+    }
     let answer: CliVersion = { error: 'never installed' }
     const put = async (says: CliVersion) => {
       if (!(await isExecutableFile(program, 'linux'))) {
@@ -8703,11 +8725,13 @@ describe('a package whose program its install script puts in place (#687)', () =
       settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
       reportsDir: path.join(root, 'reports'),
       adaptersDir: path.join(root, 'harnesses'),
-      probeCli: async () => answer,
+      probeCli: async (asked) => (asked === pnpm ? { version: '12.30.1' } : answer),
       fetchLatest: async () => ({ adapterVersion: '2.6.7', cliVersion: null }),
       runProgram: async ({ args }) => {
         let stdout = ''
-        if (args[0] === 'config') stdout = `${options.skipsScripts ?? false}\n`
+        if (args[2] === 'ignore-scripts') stdout = `${options.skipsScripts ?? false}\n`
+        else if (args[2] === 'minimumReleaseAge') stdout = `${options.waits ?? 'undefined'}\n`
+        else if (args[0] === 'view') stdout = options.released ?? ''
         else if (args[0] === 'prefix') stdout = `${root}\n`
         else {
           const spec = args.find((arg) => arg.startsWith('@opencode/cli'))!
@@ -8728,12 +8752,14 @@ describe('a package whose program its install script puts in place (#687)', () =
       expect(agents.status('opencode').cli?.newerVersion).toBe('2.6.7')
     }
     const command = (version: string) =>
-      `install -g --prefix ${root} --allow-scripts=@opencode/cli @opencode/cli@${version}`
+      manager === 'npm'
+        ? `install -g --prefix ${root} --allow-scripts=@opencode/cli @opencode/cli@${version}`
+        : `add -g --global-dir ${pnpmDir} --allow-build=@opencode/cli @opencode/cli@${version}`
     return { agents, installs, program, command }
   }
 
   it('puts the earlier version back when an update leaves a program that does not run', async () => {
-    const { agents, installs, command } = await openCodeFromNpm({
+    const { agents, installs, command } = await openCodeFrom({
       installed: '2.6.6',
       after: (spec) => (spec.endsWith('@2.6.6') ? { version: '2.6.6' } : { error: NOT_RUN }),
     })
@@ -8747,7 +8773,7 @@ describe('a package whose program its install script puts in place (#687)', () =
   })
 
   it('gives the command that puts it back when that did not work either', async () => {
-    const { agents, installs, command } = await openCodeFromNpm({
+    const { agents, installs, command } = await openCodeFrom({
       installed: '2.6.6',
       after: () => ({ error: NOT_RUN }),
     })
@@ -8763,7 +8789,7 @@ describe('a package whose program its install script puts in place (#687)', () =
   })
 
   it('leaves a new version alone when its version check was not answered in time', async () => {
-    const { agents, installs, command } = await openCodeFromNpm({
+    const { agents, installs, command } = await openCodeFrom({
       installed: '2.6.6',
       after: () => ({ error: 'opencode did not finish within 10 s.', inconclusive: true }),
     })
@@ -8772,7 +8798,7 @@ describe('a package whose program its install script puts in place (#687)', () =
   })
 
   it('changes nothing while npm is told to skip install scripts', async () => {
-    const { agents, installs, command } = await openCodeFromNpm({
+    const { agents, installs, command } = await openCodeFrom({
       installed: '2.6.6',
       after: () => ({ error: NOT_RUN }),
       skipsScripts: true,
@@ -8785,7 +8811,7 @@ describe('a package whose program its install script puts in place (#687)', () =
   })
 
   it('says why a program just installed does not run, not that PATH lacks it', async () => {
-    const { agents, installs, program } = await openCodeFromNpm({
+    const { agents, installs, program } = await openCodeFrom({
       after: () => ({ error: NOT_RUN }),
     })
     const failure = await agents.install('opencode', 'npm').catch((error: Error) => error)
@@ -8794,5 +8820,74 @@ describe('a package whose program its install script puts in place (#687)', () =
       `OpenCode could not be installed. OpenCode found ${program}, but it does not work: ${NOT_RUN}`,
     )
     expect(installs).toEqual(['install -g --allow-scripts=@opencode/cli @opencode/cli'])
+  })
+
+  it('says that pnpm waits for a version to age, and offers it again after that (#774)', async () => {
+    const released = new Date(Date.now() - 11 * HOUR).toISOString()
+    const { agents, installs, command } = await openCodeFrom({
+      manager: 'pnpm',
+      installed: '2.6.6',
+      after: () => ({ version: '2.6.6' }),
+      released: JSON.stringify([released]),
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow(
+      'The version is 2.6.6, not 2.6.7: pnpm installs a version only once it has been out for 24 hours.',
+    )
+    expect(installs).toEqual([command('latest')])
+    expect(agents.status('opencode').updateSkipped).toBe(true)
+    await agents.checkUpdates()
+    expect(agents.status('opencode').updateSkipped).toBe(true)
+
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 13 * HOUR + 60_000 })
+    onTestFinished(() => void vi.useRealTimers())
+    await agents.checkUpdates()
+    expect(agents.status('opencode')).toMatchObject({
+      updateSkipped: false,
+      cli: { update: { version: '2.6.7' } },
+    })
+  })
+
+  it('goes back when pnpm takes an older version than the one there (#774)', async () => {
+    const { agents, installs, command } = await openCodeFrom({
+      manager: 'pnpm',
+      installed: '2.6.6',
+      after: (spec) => ({ version: spec.endsWith('@latest') ? '2.6.5' : spec.split('@').at(-1)! }),
+      released: JSON.stringify(new Date(Date.now() - HOUR).toISOString()),
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow('The version is 2.6.6, not 2.6.7:')
+    expect(installs).toEqual([command('latest'), command('2.6.6')])
+    expect(agents.status('opencode').cli?.installed?.version).toBe('2.6.6')
+  })
+
+  it('says how far it came when pnpm goes only part of the way (#774)', async () => {
+    const { agents, installs } = await openCodeFrom({
+      manager: 'pnpm',
+      installed: '2.6.5',
+      after: () => ({ version: '2.6.6' }),
+      waits: '4320',
+      released: JSON.stringify(new Date(Date.now() - 48 * HOUR).toISOString()),
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow(
+      'The version is 2.6.6, not 2.6.7: pnpm installs a version only once it has been out for 72 hours.',
+    )
+    expect(installs).toHaveLength(1)
+    expect(agents.status('opencode').updateSkipped).toBe(true)
+  })
+
+  it.each([
+    ['pnpm does not wait', { waits: '0', released: JSON.stringify(new Date().toISOString()) }],
+    ['the version is old enough', { released: JSON.stringify('2026-01-01T00:00:00.000Z') }],
+    ['the registry does not say when it was published', { released: '' }],
+  ])('gives no reason it does not know: %s (#774)', async (_, said) => {
+    const { agents } = await openCodeFrom({
+      manager: 'pnpm',
+      installed: '2.6.6',
+      after: () => ({ version: '2.6.6' }),
+      ...said,
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow(
+      'The update command reported no error, but the version is 2.6.6, not 2.6.7.',
+    )
+    expect(agents.status('opencode').updateSkipped).toBe(true)
   })
 })

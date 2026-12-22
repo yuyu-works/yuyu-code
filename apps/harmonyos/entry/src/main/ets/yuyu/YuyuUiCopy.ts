@@ -53,6 +53,8 @@ export interface YuyuUiCopy {
   themeImportJsonTooLarge: string;
   // Overview, projects, providers/sync, requests & plugins
   requestFailed: string;
+  accessNotListed: string;
+  showAllCount: string;
   planFallback: string;
   providerContextShort: string;
   providerModelsMissing: string;
@@ -109,6 +111,8 @@ const EN: YuyuUiCopy = {
   themeImportZipTooLarge: 'Theme package exceeds the 20 MB limit.',
   themeImportJsonTooLarge: 'Theme JSON file exceeds the 128 KB limit.',
   requestFailed: 'Request failed',
+  accessNotListed: 'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
+  showAllCount: 'Show all {n}',
   planFallback: 'Plan',
   providerContextShort: 'Ctx',
   providerModelsMissing: 'No longer listed at the address. Pick the ones to remove.',
@@ -165,6 +169,8 @@ const ZH: YuyuUiCopy = {
   themeImportZipTooLarge: '主题包体积超过 20 MB 上限。',
   themeImportJsonTooLarge: '主题 JSON 文件超过 128 KB 上限。',
   requestFailed: '请求失败',
+  accessNotListed: '这里没列出它要哪些权限，弄清楚再允许。',
+  showAllCount: '显示全部 {n} 条',
   planFallback: '套餐',
   providerContextShort: '上下文',
   providerModelsMissing: '供应商已不再列出这些模型，勾选要移除的。',

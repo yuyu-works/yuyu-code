@@ -13,8 +13,11 @@
 
 import { common } from '@kit.AbilityKit';
 import {
+  AccountViewState,
   HOME_BOTS_COLLAPSED_KEY,
   HOME_TREE_ROWS_SHOWN,
+  OFFICIAL_INSTANCE_ID,
+  TEAM_INSTANCES,
   buildHomeGroups,
   buildHomeProjectsSnapshot,
   computeHomeProjectReorder,
@@ -23,6 +26,7 @@ import {
   homeNodeUnseen,
   homeProjectFoldKey,
   homeTreeProjectMeta,
+  initialAccountState,
   limitHomeTreeRows,
   orderProjectTreeNodes,
   resolveHomeShowBots,
@@ -49,8 +53,17 @@ import type {
   SessionSummary,
   TaskSummary,
 } from '@yuyu/kit';
-import { accountSession } from '../state/AccountState';
+import { HOST_NETWORK_KEY } from '../entryability/EntryAbility';
+import { ACCOUNT_STATE_KEY, accountSession, refreshAccount, signInAccount } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
+import {
+  emptyInstanceSnapshot,
+  INSTANCE_STATE_KEY,
+  instanceStore,
+  InstanceViewSnapshot,
+} from '../state/InstanceStore';
+import { formatInstanceTemplate, formatOfflineServerBody, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -82,6 +95,7 @@ import { SwarmSidebarMemberRows } from '../components/SwarmMarks';
 import { TaskMark } from '../components/TaskRing';
 import { TurnDots } from '../components/TurnDots';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
+import { companyAccountView } from './AccountPage';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -114,6 +128,17 @@ export function greetingForNow(strings: YuyuStrings): string {
   if (hour >= 12 && hour <= 17) return strings.greetAfternoon;
   if (hour >= 18 && hour <= 22) return strings.greetEvening;
   return strings.greetLate;
+}
+
+type CompanyHomeAction = 'none' | 'verifyCert' | 'checkUpdates' | 'recheck' | 'signIn' | 'cancelSignIn';
+
+interface CompanyHomeState {
+  tone: 'normal' | 'warning' | 'danger' | 'progress';
+  title: string;
+  body: string;
+  note: string;
+  action: CompanyHomeAction;
+  actionLabel: string;
 }
 
 interface EditProjectTarget {
@@ -1759,28 +1784,251 @@ export struct HomeSessionsTab {
     .height('100%');
   }
 
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
+  @StorageProp(HOST_NETWORK_KEY) hostNetwork: string = '';
+  @State private recheckingCompanyServer: boolean = false;
+  onOpenVerifyCert: (origin: string) => void = () => {};
+  onOpenUpdates: () => void = () => {};
+
+  private instanceCopy(): YuyuInstanceCopy {
+    return yuyuInstanceCopy(this.strings.language);
+  }
+
+  private async handleRecheckCompanyServer(): Promise<void> {
+    if (this.recheckingCompanyServer) {
+      return;
+    }
+    this.recheckingCompanyServer = true;
+    try {
+      await instanceStore.recheckActiveCompanyServer();
+      await refreshAccount(this.strings.language === 'zh-CN' ? 'zh-CN' : 'en');
+    } finally {
+      this.recheckingCompanyServer = false;
+    }
+  }
+
+  private signInAtCompany(): void {
+    const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+    void signInAccount(ctx, this.strings.language === 'zh-CN' ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+  }
+
+  /** The most important thing about the company server right now, with the one way on from it. */
+  private companyHome(): CompanyHomeState {
+    const c = this.instanceCopy();
+    const active = this.instanceState.activeInstance;
+    const policy = this.instanceState.policy;
+    const account = companyAccountView(this.instanceState, this.account, this.strings.language);
+    const state: CompanyHomeState = {
+      tone: account.tone,
+      title: account.title,
+      body: account.body,
+      note: '',
+      action: account.primaryActionKind,
+      actionLabel: account.primaryActionLabel,
+    };
+    if (this.instanceState.certAlert !== null) {
+      return state;
+    }
+    if (policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required' ||
+      policy.policyBlockReasons.includes('policy_unsupported_capability')) {
+      if (!policy.clientUpgradeRequired && this.account.error !== 'client_upgrade_required') {
+        state.title = c.problemMissingFeatureTitle;
+        state.body = c.problemMissingFeatureBody;
+      }
+      const updates = this.instanceState.updatesAllowed;
+      state.note = updates ? '' : c.problemUpgradeCompanyManaged;
+      state.action = updates ? 'checkUpdates' : 'recheck';
+      state.actionLabel = updates ? c.actionCheckUpdates : c.actionCheckAgain;
+      return state;
+    }
+    if (policy.policyBlocked) {
+      state.action = 'recheck';
+      state.actionLabel = c.actionCheckAgain;
+      return state;
+    }
+    const reachability = this.instanceState.serverReachability;
+    if (this.hostNetwork.length === 0 || reachability === 'offline' || reachability === 'server_error') {
+      state.tone = 'danger';
+      state.action = 'recheck';
+      state.actionLabel = c.actionTryAgain;
+      if (this.hostNetwork.length === 0) {
+        state.title = c.problemDeviceOfflineTitle;
+        state.body = formatInstanceTemplate(c.problemDeviceOfflineBody, 'server', active.name);
+      } else if (reachability === 'offline') {
+        state.title = formatInstanceTemplate(c.problemOfflineServerTitle, 'server', active.name);
+        state.body = formatOfflineServerBody(active.lastCheckedAtMs, Date.now(), this.lang());
+        state.note = c.problemOfflineKeepsTrying;
+      } else {
+        state.title = formatInstanceTemplate(c.problemServerErrorTitle, 'server', active.name);
+        state.body = c.problemServerErrorBody;
+      }
+      return state;
+    }
+    if (this.account.status === 'loading') {
+      state.tone = 'progress';
+      state.title = c.serverStatusConnecting;
+      state.body = '';
+      state.action = 'none';
+    } else if (account.isSignedIn) {
+      state.title = c.companyHomeEmptyTitle;
+      state.body = c.companyHomeEmptyBody;
+      state.note = this.instanceState.personalAllowed ? c.companyHomeEmptyNote : '';
+    }
+    return state;
+  }
+
+  private runCompanyHomeAction(action: CompanyHomeAction): void {
+    switch (action) {
+      case 'verifyCert':
+        this.onOpenVerifyCert(this.instanceState.activeInstance.origin);
+        break;
+      case 'checkUpdates':
+        this.onOpenUpdates();
+        break;
+      case 'recheck':
+        void this.handleRecheckCompanyServer();
+        break;
+      case 'cancelSignIn':
+        accountSession.cancel();
+        break;
+      case 'signIn':
+        this.signInAtCompany();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private companyHomeTint(): string {
+    switch (this.companyHome().tone) {
+      case 'danger':
+        return this.palette.danger;
+      case 'warning':
+        return this.palette.warning;
+      default:
+        return this.palette.control;
+    }
+  }
+
+  private companyHomeGround(): string {
+    switch (this.companyHome().tone) {
+      case 'danger':
+        return this.palette.dangerTint;
+      case 'warning':
+        return this.palette.warningTint;
+      default:
+        return this.palette.controlTint;
+    }
+  }
+
   @Builder
-  private EmptyWorkspace() {
-    Column({ space: 12 }) {
-      Text(projectStrings(this.lang()).noComputersTitle)
-        .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink);
-      Text(projectStrings(this.lang()).noComputersBody)
-        .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-        .fontColor(this.palette.ink3)
-        .textAlign(TextAlign.Center)
-        .width('86%');
-      YuyuButton({
-        text: this.strings.addComputer,
-        palette: this.palette,
-        textSizeIndex: this.store.textSizeIndex,
-        onTap: (): void => this.onAddComputer(),
-      });
+  private CompanyServerHomeView() {
+    Column({ space: 14 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.companyHome().tone === 'progress') {
+          TurnDots({
+            phase: 'fetch',
+            color: this.palette.control,
+            dotGridSize: 22,
+            reduceMotion: this.store.reduceMotion,
+          });
+        } else {
+          YuyuIcon({
+            icon: this.companyHome().tone === 'normal' ? 'shield-check' : 'alert',
+            iconSize: 24,
+            tint: this.companyHomeTint(),
+          });
+        }
+      }
+      .width(48)
+      .height(48)
+      .borderRadius(14)
+      .backgroundColor(this.companyHomeGround());
+
+      Text(this.companyHome().title)
+        .fontSize(scaledFont(18, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette.ink)
+        .textAlign(TextAlign.Center);
+
+      if (this.companyHome().body.length > 0) {
+        Text(this.companyHome().body)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+      }
+
+      if (this.companyHome().note.length > 0) {
+        Text(this.companyHome().note)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .lineHeight(scaledFont(18, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .textAlign(TextAlign.Center);
+      }
+
+      if (this.companyHome().action !== 'none') {
+        YuyuButton({
+          text: this.recheckingCompanyServer && this.companyHome().action === 'recheck'
+            ? this.instanceCopy().actionConnecting
+            : this.companyHome().actionLabel,
+          buttonStyle: this.companyHome().action === 'cancelSignIn' ? 'subtle' : 'primary',
+          enabledState: !this.recheckingCompanyServer,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => this.runCompanyHomeAction(this.companyHome().action),
+        });
+      }
+
+      if (this.instanceState.personalAllowed) {
+        YuyuButton({
+          text: this.instanceCopy().actionBackToMyComputer,
+          buttonStyle: this.companyHome().action === 'none' ? 'primary' : 'subtle',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+          },
+        });
+      }
     }
     .width('100%')
-    .padding({ left: 24, right: 24, top: 44, bottom: 44 })
+    .constraintSize({ maxWidth: 460 })
+    .padding({ left: 24, right: 24, top: 36, bottom: 44 })
     .alignItems(HorizontalAlign.Center);
+  }
+
+  @Builder
+  private EmptyWorkspace() {
+    if (TEAM_INSTANCES && this.instanceState.policy.isPrivateInstance) {
+      Column() {
+        this.CompanyServerHomeView();
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center);
+    } else {
+      Column({ space: 12 }) {
+        Text(projectStrings(this.lang()).noComputersTitle)
+          .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(projectStrings(this.lang()).noComputersBody)
+          .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .textAlign(TextAlign.Center)
+          .width('86%');
+        YuyuButton({
+          text: this.strings.addComputer,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => this.onAddComputer(),
+        });
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 44, bottom: 44 })
+      .alignItems(HorizontalAlign.Center);
+    }
   }
 
   @Builder

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,6 +61,7 @@ import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YouSubPage
 import com.anzhiyu.yuyucode.android.system.AppUpdateState
@@ -133,6 +135,7 @@ internal fun HelpSettingsSubScreen(
     onNavigate: (AppRoute) -> Unit,
 ) {
     val langVersion = LocalLanguageVersion.current
+    val ui by app.state.collectAsState()
     val colors = Palette.colors
     var expandedFaqId by remember { mutableStateOf<String?>("pairing") }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
@@ -282,14 +285,16 @@ internal fun HelpSettingsSubScreen(
                 SettingsGroupSection(
                     header = if (YuyuStrings.isChinese()) "文档与指南" else "Documentation",
                 ) {
-                    SettingsItemRow(
-                        title = YuyuStrings.t("Docs"),
-                        icon = YuyuIcon.Book,
-                        value = YuyuBrand.HOST,
-                        showExternal = true,
-                        onClick = { pendingExternalUrl = app.account.page("/docs/") },
-                    )
-                    SettingsRowDivider()
+                    if (ui.instancePolicy.allowOfficialWebLinks) {
+                        SettingsItemRow(
+                            title = YuyuStrings.t("Docs"),
+                            icon = YuyuIcon.Book,
+                            value = YuyuBrand.HOST,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = app.account.page("/docs/") },
+                        )
+                        SettingsRowDivider()
+                    }
                     SettingsItemRow(
                         title = YuyuStrings.t("What's new"),
                         icon = YuyuIcon.Sparkles,
@@ -317,14 +322,16 @@ internal fun HelpSettingsSubScreen(
                         showChevron = true,
                         onClick = { onNavigate(AppRoute.PhoneReport(includeCrash = false)) },
                     )
-                    SettingsRowDivider()
-                    SettingsItemRow(
-                        title = YuyuStrings.t("Star Kettu on GitHub"),
-                        icon = YuyuIcon.Github,
-                        value = YuyuBrand.REPOSITORY,
-                        showExternal = true,
-                        onClick = { pendingExternalUrl = KETTU_GITHUB_URL },
-                    )
+                    if (ui.instancePolicy.allowOfficialWebLinks) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = YuyuStrings.t("Star Kettu on GitHub"),
+                            icon = YuyuIcon.Github,
+                            value = YuyuBrand.REPOSITORY,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = KETTU_GITHUB_URL },
+                        )
+                    }
                 }
             }
         }
@@ -428,6 +435,7 @@ internal fun WhatsNewSettingsSubScreen(
     onBack: () -> Unit,
 ) {
     val langVersion = LocalLanguageVersion.current
+    val ui by app.state.collectAsState()
     val colors = Palette.colors
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
@@ -500,15 +508,17 @@ internal fun WhatsNewSettingsSubScreen(
                 }
             }
 
-            item(key = "whatsnew_all_releases") {
-                SettingsGroupSection {
-                    SettingsItemRow(
-                        title = YuyuStrings.t("Every release"),
-                        icon = YuyuIcon.List,
-                        value = YuyuBrand.HOST,
-                        showExternal = true,
-                        onClick = { pendingExternalUrl = app.account.page("/changelog/") },
-                    )
+            if (ui.instancePolicy.allowOfficialWebLinks) {
+                item(key = "whatsnew_all_releases") {
+                    SettingsGroupSection {
+                        SettingsItemRow(
+                            title = YuyuStrings.t("Every release"),
+                            icon = YuyuIcon.List,
+                            value = YuyuBrand.HOST,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = app.account.page("/changelog/") },
+                        )
+                    }
                 }
             }
         }
@@ -559,6 +569,7 @@ internal fun AboutSettingsSubScreen(
         appendLine("OS: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
         appendLine("Language: ${ui.language} | Appearance: ${ui.appearance.key} | Theme: ${themeState.activeThemeName}")
+        appendLine("Server: ${if (ui.activeInstance.isOfficial) "hosted" else "self-hosted (${ui.activeInstance.discovery?.egress?.rawValue ?: "internal"})"}")
         appendLine("Local mode: ${ui.localMode} | Relay enabled: ${ui.relayEnabled}")
         appendLine("Signed in: ${accountStatus is AccountStatus.SignedIn}")
         appendLine("Paired computers: ${ui.hosts.size}" + if (hostVersions.isNotEmpty()) " (host versions: ${hostVersions.joinToString(", ")})" else "")
@@ -611,8 +622,21 @@ internal fun AboutSettingsSubScreen(
                 }
             }
 
-            // 1.5 在线软件更新检查与安装入口
+            // 1.5 在线软件更新检查与安装入口（私有实例下禁止访问官方更新源）
             item(key = "about_update") {
+                if (!ui.instancePolicy.allowUpdateChecks) {
+                    SettingsGroupSection(
+                        header = if (zh) "软件更新" else "Software Update",
+                    ) {
+                        SettingsItemRow(
+                            title = if (zh) "检查更新" else "Check for updates",
+                            subtitle = YuyuInstanceStrings.t("Your company manages updates."),
+                            icon = YuyuIcon.Shield,
+                            enabled = false,
+                        )
+                    }
+                    return@item
+                }
                 val (statusTitle, statusSubtitle) = when (val s = updateState) {
                     is AppUpdateState.Checking ->
                         (if (zh) "正在检查更新…" else "Checking for updates…") to null
@@ -709,29 +733,31 @@ internal fun AboutSettingsSubScreen(
                         copyrightLine()
                     },
                 ) {
-                    SettingsItemRow(
-                        title = if (YuyuStrings.isChinese()) "官方网站" else "Website",
-                        subtitle = YuyuBrand.HOST,
-                        icon = YuyuIcon.Globe,
-                        showExternal = true,
-                        onClick = { pendingExternalUrl = KETTU_WEBSITE_URL },
-                    )
-                    SettingsRowDivider()
-                    SettingsItemRow(
-                        title = "GitHub",
-                        subtitle = YuyuBrand.REPOSITORY,
-                        icon = YuyuIcon.Github,
-                        showExternal = true,
-                        onClick = { pendingExternalUrl = KETTU_GITHUB_URL },
-                    )
-                    SettingsRowDivider()
-                    SettingsItemRow(
-                        title = YuyuStrings.t("Privacy"),
-                        icon = YuyuIcon.Shield,
-                        showExternal = true,
-                        onClick = { pendingExternalUrl = app.account.page("/privacy/") },
-                    )
-                    SettingsRowDivider()
+                    if (ui.instancePolicy.allowOfficialWebLinks) {
+                        SettingsItemRow(
+                            title = if (YuyuStrings.isChinese()) "官方网站" else "Website",
+                            subtitle = YuyuBrand.HOST,
+                            icon = YuyuIcon.Globe,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = KETTU_WEBSITE_URL },
+                        )
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = "GitHub",
+                            subtitle = YuyuBrand.REPOSITORY,
+                            icon = YuyuIcon.Github,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = KETTU_GITHUB_URL },
+                        )
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = YuyuStrings.t("Privacy"),
+                            icon = YuyuIcon.Shield,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = app.account.page("/privacy/") },
+                        )
+                        SettingsRowDivider()
+                    }
                     SettingsItemRow(
                         title = YuyuStrings.t("Acknowledgements"),
                         icon = YuyuIcon.Doc,
@@ -1251,6 +1277,12 @@ fun PhoneReportScreen(
     }
 
     fun submitProblemReport() {
+        if (!ui.instancePolicy.allowProblemReportUpload) {
+            errorMessage = YuyuInstanceStrings.t(
+                "Reports aren’t uploaded to the official service from a company server. Copy the diagnostic summary instead.",
+            )
+            return
+        }
         val trimmed = description.trim()
         if (trimmed.isEmpty()) {
             errorMessage = if (YuyuStrings.isChinese()) "请先简单描述遇到的问题。" else "Please describe what happened first."
@@ -1664,6 +1696,22 @@ fun PhoneReportScreen(
             // 5. 发送与本地导出按钮区
             item(key = "report_actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!ui.instancePolicy.allowProblemReportUpload) {
+                        YuyuCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            backgroundColor = colors.subtle,
+                            cornerRadius = 12.dp,
+                            padding = PaddingValues(12.dp),
+                        ) {
+                            Text(
+                                text = YuyuInstanceStrings.t(
+                                    "Reports aren’t uploaded to the official service from a company server. Copy the diagnostic summary instead.",
+                                ),
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
+                        }
+                    }
                     YuyuButton(
                         text = if (sending) {
                             if (YuyuStrings.isChinese()) "正在打包并发送…" else "Packing & sending…"
@@ -1672,7 +1720,10 @@ fun PhoneReportScreen(
                         },
                         icon = if (sending) null else YuyuIcon.Send,
                         style = YuyuButtonStyle.Primary,
-                        enabled = !sending && loadingScreenshotUris.isEmpty() && description.isNotBlank(),
+                        enabled = ui.instancePolicy.allowProblemReportUpload &&
+                            !sending &&
+                            loadingScreenshotUris.isEmpty() &&
+                            description.isNotBlank(),
                         onClick = { submitProblemReport() },
                         modifier = Modifier.fillMaxWidth(),
                     )

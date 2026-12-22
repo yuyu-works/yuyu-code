@@ -288,4 +288,18 @@ class PersonalBotOrderingAndPendingShareTest {
         assertTrue(fileB1 in discarded)
         assertTrue(store.snapshot().isEmpty())
     }
+
+    @Test
+    fun `a share queued with no account signed in stays when one signs in`() = runTest {
+        val dispatcher = PendingBotShareDispatcher(
+            store = PendingBotShareStore(MemoryStorage()),
+            isHostOnline = { false },
+            deliver = { PendingBotShareDeliveryResult.RetryWhenOnline() },
+            discardFiles = {},
+        )
+        dispatcher.submit("h1", "Mac", "bot-1", "Bot 1", "signed out", emptyList())
+        dispatcher.submit("h1", "Mac", "bot-1", "Bot 1", "from another account", emptyList(), accountId = "acct-b")
+        dispatcher.pruneForAccountChange(activeAccountId = "acct-a")
+        assertEquals(listOf("signed out"), dispatcher.store.snapshot().map { it.text })
+    }
 }

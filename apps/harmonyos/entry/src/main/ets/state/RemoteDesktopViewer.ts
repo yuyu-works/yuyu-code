@@ -191,7 +191,8 @@ export class RemoteDesktopViewer {
       if (issue) { this.close(issue); return; }
       this.state.phase = 'opening';
       this.publish();
-      const params: RemoteDesktopOpenParams = { mode: 'control', quality, localCursor: true };
+      // The phone shows the computer's own keys. A host that is not told otherwise swaps Ctrl and Command.
+      const params: RemoteDesktopOpenParams = { mode: 'control', quality, localCursor: true, mapPrimaryModifier: false };
       if (jpeg) params.codec = 'jpeg';
       const options = binding.options;
       options.bypassPeerBackoff = retry;

@@ -2717,6 +2717,184 @@ describe('approvals', () => {
     expect(t.entry('t:perm-1')).toMatchObject({ toolKind: 'other' })
   })
 
+  /** The card of a request for more access, and what each option of it answers. */
+  async function askedAccess(permissions: unknown) {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget((request) => ({ optionId: request.options[0]!.id }))
+    connection.register('thread-1', t.target)
+    const { answer } = server.request('item/permissions/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'perm-1',
+      cwd: '/project',
+      reason: null,
+      permissions,
+    })
+    const answered = await answer
+    const entry = t.entry('t:perm-1')
+    if (entry?.kind !== 'tool') throw new Error('Expected the request')
+    return { answered, content: entry.content, request: t.requests[0]!.request }
+  }
+
+  const special = (value: object, access: string) => ({ path: { type: 'special', value }, access })
+  const unlisted =
+    'Part of this request can’t be listed. Ask the agent what it needs before you allow it.'
+
+  it('lists every form of access Codex 0.179 asks for, each once', async () => {
+    const permissions = {
+      network: { enabled: true },
+      fileSystem: {
+        read: ['/etc/hosts'],
+        write: ['/tmp/out', '/tmp/log'],
+        globScanMaxDepth: 3,
+        entries: [
+          { path: { type: 'path', path: '/etc/hosts' }, access: 'read' },
+          { path: { type: 'path', path: '/tmp/out' }, access: 'write' },
+          { path: { type: 'path', path: '/secrets' }, access: 'deny' },
+          { path: { type: 'path', path: '/keys' }, access: 'none' },
+          { path: { type: 'glob_pattern', pattern: '**/*.env' }, access: 'deny' },
+          special({ kind: 'root' }, 'read'),
+          special({ kind: 'root' }, 'write'),
+          special({ kind: 'root' }, 'deny'),
+          special({ kind: 'minimal' }, 'read'),
+          special({ kind: 'project_roots', subpath: null }, 'write'),
+          special({ kind: 'project_roots', subpath: '.git' }, 'read'),
+          special({ kind: 'tmpdir' }, 'write'),
+          special({ kind: 'slash_tmp' }, 'read'),
+        ],
+      },
+    }
+    const { answered, content, request } = await askedAccess(permissions)
+    const asked = [
+      ['network', 'Network access'],
+      ['read', 'Read /etc/hosts', { path: '/etc/hosts' }],
+      ['write', 'Write /tmp/out', { path: '/tmp/out' }],
+      ['deny', 'No access to /secrets', { path: '/secrets' }],
+      ['deny', 'No access to /keys', { path: '/keys' }],
+      ['denyDepth', 'No access to **/*.env, up to 3 folders deep', { path: '**/*.env', depth: 3 }],
+      ['readAll', 'Read any file on the computer'],
+      ['writeAll', 'Write any file on the computer'],
+      ['denyAll', 'No access to any other file'],
+      ['readSystem', 'Read the system files programs need'],
+      ['writeProject', 'Write to the project folder'],
+      ['readInProject', 'Read .git in the project folder', { path: '.git' }],
+      ['write', 'Write $TMPDIR', { path: '$TMPDIR' }],
+      ['read', 'Read /tmp', { path: '/tmp' }],
+      ['write', 'Write /tmp/log', { path: '/tmp/log' }],
+    ] as const
+    expect(content).toEqual([
+      {
+        type: 'markdown',
+        permissionLines: asked.map(([key, , params]) => ({
+          key: `codex.approval.${key}`,
+          ...(params ? { params } : {}),
+        })),
+        markdown: asked.map(([, text]) => `- ${text}`).join('\n'),
+      },
+    ])
+    expect(request.options.map((o) => o.id)).toEqual([
+      'allow_permissions_turn',
+      'allow_permissions_session',
+      'reject_permissions',
+    ])
+    expect(request).not.toHaveProperty('risk')
+    expect(answered).toEqual({ permissions, scope: 'turn' })
+  })
+
+  it.each([
+    ['a kind of path', { path: { type: 'device', device: '/dev/disk0' }, access: 'write' }],
+    ['a place it only names', special({ kind: 'unknown', path: ':home', subpath: null }, 'read')],
+    ['a place', special({ kind: 'home' }, 'write')],
+    ['a way to reach it', { path: { type: 'path', path: '/data' }, access: 'execute' }],
+    ['system files to write', special({ kind: 'minimal' }, 'write')],
+    [
+      'files to write by a pattern',
+      { path: { type: 'glob_pattern', pattern: '*' }, access: 'write' },
+    ],
+    ['a path that is none', { path: { type: 'path', path: null }, access: 'write' }],
+    ['more about a path', { path: { type: 'path', path: '/a', owner: 'root' }, access: 'read' }],
+    ['an entry that is none', '/etc'],
+  ])('says so when %s is not known here, and lets it through once', async (_, entry) => {
+    const permissions = {
+      fileSystem: {
+        entries: [{ path: { type: 'path', path: '/etc/hosts' }, access: 'read' }, entry],
+      },
+    }
+    const { answered, content, request } = await askedAccess(permissions)
+    const [list] = content
+    if (list?.type !== 'markdown') throw new Error('Expected the list')
+    expect(list.permissionLines?.at(-1)).toEqual({ key: 'codex.approval.unlisted' })
+    expect(list.markdown).toMatch(/^- Read \/etc\/hosts\n/)
+    expect(list.markdown.endsWith(`- ${unlisted}`)).toBe(true)
+    expect(request).toMatchObject({ risk: 'risky', unlisted: true })
+    expect(request.options.map((o) => o.kind)).toEqual(['allow_once', 'reject_once'])
+    // Allowing still answers with all that was asked, as Codex takes no part of it.
+    expect(answered).toEqual({ permissions, scope: 'turn' })
+  })
+
+  it.each([
+    ['asks for nothing', {}],
+    ['turns the network off', { network: { enabled: false }, fileSystem: null }],
+    ['says more of the network', { network: { enabled: true, domains: ['example.com'] } }],
+    ['says more of files', { fileSystem: { read: null, write: null, execute: ['/bin'] } }],
+    ['asks for another thing', { macos: { automations: 'all' } }],
+    ['lists files another way', { fileSystem: { read: '/etc', write: [7] } }],
+    ['is no request', 'all'],
+  ])('never leaves the card blank when Codex %s', async (_, permissions) => {
+    const { content, request } = await askedAccess(permissions)
+    expect(content).toEqual([
+      expect.objectContaining({ markdown: expect.stringMatching(new RegExp(`- ${unlisted}$`)) }),
+    ])
+    expect(request).toMatchObject({ risk: 'risky', unlisted: true })
+  })
+
+  it('lets a command with access it cannot list through only once', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget((request) => ({ optionId: request.options[0]!.id }))
+    connection.register('thread-1', t.target)
+    const ask = (itemId: string, additionalPermissions: unknown) =>
+      server.request('item/commandExecution/requestApproval', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        itemId,
+        command: 'pnpm test',
+        cwd: '/project',
+        additionalPermissions,
+        availableDecisions: [
+          'accept',
+          'acceptForSession',
+          { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['pnpm', 'test'] } },
+          'decline',
+          'cancel',
+        ],
+      })
+    const known = { fileSystem: { entries: [special({ kind: 'root' }, 'write')] } }
+    expect(await ask('exec-1', known).answer).toEqual({ decision: 'accept' })
+    expect(t.entry('t:exec-1')).toMatchObject({
+      content: [{ markdown: '- Write any file on the computer' }],
+    })
+    expect(t.requests[0]!.request.options.filter((o) => o.kind === 'allow_always')).toHaveLength(2)
+
+    const unknown = { fileSystem: { entries: [special({ kind: 'home' }, 'write')] } }
+    expect(await ask('exec-2', unknown).answer).toEqual({ decision: 'accept' })
+    expect(t.entry('t:exec-2')).toMatchObject({ content: [{ markdown: `- ${unlisted}` }] })
+    expect(t.requests[1]!.request).toMatchObject({ risk: 'risky', unlisted: true })
+    expect(t.requests[1]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'cancel',
+      'decline',
+    ])
+
+    // A command that asks for no more says nothing of it.
+    expect(await ask('exec-3', { network: null, fileSystem: null }).answer).toEqual({
+      decision: 'accept',
+    })
+    expect(t.entry('t:exec-3')).toMatchObject({ content: [] })
+    expect(t.requests[2]!.request).not.toHaveProperty('unlisted')
+  })
+
   it('syncs mode via thread/settings/update and auto-approves mid-turn tool approvals after switching from read-only to agent-full-access', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

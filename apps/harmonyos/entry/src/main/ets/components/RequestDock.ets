@@ -74,6 +74,7 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
@@ -86,6 +87,7 @@ import { routineChangeActionHeading } from '../theme/RoutineStrings';
 import { sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
@@ -716,7 +718,7 @@ export struct RequestDock {
             if (opt !== undefined && permissionAllows(opt.kind) && (perm.elicitation?.url?.length ?? 0) > 0) {
               try {
                 const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                void ctx.openLink(perm.elicitation!.url!, { appLinkingOnly: false }).catch(() => {});
+                openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
               } catch { /* ignore */ }
             }
             await this.store.resolvePermission(this.sessionId, perm.requestId, actionId);
@@ -1140,6 +1142,22 @@ export struct RequestDock {
 
       if (this.inSheet && this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined) {
         this.SheetPermissionPreview(this.current()!.entry!.permission!);
+      }
+
+      if (this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined &&
+        showsAskedAccess(this.current()!.entry!.permission!, this.lang)) {
+        // However long the list is, the answers stay below it at the thumb.
+        Scroll() {
+          AskedAccessRows({
+            permission: this.current()!.entry!.permission!,
+            palette: this.palette,
+            lang: this.lang,
+            textSizeIndex: this.textSizeIndex,
+          });
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 260 })
+        .scrollBar(BarState.On);
       }
 
       if (this.inSheet && this.current()!.kind === 'plan' &&

@@ -1809,6 +1809,22 @@ function boundedText(o: Fields, key: string, max: number): string {
   return value
 }
 
+/**
+ * A message to a Bot. The Bot reads `content`; `text` names the chat and is kept short. A client may
+ * still send a long message whole in `text`, as the phones do, so it becomes `content` here.
+ */
+function botMessage(o: Fields): { text: string; content?: UserContent[] } {
+  const text = boundedText(o, 'text', PROMPT_BYTES)
+  const long = text.length > TEXT_CHARS
+  const sent = o.content === undefined && long ? [{ type: 'text', text }] : o.content
+  const content = sent === undefined ? undefined : promptContent(sent)
+  if (content === undefined && text.trim() === '') throw invalidParams(t('validate.promptEmpty'))
+  return {
+    text: long ? text.slice(0, TEXT_CHARS) : text,
+    ...(content === undefined ? {} : { content }),
+  }
+}
+
 function webhookId(o: Fields): string {
   const value = string(o, 'webhookId', 64)
   if (!BOT_WEBHOOK_ID_RE.test(value)) throw invalidParams('webhookId must name a webhook entry')
@@ -5785,11 +5801,7 @@ export function createValidators(
     },
     'bots.sendMain': (params) => {
       const o = fields(params)
-      const text = boundedText(o, 'text', TEXT_CHARS)
-      const content = o.content === undefined ? undefined : promptContent(o.content)
-      if (content === undefined && text.trim() === '') {
-        throw invalidParams(t('validate.promptEmpty'))
-      }
+      const { text, content } = botMessage(o)
       const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       return {
         botId: string(o, 'botId', ID_CHARS),
@@ -5842,11 +5854,7 @@ export function createValidators(
     },
     'bots.sendChat': (params) => {
       const o = fields(params)
-      const text = boundedText(o, 'text', TEXT_CHARS)
-      const content = o.content === undefined ? undefined : promptContent(o.content)
-      if (content === undefined && text.trim() === '') {
-        throw invalidParams(t('validate.promptEmpty'))
-      }
+      const { text, content } = botMessage(o)
       const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       return {
         botId: string(o, 'botId', ID_CHARS),
@@ -6176,11 +6184,7 @@ export function createValidators(
     },
     'bots.handoff': (params) => {
       const o = fields(params)
-      const text = boundedText(o, 'text', TEXT_CHARS)
-      const content = o.content === undefined ? undefined : promptContent(o.content)
-      if (content === undefined && text.trim() === '') {
-        throw invalidParams(t('validate.promptEmpty'))
-      }
+      const { text, content } = botMessage(o)
       return {
         botId: string(o, 'botId', ID_CHARS),
         sessionId: sessionId(o),

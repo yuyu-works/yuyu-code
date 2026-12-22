@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.net.Uri
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -1485,17 +1485,13 @@ private fun NewSessionBodyList(
                                             app.showToast(YuyuStrings.t("Thank you for starring Kettu!"))
                                         }
                                         .onFailure {
-                                            runCatching {
-                                                selectedHost.client.starOpened()
-                                                CustomTabsIntent.Builder().build()
-                                                    .launchUrl(context, Uri.parse(YuyuBrand.REPOSITORY_URL))
+                                            if (openExternalUrl(context, YuyuBrand.REPOSITORY_URL, inAppTab = true)) {
+                                                runCatching { selectedHost.client.starOpened() }
                                             }
                                         }
                                 } else {
-                                    runCatching { selectedHost.client.starOpened() }
-                                    runCatching {
-                                        CustomTabsIntent.Builder().build()
-                                            .launchUrl(context, Uri.parse(YuyuBrand.REPOSITORY_URL))
+                                    if (openExternalUrl(context, YuyuBrand.REPOSITORY_URL, inAppTab = true)) {
+                                        runCatching { selectedHost.client.starOpened() }
                                     }
                                     app.dismissStar()
                                 }

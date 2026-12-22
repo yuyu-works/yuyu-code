@@ -1,0 +1,470 @@
+package com.anzhiyu.yuyucode.android.app
+
+import android.content.Context
+import android.content.RestrictionsManager
+import android.graphics.BitmapFactory
+import com.anzhiyu.yuyucode.android.BuildConfig
+import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
+import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
+import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
+import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
+import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
+import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
+import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountService
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
+import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
+import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.EgressCategory
+import com.anzhiyu.yuyucode.kit.instance.EgressDecision
+import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateProbe
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
+import com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator
+import com.anzhiyu.yuyucode.kit.instance.InstanceRegistryStore
+import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
+import com.anzhiyu.yuyucode.kit.instance.InstanceTlsClientFactory
+import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.model.DeviceCache
+import com.anzhiyu.yuyucode.kit.model.DraftStore
+import com.anzhiyu.yuyucode.kit.model.SiteIconStore
+import com.anzhiyu.yuyucode.kit.remote.DeviceKeyStore
+import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
+import com.anzhiyu.yuyucode.kit.remote.RelayPreference
+import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
+import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.io.File
+
+/** Process-local external-link egress hook kept in sync with the active server instance policy. */
+object InstanceExternalLinkPolicy {
+    @Volatile
+    var isAllowed: (String) -> Boolean = { true }
+
+    fun canOpen(url: String): Boolean = runCatching { isAllowed(url) }.getOrDefault(false)
+}
+
+/** Carries a live server certificate mismatch detected during network access on a known server. */
+data class PendingCertificateChange(
+    val instanceKey: String,
+    val origin: String,
+    val serverName: String,
+    val previous: CertificateTrustRecord,
+    val current: CertificateInfo,
+)
+
+/**
+ * Isolated runtime container for one server instance (official hosted or a company server).
+ * Owns its own hardware-backed Keystore vault, account state, paired hosts, offline cache,
+ * drafts, shares waiting for Bots, avatars, favicons, relay regions, and egress-guarded HTTP fetchers.
+ */
+class InstanceScope(
+    val instance: ServerInstance,
+    val layout: InstanceStorageLayout,
+    val policyProvider: () -> EffectiveInstancePolicy,
+    val secureStore: AndroidSecureStore,
+    val secretStore: SecretStore,
+    val voiceSecrets: VoiceInputSecretStore,
+    val ownRelayDiscoveryStore: OwnRelayDiscoveryStore,
+    val deviceKeyStore: DeviceKeyStore,
+    val knownHostStore: KnownHostStore,
+    val deviceCache: DeviceCache,
+    val drafts: DraftStore,
+    val pendingBotShares: PendingBotShareStore,
+    val siteIcons: SiteIconStore,
+    val accountAvatars: AccountAvatarStore,
+    val accountFetcher: AccountHttpFetcher,
+    val accountService: AccountService,
+    val account: YuyuAccount,
+    val regions: RelayRegionService,
+    private val pinnedClient: OkHttpClient?,
+) {
+    /** Drops the company server's idle connections, which a change of network leaves dead. */
+    fun evictConnections() {
+        pinnedClient?.connectionPool?.evictAll()
+    }
+
+    /** How a computer paired on this server is reached through relays, while [relayOn] is true. */
+    fun relayAccess(relayOn: () -> Boolean = { true }): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
+        main = regions.main,
+        // Matches iOS AccountModel: always obtain short-lived relay tokens through regions.token()
+        // instead of sending account access tokens directly to relays.
+        token = { refused -> regions.token(refused) },
+        regions = regions,
+        allowed = { policyProvider().allowOfficialRelay && relayOn() },
+        isSignedIn = { account.status.value is AccountStatus.SignedIn },
+        open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider),
+    )
+
+    /**
+     * Releases in-memory credentials and pauses background relay polling when switching away.
+     * For self-hosted company accounts, revokes the bearer token via this scope's own immutable
+     * pinned client before invoking [onAfterRevoke] (e.g. Keystore destruction on removal).
+     * [keepSignIn] is for a new scope of the same server, which goes on with the same sign-in.
+     */
+    suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onAfterRevoke: (() -> Unit)? = null) {
+        try {
+            runCatching { regions.setActive(false) }
+            runCatching { regions.setForeground(false) }
+            runCatching { account.clearInMemoryForSwitch(keepSignIn) }
+            runCatching { siteIcons.clear() }
+        } finally {
+            runCatching { onAfterRevoke?.invoke() }
+        }
+    }
+}
+
+/**
+ * Manages the persistent [InstanceRegistryStore], isolated per-instance AndroidKeyStore vaults,
+ * effective policy evaluation, and construction/teardown of [InstanceScope] containers.
+ */
+class InstanceManager(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val chosenDeviceNameProvider: () -> String?,
+    private val initialRelayPreferenceProvider: () -> RelayPreference,
+    private val initialOfficialOnlyProvider: () -> Boolean,
+    private val resetVoiceEngine: () -> Unit,
+    private val onCertificateChanged: (PendingCertificateChange) -> Unit,
+    private val managedPolicyProvider: () -> ManagedInstancePolicy? = {
+        // Without company servers there is none to be held to, as on the desktop.
+        if (YuyuBrand.TEAM_INSTANCES) loadAndroidManagedPolicy(context) else null
+    },
+    private val clientVersionProvider: () -> String = { effectiveClientVersion() },
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
+) {
+    /**
+     * This device's management settings as last read, or null when it has none. Reading them asks
+     * another process, so it happens at start and in [refreshManagedPolicy], not for every request.
+     */
+    @Volatile
+    var managedPolicy: ManagedInstancePolicy? = managedPolicyProvider()
+        private set
+
+    val registry = InstanceRegistryStore(
+        file = File(context.filesDir, REGISTRY_FILENAME),
+        managedPolicy = { managedPolicy },
+    )
+
+    /**
+     * Each server's shares that wait for its Bots, one store for as long as the app runs: the same server
+     * gets a new scope when its certificate changes, and two stores on one file would undo each other.
+     */
+    private val pendingBotShares = HashMap<String, PendingBotShareStore>()
+
+    /** Reads the management settings again and holds the saved servers to them. True when they changed. */
+    fun refreshManagedPolicy(): Boolean {
+        val current = managedPolicyProvider()
+        if (current == managedPolicy) return false
+        managedPolicy = current
+        registry.reapplyManagedPolicy()
+        return true
+    }
+
+    /** Resolves the startup active instance (strictly official when [YuyuBrand.TEAM_INSTANCES] is off). */
+    fun initialActiveInstance(): ServerInstance =
+        if (YuyuBrand.TEAM_INSTANCES) registry.activeInstance else ServerInstance.official()
+
+    fun layoutFor(instanceKey: String): InstanceStorageLayout = InstanceStorageLayout.forInstance(
+        appFilesDir = context.filesDir,
+        appCacheDir = context.cacheDir,
+        appNoBackupDir = context.noBackupFilesDir,
+        instanceKey = instanceKey,
+    )
+
+    fun evaluatePolicy(instance: ServerInstance): EffectiveInstancePolicy =
+        InstancePolicyEvaluator.evaluate(
+            instance = instance,
+            clientVersion = clientVersionProvider(),
+            nowMs = nowMs(),
+            managed = managedPolicy,
+        )
+
+    /** True when [origin] is allowed under any active OS-enforced managed device lock. */
+    fun isOriginAllowedByManagedPolicy(origin: String): Boolean =
+        managedPolicy?.allowsOrigin(origin) != false
+
+    /** The company server a browser sign-in was started for, when its page is gone, as after Android ended the app. */
+    fun instanceAwaitingCallback(callbackUrl: String): ServerInstance? =
+        registry.currentState.companyInstances.firstOrNull { instance ->
+            AccountStore(vaultFactory.secretStoreFor(layoutFor(instance.key))).awaitsCallback(callbackUrl)
+        }
+
+    /**
+     * Reads saved personal computer display names from the built-in official host list (never
+     * reads tokens or activates the official scope) so the computer switcher can show personal
+     * computers with a one-tap switch-back row while on a company server.
+     */
+    fun peekPersonalComputerNames(): List<String> {
+        val officialLayout = layoutFor(ServerInstance.OFFICIAL_KEY)
+        if (!officialLayout.knownHostsFile.isFile) return emptyList()
+        return runCatching {
+            KnownHostStore(officialLayout.knownHostsFile).hosts.mapNotNull { host ->
+                host.name.trim().takeIf { it.isNotEmpty() }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
+    fun createScope(instance: ServerInstance): InstanceScope {
+        val layout = layoutFor(instance.key)
+        layout.ensurePrivateDirectories()
+        // Freeze the instance snapshot for this scope so switching away or removing the server
+        // never alters its egress policy or pinned client while server-side token revocation runs.
+        val immutableInstance = instance
+        val instanceProvider: () -> ServerInstance = { immutableInstance }
+        // Limits follow what the server last said, which may have changed since the scope was built.
+        val policyProvider: () -> EffectiveInstancePolicy = {
+            evaluatePolicy(registry.findByKey(immutableInstance.key) ?: immutableInstance)
+        }
+
+        val secureStore = vaultFactory.androidStoreFor(layout)
+        val secretStore = vaultFactory.secretStoreFor(layout)
+        val voiceSecrets = VoiceInputSecretStore(
+            object : SecretStore by secretStore {
+                override fun delete(account: String) = secureStore.checkedRemove(account)
+            },
+        )
+        val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretStore)
+        val deviceKeyStore = DeviceKeyStore(secretStore)
+        val knownHostStore = KnownHostStore(layout.knownHostsFile)
+        val deviceCache = DeviceCache(layout.deviceCacheDir)
+        val drafts = DraftStore(layout.draftsDir)
+        val pendingShares = pendingBotShares.getOrPut(instance.key) {
+            PendingBotShareStore(
+                storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
+                uncertainDeliveryMessage =
+                    YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+            )
+        }
+
+        val managedPin = if (!instance.isOfficial) {
+            managedPolicy?.lockedCertificateSha256
+        } else {
+            null
+        }
+        val pinnedOkHttp = instance.certificateTrust?.let { trust ->
+            InstanceTlsClientFactory.createClient(
+                origin = instance.origin,
+                trust = trust,
+                onCertificateChanged = { previous, current ->
+                    onCertificateChanged(
+                        PendingCertificateChange(
+                            instanceKey = instance.key,
+                            origin = instance.origin,
+                            serverName = instance.name,
+                            previous = previous,
+                            current = current,
+                        ),
+                    )
+                },
+                nowMs = nowMs,
+                requiredCertificateSha256 = managedPin,
+            )
+        }
+
+        val rawAccountFetcher: AccountHttpFetcher = if (pinnedOkHttp != null) {
+            InstanceTlsClientFactory.fetcherFor(pinnedOkHttp)
+        } else {
+            AccountService.defaultFetcher
+        }
+        val guardedAccountFetcher = InstanceEgressGuard.wrapFetcher(
+            delegate = rawAccountFetcher,
+            category = EgressCategory.ACCOUNT,
+            instanceProvider = instanceProvider,
+            policyProvider = policyProvider,
+        )
+
+        val oidcStartPath = instance.discovery?.oidcProvider?.start
+        val accountService = AccountService(
+            baseUrl = instance.origin,
+            fetcher = guardedAccountFetcher,
+            nowMs = nowMs,
+            instanceMode = instance.mode,
+            expectedInstanceId = if (instance.isSelfHosted) instance.instanceId else null,
+            endpoints = instance.discovery?.endpoints,
+            oidcStartPath = oidcStartPath,
+        )
+
+        val deviceIdLazy = lazy {
+            layout.deviceIdDir.mkdirs()
+            loadAccountDeviceId(layout.deviceIdDir)
+        }
+
+        val account = YuyuAccount(
+            service = accountService,
+            store = AccountStore(secretStore, voiceSecrets) {
+                resetVoiceEngine()
+            },
+            clientProvider = {
+                buildAccountClientInfo(
+                    chosenDeviceName = chosenDeviceNameProvider(),
+                    deviceId = withContext(Dispatchers.IO) { deviceIdLazy.value },
+                    versionName = clientVersionProvider(),
+                )
+            },
+            language = { if (YuyuStrings.isChinese()) "zh-CN" else "en" },
+            nowMs = nowMs,
+            instanceKey = instance.key,
+            canSignIn = { policyProvider().canSignIn },
+        )
+
+        val siteIconValidator: (ByteArray) -> Boolean = { bytes ->
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                opts.outWidth > 0 && opts.outHeight > 0
+            }.getOrDefault(false)
+        }
+        val siteIcons = SiteIconStore(
+            folder = layout.faviconsDir,
+            validate = siteIconValidator,
+            scope = scope,
+            fetch = SiteIconStore.okHttpFetcher(
+                client = SiteIconStore.defaultHttpClient(),
+                validate = siteIconValidator,
+            ),
+            allowed = { policyProvider().allowExternalSiteIcons },
+        )
+
+        val avatarValidator: (ByteArray) -> Boolean = ::isDecodableAvatarImage
+        val rawAvatarFetcher: AccountAvatarFetcher = if (pinnedOkHttp != null) {
+            AccountAvatarStore.okHttpFetcher(client = pinnedOkHttp, validate = avatarValidator)
+        } else {
+            AccountAvatarStore.okHttpFetcher(validate = avatarValidator)
+        }
+        val guardedAvatarFetcher = AccountAvatarFetcher { url, etag, lastModified ->
+            val decision = InstanceEgressGuard.check(
+                url = url,
+                category = EgressCategory.AVATAR,
+                instance = instanceProvider(),
+                policy = policyProvider(),
+            )
+            if (decision is EgressDecision.Blocked) {
+                AccountAvatarFetchResult.Failed()
+            } else {
+                rawAvatarFetcher.fetch(url, etag, lastModified)
+            }
+        }
+        val accountAvatars = AccountAvatarStore(
+            folder = layout.avatarsDir,
+            validate = avatarValidator,
+            scope = scope,
+            fetch = guardedAvatarFetcher,
+            urlAllowed = { url ->
+                InstanceEgressGuard.check(
+                    url = url,
+                    category = EgressCategory.AVATAR,
+                    instance = instanceProvider(),
+                    policy = policyProvider(),
+                ) is EgressDecision.Allowed
+            },
+        )
+
+        val guardedRelayFetcher = InstanceEgressGuard.wrapFetcher(
+            delegate = AccountService.defaultFetcher,
+            category = EgressCategory.RELAY,
+            instanceProvider = instanceProvider,
+            policyProvider = policyProvider,
+        )
+        val regions = RelayRegionService(
+            file = layout.relayRegionsFile,
+            accessToken = { refused -> account.accessToken(refused) },
+            exchangeRelayToken = { account.relayToken(rd = true) },
+            fetcher = guardedRelayFetcher,
+            rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
+            accountSession = { account.sessionGeneration },
+            initialPreference = initialRelayPreferenceProvider(),
+            initialOfficialOnly = initialOfficialOnlyProvider(),
+            allowActivation = { policyProvider().allowOfficialRelay },
+        )
+
+        return InstanceScope(
+            instance = instance,
+            layout = layout,
+            policyProvider = policyProvider,
+            secureStore = secureStore,
+            secretStore = secretStore,
+            voiceSecrets = voiceSecrets,
+            ownRelayDiscoveryStore = ownRelayDiscoveryStore,
+            deviceKeyStore = deviceKeyStore,
+            knownHostStore = knownHostStore,
+            deviceCache = deviceCache,
+            drafts = drafts,
+            pendingBotShares = pendingShares,
+            siteIcons = siteIcons,
+            accountAvatars = accountAvatars,
+            accountFetcher = guardedAccountFetcher,
+            accountService = accountService,
+            account = account,
+            regions = regions,
+            pinnedClient = pinnedOkHttp,
+        )
+    }
+
+    /** Probes TLS certificate and fetches discovery using a verified trust record. */
+    suspend fun fetchDiscovery(
+        origin: String,
+        trust: CertificateTrustRecord,
+    ): InstanceDiscoveryResult {
+        if (!isOriginAllowedByManagedPolicy(origin)) {
+            return InstanceDiscoveryResult.NetworkError("Blocked by managed device policy")
+        }
+        val client = InstanceTlsClientFactory.createClient(
+            origin = origin,
+            trust = trust,
+            nowMs = nowMs,
+            requiredCertificateSha256 = managedPolicy?.lockedCertificateSha256,
+        )
+        val fetcher = InstanceTlsClientFactory.fetcherFor(client)
+        return InstanceDiscoveryClient.fetch(origin = origin, fetcher = fetcher)
+    }
+
+    /** Destroys a company instance's isolated Keystore key, prefs, and disk directories. */
+    fun destroyCompanyInstanceStorage(instanceKey: String) {
+        if (instanceKey == ServerInstance.OFFICIAL_KEY) return
+        val layout = layoutFor(instanceKey)
+        pendingBotShares.remove(instanceKey)?.close()
+        vaultFactory.destroyVault(layout)
+        runCatching { context.deleteSharedPreferences(layout.prefsName) }
+        layout.deleteCompanyData()
+    }
+
+    companion object {
+        const val REGISTRY_FILENAME: String = "server_instances.json"
+        const val PENDING_BOT_SHARES_FILENAME: String = "pending_bot_shares.json"
+
+        fun effectiveClientVersion(): String =
+            BuildConfig.VERSION_NAME.trim().takeIf { it.isNotEmpty() } ?: "0.0.0"
+
+        /**
+         * Reads managed policy strictly from OS-enforced Android Enterprise Managed Restrictions
+         * (never from environment variables or user-writable local files). Malformed managed
+         * restrictions fail closed by locking out personal official access.
+         */
+        fun loadAndroidManagedPolicy(context: Context): ManagedInstancePolicy? {
+            val mgr = context.getSystemService(Context.RESTRICTIONS_SERVICE) as? RestrictionsManager
+                ?: return null
+            return ManagedInstancePolicy.load {
+                mgr.applicationRestrictions?.let { settings ->
+                    @Suppress("DEPRECATION")
+                    settings.keySet().associateWith { key -> settings.get(key) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Settings a company can push to a managed device. Their names and meaning are those of the desktop
+  app, and ManagedInstancePolicy reads them. A management console sends every setting once one is
+  filled in, so each default says what an absent setting means: no limit, and never a value that
+  could not be read, which would lock the app.
+-->
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction
+        android:defaultValue="1"
+        android:description="@string/restriction_schema_version_description"
+        android:key="schemaVersion"
+        android:restrictionType="integer"
+        android:title="@string/restriction_schema_version" />
+    <restriction
+        android:defaultValue="1"
+        android:description="@string/restriction_policy_version_description"
+        android:key="policyVersion"
+        android:restrictionType="integer"
+        android:title="@string/restriction_policy_version" />
+    <restriction
+        android:description="@string/restriction_expires_at_description"
+        android:key="expiresAt"
+        android:restrictionType="string"
+        android:title="@string/restriction_expires_at" />
+    <restriction
+        android:description="@string/restriction_locked_origin_description"
+        android:key="lockedInstanceOrigin"
+        android:restrictionType="string"
+        android:title="@string/restriction_locked_origin" />
+    <restriction
+        android:description="@string/restriction_locked_id_description"
+        android:key="lockedInstanceId"
+        android:restrictionType="string"
+        android:title="@string/restriction_locked_id" />
+    <restriction
+        android:description="@string/restriction_locked_name_description"
+        android:key="lockedInstanceName"
+        android:restrictionType="string"
+        android:title="@string/restriction_locked_name" />
+    <restriction
+        android:description="@string/restriction_locked_certificate_description"
+        android:key="lockedCertificateSha256"
+        android:restrictionType="string"
+        android:title="@string/restriction_locked_certificate" />
+    <restriction
+        android:defaultValue="false"
+        android:description="@string/restriction_disallow_personal_description"
+        android:key="disallowPersonalSpace"
+        android:restrictionType="bool"
+        android:title="@string/restriction_disallow_personal" />
+    <restriction
+        android:description="@string/restriction_minimum_version_description"
+        android:key="minimumClientVersion"
+        android:restrictionType="string"
+        android:title="@string/restriction_minimum_version" />
+    <restriction
+        android:description="@string/restriction_required_capabilities_description"
+        android:key="requiredCapabilities"
+        android:restrictionType="string"
+        android:title="@string/restriction_required_capabilities" />
+    <restriction
+        android:defaultValue="true"
+        android:description="@string/restriction_public_egress_description"
+        android:key="allowPublicEgress"
+        android:restrictionType="bool"
+        android:title="@string/restriction_public_egress" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowPublicUpdates"
+        android:restrictionType="bool"
+        android:title="@string/restriction_public_updates" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowOfficialMarketplace"
+        android:restrictionType="bool"
+        android:title="@string/restriction_marketplace" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowOfficialRelay"
+        android:restrictionType="bool"
+        android:title="@string/restriction_official_relay" />
+    <restriction
+        android:description="@string/restriction_relay_origins_description"
+        android:key="allowedRelayOrigins"
+        android:restrictionType="string"
+        android:title="@string/restriction_relay_origins" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowPushGateway"
+        android:restrictionType="bool"
+        android:title="@string/restriction_push" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowShortPairingCodes"
+        android:restrictionType="bool"
+        android:title="@string/restriction_short_codes" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowPublicSharing"
+        android:restrictionType="bool"
+        android:title="@string/restriction_public_sharing" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowCloudSync"
+        android:restrictionType="bool"
+        android:title="@string/restriction_cloud_sync" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowProblemReports"
+        android:restrictionType="bool"
+        android:title="@string/restriction_reports" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowExternalAvatars"
+        android:restrictionType="bool"
+        android:title="@string/restriction_avatars" />
+    <restriction
+        android:defaultValue="true"
+        android:key="allowSiteIcons"
+        android:restrictionType="bool"
+        android:title="@string/restriction_site_icons" />
+    <restriction
+        android:key="allowedModelEndpoints"
+        android:restrictionType="string"
+        android:title="@string/restriction_model_hosts" />
+    <restriction
+        android:key="allowedGitHosts"
+        android:restrictionType="string"
+        android:title="@string/restriction_git_hosts" />
+</restrictions>

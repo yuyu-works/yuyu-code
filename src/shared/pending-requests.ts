@@ -9,7 +9,8 @@ import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
 export type PendingTool = Pick<
   ToolEntry,
   'toolKind' | 'title' | 'locations' | 'rawInput' | 'question'
->
+> &
+  Partial<Pick<ToolEntry, 'content'>>
 
 /** A request in a session's thread that waits for the user. */
 export type PendingRequest =
@@ -50,6 +51,7 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
               title: entry.toolTitle,
               locations: entry.locations,
               ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
+              ...(entry.content ? { content: entry.content } : {}),
             },
             permission: entry.permission,
             workSessionId: entry.workSessionId,

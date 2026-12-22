@@ -189,6 +189,18 @@ async function fetchInRange(options: LatestOptions, range: string): Promise<Late
   }
 }
 
+/** yuyu: When the registry says `version` was published, or null when it does not say. */
+export async function fetchReleaseTime(
+  options: LatestOptions,
+  version: string,
+): Promise<number | null> {
+  const raw = await view(options, [options.package, `time[${version}]`])
+  // npm 12 prints one value as an array too.
+  const value: unknown = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw
+  const time = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(time) ? time : null
+}
+
 export interface BrewLatestOptions {
   brew: string
   /** The formula, a tap's included, or the cask. */

@@ -35,6 +35,8 @@ import { cleanupStagedShareFiles, initializeOfflineShares, stageSharedFileUri } 
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
+import { initializeInstanceStore, instanceStore } from '../state/InstanceStore';
+import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
@@ -51,6 +53,7 @@ export const SYSTEM_DARK_MODE_KEY = 'kettu_system_dark_mode';
 export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
 export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
 export const TOP_INSET_KEY = 'kettu_top_inset';
+export const STATUS_BAR_HIDDEN_KEY = 'kettu_status_bar_hidden';
 export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
 export const SIDE_INSET_KEY = 'kettu_side_inset';
 export const NAV_INDICATOR_INSET_KEY = 'kettu_nav_indicator_inset';
@@ -108,7 +111,11 @@ export default class EntryAbility extends UIAbility {
       // Ignore on environments where ArkWeb whole-page drawing is already active or unsupported.
     }
     registerHarmonyCrypto();
+    initializeAppearancePrefs(this.context);
+    this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
+    initializeOwnRelayDiscovery(this.context);
+    initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
     observeAccountState((state: AccountViewState): void => {
@@ -116,11 +123,8 @@ export default class EntryAbility extends UIAbility {
     });
     initializeDrafts(this.context);
     initializeOfflineShares(this.context);
-    initializeAppearancePrefs(this.context);
-    this.applyAppPreferredLanguage();
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
-    initializeOwnRelayDiscovery(this.context);
     securityLock.initialize(this.context);
     notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
@@ -157,6 +161,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
     securityLock.onForeground();
     void notificationController.refreshPermission();
+    instanceStore.refreshPolicy();
     void refreshAccount();
     relayRegions.setForeground(true);
   }
@@ -320,7 +325,10 @@ export default class EntryAbility extends UIAbility {
       const topVp = Math.max(0, this.pxToVp(win, system.topRect.height));
       const navBottomVp = Math.max(0, this.pxToVp(win, nav.bottomRect.height));
       const systemBottomVp = Math.max(0, this.pxToVp(win, system.bottomRect.height));
-      AppStorage.setOrCreate<number>(TOP_INSET_KEY, topVp);
+      // A page that hides the status bar keeps the inset, so that the page it goes back to does not jump.
+      if (AppStorage.get<boolean>(STATUS_BAR_HIDDEN_KEY) !== true) {
+        AppStorage.setOrCreate<number>(TOP_INSET_KEY, topVp);
+      }
       AppStorage.setOrCreate<number>(NAV_INDICATOR_INSET_KEY, navBottomVp);
       AppStorage.setOrCreate<number>(SYSTEM_BOTTOM_INSET_KEY, systemBottomVp);
       AppStorage.setOrCreate<number>(BOTTOM_INSET_KEY, Math.max(navBottomVp, systemBottomVp));

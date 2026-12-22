@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -1445,7 +1446,7 @@ fun McpServerDetailScreen(
             url = url,
             onConfirm = {
                 confirmUrl = null
-                openMarketExternalUrl(context, url)
+                openExternalUrl(context, url)
             },
             onDismiss = { confirmUrl = null },
         )

@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.live
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -282,7 +281,7 @@ fun BrowserLiveScreen(
                                     },
                                     onOpenExternal = {
                                         activeTab.webUrl?.let { url ->
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                            openExternalUrl(context, url)
                                         }
                                     },
                                     onCopyLink = {
@@ -581,11 +580,7 @@ fun BrowserLiveScreen(
                                             icon = YuyuIcon.External,
                                             style = YuyuButtonStyle.Subtle,
                                             compact = true,
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tab.webUrl)))
-                                                }
-                                            },
+                                            onClick = { tab.webUrl?.let { openExternalUrl(context, it) } },
                                         )
                                     }
                                 }

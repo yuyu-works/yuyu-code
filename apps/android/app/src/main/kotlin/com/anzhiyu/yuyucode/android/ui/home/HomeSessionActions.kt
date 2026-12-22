@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
-import android.net.Uri
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -306,9 +305,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Pr, size = 16.dp, tint = colors.ink) },
                 onClick = {
                     onDismiss()
-                    runCatching {
-                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(prUrl))
-                    }
+                    openExternalUrl(context, prUrl, inAppTab = true)
                 },
             )
         }

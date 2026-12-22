@@ -11,7 +11,28 @@ import { scaledFont } from '../theme/Typography';
 import { ConnectionMark } from './ConnectionMark';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, HOST_NETWORK_KEY } from '../entryability/EntryAbility';
+import {
+  AccountViewState,
+  initialAccountState,
+  OFFICIAL_INSTANCE_ID,
+  SavedInstanceRecord,
+  TEAM_INSTANCES,
+} from '@yuyu/kit';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import {
+  emptyInstanceSnapshot,
+  INSTANCE_STATE_KEY,
+  instanceStore,
+  InstanceViewSnapshot,
+  managedServerName,
+} from '../state/InstanceStore';
+import {
+  CompanyServerStatusDisplay,
+  formatInstanceTemplate,
+  resolveCompanyServerStatus,
+  yuyuInstanceCopy,
+} from '../yuyu/YuyuInstanceText';
 
 export function hostNeedsKettuUpdate(host: HostSummary): boolean {
   return host.connectionReason === 'update_host';
@@ -101,6 +122,7 @@ export struct ComputerDot {
  */
 @Component
 export struct ComputerScopeCapsule {
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -110,6 +132,10 @@ export struct ComputerScopeCapsule {
   onAddComputer: () => void = () => {};
   onManageComputers: () => void = () => {};
   onPickHost: (hostId: string | null) => void = () => {};
+
+  private isOnCompanyServer(): boolean {
+    return TEAM_INSTANCES && this.instanceState.policy.isPrivateInstance;
+  }
 
   private selectedHost(): HostSummary | undefined {
     if (this.store.selectedHostId === null) return undefined;
@@ -143,33 +169,57 @@ export struct ComputerScopeCapsule {
   @Builder
   private QuickMenu() {
     Menu() {
-      MenuItem({
-        content: projectStrings(this.lang).all,
-        labelInfo: this.store.selectedHostId === null ? '✓' : '',
-      })
-        .onClick((): void => this.onPickHost(null));
-
-      ForEach(this.store.hosts, (host: HostSummary) => {
+      if (this.isOnCompanyServer()) {
+        if (this.instanceState.personalAllowed) {
+          MenuItem({ content: yuyuInstanceCopy(this.lang).actionBackToMyComputer })
+            .onClick((): void => {
+              instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+            });
+        }
+        MenuItem({ content: yuyuInstanceCopy(this.lang).serverSwitcherTitle })
+          .onClick((): void => this.onOpenSheet());
+      } else {
         MenuItem({
-          content: host.name,
-          labelInfo: this.store.selectedHostId === host.id ? '✓' : this.menuSubtitle(host),
+          content: projectStrings(this.lang).all,
+          labelInfo: this.store.selectedHostId === null ? '✓' : '',
         })
-          .onClick((): void => this.onPickHost(host.id));
-      }, (host: HostSummary): string =>
-        `${host.id}:${host.name}:${host.signal ?? ''}:${host.connection}:${host.relayOrigin ?? ''}:${host.relayRegion ?? ''}:${host.relayIsOwn === true ? 1 : 0}:${host.relayPreference ?? 'auto'}`);
+          .onClick((): void => this.onPickHost(null));
 
-      MenuItemGroup() {
-        MenuItem({ content: projectStrings(this.lang).addComputerEllipsis })
-          .onClick((): void => this.onAddComputer());
-        MenuItem({ content: projectStrings(this.lang).manageComputersEllipsis })
-          .onClick((): void => this.onManageComputers());
+        ForEach(this.store.hosts, (host: HostSummary) => {
+          MenuItem({
+            content: host.name,
+            labelInfo: this.store.selectedHostId === host.id ? '✓' : this.menuSubtitle(host),
+          })
+            .onClick((): void => this.onPickHost(host.id));
+        }, (host: HostSummary): string =>
+          `${host.id}:${host.name}:${host.signal ?? ''}:${host.connection}:${host.relayOrigin ?? ''}:${host.relayRegion ?? ''}:${host.relayIsOwn === true ? 1 : 0}:${host.relayPreference ?? 'auto'}`);
+
+        MenuItemGroup() {
+          MenuItem({ content: projectStrings(this.lang).addComputerEllipsis })
+            .onClick((): void => this.onAddComputer());
+          MenuItem({ content: projectStrings(this.lang).manageComputersEllipsis })
+            .onClick((): void => this.onManageComputers());
+        }
       }
     }
   }
 
   build() {
     Row({ space: 6 }) {
-      if (this.selectedHost() === undefined) {
+      if (this.isOnCompanyServer()) {
+        YuyuIcon({
+          icon: this.instanceState.certAlert !== null ? 'alert' : 'shield-check',
+          iconSize: 13.5,
+          tint: this.instanceState.certAlert !== null ? this.palette.danger : this.palette.ink2,
+        });
+        Text(this.instanceState.activeInstance.name)
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 148 });
+      } else if (this.selectedHost() === undefined) {
         YuyuIcon({ icon: 'layers', iconSize: 14, tint: this.palette.ink2 });
         Text(projectStrings(this.lang).all)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
@@ -218,6 +268,9 @@ export struct ComputerScopeCapsule {
 @Component
 export struct ComputerPickerSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(HOST_NETWORK_KEY) hostNetwork: string = '';
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -227,6 +280,72 @@ export struct ComputerPickerSheet {
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
   onManageComputers: () => void = () => {};
+  onOpenServerSwitcher: () => void = () => {};
+  onOpenAddCompanyServer: () => void = () => {};
+  onOpenVerifyCert: (origin: string) => void = () => {};
+
+  private isOnCompanyServer(): boolean {
+    return TEAM_INSTANCES && this.instanceState.policy.isPrivateInstance;
+  }
+
+  private companyInstances(): SavedInstanceRecord[] {
+    const out: SavedInstanceRecord[] = [];
+    for (let i = 0; i < this.instanceState.instances.length; i++) {
+      if (this.instanceState.instances[i].id !== OFFICIAL_INSTANCE_ID) {
+        out.push(this.instanceState.instances[i]);
+      }
+    }
+    return out;
+  }
+
+  private statusForCompany(record: SavedInstanceRecord): CompanyServerStatusDisplay {
+    const alert = this.instanceState.certAlert;
+    const hasCertAlert = alert !== null && alert.recordId === record.id;
+    const policy = instanceStore.policyForInstance(record);
+    return resolveCompanyServerStatus({
+      hasCertAlert,
+      clientUpgradeRequired: policy.clientUpgradeRequired,
+      policyBlocked: policy.policyBlocked,
+      deviceOffline: this.hostNetwork.length === 0,
+      serverReachability: record.id === this.instanceState.activeId ? this.instanceState.serverReachability : 'unknown',
+      isActive: record.id === this.instanceState.activeId,
+      accountStatus: this.account.status,
+      accountError: this.account.error,
+      lastConnectedAtMs: record.lastCheckedAtMs,
+      nowMs: Date.now(),
+    }, this.lang);
+  }
+
+  private managedText(template: string): string {
+    return formatInstanceTemplate(template, 'server', managedServerName(this.instanceState));
+  }
+
+  private switchBackToPersonalHost(hostId: string | null): void {
+    if (!this.instanceState.personalAllowed) {
+      return;
+    }
+    this.store.pendingOfficialHostId = hostId;
+    const res = instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+    if (res.ok && hostId !== null) {
+      this.onPickHost(hostId);
+    } else if (res.ok) {
+      this.onPickHost(null);
+    }
+    this.onDismiss();
+  }
+
+  private selectCompanyServer(record: SavedInstanceRecord): void {
+    const alert = this.instanceState.certAlert;
+    if (alert !== null && alert.recordId === record.id) {
+      this.onDismiss();
+      this.onOpenVerifyCert(record.origin);
+      return;
+    }
+    if (record.id !== this.instanceState.activeId) {
+      instanceStore.switchInstance(record.id);
+    }
+    this.onDismiss();
+  }
 
   private onlineCount(): number {
     let n = 0;
@@ -346,6 +465,101 @@ export struct ComputerPickerSheet {
     .opacity(this.store.isHostConnected(host.id) || this.store.selectedHostId === host.id ? 1 : 0.65);
   }
 
+  @Builder
+  private PersonalSwitchBackRow(host: HostSummary) {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        HostIcon({
+          platform: host.platform,
+          iconSize: 18,
+          tint: this.palette.ink2,
+        });
+      }
+      .width(38)
+      .height(38)
+      .borderRadius(11)
+      .backgroundColor(this.palette.subtle);
+
+      Column({ space: 2 }) {
+        Text(host.name)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(
+          this.instanceState.personalAllowed
+            ? yuyuInstanceCopy(this.lang).serverSwitchBackSubtitle
+            : this.managedText(yuyuInstanceCopy(this.lang).serverManagedOnlyHint),
+        )
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+
+      if (this.instanceState.personalAllowed) {
+        YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+    .borderRadius(14)
+    .backgroundColor(this.palette.subtle)
+    .opacity(this.instanceState.personalAllowed ? 1 : 0.5)
+    .accessibilityGroup(true)
+    .onClick((): void => {
+      this.switchBackToPersonalHost(host.id);
+    });
+  }
+
+  @Builder
+  private CompanyServerPickerRow(record: SavedInstanceRecord) {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        YuyuIcon({
+          icon: this.statusForCompany(record).icon,
+          iconSize: 18,
+          tint: this.statusForCompany(record).isAlert ? this.palette.danger : this.palette.control,
+        });
+      }
+      .width(38)
+      .height(38)
+      .borderRadius(11)
+      .backgroundColor(this.statusForCompany(record).isAlert ? this.palette.dangerTint : this.palette.controlTint);
+
+      Column({ space: 2 }) {
+        Text(record.name)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(this.statusForCompany(record).text)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.statusForCompany(record).isAlert ? this.palette.danger : this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+
+      if (record.id === this.instanceState.activeId) {
+        YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+    .borderRadius(14)
+    .backgroundColor(record.id === this.instanceState.activeId ? this.palette.selected : this.palette.subtle)
+    .accessibilityGroup(true)
+    .onClick((): void => {
+      this.selectCompanyServer(record);
+    });
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column()
@@ -368,18 +582,20 @@ export struct ComputerPickerSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink2 });
+          if (!this.isOnCompanyServer()) {
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink2 });
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.palette.subtle)
+            .accessibilityText(projectStrings(this.lang).addComputer)
+            .onClick((): void => {
+              this.onDismiss();
+              this.onAddComputer();
+            });
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
-          .backgroundColor(this.palette.subtle)
-          .accessibilityText(projectStrings(this.lang).addComputer)
-          .onClick((): void => {
-            this.onDismiss();
-            this.onAddComputer();
-          });
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
           }
@@ -394,89 +610,214 @@ export struct ComputerPickerSheet {
         .alignItems(VerticalAlign.Center);
 
         List({ space: 6 }) {
-          // Fixed "All" row (never reordered)
-          ListItem() {
-            Row({ space: 12 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'layers', iconSize: 18, tint: this.palette.ink2 });
-              }
-              .width(38)
-              .height(38)
-              .borderRadius(11)
-              .backgroundColor(this.palette.subtle);
+          // 1. Personal computers FIRST (people without company servers see their computers immediately).
+          if (!this.isOnCompanyServer()) {
+            // Fixed "All" row (never reordered)
+            ListItem() {
+              Row({ space: 12 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  YuyuIcon({ icon: 'layers', iconSize: 18, tint: this.palette.ink2 });
+                }
+                .width(38)
+                .height(38)
+                .borderRadius(11)
+                .backgroundColor(this.palette.subtle);
 
-              Column({ space: 2 }) {
-                Text(projectStrings(this.lang).allComputers)
-                  .fontSize(scaledFont(15, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink);
-                Row({ space: 6 }) {
-                  Text(this.allSubtitle())
-                    .fontSize(scaledFont(12.5, this.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                  if (this.needsCountFor(null) > 0) {
-                    Text(projectStrings(this.lang).needsYouCount.replace('{n}', String(this.needsCountFor(null))))
-                      .fontSize(scaledFont(12, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.att);
+                Column({ space: 2 }) {
+                  Text(projectStrings(this.lang).allComputers)
+                    .fontSize(scaledFont(15, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  Row({ space: 6 }) {
+                    Text(this.allSubtitle())
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                    if (this.needsCountFor(null) > 0) {
+                      Text(projectStrings(this.lang).needsYouCount.replace('{n}', String(this.needsCountFor(null))))
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.att);
+                    }
                   }
                 }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1);
 
-              if (this.store.selectedHostId === null) {
-                YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+                if (this.store.selectedHostId === null) {
+                  YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+                }
               }
-            }
-            .width('100%')
-            .padding({ left: 12, right: 14, top: 10, bottom: 10 })
-            .borderRadius(14)
-            .backgroundColor(this.store.selectedHostId === null ? this.palette.selected : this.palette.subtle)
-            .onClick((): void => {
-              this.onPickHost(null);
-              this.onDismiss();
-            });
-          }
-
-          // Paired computers: direct hold-and-drag reorder in place when more than one host is paired
-          if (this.store.hosts.length > 1) {
-            ForEach(this.store.hosts, (host: HostSummary) => {
-              ListItem() {
-                this.HostPickerRow(host);
-              }
-            }, (host: HostSummary): string =>
-              `${host.id}:${host.name}:${host.signal ?? ''}:${host.connection}:${host.relayOrigin ?? ''}:${host.relayRegion ?? ''}:${host.relayIsOwn === true ? 1 : 0}:${host.relayPreference ?? 'auto'}`)
-              .onMove((from: number, to: number): void => {
-                this.store.moveHosts(from, to);
+              .width('100%')
+              .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+              .borderRadius(14)
+              .backgroundColor(this.store.selectedHostId === null ? this.palette.selected : this.palette.subtle)
+              .onClick((): void => {
+                this.onPickHost(null);
+                this.onDismiss();
               });
-          } else {
-            ForEach(this.store.hosts, (host: HostSummary) => {
-              ListItem() {
-                this.HostPickerRow(host);
-              }
-            }, (host: HostSummary): string =>
-              `${host.id}:${host.name}:${host.signal ?? ''}:${host.connection}:${host.relayOrigin ?? ''}:${host.relayRegion ?? ''}:${host.relayIsOwn === true ? 1 : 0}:${host.relayPreference ?? 'auto'}`);
-          }
+            }
 
-          // Fixed footer explanatory text
-          ListItem() {
-            Column({ space: 3 }) {
-              Text(this.store.hosts.length > 1
-                ? projectStrings(this.lang).pickerFooterMulti
-                : projectStrings(this.lang).pickerFooterSingle)
-                .fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .width('100%');
-              if (this.store.hosts.length > 1) {
-                Text(homeNewSessionStrings(this.lang).holdDragHint)
-                  .fontSize(scaledFont(11.5, this.textSizeIndex))
-                  .fontColor(this.palette.faint)
-                  .width('100%');
+            // Paired computers: direct hold-and-drag reorder in place when more than one host is paired
+            if (this.store.hosts.length > 1) {
+              ForEach(this.store.hosts, (host: HostSummary) => {
+                ListItem() {
+                  this.HostPickerRow(host);
+                }
+              }, (host: HostSummary): string =>
+                `${host.id}:${host.name}:${host.signal ?? ''}:${host.connection}:${host.relayOrigin ?? ''}:${host.relayRegion ?? ''}:${host.relayIsOwn === true ? 1 : 0}:${host.relayPreference ?? 'auto'}`)
+                .onMove((from: number, to: number): void => {
+                  this.store.moveHosts(from, to);
+                });
+            } else {
+              ForEach(this.store.hosts, (host: HostSummary) => {
+                ListItem() {
+                  this.HostPickerRow(host);
+                }
+              }, (host: HostSummary): string =>
+                `${host.id}:${host.name}:${host.signal ?? ''}:${host.connection}:${host.relayOrigin ?? ''}:${host.relayRegion ?? ''}:${host.relayIsOwn === true ? 1 : 0}:${host.relayPreference ?? 'auto'}`);
+            }
+          } else {
+            // While on a company server, keep the user's own computers listed so one tap switches back.
+            if (this.store.personalHosts.length > 0) {
+              ForEach(this.store.personalHosts, (host: HostSummary) => {
+                ListItem() {
+                  this.PersonalSwitchBackRow(host);
+                }
+              }, (host: HostSummary): string => `personal:${host.id}:${host.name}`);
+            } else if (this.instanceState.personalAllowed) {
+              ListItem() {
+                Row({ space: 12 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'layers', iconSize: 18, tint: this.palette.ink2 });
+                  }
+                  .width(38)
+                  .height(38)
+                  .borderRadius(11)
+                  .backgroundColor(this.palette.subtle);
+
+                  Column({ space: 2 }) {
+                    Text(yuyuInstanceCopy(this.lang).actionBackToMyComputer)
+                      .fontSize(scaledFont(15, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink);
+                    Text(yuyuInstanceCopy(this.lang).serverOfficialSubtitle)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1);
+
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+                }
+                .width('100%')
+                .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+                .borderRadius(14)
+                .backgroundColor(this.palette.subtle)
+                .accessibilityGroup(true)
+                .onClick((): void => {
+                  this.switchBackToPersonalHost(null);
+                });
               }
             }
-            .width('100%')
-            .padding({ left: 4, right: 4, top: 6, bottom: 4 });
+          }
+
+          // 2. "Teams" group below computers (hidden behind TEAM_INSTANCES default-off feature flag)
+          if (TEAM_INSTANCES) {
+            ListItem() {
+              Row({ space: 8 }) {
+                Text(yuyuInstanceCopy(this.lang).teamsGroupTitle)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .layoutWeight(1);
+                if (this.companyInstances().length > 0) {
+                  Text(yuyuInstanceCopy(this.lang).serverSwitcherTitle)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.control)
+                    .onClick((): void => {
+                      this.onDismiss();
+                      this.onOpenServerSwitcher();
+                    });
+                }
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4, top: 10, bottom: 2 });
+            }
+
+            ForEach(this.companyInstances(), (record: SavedInstanceRecord) => {
+              ListItem() {
+                this.CompanyServerPickerRow(record);
+              }
+            }, (record: SavedInstanceRecord): string =>
+              `team:${record.id}:${record.name}:${this.instanceState.activeId}:${this.instanceState.rev}:${this.account.status}:${this.account.error}`);
+
+            ListItem() {
+              Row({ space: 12 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.ink2 });
+                }
+                .width(38)
+                .height(38)
+                .borderRadius(11)
+                .backgroundColor(this.palette.subtle);
+
+                Column({ space: 2 }) {
+                  Text(yuyuInstanceCopy(this.lang).serverAddCompanyAction)
+                    .fontSize(scaledFont(15, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  if (this.instanceState.managedLocked) {
+                    Text(this.managedText(yuyuInstanceCopy(this.lang).serverManagedAddHint))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink3)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1);
+
+                if (!this.instanceState.managedLocked) {
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+                }
+              }
+              .width('100%')
+              .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+              .borderRadius(14)
+              .backgroundColor(this.palette.subtle)
+              .opacity(this.instanceState.managedLocked ? 0.5 : 1)
+              .accessibilityGroup(true)
+              .onClick((): void => {
+                if (this.instanceState.managedLocked) {
+                  return;
+                }
+                this.onDismiss();
+                this.onOpenAddCompanyServer();
+              });
+            }
+          }
+
+          // Fixed footer explanatory text (shown on Official computers list)
+          if (!this.isOnCompanyServer()) {
+            ListItem() {
+              Column({ space: 3 }) {
+                Text(this.store.hosts.length > 1
+                  ? projectStrings(this.lang).pickerFooterMulti
+                  : projectStrings(this.lang).pickerFooterSingle)
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+                if (this.store.hosts.length > 1) {
+                  Text(homeNewSessionStrings(this.lang).holdDragHint)
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontColor(this.palette.faint)
+                    .width('100%');
+                }
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4, top: 6, bottom: 4 });
+            }
           }
         }
         .scrollBar(BarState.Off)
@@ -485,47 +826,61 @@ export struct ComputerPickerSheet {
         .constraintSize({ maxHeight: 360 })
         .width('100%');
 
-        // Footer actions: Add a computer + Manage computers
-        Row({ space: 10 }) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.ink });
-              Text(projectStrings(this.lang).addComputer)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
+        // Footer actions: Add a computer + Manage computers. Both are about the user's own service.
+        if (this.isOnCompanyServer()) {
+          Column() {
+            if (!this.instanceState.personalAllowed) {
+              Text(yuyuInstanceCopy(this.lang).serverManagedAddComputerHint)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .textAlign(TextAlign.Center)
+                .width('100%');
             }
           }
-          .layoutWeight(1)
-          .height(42)
-          .borderRadius(13)
-          .backgroundColor(this.palette.subtle)
-          .onClick((): void => {
-            this.onDismiss();
-            this.onAddComputer();
-          });
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 16 + this.bottomInset });
+        } else {
+          Row({ space: 10 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.ink });
+                Text(projectStrings(this.lang).addComputer)
+                  .fontSize(scaledFont(14, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+              }
+            }
+            .layoutWeight(1)
+            .height(42)
+            .borderRadius(13)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => {
+              this.onDismiss();
+              this.onAddComputer();
+            });
 
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              YuyuIcon({ icon: 'settings', iconSize: 15, tint: this.palette.ink2 });
-              Text(projectStrings(this.lang).manageComputers)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                YuyuIcon({ icon: 'settings', iconSize: 15, tint: this.palette.ink2 });
+                Text(projectStrings(this.lang).manageComputers)
+                  .fontSize(scaledFont(14, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+              }
             }
+            .layoutWeight(1)
+            .height(42)
+            .borderRadius(13)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => {
+              this.onDismiss();
+              this.onManageComputers();
+            });
           }
-          .layoutWeight(1)
-          .height(42)
-          .borderRadius(13)
-          .backgroundColor(this.palette.subtle)
-          .onClick((): void => {
-            this.onDismiss();
-            this.onManageComputers();
-          });
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 10, bottom: 24 + this.bottomInset })
+          .border({ width: { top: 0.5 }, color: this.palette.line });
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 10, bottom: 24 + this.bottomInset })
-        .border({ width: { top: 0.5 }, color: this.palette.line });
       }
       .width('100%')
       .backgroundColor(this.palette.card)
