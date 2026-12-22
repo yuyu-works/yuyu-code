@@ -9167,6 +9167,9 @@ export class BotManager {
             workHostId: tracked.targetHostId,
             workHostName: tracked.targetHostName,
             toolTitle: tracked.snapshot.toolTitle,
+            ...(tracked.snapshot.toolTitleTemplate
+              ? { toolTitleTemplate: tracked.snapshot.toolTitleTemplate }
+              : {}),
             toolKind: tracked.snapshot.toolKind,
             locations: tracked.snapshot.locations,
             ...(tracked.snapshot.rawInput !== undefined
@@ -21543,7 +21546,7 @@ export class BotManager {
   /** Records that work waits for its computer, outside the concurrency count. */
   private holdForHost(request: BotRequest): void {
     request.status = 'waiting_host'
-    request.summary = `${request.targetHostName} is offline. It starts once it is back online.`
+    request.summary = t('bot.work.waitsForHost', { host: request.targetHostName })
     setWorkError(request, null)
     request.waitingSince ??= this.now()
     request.updatedAt = this.now()
@@ -26034,6 +26037,7 @@ function remoteToolEntryToSnapshot(
     remoteRequestId: permission.requestId,
     toolEntryId: entry.id,
     toolTitle: entry.title,
+    ...(entry.titleTemplate ? { toolTitleTemplate: entry.titleTemplate } : {}),
     toolKind: entry.toolKind,
     agentId: request.agentId,
     hostId: request.targetHostId,

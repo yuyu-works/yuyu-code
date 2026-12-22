@@ -10,6 +10,7 @@ import {
   localizeModeChoices,
   modeLabel,
   modeRank,
+  modeWords,
   normalizeModeAlias,
   resolveStartedScope,
   safeUnrankedModeFrom,
@@ -23,6 +24,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import { templateText } from '@shared/template-text'
 import type { ConfigOption } from '@shared/thread'
 import { setLocale } from './i18n'
 
@@ -450,6 +452,36 @@ describe('the mode of a started session', () => {
   })
 })
 
+describe('modeWords', () => {
+  it('names every mode in the language of the menu and for viewers in another', () => {
+    setLocale('zh-CN')
+    try {
+      for (const harness of [
+        'claude-code',
+        'codex',
+        'deepseek',
+        'antigravity',
+        'grok',
+        'pi',
+        'omp',
+      ] as const) {
+        for (const mode of startableModes(harness, FULL_ACCESS_RANK)) {
+          const { name, description, nameTemplate, descriptionTemplate } = modeWords(harness, mode)
+          const words = (locale: 'en' | 'zh-CN') => ({
+            name: templateText(nameTemplate, locale),
+            description: templateText(descriptionTemplate, locale),
+          })
+          expect(words('zh-CN'), `${harness} ${mode}`).toEqual({ name, description })
+          expect(words('en'), `${harness} ${mode}`).toEqual(modeLabel(harness, mode))
+        }
+      }
+      expect(modeWords('codex', 'someNewMode')).toEqual({ name: 'someNewMode', description: '' })
+    } finally {
+      setLocale('en')
+    }
+  })
+})
+
 describe('localizeModeChoices', () => {
   it('words cached mode names in the language the user reads now', () => {
     const cached: ConfigOption = {
@@ -468,6 +500,11 @@ describe('localizeModeChoices', () => {
     try {
       const [mode] = localizeModeChoices('claude-code', [cached])
       expect(mode?.choices?.map((choice) => choice.name)).toEqual(['编辑前询问', 'Some new mode'])
+      // Choices an earlier version cached have none, so a viewer in English still sees its own.
+      expect(mode?.choices?.map((choice) => choice.nameTemplate?.key)).toEqual([
+        'claude.mode.default.name',
+        undefined,
+      ])
       expect(localizeModeChoices('opencode', [cached])).toEqual([cached])
     } finally {
       setLocale('en')

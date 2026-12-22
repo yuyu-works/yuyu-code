@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { templateText } from '@shared/template-text'
 import {
   applyOption,
   buildConfig,
@@ -121,6 +122,36 @@ function baseSettings(model: string, serviceTier: string | null = null): Setting
     serviceTier,
   }
 }
+
+it('names the modes for viewers in another language too', () => {
+  const menus = buildConfig(baseSettings('gpt-6.1-sol'), MODELS).slice(0, 2)
+  const words = (locale: 'en' | 'zh-CN') =>
+    menus.map((menu) =>
+      [menu, ...menu.choices!].map((item) => [
+        templateText(item.nameTemplate, locale),
+        templateText(item.descriptionTemplate, locale),
+      ]),
+    )
+  expect(words('en')).toEqual(
+    menus.map((menu) =>
+      [menu, ...menu.choices!].map((item) => [item.name, item.description ?? null]),
+    ),
+  )
+  expect(words('zh-CN')).toEqual([
+    [
+      ['模式', '这个会话的授权和沙箱预设'],
+      ['只读', '修改文件、访问网络前需授权'],
+      ['工作区访问', '可改工作区；改外部文件、联网需授权'],
+      ['自动审查', '仅在操作可能不安全时询问'],
+      ['完全访问', '访问所有文件和网络，无需授权'],
+    ],
+    [
+      ['协作模式', 'Codex 在接下来几轮怎么协作'],
+      ['默认', null],
+      ['计划', '先做计划再改动'],
+    ],
+  ])
+})
 
 describe('codex speed tiers config', () => {
   it('reads all non-standard speed tiers from serviceTiers and falls back to additionalSpeedTiers', () => {

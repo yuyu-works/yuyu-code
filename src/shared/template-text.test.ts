@@ -6,8 +6,8 @@ import hosts from './locales/en/hosts.json'
 import main from './locales/en/main.json'
 import yuyu from './locales/en/yuyu.json'
 import extra from './message-templates.json'
-import { templateRoots } from './message-templates'
-import { resetTimeText } from './plan-limits'
+import { joinTemplates, listTemplate, template, templateRoots } from './message-templates'
+import { resetTimeText, windowTemplate } from './plan-limits'
 import {
   alertText,
   codedText,
@@ -120,6 +120,57 @@ describe("the words of a host's templates", () => {
     )
     expect(paused({ limit: 'melted', label: 'Credits' })).toBe(`Credits限额剩余 8% · ${at} 重置`)
     expect(paused({ limit: 'five_hour', time: 'soon' })).toBeNull()
+  })
+
+  it('words the templates in params, or none of it', () => {
+    // Noon on 5 March 2099 in UTC.
+    const time = 4_076_395_200_000
+    const near = (window: string, label = '') =>
+      template('planLimitNotice.near', { limit: windowTemplate({ window, label }), percent: '94' })
+    const both = (value: unknown) => [templateText(value, 'en'), templateText(value, ZH)]
+    expect(both(near('five_hour'))).toEqual(['5-hour limit 94% used', '5 小时限额已用 94%'])
+    expect(both(near('p:3_hour', 'Relay · 3 hours'))).toEqual([
+      'Relay · 3-hour limit 94% used',
+      'Relay · 3 小时限额已用 94%',
+    ])
+    expect(both(near('melted', 'Credits'))).toEqual([
+      'Credits limit 94% used',
+      'Credits限额已用 94%',
+    ])
+    const resets = template('planLimitNotice.resets', {
+      account: 'Claude Max',
+      time: template('planLimitNotice.resetTime', { time }),
+    })
+    expect(both(resets)).toEqual([
+      `Claude Max · resets ${resetTimeText(time, Date.now(), 'en')}`,
+      `Claude Max · ${resetTimeText(time, Date.now(), ZH)} 重置`,
+    ])
+    // What is inside may be newer than this version too.
+    const newer = {
+      key: 'planLimitNotice.reached',
+      params: { limit: { key: 'planWindow.melted' } },
+    }
+    expect(templateText(newer, ZH)).toBeNull()
+    // A paired host may send one inside another without end.
+    let deep: unknown = 'end'
+    for (let i = 0; i < 40; i++) deep = { key: 'joined.lines', params: { first: 'a', rest: deep } }
+    expect(templateText(deep, ZH)).toBeNull()
+  })
+
+  it('words rows and lists as each language writes them', () => {
+    const skill = (name: string) => template('commands.added.skill', { name })
+    const rows = Array.from({ length: 70 }, (_, index) => skill(`s${index}`))
+    expect(templateText(joinTemplates('joined.lines', rows), 'en')).toBe(
+      rows.map((_, index) => `the skill s${index}`).join('\n'),
+    )
+    const list = (count: number, locale: 'en' | typeof ZH) =>
+      templateText(listTemplate(rows.slice(0, count)), locale)
+    expect([1, 2, 3].map((count) => list(count, 'en'))).toEqual([
+      'the skill s0',
+      'the skill s0 and the skill s1',
+      'the skill s0, the skill s1, and the skill s2',
+    ])
+    expect(list(3, ZH)).toBe('技能 s0、技能 s1和技能 s2')
   })
 
   it('words a notice with its page and detail, or not at all', () => {

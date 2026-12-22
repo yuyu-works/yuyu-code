@@ -23,16 +23,18 @@ import {
   type ModeRank,
   type RankedHarness,
 } from '@shared/permission-modes'
+import type { DelegateModeOption } from '@shared/agent-host'
+import type { HostTemplateKey } from '@shared/message-templates'
 import type { ConfigOption } from '@shared/thread'
-import { availableModes, modeDescription, modeName } from './claude/config'
-import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES, type ModeId } from './codex/config'
+import { availableModes, isClaudeMode } from './claude/config'
+import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES } from './codex/config'
 import {
   DEFAULT_PRESET as DSH_DEFAULT,
   MODE_KEYS as DSH_KEYS,
   MODES as DSH_MODES,
   type Mode as DshMode,
 } from './dsh/options'
-import { t, tEnglish } from './i18n'
+import { named, translateEnglish } from './i18n'
 import { DEFAULT_OMP_MODE, OMP_MODE_KEYS, OMP_MODES, type OmpMode } from './acp/omp-access'
 import { DEFAULT_PI_MODE, PI_MODE_KEYS, PI_MODES, type PiMode } from './pi/options'
 
@@ -84,7 +86,6 @@ const AGY_KEYS: Record<AgyMode, 'default' | 'acceptEdits' | 'auto' | 'plan' | 'f
 
 // Grok 经 ACP 扩展通知与 session/set_mode 托管的四档权限模式。
 const GROK_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
-type GrokMode = (typeof GROK_MODES)[number]
 
 // The modes each harness's mode menu offers, narrow to wide.
 const OFFERED: Record<RankedHarness, readonly string[]> = {
@@ -312,74 +313,74 @@ export function localizeModeChoices(
   return config.map((option) => {
     if (option.category !== 'mode' || !option.choices) return option
     const choices = option.choices.map((choice) => {
-      const label = modeLabel(harness, choice.value, t)
-      return label.name === choice.value ? choice : { ...choice, ...label }
+      const keys = modeKeys(harness, choice.value)
+      return keys ? { ...choice, ...named(keys.name, keys.description) } : choice
     })
     return { ...option, choices }
   })
 }
 
-/**
- * A mode's name and description, in English for agents unless `translate` is the host's `t` for a
- * menu the user reads; the id for a mode Kettu does not know.
- */
-export function modeLabel(
+/** A mode's name and description in English, for agents; the id for a mode Kettu does not know. */
+export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
+  const keys = modeKeys(harness, mode)
+  return keys
+    ? {
+        name: translateEnglish({ key: keys.name }),
+        description: translateEnglish({ key: keys.description }),
+      }
+    : { name: mode, description: '' }
+}
+
+/** The same for a menu the user reads, in their language and for viewers in another. */
+export function modeWords(harness: RankedHarness, mode: string): Omit<DelegateModeOption, 'id'> {
+  const keys = modeKeys(harness, mode)
+  return { description: '', ...(keys ? named(keys.name, keys.description) : { name: mode }) }
+}
+
+/** The keys of a mode's name and description; null for a mode Kettu does not know. */
+function modeKeys(
   harness: RankedHarness,
   mode: string,
-  translate: typeof t = tEnglish,
-): ModeLabel {
+): { name: HostTemplateKey; description: HostTemplateKey } | null {
   switch (harness) {
     case 'claude-code':
-      return {
-        name: modeName(mode, translate),
-        description: modeDescription(mode, translate) ?? '',
-      }
-    case 'codex':
-      return CODEX_MODES.some((known) => known.id === mode)
-        ? {
-            name: translate(`codex.mode.${mode as ModeId}.name`),
-            description: translate(`codex.mode.${mode as ModeId}.description`),
-          }
-        : { name: mode, description: '' }
+      return isClaudeMode(mode)
+        ? { name: `claude.mode.${mode}.name`, description: `claude.mode.${mode}.description` }
+        : null
+    case 'codex': {
+      const known = CODEX_MODES.find((each) => each.id === mode)?.id
+      return known
+        ? { name: `codex.mode.${known}.name`, description: `codex.mode.${known}.description` }
+        : null
+    }
     case 'deepseek': {
-      if (!Object.hasOwn(DSH_KEYS, mode)) return { name: mode, description: '' }
+      if (!Object.hasOwn(DSH_KEYS, mode)) return null
       const key = DSH_KEYS[mode as DshMode]
-      return {
-        name: translate(`dsh.mode.${key}`),
-        description: translate(`dsh.mode.${key}Description`),
-      }
+      return { name: `dsh.mode.${key}`, description: `dsh.mode.${key}Description` }
     }
     case 'antigravity': {
-      if (!Object.hasOwn(AGY_KEYS, mode)) return { name: mode, description: '' }
+      if (!Object.hasOwn(AGY_KEYS, mode)) return null
       const key = AGY_KEYS[mode as AgyMode]
       return {
-        name: translate(`antigravity.mode.${key}.name`),
-        description: translate(`antigravity.mode.${key}.description`),
+        name: `antigravity.mode.${key}.name`,
+        description: `antigravity.mode.${key}.description`,
       }
     }
     case 'grok': {
-      if (!(GROK_MODES as readonly string[]).includes(mode)) return { name: mode, description: '' }
-      const key = mode as GrokMode
-      return {
-        name: translate(`grok.mode.${key}.name`),
-        description: translate(`grok.mode.${key}.description`),
-      }
+      const known = GROK_MODES.find((each) => each === mode)
+      return known
+        ? { name: `grok.mode.${known}.name`, description: `grok.mode.${known}.description` }
+        : null
     }
     case 'pi': {
-      if (!Object.hasOwn(PI_MODE_KEYS, mode)) return { name: mode, description: '' }
+      if (!Object.hasOwn(PI_MODE_KEYS, mode)) return null
       const key = PI_MODE_KEYS[mode as PiMode]
-      return {
-        name: translate(`pi.mode.${key}.name`),
-        description: translate(`pi.mode.${key}.description`),
-      }
+      return { name: `pi.mode.${key}.name`, description: `pi.mode.${key}.description` }
     }
     case 'omp': {
-      if (!Object.hasOwn(OMP_MODE_KEYS, mode)) return { name: mode, description: '' }
+      if (!Object.hasOwn(OMP_MODE_KEYS, mode)) return null
       const key = OMP_MODE_KEYS[mode as OmpMode]
-      return {
-        name: translate(`omp.mode.${key}.name`),
-        description: translate(`omp.mode.${key}.description`),
-      }
+      return { name: `omp.mode.${key}.name`, description: `omp.mode.${key}.description` }
     }
   }
 }

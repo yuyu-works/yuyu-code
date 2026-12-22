@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import {
+  listTemplate,
   template,
   type NoticeTemplateFields,
   type NoticeTemplates,
@@ -645,6 +646,7 @@ import {
   MAX_THREAD_NOTICE_ITEMS,
   PROTOCOL_BRIDGE_REASONS,
   type ProtocolBridgeReasonCode,
+  type ThreadNoticeAddedTool,
   type ThreadNoticeCopy,
   type ThreadNoticeWorkItem,
 } from '@shared/yuyu/thread-notices'
@@ -654,7 +656,16 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, isHostError, notFound } from './errors'
-import { currentLocale, listOf, t, tYuyu, translate, type HostMessage, type HostKey } from './i18n'
+import {
+  currentLocale,
+  listOf,
+  t,
+  titled,
+  tYuyu,
+  translate,
+  type HostMessage,
+  type HostKey,
+} from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -769,6 +780,7 @@ import {
   localizeModeChoices,
   modeLabel,
   modeRank,
+  modeWords,
   normalizeModeAlias,
   resolveStartedScope,
   safeUnrankedModeFrom,
@@ -1413,6 +1425,7 @@ export interface BotWorkPermissionSnapshot {
   remoteRequestId?: string
   toolEntryId: string
   toolTitle: string
+  toolTitleTemplate?: MessageTemplate
   toolKind: ToolEntry['toolKind']
   agentId: AgentId
   hostId: string | null
@@ -25614,10 +25627,7 @@ export class SessionManager {
         entry: {
           kind: 'notice',
           id: this.nextId(live),
-          severity: notice.severity,
-          title: notice.title,
-          description: notice.description,
-          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
+          ...notice,
           after: agentEntryBefore(live.thread),
         },
       },
@@ -26313,7 +26323,7 @@ export class SessionManager {
               live,
               `${notice.title}: ${notice.description}`,
               this.now(),
-              { allowLimit: false },
+              { allowLimit: false, template: noticeLine(notice) },
             )
             this.persist(live)
           }
@@ -26338,6 +26348,7 @@ export class SessionManager {
             live,
             notice.description ? `${notice.title}: ${notice.description}` : notice.title,
             now,
+            { template: noticeLine(notice) },
           )
           const cutFailure = classifySessionFailure({
             lastTurn: cutLastTurn,
@@ -31231,8 +31242,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
-          title: t('commands.added.title', { command }),
+          ...titled('commands.added.title', { command }),
           description: listOf(items),
+          descriptionTemplate: addedTemplate(structuredItems),
           ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
             ? { noticeCopy: { kind: 'command_added' as const, command, items: structuredItems } }
             : {}),
@@ -31292,8 +31304,10 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
-          title: t('roles.started', { role: title }),
-          ...(items.length > 0 ? { description: listOf(items) } : {}),
+          ...titled('roles.started', { role: title }),
+          ...(items.length > 0
+            ? { description: listOf(items), descriptionTemplate: addedTemplate(structuredItems) }
+            : {}),
           ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
             ? {
                 noticeCopy: {
@@ -32704,6 +32718,34 @@ export class SessionManager {
       ...(failure.statusCode !== null ? { statusCode: failure.statusCode } : {}),
       ...(bridgeReason ? { bridgeReason } : detail ? { detail } : {}),
     }
+  }
+
+  /** Its title and description as the one line a failed session shows, for viewers in another language. */
+  private conversionFailureLine(failure: {
+    statusCode: number | null
+    detail: string
+    stage: string | null
+  }): MessageTemplate {
+    const { stage, bridgeReason, detail } = this.conversionFailureNoticeCopy(failure)
+    const why = bridgeReason
+      ? template(`notice.protocolBridgeReason.${bridgeReason}`)
+      : detail
+        ? firstLine(detail)
+        : template(
+            stage === 'upstream'
+              ? 'notice.protocolBridgeUpstreamFallback'
+              : 'notice.protocolConversionFallback',
+          )
+    return template('joined.detail', {
+      title: template(this.conversionFailureTitle(failure)),
+      detail:
+        failure.statusCode === null
+          ? why
+          : template('notice.protocolConversionDetailWithStatus', {
+              status: failure.statusCode,
+              detail: why,
+            }),
+    })
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
@@ -38798,10 +38840,20 @@ export class SessionManager {
     live: Live,
     message: string,
     now: number,
-    options: { allowLimit?: boolean; rateLimited?: boolean } = {},
+    options: {
+      allowLimit?: boolean
+      rateLimited?: boolean
+      /** What `message` says, when Kettu wrote it. */
+      template?: MessageTemplate
+    } = {},
   ): LastTurn {
-    const error = firstLine(message)
     const exitCode = extractExitCode(message)
+    const failure = {
+      endedAt: now,
+      error: firstLine(message),
+      ...(options.template ? { errorTemplate: options.template } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    }
     if (
       options.rateLimited ||
       live.record.provider ||
@@ -38811,9 +38863,7 @@ export class SessionManager {
       return {
         reason: 'failed',
         ...(options.rateLimited ? { rateLimited: true } : {}),
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...failure,
       }
     }
     const { agentId } = live.record
@@ -38822,24 +38872,11 @@ export class SessionManager {
     const cachedLimit = reachedLimit(status, model, now)
     const limit =
       cachedLimit ?? (status ? inferredAgentQuotaLimit(status.limits, model, message, now) : null)
-    if (!limit || !status) {
-      return {
-        reason: 'failed',
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      }
-    }
+    if (!limit || !status) return { reason: 'failed', ...failure }
     if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
       void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
-    return {
-      reason: 'limit',
-      endedAt: now,
-      error,
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      limit: lastTurnLimit(status, limit),
-    }
+    return { reason: 'limit', ...failure, limit: lastTurnLimit(status, limit) }
   }
 
   /**
@@ -40290,7 +40327,21 @@ export class SessionManager {
     ) {
       this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
     }
-    const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit, rateLimited })
+    const failureTemplate = conversionFailure
+      ? this.conversionFailureLine(conversionFailure)
+      : cutNotice
+        ? noticeLine(cutNotice)
+        : error instanceof BotReportStallError
+          ? template('joined.detail', {
+              title: template('notice.botReportStalled.title', { agent: agentName }),
+              detail: template('notice.botReportStalled.description'),
+            })
+          : undefined
+    const rawLastTurn = this.failedTurn(live, failureText, now, {
+      allowLimit,
+      rateLimited,
+      template: failureTemplate,
+    })
     const classifiedFailure = classifySessionFailure({
       error,
       mapped,
@@ -40748,6 +40799,7 @@ export class SessionManager {
       live.failure = null
       live.record.lastTurn = this.failedTurn(live, `${title}: ${description}`, now, {
         allowLimit: false,
+        template: this.conversionFailureLine(conversionFailure),
       })
       this.emit(live, [
         {
@@ -44048,6 +44100,7 @@ export class SessionManager {
       requestId,
       toolEntryId: tool?.id ?? '',
       toolTitle: tool?.title ?? t('attention.permission'),
+      ...(tool?.titleTemplate ? { toolTitleTemplate: tool.titleTemplate } : {}),
       toolKind: tool?.toolKind ?? 'other',
       agentId: live.record.agentId,
       hostId: this.deps.hostId ?? null,
@@ -45300,6 +45353,7 @@ export class SessionManager {
         optionId,
         kind: option.kind,
         ...(named ? { name: option.name } : {}),
+        ...(named && option.nameTemplate ? { nameTemplate: option.nameTemplate } : {}),
         ...(note ? { note } : {}),
         ...(device ? { device } : {}),
         ...(relayed ? { relayed: { plugin: relayed.plugin, from: relayed.from } } : {}),
@@ -48797,7 +48851,8 @@ export class SessionManager {
           defaultId = startedMode(harness, configured, ceiling, { allowFullAccess })
         }
         const allowed = startableModes(harness, ceiling, { allowFullAccess })
-        const modes = allowed.map((id) => ({ id, ...modeLabel(harness, id, t) }))
+        const modes = allowed.map((id) => ({ id, ...modeWords(harness, id) }))
+        const { name, nameTemplate } = modeWords(harness, defaultId)
         return {
           id: status.id,
           name: status.name,
@@ -48806,7 +48861,7 @@ export class SessionManager {
           isCurrent: status.id === record.agentId,
           status: state,
           modes,
-          inheritedMode: { id: defaultId, name: modeLabel(harness, defaultId, t).name },
+          inheritedMode: { id: defaultId, name, nameTemplate },
         }
       }),
     )
@@ -55684,6 +55739,31 @@ function stoppedNotice(
       ...(reason?.exit ? { exit: reason.exit } : {}),
     },
   }
+}
+
+/** A notice as the one line a failed session shows of it, for viewers in another language. */
+function noticeLine(
+  notice: NoticeTemplates & { description?: string },
+): MessageTemplate | undefined {
+  const { titleTemplate: title, description, descriptionTemplate: why } = notice
+  if (!title || description === undefined) return title
+  return template('joined.detail', { title, detail: why ? oneLine(why) : firstLine(description) })
+}
+
+function oneLine({ key, params }: MessageTemplate): MessageTemplate {
+  // What a full disk stopped is on the notice's second line.
+  if (key === 'notice.stopped.diskFullWithDetail') return template('notice.stopped.diskFull')
+  if (!params) return { key }
+  const cut = Object.entries(params).map(([name, value]) => [
+    name,
+    typeof value === 'string' ? firstLine(value) : value,
+  ])
+  return template(key, Object.fromEntries(cut) as MessageTemplate['params'])
+}
+
+/** What a command or a role added to a session, for viewers in another language. */
+function addedTemplate(items: readonly ThreadNoticeAddedTool[]): MessageTemplate {
+  return listTemplate(items.map(({ kind, name }) => template(`commands.added.${kind}`, { name })))
 }
 
 /**

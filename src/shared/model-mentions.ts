@@ -5,6 +5,7 @@
 // round-trip splitting for sent-message inline chip rendering and cancel-restore.
 
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import type { MessageTemplate } from './message-templates'
 import {
   effectiveModeOf,
   isRankedHarness,
@@ -67,7 +68,13 @@ export interface MatchedModelMentionToken {
 export interface ModelMentionModeChoice {
   id: string
   name: string
+  nameTemplate?: MessageTemplate
 }
+
+const modeChoice = (
+  id: string,
+  { name, nameTemplate }: Pick<ModelMentionModeChoice, 'name' | 'nameTemplate'>,
+): ModelMentionModeChoice => ({ id, name, ...(nameTemplate ? { nameTemplate } : {}) })
 
 /** Resolved permission mode list & ceiling info for one target agent. */
 export interface TargetAgentModes {
@@ -101,15 +108,12 @@ export function resolveTargetAgentModes(input: {
     (o): o is ConfigOption & { type: 'select'; choices: NonNullable<ConfigOption['choices']> } =>
       o.category === 'mode' && o.type === 'select' && Array.isArray(o.choices),
   )
-  const allFromOptions: ModelMentionModeChoice[] = (modeOpt?.choices ?? []).map((c) => ({
-    id: c.value,
-    name: c.name,
-  }))
+  const allFromOptions = (modeOpt?.choices ?? []).map((c) => modeChoice(c.value, c))
 
   if (delegateRow && delegateRow.modes.length > 0) {
-    const allowedModes = delegateRow.modes.map((m) => ({ id: m.id, name: m.name }))
+    const allowedModes = delegateRow.modes.map((m) => modeChoice(m.id, m))
     const inheritedMode = delegateRow.inheritedMode
-      ? { id: delegateRow.inheritedMode.id, name: delegateRow.inheritedMode.name }
+      ? modeChoice(delegateRow.inheritedMode.id, delegateRow.inheritedMode)
       : (allowedModes[0] ?? null)
     const allModes = allFromOptions.length > 0 ? allFromOptions : allowedModes
     return { allModes, allowedModes, inheritedMode }

@@ -1206,6 +1206,9 @@ export interface ConfigOption {
   id: string
   name: string
   description?: string
+  /** What Kettu wrote, for a viewer in another language; an agent's own words have none. */
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
   category: 'mode' | 'model' | 'model_config' | 'thought_level' | 'other'
   type: 'select' | 'boolean'
   value: string | boolean
@@ -1213,6 +1216,8 @@ export interface ConfigOption {
     value: string
     name: string
     description?: string
+    nameTemplate?: MessageTemplate
+    descriptionTemplate?: MessageTemplate
     group?: string
     /** An earlier version the agent still offers, which menus fold under More models. */
     older?: true
@@ -2539,6 +2544,8 @@ export interface BotWorkRequestEntry {
   workHostId: string | null
   workHostName: string | null
   toolTitle: string
+  /** For a title Kettu wrote, for a viewer in another language. */
+  toolTitleTemplate?: MessageTemplate
   toolKind: ToolKind
   locations: { path: string; line?: number }[]
   rawInput?: string
@@ -2935,6 +2942,8 @@ export interface ToolEntry {
   kind: 'tool'
   id: string
   title: string
+  /** For a title Kettu wrote; null once the agent gave the call one of its own. */
+  titleTemplate?: MessageTemplate | null
   toolKind: ToolKind
   // ACP has no cancelled status: the host sets it when a turn ends before the tool finished.
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
@@ -2954,6 +2963,7 @@ export interface ToolEntry {
         // A plugin relayed the answer, which the user gave where `from` says
         relayed?: { plugin: string; from: string | null }
         name?: string
+        nameTemplate?: MessageTemplate
         questions?: AnsweredQuestion[]
         // The note sent with the answer, such as what to change in a plan
         note?: string
@@ -3091,6 +3101,9 @@ export interface PermissionOption {
   kind: PermissionKind
   // What the option does, or what a question's answer means, in the agent's words
   description?: string
+  // What Kettu wrote, for a viewer in another language
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
   // The option a card that confirms starts with chosen, such as the mode a plan builds in
   preferred?: boolean
   // The option goes with a note the user writes in the card, such as what to change in a plan

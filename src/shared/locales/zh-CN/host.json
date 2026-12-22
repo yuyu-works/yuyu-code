@@ -475,6 +475,7 @@
     "scheduleInvalid": "定时计划无效（{{detail}}）"
   },
   "planLimitNotice": {
+    "resetTime": "{{time}}",
     "near": "{{limit}}限额已用 {{percent}}%",
     "nearLeft": "{{limit}}限额剩余 {{percent}}%",
     "reached": "{{limit}}限额已用完",
@@ -522,6 +523,13 @@
     "resource_pack": "资源包",
     "org_resource_pack": "组织资源包",
     "scoped": "{{scope}} {{window}}"
+  },
+  "joined": {
+    "lines": "{{first}}\n{{rest}}",
+    "comma": "{{first}}、{{rest}}",
+    "pair": "{{first}}和{{last}}",
+    "last": "{{first}}和{{last}}",
+    "detail": "{{title}}：{{detail}}"
   },
   "agent": {
     "stoppedBeforeAnswer": "智能体在回复前停止了",
@@ -1095,6 +1103,9 @@
         "name": "完全访问",
         "description": "从不询问。请在沙箱或工作树里使用"
       }
+    },
+    "option": {
+      "mode": "模式"
     },
     "notStarted": "Claude Code 还没有启动",
     "noProgram": "找不到 SDK 要用的 Claude Code 程序",
@@ -2612,6 +2623,7 @@
       "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",
       "queueFull": "{{name}} 排满了（{{max}} 件在排队），这件没收下，稍后再来。",
       "queueExpiredBody": "「{{title}}」排了 24 小时还没轮到，已过期。",
+      "waitsForHost": "{{host}} 不在线，上线后自动开始。",
       "queueExpiredError": "排了 24 小时还没轮到",
       "startAsk": "开始「{{title}}」"
     },

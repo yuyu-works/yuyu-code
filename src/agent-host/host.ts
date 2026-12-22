@@ -5857,7 +5857,7 @@ export class AgentHost {
     }
     const summary =
       sessionId && this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null
-    const { title, body } = limitNoticeText(
+    const text = limitNoticeText(
       notice,
       summary?.title ?? null,
       now,
@@ -5871,8 +5871,7 @@ export class AgentHost {
       key: notice.key,
       usedPercent: notice.limit.usedPercent,
       ...(summary ? { sessionId: summary.id } : {}),
-      title,
-      body,
+      ...text,
     })
   }
 
