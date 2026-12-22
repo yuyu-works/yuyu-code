@@ -260,8 +260,9 @@ async function recordsInRange(files: LogFile[], from: number, to: number): Promi
   return kept
 }
 
-const SENSITIVE_DUMP_BEFORE_PAD_MS = 2_000
-const SENSITIVE_DUMP_AFTER_PAD_MS = 30_000
+/** How far around a window a dump still belongs to it: it is written late, and clocks differ. */
+export const SENSITIVE_DUMP_BEFORE_PAD_MS = 2_000
+export const SENSITIVE_DUMP_AFTER_PAD_MS = 30_000
 
 function dumpInSensitiveWindow(
   mtimeMs: number,

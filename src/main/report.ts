@@ -120,13 +120,12 @@ export class Reports {
   /** The bundle for a device of the owner's: the zip itself, kept here for it to submit. */
   async forDevice(request: ReportRequest): Promise<DeviceReport> {
     await flushLog()
-    const sensitiveDumpWindows = (await this.deps.sensitiveDumpWindows?.().catch(() => [])) ?? []
     const built = await this.deps.build({
       request: { ...request, extras: request.extras.filter((extra) => extra !== 'screenshot') },
       parent: this.deps.parent(),
       settings: this.deps.settings(),
       crashDir: app.getPath('crashDumps'),
-      sensitiveDumpWindows,
+      sensitiveDumpWindows: await this.dumpWindows(),
       screenshot: null,
     })
     if (!built.ok) log.warn(`No problem report for a device: ${built.message}`)
@@ -280,15 +279,23 @@ export class Reports {
     return span
   }
 
+  /** When dumps are to stay out of a bundle: always, if that cannot be told. */
+  private async dumpWindows(): Promise<readonly { start: number; end: number | null }[]> {
+    try {
+      return (await this.deps.sensitiveDumpWindows?.()) ?? []
+    } catch {
+      return [{ start: 0, end: null }]
+    }
+  }
+
   private async build(request: ReportRequest, window: BrowserWindow | null) {
     await flushLog()
-    const sensitiveDumpWindows = (await this.deps.sensitiveDumpWindows?.().catch(() => [])) ?? []
     const result = await this.deps.build({
       request,
       parent: this.deps.parent(),
       settings: this.deps.settings(),
       crashDir: app.getPath('crashDumps'),
-      sensitiveDumpWindows,
+      sensitiveDumpWindows: await this.dumpWindows(),
       screenshot:
         window && request.extras.includes('screenshot')
           ? (this.shots.get(window.id)?.toPNG().toString('base64') ?? null)

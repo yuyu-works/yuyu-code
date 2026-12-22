@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
@@ -135,5 +135,97 @@ describe('managed plugin job crash reports and dump exclusion (Section 10)', () 
         'YUYU_TEST_SIGNED_URL_5e6f7a8b',
       )
     }
+  })
+
+  /** The dumps of one crash per time that a bundle made at `now` takes. */
+  async function bundled(
+    dir: string,
+    guard: SensitiveDumpGuard,
+    now: number,
+    crashes: Record<string, number>,
+  ): Promise<string[]> {
+    const crashDir = path.join(dir, 'crashDumps')
+    await mkdir(crashDir, { recursive: true })
+    for (const [name, at] of Object.entries(crashes)) {
+      await writeFile(path.join(crashDir, `${name}.dmp`), 'MDMP')
+      await utimes(path.join(crashDir, `${name}.dmp`), at / 1000, at / 1000)
+    }
+    const files = await buildReportFiles({
+      request: {
+        description: 'Crash',
+        range: { kind: 'span', from: 0, to: now },
+        extras: ['dumps'],
+        context: null,
+      },
+      now,
+      parent: {},
+      settings: null,
+      host: null,
+      logDir: null,
+      crashDir,
+      screenshot: null,
+      sensitiveDumpWindows: await guard.windows(),
+      redact: (text) => text,
+    })
+    return [...files.keys()].filter((name) => name.endsWith('.dmp')).sort()
+  }
+
+  const MINUTE = 60_000
+  const start = Date.parse('2026-12-22T10:00:00.000Z')
+
+  it.each([
+    ['cut short', '[{"id":"a","start":1'],
+    ['with a window that is none', '[{"id":"a","start":"soon","end":null}]'],
+    ['of another shape', '{"windows":[]}'],
+  ])('leaves every dump so far out when the record of the windows is %s', async (_, content) => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'windows.json')
+    await writeFile(file, content)
+    let clock = start
+    const guard = new SensitiveDumpGuard(file, () => clock)
+    const exit = await guard.enter()
+    await exit()
+    clock += 60 * MINUTE
+    expect(
+      await bundled(dir, guard, clock, { before: start - MINUTE, after: start + 30 * MINUTE }),
+    ).toEqual(['crash/after.dmp'])
+  })
+
+  it('forgets no window however many follow it', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'windows.json')
+    const earlier = Array.from({ length: 230 }, (_, i) => ({
+      id: String(i),
+      start: start + i * MINUTE,
+      end: start + i * MINUTE + 1_000,
+    }))
+    await writeFile(file, JSON.stringify(earlier))
+    const now = start + 300 * MINUTE
+    const guard = new SensitiveDumpGuard(file, () => now)
+    const exit = await guard.enter()
+    await exit()
+    expect(await bundled(dir, guard, now, { first: start + 500 })).toEqual([])
+    const kept = JSON.parse(await readFile(file, 'utf8')) as unknown[]
+    expect(kept.length).toBeLessThanOrEqual(200)
+  })
+
+  it('ends a window a crash left open once the app runs again', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'windows.json')
+    let clock = start
+    await new SensitiveDumpGuard(file, () => clock).enter()
+    clock = start + 10 * MINUTE
+    const guard = new SensitiveDumpGuard(file, () => clock)
+    const exit = await guard.enter()
+    clock = start + 60 * MINUTE
+    const crashes = { left: start + 200, open: start + 50 * MINUTE }
+    expect(await bundled(dir, guard, clock, crashes)).toEqual([])
+    await exit()
+    expect(
+      await bundled(dir, new SensitiveDumpGuard(file, () => clock), clock + 60 * MINUTE, {
+        ...crashes,
+        later: start + 90 * MINUTE,
+      }),
+    ).toEqual(['crash/later.dmp'])
   })
 })
