@@ -3566,6 +3566,11 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await new Promise((r) => setTimeout(r, 15))
 
     expect(legacyHandle.sentControls.some((c) => c.type === 'input.releaseAll')).toBe(false)
+    expect(
+      legacyHandle.sentControls.flatMap((m) =>
+        m.type === 'input' && m.event.kind === 'key' ? [m.event.action] : [],
+      ),
+    ).toEqual(['down', 'down', 'up', 'up'])
     const releaseUps = legacyHandle.sentControls.filter(
       (c) => c.type === 'input' && c.event.kind === 'key' && c.event.action === 'up',
     )
@@ -3602,6 +3607,446 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
 
     unregisterLegacy()
     await legacyService.dispose()
+  })
+
+  it('drops a key-down still waiting for a handoff when the viewer releases its keys', async () => {
+    const { bridge, service, setComputerHold } = createAgentHarness({ platform: 'darwin' })
+    bridge.state.version = '1.1.2'
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+    try {
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      setComputerHold({ ...pausedWindow, control: 'agent' })
+      const down = port.rpc('remoteDesktop.input', {
+        viewerId,
+        event: { kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] },
+      })
+      await port.rpc('remoteDesktop.releaseAll', { viewerId })
+      await down
+      expect(handle.sentControls).toContainEqual({ type: 'input.releaseAll' })
+      expect(handle.sentControls.some((message) => message.type === 'input')).toBe(false)
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it.each(['releaseAll', 'pause', 'demote', 'close'])(
+    'releases held keys on macOS before %s with plugin 1.1.2',
+    async (boundary) => {
+      const { bridge, service } = createAgentHarness({ platform: 'darwin' })
+      bridge.state.version = '1.1.2'
+      const port = createMemoryPortPair()
+      service.connectLocalPort(port.host)
+      try {
+        const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+          viewerId: string
+        }
+        const handle = bridge.viewerHandles.get(viewerId)!
+        const close = vi.spyOn(handle, 'close')
+        const send = vi.spyOn(handle, 'sendControl')
+        for (const code of ['MetaLeft', 'KeyB', 'KeyA', 'KeyA']) {
+          await port.rpc('remoteDesktop.input', {
+            viewerId,
+            event: { kind: 'key', code, action: 'down', modifiers: ['meta'] },
+          })
+        }
+        await port.rpc('remoteDesktop.input', {
+          viewerId,
+          event: { kind: 'key', code: 'KeyB', action: 'up', modifiers: ['meta'] },
+        })
+        send.mockClear()
+        if (boundary === 'demote') {
+          await service.demoteActiveControllerToReadOnly()
+        } else if (boundary === 'pause') {
+          await port.rpc('remoteDesktop.pause', { viewerId, paused: true })
+        } else {
+          await port.rpc(`remoteDesktop.${boundary}`, { viewerId })
+        }
+
+        expect(send.mock.calls.slice(0, 2).map(([message]) => message)).toEqual([
+          { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+          { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+        ])
+        if (boundary === 'close') {
+          expect(send.mock.invocationCallOrder[1]).toBeLessThan(close.mock.invocationCallOrder[0]!)
+        }
+        await service.disconnectAll()
+        expect(send.mock.calls.filter(([m]) => m.type === 'input')).toHaveLength(2)
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
+  it('releases non-modifier keys before modifiers even when a modifier was pressed last', async () => {
+    const { bridge, service } = createAgentHarness({ platform: 'darwin' })
+    bridge.state.version = '1.1.2'
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+    try {
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      for (const code of ['KeyA', 'ShiftLeft', 'KeyB', 'MetaLeft']) {
+        await port.rpc('remoteDesktop.input', {
+          viewerId,
+          event: { kind: 'key', code, action: 'down', modifiers: [] },
+        })
+      }
+      handle.sentControls.length = 0
+      await port.rpc('remoteDesktop.releaseAll', { viewerId })
+
+      expect([...handle.sentControls]).toEqual([
+        { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'up', modifiers: [] } },
+        { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+        { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+        { type: 'input', event: { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] } },
+        { type: 'input.releaseAll' },
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  describe('FIFO plugin control ordering across concurrent handlers', () => {
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const ctrlTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+    }
+    const videoTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+    }
+    const baseDevice: PairedDevice = {
+      id: 'device-order-ctrl',
+      publicKey: 'pub-order-ctrl',
+      name: 'MacBook Pro',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: 'MacBookPro',
+      addedAt: 0,
+      lastConnectedAt: 0,
+      account: null,
+    }
+
+    const createMockStream = (id: number, target: LaneTarget = ctrlTarget) => {
+      const dataListeners = new Set<(chunk: Uint8Array) => void>()
+      const closeListeners = new Set<() => void>()
+      const outbound: RemoteDesktopHostToViewerControl[] = []
+      const decoder = new RemoteDesktopControlDecoder()
+      const stream: MuxStream = {
+        id,
+        target,
+        sendCredit: 262_144,
+        receiveWindow: 262_144,
+        localEnded: false,
+        remoteEnded: false,
+        closed: false,
+        done: Promise.resolve(),
+        write: async (bytes) => {
+          const decoded = decoder.push(bytes)
+          if (decoded.ok) {
+            for (const msg of decoded.messages) {
+              outbound.push(msg as RemoteDesktopHostToViewerControl)
+            }
+          }
+        },
+        end: async () => {},
+        cancel: async () => {
+          ;(stream as { closed: boolean }).closed = true
+          for (const l of [...closeListeners]) l()
+        },
+        consume: () => {},
+        grantCredit: () => {},
+        onData: (l) => {
+          dataListeners.add(l)
+          return () => dataListeners.delete(l)
+        },
+        onEnd: () => () => {},
+        onClose: (l) => {
+          closeListeners.add(l)
+          return () => closeListeners.delete(l)
+        },
+      }
+      return {
+        stream,
+        outbound,
+        pushChunk(...messages: Array<Record<string, unknown>>) {
+          const chunk = Buffer.concat(
+            messages.map((m) => encodeRemoteDesktopControlMessage(m as never)),
+          )
+          for (const l of [...dataListeners]) l(chunk)
+        },
+      }
+    }
+
+    const openHarness = async (platform: NodeJS.Platform, withSecondViewer = false) => {
+      const bridge = new MockPluginBridge()
+      bridge.state.version = '1.1.2'
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform,
+        getSettings: () => settings,
+        getInstalledBinary: () => ({
+          installed: true,
+          enabled: true,
+          binaryPath: '/fake/bin',
+          version: '1.1.2',
+        }),
+        bridge,
+      })
+      const router = new DataLaneRouter()
+      const unregister = service.registerDataLane(router)
+      const ctrl = createMockStream(1)
+      await router.dispatch({
+        streamId: 1,
+        device: baseDevice,
+        via: 'direct',
+        acceptVia: 'direct',
+        viaMainRelay: false,
+        viaOfficialRelay: false,
+        target: ctrlTarget,
+        meta: { viewerId: 'rd_ctrl', mode: 'control', codec: 'h264' },
+        initWindow: 262_144,
+        accept: () => ctrl.stream,
+        reject: (err) => {
+          throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+        },
+      })
+      if (withSecondViewer) {
+        const viewer2 = createMockStream(2)
+        await router.dispatch({
+          streamId: 2,
+          device: { ...baseDevice, id: 'device-order-view', publicKey: 'pub-order-view' },
+          via: 'direct',
+          acceptVia: 'direct',
+          viaMainRelay: false,
+          viaOfficialRelay: false,
+          target: ctrlTarget,
+          meta: { viewerId: 'rd_view', mode: 'view', codec: 'h264' },
+          initWindow: 262_144,
+          accept: () => viewer2.stream,
+          reject: (err) => {
+            throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+          },
+        })
+      }
+      await new Promise((r) => setTimeout(r, 15))
+      return {
+        bridge,
+        router,
+        service,
+        ctrl,
+        handle: bridge.viewerHandles.get('rd_ctrl')!,
+        cleanup: async () => {
+          unregister()
+          await service.dispose()
+        },
+      }
+    }
+
+    it('orders macOS releaseAll key-ups and input.releaseAll before a same-packet key down', async () => {
+      const { ctrl, handle, cleanup } = await openHarness('darwin')
+      try {
+        ctrl.pushChunk(
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] },
+          },
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: ['meta'] },
+          },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+        handle.sentControls.length = 0
+
+        ctrl.pushChunk(
+          { type: 'input.releaseAll' },
+          { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'down', modifiers: [] } },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+
+        expect([...handle.sentControls]).toEqual([
+          { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+          { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+          { type: 'input.releaseAll' },
+          { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'down', modifiers: [] } },
+        ])
+      } finally {
+        await cleanup()
+      }
+    })
+
+    it('orders Windows input.releaseAll before a same-packet key down even with 0 held keys', async () => {
+      const { ctrl, handle, cleanup } = await openHarness('win32')
+      try {
+        handle.sentControls.length = 0
+        ctrl.pushChunk(
+          { type: 'input.releaseAll' },
+          { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'down', modifiers: [] } },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+
+        expect([...handle.sentControls]).toEqual([
+          { type: 'input.releaseAll' },
+          { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'down', modifiers: [] } },
+        ])
+      } finally {
+        await cleanup()
+      }
+    })
+
+    it('orders macOS setMode(view) before a back-to-back setMode(control) with held keys', async () => {
+      const { service, ctrl, handle, cleanup } = await openHarness('darwin')
+      try {
+        ctrl.pushChunk(
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] },
+          },
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: ['meta'] },
+          },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+        handle.sentControls.length = 0
+        ctrl.outbound.length = 0
+
+        ctrl.pushChunk(
+          { type: 'session.setMode', mode: 'view' },
+          { type: 'session.setMode', mode: 'control' },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+
+        expect([...handle.sentControls]).toEqual([
+          { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+          { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+          { type: 'session.setMode', mode: 'view' },
+          { type: 'session.setMode', mode: 'control' },
+        ])
+        expect(
+          ctrl.outbound
+            .filter(
+              (m): m is Extract<RemoteDesktopHostToViewerControl, { type: 'mode.changed' }> =>
+                m.type === 'mode.changed',
+            )
+            .map((m) => m.mode),
+        ).toEqual(['view', 'control'])
+        expect(service.getStatus().activeController?.viewerId).toBe('rd_ctrl')
+      } finally {
+        await cleanup()
+      }
+    })
+
+    it('orders macOS video.pause(true) before a back-to-back video.pause(false) with held keys', async () => {
+      const { ctrl, handle, cleanup } = await openHarness('darwin', true)
+      try {
+        ctrl.pushChunk(
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] },
+          },
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: ['meta'] },
+          },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+        handle.sentControls.length = 0
+
+        ctrl.pushChunk(
+          { type: 'video.pause', paused: true },
+          { type: 'video.pause', paused: false },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+
+        expect([...handle.sentControls]).toEqual([
+          { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+          { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+          { type: 'video.pause', paused: true },
+          { type: 'video.pause', paused: false },
+        ])
+      } finally {
+        await cleanup()
+      }
+    })
+
+    it('orders standalone rd/video reopen resume behind an active controlWriteBarrier', async () => {
+      const { bridge, router, ctrl, handle, cleanup } = await openHarness('darwin')
+      const wakeGate = Promise.withResolvers<RemoteDesktopPluginState>()
+      try {
+        const video1 = createMockStream(10, videoTarget)
+        await router.dispatch({
+          streamId: 10,
+          device: baseDevice,
+          via: 'direct',
+          acceptVia: 'direct',
+          viaMainRelay: false,
+          viaOfficialRelay: false,
+          target: videoTarget,
+          meta: { viewerId: 'rd_ctrl' },
+          initWindow: 1_048_576,
+          accept: () => video1.stream,
+          reject: (err) => {
+            throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+          },
+        })
+        await new Promise((r) => setTimeout(r, 15))
+
+        ctrl.pushChunk({ type: 'video.pause', paused: true })
+        await new Promise((r) => setTimeout(r, 15))
+        handle.sentControls.length = 0
+
+        bridge.probe = () => wakeGate.promise
+
+        ctrl.pushChunk(
+          { type: 'video.pause', paused: false },
+          { type: 'session.setQuality', quality: 'smooth' },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+
+        const video2 = createMockStream(11, videoTarget)
+        await router.dispatch({
+          streamId: 11,
+          device: baseDevice,
+          via: 'direct',
+          acceptVia: 'direct',
+          viaMainRelay: false,
+          viaOfficialRelay: false,
+          target: videoTarget,
+          meta: { viewerId: 'rd_ctrl' },
+          initWindow: 1_048_576,
+          accept: () => video2.stream,
+          reject: (err) => {
+            throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+          },
+        })
+        await new Promise((r) => setTimeout(r, 15))
+
+        expect([...handle.sentControls]).toEqual([])
+
+        wakeGate.resolve(structuredClone(bridge.state))
+        await new Promise((r) => setTimeout(r, 15))
+
+        expect([...handle.sentControls]).toEqual([
+          { type: 'video.pause', paused: false },
+          { type: 'session.setQuality', quality: 'smooth' },
+          { type: 'video.pause', paused: false },
+        ])
+      } finally {
+        wakeGate.resolve(structuredClone(bridge.state))
+        await cleanup()
+      }
+    })
   })
 
   it('auto-releases idle Agent vision sessions without locking the screen (#5904)', async () => {

@@ -69,6 +69,7 @@ export struct RequestSheet {
   onDismiss: () => void = () => {};
   onOpenItem: (item: NeedItem) => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
 
   aboutToAppear(): void {
     this.store.refreshPendingAsks();
@@ -261,6 +262,12 @@ export struct RequestSheet {
             this.compareInitialOptionId = selectedOptionId;
             this.compareHostId = item.hostId;
             this.compareSessionId = item.sessionId ?? '';
+          },
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onDismiss();
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
           },
         });
       } else if (req.kind === 'questions' && req.entry?.question !== undefined && item.sessionId !== undefined) {

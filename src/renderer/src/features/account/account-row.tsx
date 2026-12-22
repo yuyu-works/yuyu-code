@@ -1,14 +1,16 @@
 import { useAccountPicture } from '@renderer/lib/use-avatar'
 import { AvatarPicture } from '@renderer/components/avatar-picture'
 import { useEffect } from 'react'
-import { Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { Building03Icon, Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useTeamText } from '@renderer/features/team/team-i18n'
 import { Icon, type AppShellProps } from '@renderer/components/affect/app-shell'
 import { InsecureMark } from '@renderer/features/sidebar/insecure-card'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAccountStore } from '@renderer/stores/account'
+import { useActiveCompanyInstance, useActiveInstanceSession } from '@renderer/stores/instances'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import { openSettings, useViewStore } from '@renderer/stores/view'
@@ -28,7 +30,10 @@ export function useAccountShell(): Pick<
   'user' | 'userMenu' | 'userAction' | 'userTools'
 > {
   const { t } = useTranslation('sidebar')
+  const { t: ty } = useTeamText()
   const identity = identityOf(useAccountStore((s) => s.status))
+  const activeCompany = useActiveCompanyInstance()
+  const companySession = useActiveInstanceSession()
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const self = useThisComputerName()
   const attention = useSettingsAttention()
@@ -52,8 +57,36 @@ export function useAccountShell(): Pick<
           ? MASK
           : identity.name
   const person = plain || cloudOff || !identity.name || hidden
-  const picture = useAccountPicture(person ? null : identity.account)
+  const picture = useAccountPicture(activeCompany || person ? null : identity.account)
   const settingsShortcut = useFormattedShortcut('settings')
+
+  if (activeCompany) {
+    const companyName =
+      companySession?.state === 'signed-in'
+        ? hidden
+          ? MASK
+          : companySession.account?.name?.trim() || ty('teamInstances.account.companyAccount')
+        : ty('teamInstances.account.companyAccount')
+    return {
+      user: {
+        name: companyName,
+        mark: (
+          <span className="ui-as-user__initials">
+            <Icon icon={Building03Icon} size={12} />
+          </span>
+        ),
+      },
+      userMenu: (close) => <AccountMenu identity={identity} close={close} />,
+      userAction: {
+        icon: Settings01Icon,
+        label: attention ? t('account.settingsAttention') : t('account.settings'),
+        shortcut: settingsShortcut,
+        onClick: () => openSettings(),
+        dot: attention,
+      },
+      userTools: USER_TOOLS,
+    }
+  }
 
   return {
     user: {

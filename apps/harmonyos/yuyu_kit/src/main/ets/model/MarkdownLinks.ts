@@ -1,6 +1,8 @@
 // Port of Kettu for iOS CodeFence.swift, LocalFileLink.swift, FileReference.split,
 // and MediaReferences.prepareMarkdown — pure ArkTS-compatible helpers for code fence
-// metadata, spaced local destinations, and safe web/mailto/local-file link classification.
+// metadata, spaced local destinations, and safe web/mailto/artifact/local-file link classification.
+
+import { parseArtifactLink } from './ArtifactLink';
 
 export interface CodeFenceInfo {
   language?: string;
@@ -8,7 +10,7 @@ export interface CodeFenceInfo {
   header?: string;
 }
 
-export type ClassifiedLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'unopened';
+export type ClassifiedLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact' | 'unopened';
 
 export interface ClassifiedLink {
   kind: ClassifiedLinkKind;
@@ -281,6 +283,7 @@ export function classifyMarkdownLink(rawDestination: string): ClassifiedLink {
   if (trimmed.length === 0) return { kind: 'unopened' };
   if (WEB_URI_RE.test(trimmed)) return { kind: 'web', url: trimmed };
   if (MAILTO_URI_RE.test(trimmed)) return { kind: 'mailto', url: trimmed };
+  if (parseArtifactLink(trimmed) !== null) return { kind: 'artifact', url: trimmed };
   if (isLocalLinkTarget(trimmed)) {
     const displayPath = displayPathForLocalLink(trimmed);
     const kind: ClassifiedLinkKind = isMediaImagePath(displayPath) ? 'image' : 'file';

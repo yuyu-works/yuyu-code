@@ -19,8 +19,14 @@ import type { AppLanguage } from '../theme/Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { formatReportSubmitError } from '../yuyu/YuyuReportText';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { YuyuIcon } from './YuyuIcon';
 import { RequestAgentHeading, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
+import { showAppToast } from './ToastOverlay';
+import { TurnDots } from './TurnDots';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { marketHoldReasonLabel } from '../yuyu/YuyuServerCopy';
 
 // MARK: Problem Report Card
@@ -36,10 +42,13 @@ export struct ProblemReportCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State errorText: string = '';
   @State editOpen: boolean = false;
   @State draftDescription: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onSendReport: (entryId: string, description: string, errorText?: string) => Promise<string> = async () => '';
   onSkipReport: (entryId: string, outcome: ProblemReportOutcome) => Promise<void> = async () => {};
 
@@ -47,29 +56,60 @@ export struct ProblemReportCard {
     this.draftDescription = this.entry.details.length > 0 ? this.entry.details : this.entry.title;
   }
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('report');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`report:${action}`);
+  }
+
   private async sendNow(desc: string): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
+    if (!this.online) return;
     this.errorText = '';
-    try {
-      await this.onSendReport(this.entry.id, desc, this.entry.error);
-      this.editOpen = false;
-    } catch (err) {
-      this.errorText = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      'report:send',
+      async (): Promise<void> => {
+        await this.onSendReport(this.entry.id, desc, this.entry.error);
+        this.editOpen = false;
+      },
+      {
+        groupKey: 'report',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = timedOut ? pendingErrorMessage(err, true, this.lang)
+            : formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed);
+          this.errorText = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async skip(): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
+    if (!this.online) return;
     this.errorText = '';
-    try {
-      await this.onSkipReport(this.entry.id, { kind: 'skipped' });
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      'report:skip',
+      async (): Promise<void> => {
+        await this.onSkipReport(this.entry.id, { kind: 'skipped' });
+      },
+      {
+        groupKey: 'report',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.errorText = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private settledText(): string {
@@ -120,17 +160,24 @@ export struct ProblemReportCard {
           .width('100%');
       }
 
-      Button(this.busy ? requestStrings(this.lang).sendingReport :
-        (this.cloudEnabled ? requestStrings(this.lang).sendToKettu :
-          sessionStrings(this.lang).saveLocallyOnly.replace('{host}', this.hostName)))
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          if (this.isSpinning('send')) {
+            TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+          }
+          Text(this.isSpinning('send') ? requestStrings(this.lang).sendingReport :
+            (this.cloudEnabled ? requestStrings(this.lang).sendToKettu :
+              sessionStrings(this.lang).saveLocallyOnly.replace('{host}', this.hostName)))
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk);
+        }
+      }
         .width('100%')
         .height(42)
-        .fontSize(scaledFont(14, this.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.primaryInk)
         .backgroundColor(this.palette.primaryBg)
         .borderRadius(12)
-        .enabled(this.online && !this.busy && this.draftDescription.trim().length > 0)
+        .enabled(this.online && !this.isBusy() && this.draftDescription.trim().length > 0)
         .onClick((): void => { void this.sendNow(this.draftDescription.trim()); });
     }
     .width('100%')
@@ -197,27 +244,41 @@ export struct ProblemReportCard {
         if (!this.answersInDock) {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Column({ space: 6 }) {
-            Button(this.busy ? requestStrings(this.lang).sendingReport :
-              (this.cloudEnabled ? requestStrings(this.lang).sendToKettu :
-                sessionStrings(this.lang).saveLocallyOnly.replace('{host}', this.hostName)))
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isSpinning('send')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+                }
+                Text(this.isSpinning('send') ? requestStrings(this.lang).sendingReport :
+                  (this.cloudEnabled ? requestStrings(this.lang).sendToKettu :
+                    sessionStrings(this.lang).saveLocallyOnly.replace('{host}', this.hostName)))
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .width('100%')
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.sendNow(this.draftDescription.trim() || this.entry.title); });
             Row({ space: 8 }) {
-              Button(requestStrings(this.lang).dontSend)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('skip')) {
+                    TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                  }
+                  Text(requestStrings(this.lang).dontSend)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontColor(this.palette.danger);
+                }
+              }
                 .layoutWeight(1)
                 .height(36)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.danger)
                 .backgroundColor(this.palette.dangerTint)
                 .borderRadius(10)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.skip(); });
               Button(requestStrings(this.lang).editAndSend)
                 .layoutWeight(1)
@@ -226,7 +287,7 @@ export struct ProblemReportCard {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { this.editOpen = true; });
             }
             .width('100%');
@@ -268,8 +329,11 @@ export struct PublishCard {
   @State handleInput: string = '';
   @State filesOpen: boolean = false;
   @State problemsOpen: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State errorText: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (
     entryId: string,
     decision: MarketPublishDecision,
@@ -282,6 +346,22 @@ export struct PublishCard {
     this.visibilityChoice = this.entry.visibility;
     this.releaseNotes = this.entry.notes ?? '';
     this.handleInput = this.entry.suggestedPublisher ?? '';
+  }
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('publish');
+  }
+
+  private isSpinning(decision: MarketPublishDecision): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`pub:${decision}`);
   }
 
   private needsHandle(): boolean {
@@ -359,23 +439,29 @@ export struct PublishCard {
   }
 
   private async submit(decision: MarketPublishDecision): Promise<void> {
-    if (!this.online || this.busy) return;
+    if (!this.online) return;
     if (decision === 'confirm' && !this.handleValid()) {
       this.errorText = requestStrings(this.lang).publisherHandleInvalid;
       return;
     }
-    this.busy = true;
     this.errorText = '';
-    try {
-      const vis = isNewMarketListing(this.entry) ? this.visibilityChoice : undefined;
-      const notes = isNewMarketVersion(this.entry) ? this.releaseNotes : undefined;
-      const handle = this.needsHandle() ? this.handleInput.trim().replace(/^@/, '') : undefined;
-      await this.onAnswer(this.entry.id, decision, vis, notes, handle);
-    } catch (err) {
-      this.errorText = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `pub:${decision}`,
+      async (): Promise<void> => {
+        const vis = isNewMarketListing(this.entry) ? this.visibilityChoice : undefined;
+        const notes = isNewMarketVersion(this.entry) ? this.releaseNotes : undefined;
+        const handle = this.needsHandle() ? this.handleInput.trim().replace(/^@/, '') : undefined;
+        await this.onAnswer(this.entry.id, decision, vis, notes, handle);
+      },
+      {
+        groupKey: 'publish',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.errorText = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -657,30 +743,49 @@ export struct PublishCard {
           Divider().color(this.palette.line).strokeWidth(0.5);
 
           Row({ space: 8 }) {
-            Button(requestStrings(this.lang).notNow)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('later')) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).notNow)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('later'); });
-            Button(this.entry.action === 'unlist'
-              ? requestStrings(this.lang).unlistAction
-              : (this.entry.action === 'delete'
-                ? requestStrings(this.lang).publishDeleteAction
-                : requestStrings(this.lang).publishAction))
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('confirm')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.entry.action === 'unlist' || this.entry.action === 'delete'
+                      ? this.palette.dangerStrong : this.palette.primaryInk,
+                    dotGridSize: 12,
+                  });
+                }
+                Text(this.entry.action === 'unlist'
+                  ? requestStrings(this.lang).unlistAction
+                  : (this.entry.action === 'delete'
+                    ? requestStrings(this.lang).publishDeleteAction
+                    : requestStrings(this.lang).publishAction))
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.entry.action === 'unlist' || this.entry.action === 'delete'
+                    ? this.palette.dangerStrong : this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.entry.action === 'unlist' || this.entry.action === 'delete'
-                ? this.palette.dangerStrong : this.palette.primaryInk)
               .backgroundColor(this.entry.action === 'unlist' || this.entry.action === 'delete'
                 ? this.palette.dangerTint : this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy && this.handleValid())
+              .enabled(this.online && !this.isBusy() && this.handleValid())
               .onClick((): void => { void this.submit('confirm'); });
           }
           .width('100%')

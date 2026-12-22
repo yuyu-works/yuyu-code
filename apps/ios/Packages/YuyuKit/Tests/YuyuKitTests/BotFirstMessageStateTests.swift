@@ -26,7 +26,8 @@ struct BotFirstMessageStateTests {
     private var nextSendCallId = 0
     private var newChatContinuations: [Int: CheckedContinuation<String, any Error>] = [:]
     private var nextNewChatCallId = 0
-    private var tasks: [Task<Void, Never>] = []
+    private var sendTasks: [Int: Task<Void, Never>] = [:]
+    private var newChatTasks: [Int: Task<Void, Never>] = [:]
 
     init(initialTarget: BotFirstMessageTarget) {
       self.state = BotFirstMessageState(target: initialTarget)
@@ -87,7 +88,7 @@ struct BotFirstMessageStateTests {
           }
         }
       }
-      tasks.append(task)
+      sendTasks[callId] = task
       return callId
     }
 
@@ -111,7 +112,7 @@ struct BotFirstMessageStateTests {
           self.actionErrors.append(error.localizedDescription)
         }
       }
-      tasks.append(task)
+      newChatTasks[callId] = task
       return callId
     }
 
@@ -130,24 +131,26 @@ struct BotFirstMessageStateTests {
     func finishSend(_ callId: Int, with result: Result<String, any Error>) async {
       await waitUntilSendSuspended(callId)
       let continuation = sendContinuations.removeValue(forKey: callId)!
+      let task = sendTasks.removeValue(forKey: callId)
       continuation.resume(with: result)
-      await Task.yield()
-      await Task.yield()
+      await task?.value
     }
 
     func finishNewChat(_ callId: Int, with result: Result<String, any Error>) async {
       await waitUntilNewChatSuspended(callId)
       let continuation = newChatContinuations.removeValue(forKey: callId)!
+      let task = newChatTasks.removeValue(forKey: callId)
       continuation.resume(with: result)
-      await Task.yield()
-      await Task.yield()
+      await task?.value
     }
 
     func drain() async {
-      for task in tasks {
+      let remaining = Array(sendTasks.values) + Array(newChatTasks.values)
+      sendTasks.removeAll()
+      newChatTasks.removeAll()
+      for task in remaining {
         await task.value
       }
-      tasks.removeAll()
     }
   }
 

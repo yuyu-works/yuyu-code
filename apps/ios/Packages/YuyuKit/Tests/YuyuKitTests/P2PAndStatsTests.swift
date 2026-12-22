@@ -7,6 +7,18 @@ import Testing
 @testable import YuyuP2P
 
 @Suite struct P2PValidationAndStatsTests {
+  private final class ControlLog: Sendable {
+    private let messages = Mutex<[JSONValue]>([])
+
+    func append(_ message: JSONValue) {
+      messages.withLock { $0.append(message) }
+    }
+
+    func types() -> [String] {
+      messages.withLock { $0.compactMap { $0["type"]?.stringValue } }
+    }
+  }
+
   @Test func validatesSdpDataChannelOnlyAndAntiAbuseLimits() {
     let validSdp = """
       v=0\r
@@ -295,7 +307,7 @@ import Testing
     let (clientTransport, hostTransport) = try await (clientDcTask, hostDcTask)
 
     // 2. Run Noise_IK (`hello.role = "data"`) + StreamMux responder on the host side
-    let hostControlReceived = Mutex<[JSONValue]>([])
+    let hostControlReceived = ControlLog()
     let hostServerTask = Task<Void, any Error> {
       var hs = try NoiseHandshake(pattern: .ik, role: .responder(accept: { _ in true }), staticKey: hostKey)
       let msg1 = try await hostTransport.receive()
@@ -363,7 +375,7 @@ import Testing
                   stream.consume(chunk.count)
                   if let msgs = try? ctrlDecoder.push(chunk) {
                     for m in msgs {
-                      hostControlReceived.withLock { $0.append(m) }
+                      hostControlReceived.append(m)
                       if m["type"]?.stringValue == "session.ping", let id = m["id"]?.intValue,
                         let sent = m["sentAtMs"]?.intValue
                       {
@@ -483,7 +495,7 @@ import Testing
 
     // Give host a brief moment to ingest final `video.ack`
     try await Task.sleep(for: .milliseconds(80))
-    let receivedTypes = hostControlReceived.withLock { $0.compactMap { $0["type"]?.stringValue } }
+    let receivedTypes = hostControlReceived.types()
     #expect(receivedTypes.contains("session.ping"))
     #expect(receivedTypes.contains("input"))
     #expect(receivedTypes.contains("video.ack"))

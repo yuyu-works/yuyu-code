@@ -6,6 +6,8 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -57,7 +59,7 @@ function createAppStoreForAvatarTest() {
     'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation',
     'writeAppearancePref', 'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft',
+    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator',
     source + '\nreturn AppStore;',
   );
   const Store = factory(
@@ -66,6 +68,7 @@ function createAppStoreForAvatarTest() {
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true,
     () => {}, 'hostFilter', 'homeBotOrder',
     { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {},
+    normalizeLoadedDraft, SessionSendCoordinator,
   );
   return new Store();
 }

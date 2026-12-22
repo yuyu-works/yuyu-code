@@ -15,8 +15,10 @@ import {
   botRequestCanArchive,
   botRequestOneLineError,
   buildBotTaskSections,
+  containsArtifactLink,
   groupDoneBotRequestsByChat,
   groupDoneBotRequestsByDay,
+  parseMarkdown,
 } from '@yuyu/kit';
 import type {
   BotChannelReplyWait,
@@ -57,7 +59,11 @@ import {
   BotSshLevelPill,
 } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
+import { showAppToast } from './ToastOverlay';
+import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 // MARK: Task Detail Modal Sheet
 
@@ -72,11 +78,39 @@ export struct BotTaskDetailSheet {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
   @State showMoveSheet: boolean = false;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onDismiss: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('task_detail');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`td:${action}`);
+  }
+
+  private spinningDeliveryAction(): string {
+    const _t = this.pendingTick;
+    void _t;
+    const key = this.pendingActions.pendingKeyForGroup('task_detail');
+    if (key.length === 0 || !this.pendingActions.isShowingSpinner(key)) return '';
+    return key.startsWith('td:delivery:') ? key.substring(12) : '';
+  }
 
   private liveReq(): BotRequest {
     const found = this.store.botRequests.find((r: BotRequest): boolean =>
@@ -93,82 +127,113 @@ export struct BotTaskDetailSheet {
   }
 
   private async runDeliveryAction(action: BotDeliveryAction): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await this.store.botDeliveryAction(this.hostId, this.liveReq().id, action);
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `td:delivery:${action}`,
+      async (): Promise<void> => {
+        await this.store.botDeliveryAction(this.hostId, this.liveReq().id, action);
+      },
+      {
+        groupKey: 'task_detail',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async runRetry(): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await this.store.retryBotRequest(this.hostId, this.liveReq().id);
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      'td:retry',
+      async (): Promise<void> => {
+        await this.store.retryBotRequest(this.hostId, this.liveReq().id);
+      },
+      {
+        groupKey: 'task_detail',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async runCancel(): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await this.store.cancelBotRequest(this.hostId, this.liveReq().id);
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      'td:cancel',
+      async (): Promise<void> => {
+        await this.store.cancelBotRequest(this.hostId, this.liveReq().id);
+      },
+      {
+        groupKey: 'task_detail',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async runDismissArchive(): Promise<void> {
-    if (this.busy || !this.online) return;
+    if (!this.online) return;
     const reqId = this.liveReq().id;
-    this.busy = true;
-    try {
-      await this.store.archiveBotRequests(this.hostId, [reqId]);
-      const s = botV2Strings(this.lang);
-      this.store.showToast(s.dismissedOneToast, s.undo, (): void => {
-        void this.store.unarchiveBotRequests(this.hostId, [reqId]).catch(() => {});
-      }, 'archive');
-      this.onDismiss();
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    this.actionError = '';
+    await this.pendingActions.run(
+      'td:dismiss',
+      async (): Promise<void> => {
+        await this.store.archiveBotRequests(this.hostId, [reqId]);
+        const s = botV2Strings(this.lang);
+        this.store.showToast(s.dismissedOneToast, s.undo, (): void => {
+          void this.store.unarchiveBotRequests(this.hostId, [reqId]).catch(() => {});
+        }, 'archive');
+        this.onDismiss();
+      },
+      {
+        groupKey: 'task_detail',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async runCopyAsMine(): Promise<void> {
     const req = this.liveReq();
-    if (this.busy || !this.online || req.sessionId === undefined || req.sessionId.length === 0) return;
+    if (!this.online || req.sessionId === undefined || req.sessionId.length === 0) return;
     const targetHostId = (req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0)
       ? req.targetHostId : this.hostId;
-    this.busy = true;
     this.actionError = '';
-    try {
-      const copied = await this.store.copyBotWorkAsMySession(targetHostId, req.sessionId);
-      this.store.showToast(botV2Strings(this.lang).copiedAsMineToast, '', undefined, 'copy');
-      this.onDismiss();
-      if (copied.session.id.length > 0) {
-        const destHost = copied.hostId !== null && copied.hostId.length > 0 ? copied.hostId : targetHostId;
-        this.onOpenSession(`${destHost}/${copied.session.id}`);
-      }
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      'td:copy',
+      async (): Promise<void> => {
+        const copied = await this.store.copyBotWorkAsMySession(targetHostId, req.sessionId!);
+        this.store.showToast(botV2Strings(this.lang).copiedAsMineToast, '', undefined, 'copy');
+        this.onDismiss();
+        if (copied.session.id.length > 0) {
+          const destHost = copied.hostId !== null && copied.hostId.length > 0 ? copied.hostId : targetHostId;
+          this.onOpenSession(`${destHost}/${copied.session.id}`);
+        }
+      },
+      {
+        groupKey: 'task_detail',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private progressStageIndex(req: BotRequest): number {
@@ -346,10 +411,24 @@ export struct BotTaskDetailSheet {
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3);
-                Text(this.liveReq().summary!.trim())
-                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .width('100%');
+                if (containsArtifactLink(this.liveReq().summary!)) {
+                  MarkdownText({
+                    blocks: parseMarkdown(this.liveReq().summary!.trim()),
+                    palette: this.palette,
+                    language: this.lang,
+                    textSizeIndex: this.store.textSizeIndex,
+                    isDark: this.isDark,
+                    onOpenArtifactLink: (rawUrl: string): void => {
+                      this.onDismiss();
+                      if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl);
+                    },
+                  });
+                } else {
+                  Text(this.liveReq().summary!.trim())
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .width('100%');
+                }
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
@@ -362,7 +441,8 @@ export struct BotTaskDetailSheet {
               BotDeliveryDetailBlock({
                 delivery: this.liveReq().delivery!,
                 branch: this.liveReq().branch ?? '',
-                busy: this.busy,
+                busy: this.isBusy(),
+                spinnerAction: this.spinningDeliveryAction(),
                 disabledState: !this.online,
                 palette: this.palette,
                 lang: this.lang,
@@ -448,15 +528,22 @@ export struct BotTaskDetailSheet {
                       this.onOpenSession(fid);
                     });
 
-                  Button(botV2Strings(this.lang).copyAsMineAction, { type: ButtonType.Normal })
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('copy')) {
+                        TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(botV2Strings(this.lang).copyAsMineAction)
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink);
+                    }
+                  }
                     .height(42)
                     .padding({ left: 12, right: 12 })
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(12)
-                    .enabled(this.online && !this.busy)
+                    .enabled(this.online && !this.isBusy())
                     .onClick((): void => { void this.runCopyAsMine(); });
                 }
                 .width('100%');
@@ -465,20 +552,24 @@ export struct BotTaskDetailSheet {
               Row({ space: 8 }) {
                 if (this.liveReq().status === 'waiting_host' || this.liveReq().status === 'failed' ||
                   this.liveReq().status === 'expired' || this.liveReq().status === 'approval_timeout') {
-                  Button(
-                    this.liveReq().status === 'waiting_host'
-                      ? botV2Strings(this.lang).dispatchNow
-                      : botV2Strings(this.lang).retry,
-                    { type: ButtonType.Normal },
-                  )
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('retry')) {
+                        TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(this.liveReq().status === 'waiting_host'
+                        ? botV2Strings(this.lang).dispatchNow
+                        : botV2Strings(this.lang).retry)
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink);
+                    }
+                  }
                     .layoutWeight(1)
                     .height(40)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(12)
-                    .enabled(this.online && !this.busy)
+                    .enabled(this.online && !this.isBusy())
                     .onClick((): void => { void this.runRetry(); });
                 }
 
@@ -490,32 +581,46 @@ export struct BotTaskDetailSheet {
                     .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(12)
-                    .enabled(this.online && !this.busy)
+                    .enabled(this.online && !this.isBusy())
                     .onClick((): void => { this.showMoveSheet = true; });
                 }
 
                 if (this.liveReq().status === 'queued' || this.liveReq().status === 'running' ||
                   this.liveReq().status === 'waiting_host' || this.liveReq().status === 'waiting_user') {
-                  Button(botV2Strings(this.lang).stopAction, { type: ButtonType.Normal })
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('cancel')) {
+                        TurnDots({ phase: 'chase', color: this.palette.dangerStrong, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(botV2Strings(this.lang).stopAction)
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.dangerStrong);
+                    }
+                  }
                     .layoutWeight(1)
                     .height(40)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.dangerStrong)
                     .backgroundColor(this.palette.dangerTint)
                     .borderRadius(12)
-                    .enabled(this.online && !this.busy)
+                    .enabled(this.online && !this.isBusy())
                     .onClick((): void => { void this.runCancel(); });
                 }
 
                 if (botRequestCanArchive(this.liveReq())) {
-                  Button(botV2Strings(this.lang).dismiss, { type: ButtonType.Normal })
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('dismiss')) {
+                        TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(botV2Strings(this.lang).dismiss)
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink2);
+                    }
+                  }
                     .layoutWeight(1)
                     .height(40)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(12)
-                    .enabled(this.online && !this.busy)
+                    .enabled(this.online && !this.isBusy())
                     .onClick((): void => { void this.runDismissArchive(); });
                 }
               }
@@ -561,9 +666,22 @@ export struct BotMoveRequestSheet {
   @Prop request: BotRequest;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State errorMsg: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onDismiss: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('move_req');
+  }
 
   private hostTargets(): BotHostTarget[] {
     return (this.store.botTargetsByHost[this.hostId] ?? [])
@@ -571,17 +689,22 @@ export struct BotMoveRequestSheet {
   }
 
   private async pickHost(targetHostId: string | null): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
     this.errorMsg = '';
-    try {
-      await this.store.moveBotRequest(this.hostId, this.request.id, targetHostId);
-      this.onDismiss();
-    } catch (error) {
-      this.errorMsg = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `move:${targetHostId ?? 'self'}`,
+      async (): Promise<void> => {
+        await this.store.moveBotRequest(this.hostId, this.request.id, targetHostId);
+        this.onDismiss();
+      },
+      {
+        groupKey: 'move_req',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.errorMsg = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -678,7 +801,7 @@ export struct BotMoveRequestSheet {
             .padding({ left: 14, right: 14, top: 11, bottom: 11 })
             .backgroundColor(this.palette.subtle)
             .borderRadius(13)
-            .enabled(!this.busy)
+            .enabled(!this.isBusy())
             .onClick((): void => { void this.pickHost(t.isSelf ? null : t.hostId); });
           }, (t: BotHostTarget): string => `mh-${t.hostId ?? 'self'}`);
         }
@@ -706,18 +829,60 @@ struct BotNotDoneSheet {
   @Prop online: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  @State busyId: string = '';
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onDismiss: () => void = () => {};
   onInspect: (req: BotRequest) => void = () => {};
   onArchiveIds: (ids: string[]) => Promise<void> = async () => {};
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('not_done');
+  }
+
+  private isSpinning(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(key);
+  }
+
   private async retryOne(req: BotRequest): Promise<void> {
-    if (this.busyId.length > 0 || !this.online) return;
-    this.busyId = req.id;
-    try {
-      await this.store.retryBotRequest(this.hostId, req.id);
-    } catch { /* ignore */ }
-    this.busyId = '';
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `retry:${req.id}`,
+      async (): Promise<void> => {
+        await this.store.retryBotRequest(this.hostId, req.id);
+      },
+      {
+        groupKey: 'not_done',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
+
+  private async dismissOne(req: BotRequest): Promise<void> {
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `dismiss:${req.id}`,
+      async (): Promise<void> => {
+        await this.onArchiveIds([req.id]);
+      },
+      {
+        groupKey: 'not_done',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -795,25 +960,35 @@ struct BotNotDoneSheet {
 
                 Row({ space: 8 }) {
                   if (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout') {
-                    Text(botV2Strings(this.lang).retry)
-                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.primaryInk)
+                    Row({ space: 5 }) {
+                      if (this.isSpinning(`retry:${req.id}`)) {
+                        TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(botV2Strings(this.lang).retry)
+                        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryInk);
+                    }
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .backgroundColor(this.palette.primaryBg)
                       .borderRadius(9)
-                      .opacity(this.online && this.busyId.length === 0 ? 1 : 0.45)
-                      .onClick((): void => { void this.retryOne(req); });
+                      .opacity(this.online && !this.isBusy() ? 1 : 0.45)
+                      .onClick((): void => { if (this.online && !this.isBusy()) void this.retryOne(req); });
                   }
-                  Text(botV2Strings(this.lang).dismiss)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2)
+                  Row({ space: 5 }) {
+                    if (this.isSpinning(`dismiss:${req.id}`)) {
+                      TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+                    }
+                    Text(botV2Strings(this.lang).dismiss)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink2);
+                  }
                     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                     .backgroundColor(this.palette.card)
                     .borderRadius(9)
                     .border({ width: 0.5, color: this.palette.line })
-                    .opacity(this.online ? 1 : 0.45)
-                    .onClick((): void => { void this.onArchiveIds([req.id]); });
+                    .opacity(this.online && !this.isBusy() ? 1 : 0.45)
+                    .onClick((): void => { if (this.online && !this.isBusy()) void this.dismissOne(req); });
                 }
                 .width('100%');
               }
@@ -1075,12 +1250,32 @@ export struct BotTasksView {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State inspectingRequest: BotRequest | null = null;
   @State movingRequest: BotRequest | null = null;
   @State notDoneSheetOpen: boolean = false;
   @State historySheetOpen: boolean = false;
-  @State busyActionId: string = '';
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isTaskBusy(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending(key);
+  }
+
+  private isTaskSpinning(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(key);
+  }
 
   private hostOnline(): boolean {
     return this.store.isHostConnected(this.hostId);
@@ -1126,42 +1321,59 @@ export struct BotTasksView {
 
   private async archiveRequestsWithUndo(ids: string[]): Promise<void> {
     if (!this.hostOnline() || ids.length === 0) return;
-    try {
-      await this.store.archiveBotRequests(this.hostId, ids);
-      const s = botV2Strings(this.lang);
-      const msg = ids.length === 1
-        ? s.dismissedOneToast
-        : s.dismissedManyToast.replace('{n}', String(ids.length));
-      this.store.showToast(msg, s.undo, (): void => {
-        void this.store.unarchiveBotRequests(this.hostId, ids).catch(() => {});
-      }, 'archive');
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    }
+    const key = ids.length === 1 ? `dismiss:${ids[0]}` : 'dismiss:batch';
+    const group = ids.length === 1 ? `req:${ids[0]}` : 'dismiss:batch';
+    await this.pendingActions.run(
+      key,
+      async (): Promise<void> => {
+        await this.store.archiveBotRequests(this.hostId, ids);
+        const s = botV2Strings(this.lang);
+        const msg = ids.length === 1
+          ? s.dismissedOneToast
+          : s.dismissedManyToast.replace('{n}', String(ids.length));
+        this.store.showToast(msg, s.undo, (): void => {
+          void this.store.unarchiveBotRequests(this.hostId, ids).catch(() => {});
+        }, 'archive');
+      },
+      {
+        groupKey: group,
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async moveToFront(req: BotRequest): Promise<void> {
-    if (!this.hostOnline() || this.busyActionId.length > 0) return;
-    this.busyActionId = req.id;
-    try {
-      await this.store.moveBotRequestToFront(this.hostId, req.id);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyActionId = '';
-    }
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `front:${req.id}`,
+      async (): Promise<void> => {
+        await this.store.moveBotRequestToFront(this.hostId, req.id);
+      },
+      {
+        groupKey: `req:${req.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async retrySingle(req: BotRequest): Promise<void> {
-    if (!this.hostOnline() || this.busyActionId.length > 0) return;
-    this.busyActionId = req.id;
-    try {
-      await this.store.retryBotRequest(this.hostId, req.id);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyActionId = '';
-    }
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `retry:${req.id}`,
+      async (): Promise<void> => {
+        await this.store.retryBotRequest(this.hostId, req.id);
+      },
+      {
+        groupKey: `req:${req.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private openSessionForRequest(req: BotRequest): void {
@@ -1287,14 +1499,20 @@ export struct BotTasksView {
       .alignItems(HorizontalAlign.Start);
 
       if (trailingMode === 'queue' && this.hostOnline()) {
-        Text(botV2Strings(this.lang).moveToFront)
-          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .backgroundColor(this.palette.controlTint)
-          .borderRadius(8)
-          .onClick((): void => { void this.moveToFront(req); });
+        Row({ space: 4 }) {
+          if (this.isTaskSpinning(`front:${req.id}`)) {
+            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 10, reduceMotion: this.store.reduceMotion });
+          }
+          Text(botV2Strings(this.lang).moveToFront)
+            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.control);
+        }
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .backgroundColor(this.palette.controlTint)
+        .borderRadius(8)
+        .opacity(!this.isTaskBusy(`req:${req.id}`) ? 1 : 0.5)
+        .onClick((): void => { if (!this.isTaskBusy(`req:${req.id}`)) void this.moveToFront(req); });
       } else if (trailingMode === 'waiting_host' && this.hostOnline()) {
         Text(botV2Strings(this.lang).moveComputer)
           .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -1386,25 +1604,39 @@ export struct BotTasksView {
             if (this.sections().notDone[0].status === 'failed' ||
               this.sections().notDone[0].status === 'expired' ||
               this.sections().notDone[0].status === 'approval_timeout') {
-              Button(botV2Strings(this.lang).retry, { type: ButtonType.Normal })
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isTaskSpinning(`retry:${this.sections().notDone[0].id}`)) {
+                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(botV2Strings(this.lang).retry)
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .layoutWeight(1)
                 .height(34)
-                .fontSize(scaledFont(13, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(10)
-                .enabled(this.hostOnline() && this.busyActionId.length === 0)
+                .enabled(this.hostOnline() && !this.isTaskBusy(`req:${this.sections().notDone[0].id}`))
                 .onClick((): void => { void this.retrySingle(this.sections().notDone[0]); });
             }
-            Button(botV2Strings(this.lang).dismiss, { type: ButtonType.Normal })
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isTaskSpinning(`dismiss:${this.sections().notDone[0].id}`)) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).dismiss)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+            }
               .layoutWeight(1)
               .height(34)
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.ink2)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
-              .enabled(this.hostOnline())
+              .enabled(this.hostOnline() && !this.isTaskBusy(`req:${this.sections().notDone[0].id}`))
               .onClick((): void => { void this.archiveRequestsWithUndo([this.sections().notDone[0].id]); });
           }
           .width('100%');
@@ -1720,6 +1952,7 @@ export struct BotTasksView {
           isDark: this.isDark,
           onDismiss: (): void => { this.inspectingRequest = null; },
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       }
 
