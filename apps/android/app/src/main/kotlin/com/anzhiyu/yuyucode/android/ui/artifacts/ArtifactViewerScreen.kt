@@ -124,6 +124,7 @@ import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -146,6 +147,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.kit.client.answerConsent
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.artifactFile
@@ -4471,6 +4473,7 @@ private fun ShareBottomSheet(
     val clipboard = LocalClipboardManager.current
     val hostUi by host.state.collectAsState()
     val cloudEnabled = YuyuBrand.CLOUD_SHARING && hostUi.cloudEnabled
+    val mayPublish by app.state.collectSliceAsState { it.instancePolicy.allowPublicSharing }
 
     LaunchedEffect(host.id, host.isOnline) {
         if (YuyuBrand.CLOUD_SHARING && host.isOnline) {
@@ -4727,6 +4730,12 @@ private fun ShareBottomSheet(
                     onClick = { confirmUnpublish = true },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            } else if (!mayPublish) {
+                Text(
+                    text = YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online."),
+                    style = YuyuType.body,
+                    color = colors.ink3,
+                )
             } else if (availableTargets.isEmpty()) {
                 Text(
                     text = YuyuStrings.t("Connect a Cloudflare account in Settings › Sharing."),
@@ -4854,6 +4863,9 @@ fun MakePublicDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
 fun sharingFailureText(error: Throwable): String {
     if (error !is SharingFailureException) {
         return error.message ?: YuyuStrings.t("Something went wrong. Try again.")
+    }
+    if (error.reason == SharingFailureException.NOT_ALLOWED) {
+        return YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online.")
     }
     val text = when (error.reason) {
         "network" -> "The sharing service could not be reached. Check your connection and try again."

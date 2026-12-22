@@ -869,7 +869,7 @@ class HostModel(
     val remote: RemoteChannel? = channel as? RemoteChannel
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val asking = AskingChannel(channel, scope)
-    val client = HostClient(asking)
+    val client = HostClient(asking, maySharePublicly = { app?.currentInstancePolicy()?.allowPublicSharing != false })
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)

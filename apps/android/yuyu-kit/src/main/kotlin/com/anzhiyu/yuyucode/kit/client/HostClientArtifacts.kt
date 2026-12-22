@@ -250,6 +250,11 @@ private fun parseSharingFailure(result: JsonObject?): SharingFailureException =
         detailMessage = result?.str("message"),
     )
 
+/** Stops what would put content online before the computer hears of it. Taking it offline stays open. */
+private fun HostClient.requirePublicSharing() {
+    if (!maySharePublicly()) throw SharingFailureException(SharingFailureException.NOT_ALLOWED)
+}
+
 private suspend fun HostClient.sharingAction(
     method: String,
     params: JsonObject,
@@ -277,6 +282,7 @@ suspend fun HostClient.publish(
     access: ShareAccess,
     target: SharingTarget = SharingTarget.KETTU,
 ): SharingStatus {
+    requirePublicSharing()
     val isCf = target == SharingTarget.CLOUDFLARE
     if (!cloudSharing && isCf && !sharingStatus().canShare(id, cloudSharing)) throw SharingFailureException("signed_out")
     return sharingAction("sharing.publish", buildJsonObject {
@@ -287,31 +293,40 @@ suspend fun HostClient.publish(
     }, target)
 }
 
-suspend fun HostClient.updatePublished(id: String, version: Int, target: SharingTarget): SharingStatus =
-    sharingAction("sharing.update", buildJsonObject {
+suspend fun HostClient.updatePublished(id: String, version: Int, target: SharingTarget): SharingStatus {
+    requirePublicSharing()
+    return sharingAction("sharing.update", buildJsonObject {
         put("id", id)
         put("version", version)
     }, target)
+}
 
-suspend fun HostClient.setShareAccess(id: String, access: ShareAccess): SharingStatus =
-    sharingAction("sharing.setAccess", buildJsonObject {
+suspend fun HostClient.setShareAccess(id: String, access: ShareAccess): SharingStatus {
+    if (access != ShareAccess.PRIVATE) requirePublicSharing()
+    return sharingAction("sharing.setAccess", buildJsonObject {
         put("id", id)
         put("access", access.rawValue)
     })
+}
 
-suspend fun HostClient.newShareCode(id: String): SharingStatus =
-    sharingAction("sharing.newCode", buildJsonObject { put("id", id) })
+suspend fun HostClient.newShareCode(id: String): SharingStatus {
+    requirePublicSharing()
+    return sharingAction("sharing.newCode", buildJsonObject { put("id", id) })
+}
 
 suspend fun HostClient.unpublish(id: String, target: SharingTarget): SharingStatus =
     sharingAction("sharing.unpublish", buildJsonObject { put("id", id) }, target)
 
-suspend fun HostClient.setAutoPublish(enabled: Boolean): SharingStatus =
-    sharingAction("sharing.setAuto", buildJsonObject { put("enabled", enabled) })
+suspend fun HostClient.setAutoPublish(enabled: Boolean): SharingStatus {
+    if (enabled) requirePublicSharing()
+    return sharingAction("sharing.setAuto", buildJsonObject { put("enabled", enabled) })
+}
 
 suspend fun HostClient.refreshSharing(): SharingStatus =
     if (cloudSharing) call("sharing.refresh") else sharingStatus()
 
 suspend fun HostClient.connectCloudflare(token: String, accountId: String? = null): CloudflareConnection {
+    requirePublicSharing()
     val result = channel.request("sharing.connect", buildJsonObject {
         put("token", token)
         put("accountId", accountId?.let { JsonPrimitive(it) } ?: JsonNull)

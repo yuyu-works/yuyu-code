@@ -18,6 +18,9 @@ import com.anzhiyu.yuyucode.kit.model.SiteIconFetchResult
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -452,6 +455,12 @@ class InstancePolicyAndIsolationTest {
         }
         assertEquals(SignInFailure.DISABLED, (disabled as AccountStatus.SignedOut).failure)
 
+        val providerFailed = account.signIn { url ->
+            val state = YuyuAccount.parseQueryParams(url)["state"]
+            "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=provider_failed"
+        }
+        assertEquals(SignInFailure.PROVIDER_FAILED, (providerFailed as AccountStatus.SignedOut).failure)
+
         val cancelled = account.signIn { url ->
             val state = YuyuAccount.parseQueryParams(url)["state"]
             "${AccountService.DEFAULT_REDIRECT_URI}?state=$state&error=access_denied"
@@ -785,10 +794,146 @@ class InstancePolicyAndIsolationTest {
         assertEquals(beta.key, InstanceRegistryStore(file).activeInstance.key)
     }
 
-    private fun fakeSelfHostedService(instance: ServerInstance): AccountService =
+    @Test
+    fun `hearing from a server neither selects it nor ends the recovery state`(@TempDir tempDir: File) {
+        val file = File(tempDir, "server_instances.json")
+        val alpha = companyInstance("https://alpha.corp.example", "inst-answer-a", "0.1.0", InstancePolicyDocument(version = 5))
+        val answer = checkNotNull(alpha.discovery).copy(name = "Renamed", policy = InstancePolicyDocument(version = 3))
+        val registry = InstanceRegistryStore(file).apply { upsert(alpha) }
+
+        assertEquals("Renamed", registry.recordAnswer(alpha.key, answer, nowMs = 2_000L)?.name)
+        assertTrue(registry.activeInstance.isOfficial)
+        assertEquals(5L, registry.findByKey(alpha.key)?.lastPolicyVersion, "an older policy took over")
+        assertThrows(InstanceIdentityMismatchException::class.java) {
+            registry.recordAnswer(alpha.key, answer.copy(instanceId = "inst-answer-b"), nowMs = 3_000L)
+        }
+        assertEquals("inst-answer-a", registry.findByKey(alpha.key)?.instanceId)
+
+        file.writeText(file.readText().replace("\"activeKey\":\"official\"", "\"activeKey\":\"inst_deadbeef00112233\""))
+        val damaged = InstanceRegistryStore(file)
+        assertEquals(4_000L, damaged.recordAnswer(alpha.key, answer, nowMs = 4_000L)?.lastVerifiedAtMs)
+        assertTrue(damaged.activeInstance.isRecoveryBlocked)
+        assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked, "a restart ended the recovery state")
+    }
+
+    @Test
+    fun `a link leaves the app only where the server in use allows it`() {
+        val official = ServerInstance.official()
+        val company = companyInstance("https://yuyu.corp.example", "inst-links", "0.1.0")
+        fun opens(url: String, instance: ServerInstance, managed: ManagedInstancePolicy? = null): Boolean {
+            val policy = InstancePolicyEvaluator.evaluate(instance, "0.10.0", 1_750_000_000_000L, managed)
+            return InstanceEgressGuard.canOpenLink(url, instance, policy)
+        }
+        // The system takes links that this app would never request itself.
+        for (url in listOf("https://example.com/a|b", "http://example.com", "mailto:team@example.com")) {
+            assertTrue(opens(url, official), url)
+            assertFalse(opens(url, company), url)
+        }
+        assertTrue(opens("https://yuyu.corp.example/docs", company))
+        assertFalse(opens("https://yuyu.corp.example.example.com/docs", company))
+        assertFalse(opens("https://code.anzhiyu.com/docs/relay/", company))
+
+        val unreadable = ManagedInstancePolicy(isUnreadable = true)
+        assertFalse(opens("https://example.com", official, unreadable))
+        assertFalse(opens("https://yuyu.corp.example/docs", company, unreadable))
+    }
+
+    @Test
+    fun `a locked device still ends a company session and sends nothing else`() = runBlocking {
+        val company = companyInstance("https://yuyu.corp.example", "inst-locked", "0.1.0")
+        val sent = CopyOnWriteArrayList<String>()
+        val fetcher = InstanceEgressGuard.wrapFetcher(
+            delegate = AccountHttpFetcher { req ->
+                sent.add(req.url)
+                AccountHttpResponse(200, ByteArray(0))
+            },
+            category = EgressCategory.ACCOUNT,
+            instanceProvider = { company },
+            policyProvider = {
+                InstancePolicyEvaluator.evaluate(
+                    company,
+                    "0.10.0",
+                    1_750_000_000_000L,
+                    ManagedInstancePolicy(isUnreadable = true),
+                )
+            },
+        )
+        val revoke = "https://yuyu.corp.example/api/oauth/revoke"
+        fetcher.fetch(AccountHttpRequest(revoke, method = "POST"))
+        for (url in listOf(
+            "https://yuyu.corp.example/api/oauth/token",
+            "https://yuyu.corp.example/api/v1/me",
+            "$revoke/more",
+            "https://other.example/api/oauth/revoke",
+        )) {
+            assertThrows(InstanceEgressBlockedException::class.java) {
+                runBlocking { fetcher.fetch(AccountHttpRequest(url, method = "POST")) }
+            }
+        }
+        assertEquals(listOf(revoke), sent)
+    }
+
+    @Test
+    fun `a renewed certificate keeps the company sign-in`() = runBlocking {
+        val company = companyInstance("https://yuyu.corp.example", "inst-renewed", "0.1.0")
+        val secrets = MemorySecretStore()
+        val sent = CopyOnWriteArrayList<String>()
+        fun openAccount() = YuyuAccount(
+            service = fakeSelfHostedService(company, onRequest = { sent.add(it) }),
+            store = AccountStore(secrets),
+            client = testClientInfo,
+            instanceKey = company.key,
+        )
+        val account = openAccount()
+        assertTrue(
+            account.signIn { authUrl ->
+                "${AccountService.DEFAULT_REDIRECT_URI}?code=ok&state=${YuyuAccount.parseQueryParams(authUrl)["state"]}"
+            } is AccountStatus.SignedIn,
+        )
+        sent.clear()
+
+        account.clearInMemoryForSwitch(keepSignIn = true)
+        assertEquals(emptyList<String>(), sent.toList(), "the sign-in was given up")
+        assertTrue(openAccount().status.value is AccountStatus.SignedIn)
+
+        account.clearInMemoryForSwitch()
+        assertEquals(listOf("https://yuyu.corp.example/api/oauth/revoke"), sent.toList())
+        assertFalse(openAccount().status.value is AccountStatus.SignedIn)
+    }
+
+    @Test
+    fun `a browser callback belongs only to the server whose sign-in it ends`() = runBlocking {
+        val company = companyInstance("https://yuyu.corp.example", "inst-callback", "0.1.0")
+        val secrets = MemorySecretStore()
+        val account = YuyuAccount(
+            service = fakeSelfHostedService(company),
+            store = AccountStore(secrets),
+            client = testClientInfo,
+            instanceKey = company.key,
+        )
+        val page = CompletableDeferred<String>()
+        val signIn = launch {
+            account.signIn { authUrl ->
+                page.complete(authUrl)
+                awaitCancellation()
+            }
+        }
+        val state = YuyuAccount.parseQueryParams(page.await())["state"]
+        val callback = "${AccountService.DEFAULT_REDIRECT_URI}?code=ok"
+
+        // The app may be gone by the time the browser comes back, so only the stores can tell.
+        assertTrue(AccountStore(secrets).awaitsCallback("$callback&state=$state"))
+        assertFalse(AccountStore(secrets).awaitsCallback("$callback&state=other"))
+        assertFalse(AccountStore(secrets).awaitsCallback(callback))
+        assertFalse(AccountStore(MemorySecretStore()).awaitsCallback("$callback&state=$state"))
+        signIn.cancel()
+    }
+
+    private fun fakeSelfHostedService(instance: ServerInstance, onRequest: (url: String) -> Unit = {}): AccountService =
         AccountService(
             baseUrl = instance.origin,
             fetcher = AccountHttpFetcher { req ->
+                onRequest(req.url)
                 when (URI(req.url).path) {
                     "/api/oauth/token" -> AccountHttpResponse(
                         statusCode = 200,

@@ -307,6 +307,7 @@ object YuyuInstanceStrings {
             "公司服务器不连公网，这里用不了市场。要装插件或技能，找公司 IT。",
         "Marketplace isn’t available here" to "这里用不了市场",
         "Your company manages updates." to "更新由公司管理。",
+        "Your company doesn’t allow publishing pages online." to "公司不允许把页面发布到网上。",
         "Official relays aren’t used on %@." to "在%@里不走官方中继。",
         "Connecting to computers is paused. Open Servers to see why." to
             "现在不能连接电脑。到「服务器」里看看原因。",

@@ -1719,7 +1719,12 @@ data class SharingStatus(
 class SharingFailureException(
     val reason: String,
     val detailMessage: String? = null,
-) : Exception(detailMessage ?: reason)
+) : Exception(detailMessage ?: reason) {
+    companion object {
+        /** A policy on this phone, not the computer, refused to put content online. */
+        const val NOT_ALLOWED: String = "not_allowed_by_policy"
+    }
+}
 
 /** Cloudflare Token 可访问的账号候选项。 */
 @Serializable

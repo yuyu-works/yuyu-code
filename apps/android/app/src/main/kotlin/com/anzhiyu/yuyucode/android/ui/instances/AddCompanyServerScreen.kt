@@ -359,7 +359,9 @@ private class AddServerFlow(
     private fun evaluate(seen: CertificateInfo) =
         CertificateVerifier.evaluate(seen, previousTrust = null, nowMs = System.currentTimeMillis())
 
-    private fun trust(): CertificateTrustRecord? = trust(origin ?: return null, certificate ?: return null)
+    private fun trust(): CertificateTrustRecord? {
+        return trust(origin ?: return null, certificate ?: return null)
+    }
 
     private fun trust(origin: String, seen: CertificateInfo) = CertificateTrustRecord.fromObserved(
         observed = seen,
@@ -416,7 +418,7 @@ fun AddCompanyServerScreen(app: AppModel, onBack: () -> Unit, initialOrigin: Str
         it.instanceKey != ui.activeInstance.key || ui.phase == AppPhase.Welcome
     }
     val signingInTo = ownSignIn?.let { own -> ui.instances.firstOrNull { it.key == own.instanceKey } }
-    val openedForKey = rememberSaveable { ownSignIn?.instanceKey }
+    val openedForKey = remember { ownSignIn?.instanceKey }
     LaunchedEffect(ownSignIn == null) {
         val isOver = openedForKey != null && ownSignIn == null && openedForKey != app.state.value.activeInstance.key
         if (isOver && flow.step == AddStep.Address) onBack()
@@ -758,7 +760,7 @@ private fun ReviewStep(app: AppModel, flow: AddServerFlow, onBack: () -> Unit, o
         }
         val consequences: @Composable () -> Unit = {
             EgressDisclosureSection(policy)
-            RecoveryDisclosureSection(policy.recovery)
+            server.discovery?.let { RecoveryDisclosureSection(it.recovery) }
         }
         if (useTwoColumns) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {

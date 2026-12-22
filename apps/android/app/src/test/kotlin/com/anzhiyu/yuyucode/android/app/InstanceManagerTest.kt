@@ -13,6 +13,7 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.instance.InstancePolicyDocument
 import com.anzhiyu.yuyucode.kit.instance.InstanceRecoveryPolicy
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
+import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
@@ -68,7 +69,11 @@ class InstanceManagerTest {
             byName.getOrPut(layout.secureVaultName) { MemorySecretStore() }
     }
 
-    private fun startApp(context: Context, vaults: Vaults) = InstanceManager(
+    private fun startApp(
+        context: Context,
+        vaults: Vaults,
+        managedPolicy: () -> ManagedInstancePolicy? = { null },
+    ) = InstanceManager(
         context = context,
         scope = scope,
         chosenDeviceNameProvider = { null },
@@ -76,7 +81,7 @@ class InstanceManagerTest {
         initialOfficialOnlyProvider = { false },
         resetVoiceEngine = {},
         onCertificateChanged = {},
-        managedPolicyProvider = { null },
+        managedPolicyProvider = managedPolicy,
         clientVersionProvider = { "0.10.0" },
         vaultFactory = vaults,
     )
@@ -171,6 +176,20 @@ class InstanceManagerTest {
             dialUnder(InstancePolicyDocument(allowedRelayOrigins = listOf("https://relay.corp.example")))
             assertEquals(0, connections.get(), "a relay outside the server's list was dialed")
         }
+    }
+
+    @Test
+    fun `a limit set while the app runs holds for the server in use`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        var managed: ManagedInstancePolicy? = null
+        val manager = startApp(context, Vaults(context)) { managed }
+        val inUse = manager.createScope(manager.registry.activeInstance)
+        assertTrue(inUse.policyProvider().canOperate)
+        assertFalse(manager.refreshManagedPolicy())
+
+        managed = ManagedInstancePolicy(isUnreadable = true)
+        assertTrue(manager.refreshManagedPolicy())
+        assertTrue(inUse.policyProvider().isLockedDown)
     }
 
     private fun company(policy: InstancePolicyDocument): ServerInstance {

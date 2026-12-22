@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -112,6 +113,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSettingsSection
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import com.anzhiyu.yuyucode.android.ui.requests.formatProblemReportFailure
@@ -6337,6 +6339,7 @@ private fun HostSharingPage(
     var error by remember { mutableStateOf<String?>(null) }
 
     var cfToken by remember { mutableStateOf("") }
+    val mayPublish by app.state.collectSliceAsState { it.instancePolicy.allowPublicSharing }
     var cfChoices by remember { mutableStateOf<List<CloudflareAccountChoice>>(emptyList()) }
     var confirmUnpublish by remember { mutableStateOf<PublishedArtifact?>(null) }
     var confirmPublic by remember { mutableStateOf<PublishedArtifact?>(null) }
@@ -6394,6 +6397,15 @@ private fun HostSharingPage(
         ) {
             if (!error.isNullOrBlank()) {
                 item { HostBanner(text = error!!, tone = "danger") }
+            }
+            if (!mayPublish) {
+                item {
+                    HostBanner(
+                        text = YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online."),
+                        icon = YuyuIcon.ShieldCheck,
+                        tone = "info",
+                    )
+                }
             }
 
             if (loading && status == null) {
@@ -6455,7 +6467,7 @@ private fun HostSharingPage(
                                             busy = true
                                             scope.launch {
                                                 runCatching { status = host.client.setAutoPublish(on) }
-                                                    .onFailure { error = it.message }
+                                                    .onFailure { error = sharingFailureText(it) }
                                                 busy = false
                                             }
                                         },
@@ -6584,7 +6596,7 @@ private fun HostSharingPage(
                                                     onClick = {
                                                         scope.launch {
                                                             runCatching { status = host.client.newShareCode(item.id) }
-                                                                .onFailure { error = it.message }
+                                                                .onFailure { error = sharingFailureText(it) }
                                                         }
                                                     },
                                                 )
@@ -6688,7 +6700,7 @@ private fun HostSharingPage(
                                                     is CloudflareConnection.Choose -> cfChoices = res.accounts
                                                 }
                                             }
-                                            .onFailure { error = it.message }
+                                            .onFailure { error = sharingFailureText(it) }
                                         busy = false
                                     }
                                 },
@@ -6736,7 +6748,7 @@ private fun HostSharingPage(
                                                     app.showToast(YuyuStrings.t("Cloudflare connected"))
                                                 }
                                             }
-                                            .onFailure { error = it.message }
+                                            .onFailure { error = sharingFailureText(it) }
                                         busy = false
                                     }
                                 },
