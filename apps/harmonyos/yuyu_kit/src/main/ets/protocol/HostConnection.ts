@@ -45,6 +45,8 @@ export const RELAY_WAITING_QUIET_MS = 3000;
 export const RELAY_WAITING_EARLY_COMPARE_MS = 2000;
 /** Relay waiting-for-request-answer answer timeout after ping before hard disconnect (+6s; 9s total). */
 export const RELAY_WAITING_ANSWER_MS = 6000;
+/** How long a host hears nothing from a device before it gives the connection up (15s, then 5s for an answer). */
+export const HOST_SILENCE_MS = 20000;
 
 export interface HostKeepaliveTimings {
   quietMs: number;
@@ -178,6 +180,8 @@ export interface LiveHostCallbacks {
   onRoundTrip?: (ms: number) => void;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
+  /** Whether this device left after `time`. How a dial begun before that ends says nothing of its relay. */
+  hasLeft?: (time: number) => boolean;
   /** Reports an unreachable relay dial attempt during staggered dialing. */
   onRelayDialUnreachable?: (origin: string, sendsToken: boolean) => void;
   /** Reports a handshake failure on an already-joined relay route before greeting. */
@@ -416,6 +420,8 @@ export class HostConnection {
   private waiting: boolean = false;
   private waitingSince: number = 0;
   private lastRead: number = 0;
+  /** When the host last answered here: its welcome, then each pong. Before that, when the dial began. */
+  answeredAt: number = Date.now();
   private pingAt: number = 0;
   private framePingAt: number = 0;
   private pingSending: boolean = false;
@@ -569,6 +575,10 @@ export class HostConnection {
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
   get isPingPending(): boolean { return this.pingAt !== 0 && !this.pingSending; }
+  /** Whether the host has been quiet for so long that this side takes the connection for given up. */
+  get isSilent(): boolean {
+    return this.online && this.protocol >= 3 && Date.now() - this.lastRead >= HOST_SILENCE_MS;
+  }
   get failure(): Error | null { return this.ended; }
 
   /** Freeze the delivery cursor before a resume hello can move the host's outbox. */
@@ -644,7 +654,7 @@ export class HostConnection {
     if (this.foreground === foreground) return;
     this.foreground = foreground;
     if (!this.online) return;
-    if (foreground && this.protocol >= 3 && Date.now() - this.lastRead >= 20000) {
+    if (foreground && this.isSilent) {
       this.disconnect(new Error('Host connection became idle in the background'));
       return;
     }
@@ -1208,13 +1218,7 @@ export class HostConnection {
             );
           },
           attempted: (origin: string, attempt: RelayAttempt, target: RelayEndpoint): void => {
-            const sendsTok = target.own === true ? false : target.sendsToken;
-            if (attempt === 'unreachable') {
-              this.callbacks.onRelayDialUnreachable?.(origin, sendsTok);
-            }
-            if (sendsTok) {
-              this.options.onRelayAttempted?.(origin, attempt);
-            }
+            this.relayAttempted(origin, attempt, target.own === true ? false : target.sendsToken);
           },
         });
 
@@ -1376,12 +1380,7 @@ export class HostConnection {
         return route.dial(attemptSignal, timeoutMs);
       },
       attempted: (origin: string, attempt: RelayAttempt, endpoint: RelayEndpoint): void => {
-        if (attempt === 'unreachable') {
-          this.callbacks.onRelayDialUnreachable?.(origin, endpoint.sendsToken);
-        }
-        if (endpoint.sendsToken) {
-          this.options.onRelayAttempted?.(origin, attempt);
-        }
+        this.relayAttempted(origin, attempt, endpoint.sendsToken);
       },
     });
     if (result.kind === 'joined') {
@@ -1393,6 +1392,17 @@ export class HostConnection {
     if (result.kind === 'unauthorized') throw new HostClosedError('unauthorized');
     if (result.kind === 'refused') throw new HostClosedError(result.reason);
     throw new Error('Relay unreachable');
+  }
+
+  /** A relay's try ended. One that did not reach it is its failure, unless this device left meanwhile. */
+  private relayAttempted(origin: string, attempt: RelayAttempt, sendsToken: boolean): void {
+    if (attempt === 'unreachable') {
+      if (this.callbacks.hasLeft?.(this.answeredAt) === true) return;
+      this.callbacks.onRelayDialUnreachable?.(origin, sendsToken);
+    }
+    if (sendsToken) {
+      this.options.onRelayAttempted?.(origin, attempt);
+    }
   }
 
   async connectPrepared(options: ConnectionOptions): Promise<PairedHost> {
@@ -1683,6 +1693,7 @@ export class HostConnection {
       return;
     }
     if (value.type === 'pong') {
+      this.answeredAt = this.lastRead;
       if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
       return;
     }
@@ -1819,6 +1830,7 @@ export class HostConnection {
     if (this.lastRead === 0) {
       this.lastRead = Date.now();
     }
+    this.answeredAt = this.lastRead;
     if (this.holdAfterWelcome) this.hold();
     this.scheduleHeartbeat();
     this.resolveWelcome?.(this.welcome);
