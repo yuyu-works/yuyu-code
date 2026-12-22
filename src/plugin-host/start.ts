@@ -181,6 +181,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     level: LogLevel,
     text: string,
     source?: PluginLogSource,
+    context?: string,
   ): void => {
     options.log(pluginId, level, text)
     if (!port) return
@@ -196,7 +197,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
       type: 'log',
       pluginId,
       level,
-      text,
+      text: context ?? text,
       at,
       ...(source ? { source } : {}),
     })

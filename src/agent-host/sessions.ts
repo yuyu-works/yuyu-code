@@ -219,6 +219,7 @@ import {
   type Bot,
   type BotChangeAction,
   type BotDeliverable,
+  type BotReassignRef,
   type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
@@ -10645,12 +10646,20 @@ export class SessionManager {
   addBotHandoffEntry(
     sessionId: string,
     params: {
+      handoffId?: string
       botId: string
       botName: string
       botHandle: string
       botSessionId: string | null
       prompt: string
       title?: string
+      routingReason?: string
+      targetHostId?: string | null
+      targetHostName?: string
+      projectPath?: string
+      projectName?: string
+      workspace?: boolean
+      reassignedFrom?: BotReassignRef
       fromBot?: true
     },
   ): string | null {
@@ -10659,6 +10668,7 @@ export class SessionManager {
     const entry: BotHandoffEntry = {
       kind: 'bot_handoff',
       id: this.nextId(live),
+      ...(params.handoffId ? { handoffId: params.handoffId } : {}),
       botId: params.botId,
       botName: params.botName,
       botHandle: params.botHandle,
@@ -10667,6 +10677,13 @@ export class SessionManager {
       status: 'sent',
       summary: null,
       ...(params.title ? { title: params.title } : {}),
+      ...(params.routingReason ? { routingReason: params.routingReason } : {}),
+      ...(params.targetHostId !== undefined ? { targetHostId: params.targetHostId } : {}),
+      ...(params.targetHostName ? { targetHostName: params.targetHostName } : {}),
+      ...(params.projectPath !== undefined ? { projectPath: params.projectPath } : {}),
+      ...(params.projectName ? { projectName: params.projectName } : {}),
+      ...(params.workspace ? { workspace: true as const } : {}),
+      ...(params.reassignedFrom ? { reassignedFrom: params.reassignedFrom } : {}),
       ...(params.fromBot ? { fromBot: true as const } : {}),
       after: agentEntryBefore(live.thread),
     }
@@ -10681,11 +10698,17 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     changes: {
-      status: 'sent' | 'completed' | 'failed'
-      summary: string | null
+      status?: 'sent' | 'completed' | 'failed'
+      summary?: string | null
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
       deliverables?: BotDeliverable[]
+      targetHostId?: string | null
+      targetHostName?: string
+      projectPath?: string
+      projectName?: string
+      workspace?: boolean
+      reassignedTo?: BotReassignRef
     },
   ): Promise<void> {
     let live = this.live.get(sessionId)

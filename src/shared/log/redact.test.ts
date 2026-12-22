@@ -85,6 +85,39 @@ describe('createRedactor', () => {
     )
   })
 
+  it.each([
+    ['api_key=abc123', `api_key=${REDACTED}`],
+    ['"accessToken": "xyz"', `"accessToken": "${REDACTED}"`],
+    ['MY_APP_SECRET: hunter2', `MY_APP_SECRET: ${REDACTED}`],
+    ['x-goog-api-key: k', `x-goog-api-key: ${REDACTED}`],
+    ['password = p', `password = ${REDACTED}`],
+    ['inputTokens: 12', 'inputTokens: 12'],
+  ])('reads the name in %s', (text, masked) => {
+    expect(redact(text)).toBe(masked)
+  })
+
+  /** Masks `text` within a limit far above the time it takes, so that a busy machine passes. */
+  function quickly(text: string): string {
+    const start = performance.now()
+    const masked = redact(text)
+    expect(performance.now() - start).toBeLessThan(3_000)
+    return masked
+  }
+
+  it.each([
+    ['a-', 128 * 1024],
+    ['token-', 8 * 1024],
+    ['eyJ-', 128 * 1024],
+  ])('is quick on a long run of %s', (part, length) => {
+    const text = part.repeat(length / part.length)
+    expect(quickly(text)).toBe(text)
+  })
+
+  it('masks a header value cut off inside a string to the end, and is quick', () => {
+    const value = '\\"'.repeat(64 * 1024)
+    expect(quickly(`{"authorization":["${value}`)).toBe(`{"authorization":"${REDACTED}"`)
+  })
+
   it('leaves an object or array under a secret-like name to the names inside it', () => {
     const json = JSON.stringify(
       {

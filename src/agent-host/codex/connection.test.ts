@@ -4968,6 +4968,423 @@ describe('limits and subagents', () => {
     ])
   })
 
+  it('does not corrupt parent-child routing when a subagent messages its parent or a sibling', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const parent = threadTarget()
+    const child1 = threadTarget()
+    const child2 = threadTarget()
+    connection.register('thread-1', parent.target)
+
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-1').thread,
+        parentThreadId: null,
+        source: {
+          subagent: {
+            thread_spawn: { parent_thread_id: 'thread-1', agent_nickname: 'Worker1' },
+          },
+        },
+      },
+    })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-2').thread,
+        parentThreadId: 'thread-1',
+        agentNickname: 'Worker2',
+      },
+    })
+    await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 2)
+    connection.register('child-1', child1.target)
+    connection.register('child-2', child2.target)
+
+    // Subagent 1 sends a receipt/message back to its parent and to sibling child-2.
+    server.notify('item/completed', {
+      threadId: 'child-1',
+      turnId: 'c1-turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'call-back-parent',
+        tool: 'sendInput',
+        status: 'completed',
+        senderThreadId: 'child-1',
+        receiverThreadIds: ['thread-1'],
+        prompt: 'Receipt for parent',
+        agentsStates: { 'thread-1': { status: 'running', message: 'Delivered' } },
+      },
+    })
+    server.notify('item/completed', {
+      threadId: 'child-1',
+      turnId: 'c1-turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'call-to-sibling',
+        tool: 'sendInput',
+        status: 'completed',
+        senderThreadId: 'child-1',
+        receiverThreadIds: ['child-2'],
+        prompt: 'Coordinate with sibling',
+        agentsStates: {},
+      },
+    })
+    await until(() => child1.entry('t:call-to-sibling') !== undefined)
+
+    // Neither parent nor sibling becomes a child subagent of child-1.
+    expect(child1.effects.filter((e) => e.kind === 'subagent')).toEqual([])
+    expect(connection.rootOf('thread-1')).toBe('thread-1')
+    connection.unregister('child-2', child2.target, { unload: true })
+    expect(connection.rootOf('child-2')).toBe('thread-1')
+
+    // Subsequent autonomous turns on thread-1 still drive agentTurn lifecycle on the parent.
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('auto-turn-1') })
+    server.notify('turn/completed', {
+      threadId: 'thread-1',
+      turn: turn('auto-turn-1', 'completed'),
+    })
+    // Subsequent completion on child-2 still routes its idle receipt to thread-1, not child-1.
+    server.notify('turn/started', { threadId: 'child-2', turn: turn('c2-turn-1') })
+    server.notify('turn/completed', {
+      threadId: 'child-2',
+      turn: turn('c2-turn-1', 'completed'),
+    })
+    await until(
+      () =>
+        parent.effects.some((e) => e.kind === 'agentTurn' && e.phase === 'ended') &&
+        parent.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === 'child-2' && e.state?.kind === 'idle',
+        ),
+    )
+
+    expect(parent.effects.filter((e) => e.kind === 'agentTurn')).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: { stopReason: 'end_turn', tokens: null, models: [], turnId: 'auto-turn-1' },
+      },
+    ])
+    expect(
+      parent.effects.filter((e) => e.kind === 'subagent' && e.sessionId === 'child-2'),
+    ).toEqual([
+      { kind: 'subagent', sessionId: 'child-2', canCancel: true, title: 'Worker2' },
+      { kind: 'subagent', sessionId: 'child-2', state: { kind: 'running' } },
+      {
+        kind: 'subagent',
+        sessionId: 'child-2',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+      },
+    ])
+    expect(child1.effects.filter((e) => e.kind === 'subagent')).toEqual([])
+  })
+
+  it('flushes out-of-order child turn start and completion receipts once the child is discovered', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+
+    // Child turn notifications arrive before thread/started or collabAgentToolCall.
+    server.notify('turn/started', { threadId: 'child-early-turn', turn: turn('ct-1') })
+    server.notify('turn/completed', {
+      threadId: 'child-early-turn',
+      turn: turn('ct-1', 'completed'),
+    })
+    await tick()
+
+    // Discovery via collabAgentToolCall flushes buffered running + idle receipts after discovery.
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'call-late-spawn',
+        tool: 'spawnAgent',
+        status: 'inProgress',
+        senderThreadId: 'thread-1',
+        receiverThreadIds: ['child-early-turn'],
+        prompt: 'Fast worker',
+        agentsStates: {},
+      },
+    })
+    await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 3)
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      {
+        kind: 'subagent',
+        sessionId: 'child-early-turn',
+        canCancel: true,
+        title: 'Fast worker',
+        description: 'Fast worker',
+      },
+      { kind: 'subagent', sessionId: 'child-early-turn', state: { kind: 'running' } },
+      {
+        kind: 'subagent',
+        sessionId: 'child-early-turn',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+      },
+    ])
+
+    // Subsequent thread/started must not replay already-flushed turn receipts.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-early-turn').thread,
+        parentThreadId: 'thread-1',
+        agentNickname: 'FastWorker',
+      },
+    })
+    await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 4)
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toHaveLength(4)
+  })
+
+  it('shows live subagent prompts and Codex-native subagent notifications while suppressing host inter-session echoes', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const parent = threadTarget()
+    const child = threadTarget()
+    connection.register('thread-1', parent.target)
+
+    server.notify('thread/started', {
+      thread: { ...threadResponse('child-live').thread, parentThreadId: 'thread-1' },
+    })
+    await until(() => parent.effects.some((e) => e.kind === 'subagent'))
+    connection.register('child-live', child.target)
+
+    // 1. Live prompt sent by Codex to child-live appears in the child thread immediately.
+    server.notify('item/completed', {
+      threadId: 'child-live',
+      turnId: 'ct-1',
+      item: {
+        type: 'userMessage',
+        id: 'u-child-1',
+        content: [{ type: 'text', text: 'Check parser edge cases', text_elements: [] }],
+      },
+    })
+    await until(() => child.entries().length === 1)
+    expect(child.entries()).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-child-1',
+        content: [{ type: 'text', text: 'Check parser edge cases' }],
+      },
+    ])
+
+    // 2. Host-sent interSession prompt echoed back by Codex is suppressed (no duplicate).
+    const hostInter = connection.prompt(
+      'thread-1',
+      [{ type: 'text', text: 'Host inter-session report' }],
+      undefined,
+      { interSession: true },
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'userMessage',
+        id: 'u-host-echo',
+        content: [
+          {
+            type: 'text',
+            text: '<subagent_notification>\nHost inter-session report\n</subagent_notification>',
+            text_elements: [],
+          },
+        ],
+      },
+    })
+
+    // 3. Codex-originated native subagent notification on the main thread is emitted live (unwrapped).
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'userMessage',
+        id: 'u-native-receipt',
+        content: [
+          {
+            type: 'text',
+            text: '<subagent_notification>\nSubagent child-live completed: all checks passed\r\n</subagent_notification>',
+            text_elements: [],
+          },
+        ],
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'thread-1',
+      turn: turn('turn-1', 'completed'),
+    })
+    await hostInter
+
+    expect(parent.entries()).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-native-receipt',
+        content: [{ type: 'text', text: 'Subagent child-live completed: all checks passed' }],
+      },
+    ])
+
+    // 4. Steered host interSession echo is suppressed, while a failed steer cleans up its tracker.
+    const secondTurn = connection.prompt('thread-1', [{ type: 'text', text: 'Next' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-2') })
+    await tick()
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: 'Host steer report' }], {
+        interSession: true,
+      }),
+    ).toBe('injected')
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'turn-2',
+      item: {
+        type: 'userMessage',
+        id: 'u-steer-echo',
+        content: [
+          {
+            type: 'text',
+            text: '<subagent_notification>\nHost steer report\n</subagent_notification>',
+            text_elements: [],
+          },
+        ],
+      },
+    })
+    server.on('turn/steer', () => {
+      throw new FakeRpcError(-32602, 'turn mismatch')
+    })
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: 'Native after failed steer' }], {
+        interSession: true,
+      }),
+    ).toBe('promptRequired')
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'turn-2',
+      item: {
+        type: 'userMessage',
+        id: 'u-native-after-fail',
+        content: [
+          {
+            type: 'text',
+            text: '<subagent_notification>\nNative after failed steer\n</subagent_notification>',
+            text_elements: [],
+          },
+        ],
+      },
+    })
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-2', 'completed') })
+    await secondTurn
+    expect(parent.entries()).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-native-receipt',
+        content: [{ type: 'text', text: 'Subagent child-live completed: all checks passed' }],
+      },
+      {
+        kind: 'user',
+        id: 'm:u-native-after-fail',
+        content: [{ type: 'text', text: 'Native after failed steer' }],
+      },
+    ])
+  })
+
+  it('does not corrupt parent-child routing when replaying a subagent that messaged its parent or sibling', async () => {
+    const { server, connection } = await connect()
+    server.history.set('root-replay', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-spawn-1',
+          tool: 'spawnAgent',
+          status: 'completed',
+          senderThreadId: 'root-replay',
+          receiverThreadIds: ['child-a', 'child-b'],
+          prompt: 'Run checks',
+          agentsStates: {
+            'child-a': { status: 'completed', message: 'A done' },
+            'child-b': { status: 'completed', message: 'B done' },
+          },
+        },
+      },
+    ])
+    server.history.set('child-a', [
+      {
+        turnId: 'ca-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-ca-back',
+          tool: 'sendInput',
+          status: 'completed',
+          senderThreadId: 'child-a',
+          receiverThreadIds: ['root-replay', 'child-b'],
+          prompt: 'Status update',
+          agentsStates: {},
+        },
+      },
+    ])
+    server.history.set('child-b', [])
+
+    const parent = threadTarget()
+    parent.state.replaying = true
+    const childA = threadTarget()
+    childA.state.replaying = true
+    const childB = threadTarget()
+    childB.state.replaying = true
+    connection.register('root-replay', parent.target)
+    connection.register('child-a', childA.target)
+    connection.register('child-b', childB.target)
+
+    await connection.loadSession('root-replay', '/project')
+
+    expect(childA.effects.filter((e) => e.kind === 'subagent')).toEqual([])
+    expect(connection.rootOf('root-replay')).toBe('root-replay')
+    connection.unregister('child-b', childB.target, { unload: true })
+    expect(connection.rootOf('child-b')).toBe('root-replay')
+    server.notify('turn/completed', { threadId: 'child-b', turn: turn('cb-1', 'completed') })
+    await until(() =>
+      parent.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === 'child-b' && e.state?.kind === 'idle',
+      ),
+    )
+    expect(childA.effects.filter((e) => e.kind === 'subagent')).toEqual([])
+    expect(parent.entry('t:call-spawn-1')).toMatchObject({
+      content: [
+        { type: 'markdown', markdown: 'Run checks' },
+        { type: 'markdown', markdown: '`child-a` (completed)\n\nA done' },
+        { type: 'markdown', markdown: '`child-b` (completed)\n\nB done' },
+      ],
+    })
+  })
+
+  it('falls back to promptRequired when turn/steer rejects with INVALID_PARAMS or RESOURCE_NOT_FOUND for a stale turn', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const prompt = connection.prompt('thread-1', [{ type: 'text', text: 'start' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    await tick()
+
+    server.on('turn/steer', () => {
+      throw new FakeRpcError(-32602, 'expectedTurnId does not match active turn')
+    })
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: 'receipt 1' }], {
+        interSession: true,
+      }),
+    ).toBe('promptRequired')
+
+    server.on('turn/steer', () => {
+      throw new FakeRpcError(-32002, 'turn not found')
+    })
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: 'receipt 2' }], {
+        interSession: true,
+      }),
+    ).toBe('promptRequired')
+
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await prompt
+  })
+
   it('reports what it does not use', async () => {
     const { server, connection, ignored } = await connect()
     await connection.newSession('/project')
@@ -4976,6 +5393,151 @@ describe('limits and subagents', () => {
     server.notify('turn/diff/updated', { threadId: 'thread-1', turnId: 't', diff: '' })
     await until(() => ignored.length > 0)
     expect(ignored).toEqual(['notification item/someNewThing'])
+  })
+})
+
+describe('nested subagents', () => {
+  const activity = (
+    kind: 'started' | 'interacted',
+    id: string,
+    agentThreadId: string,
+    agentPath: string,
+  ) => ({ type: 'subAgentActivity' as const, id, kind, agentThreadId, agentPath })
+
+  it('still shows a grandchild the root gives work to after its parent was unloaded', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    const worker = threadTarget()
+    const helper = threadTarget()
+    const done = (threadId: string, item: unknown) =>
+      server.notify('item/completed', { threadId, turnId: 't', item })
+    connection.register('thread-1', root.target)
+    done('thread-1', activity('started', 'a1', 'worker', '/root/worker'))
+    await until(() => root.effects.some((e) => e.kind === 'subagent'))
+    connection.register('worker', worker.target)
+    done('worker', activity('started', 'a2', 'helper', '/root/worker/helper'))
+    await until(() => worker.effects.some((e) => e.kind === 'subagent'))
+    connection.register('helper', helper.target)
+    // Both finished, and the host dropped them from memory.
+    connection.unregister('helper', helper.target, { unload: true })
+    connection.unregister('worker', worker.target, { unload: true })
+
+    done('thread-1', activity('interacted', 'a3', 'helper', '/root/worker/helper'))
+    server.notify('turn/started', { threadId: 'helper', turn: turn('h2') })
+    // Only an effect on a registered session makes the host load the helper again.
+    await until(() => root.effects.some((e) => e.kind === 'subagent' && e.sessionId === 'helper'))
+    // Completion also reaches the nearest live ancestor so the grandchild does not stay running.
+    server.notify('turn/completed', { threadId: 'helper', turn: turn('h2', 'completed') })
+    await until(() =>
+      root.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === 'helper' && e.state?.kind === 'idle',
+      ),
+    )
+    expect(root.effects.filter((e) => e.kind === 'subagent' && e.sessionId === 'helper')).toEqual([
+      { kind: 'subagent', sessionId: 'helper', state: { kind: 'running' } },
+      {
+        kind: 'subagent',
+        sessionId: 'helper',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+      },
+    ])
+  })
+
+  it('replays a grandchild under the agent that started it when the root messaged it too', async () => {
+    const { server, connection } = await connect()
+    server.history.set('root', [
+      { turnId: 'r1', item: activity('started', 'a1', 'worker', '/root/worker') },
+      { turnId: 'r1', item: activity('interacted', 'a2', 'helper', '/root/worker/helper') },
+    ])
+    server.history.set('worker', [
+      { turnId: 'w1', item: activity('started', 'b1', 'helper', '/root/worker/helper') },
+    ])
+    const targets = { root: threadTarget(), worker: threadTarget(), helper: threadTarget() }
+    for (const [id, one] of Object.entries(targets)) {
+      one.state.replaying = true
+      connection.register(id, one.target)
+    }
+    await connection.loadSession('root', '/project')
+    expect(
+      targets.worker.effects.flatMap((e) => (e.kind === 'subagent' ? [e.sessionId] : [])),
+    ).toEqual(['helper'])
+  })
+
+  it('allows a resumed subagent to link its own unknown child via sendInput and routes sibling runs to root after unload', async () => {
+    const { server, connection } = await connect()
+    await connection.resumeSession('root-resumed', '/project')
+    const root = threadTarget()
+    const worker = threadTarget()
+    const done = (threadId: string, item: unknown) =>
+      server.notify('item/completed', { threadId, turnId: 't', item })
+    connection.register('root-resumed', root.target)
+
+    done('root-resumed', activity('interacted', 'a1', 'worker', '/root/worker'))
+    await until(() => root.effects.some((e) => e.kind === 'subagent' && e.sessionId === 'worker'))
+    connection.register('worker', worker.target)
+
+    // Without replay, worker sends input to its own previously unseen child via older collab tools.
+    done('worker', {
+      type: 'collabAgentToolCall',
+      id: 'c1',
+      tool: 'sendInput',
+      status: 'completed',
+      senderThreadId: 'worker',
+      receiverThreadIds: ['child-of-worker'],
+      prompt: 'Continue work',
+      agentsStates: {},
+    })
+    server.notify('turn/started', { threadId: 'child-of-worker', turn: turn('cw-1') })
+    await until(() =>
+      worker.effects.some(
+        (e) =>
+          e.kind === 'subagent' && e.sessionId === 'child-of-worker' && e.state?.kind === 'running',
+      ),
+    )
+
+    // If worker messages an unknown sibling before root does and then unloads, root still gets runs.
+    done('worker', activity('interacted', 'a2', 'other', '/root/other'))
+    await until(() => worker.effects.some((e) => e.kind === 'subagent' && e.sessionId === 'other'))
+    connection.unregister('worker', worker.target, { unload: true })
+
+    done('root-resumed', activity('interacted', 'a3', 'other', '/root/other'))
+    server.notify('turn/started', { threadId: 'other', turn: turn('o-1') })
+    await until(() =>
+      root.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === 'other' && e.state?.kind === 'running',
+      ),
+    )
+  })
+
+  it('flushes buffered child turn effects at the end of replay so finished subagents do not show as running', async () => {
+    const { server, connection } = await connect()
+    server.history.set('root-flush', [
+      { turnId: 'r1', item: activity('started', 'a1', 'child-early', '/root/child-early') },
+    ])
+    // Child turn started before loadSession learned the parent link.
+    server.notify('turn/started', { threadId: 'child-early', turn: turn('ce-1') })
+    await tick()
+
+    const root = threadTarget()
+    root.state.replaying = true
+    connection.register('root-flush', root.target)
+    await connection.loadSession('root-flush', '/project')
+    root.state.replaying = false
+
+    // Child now completes; the pre-load running event was already flushed during replay.
+    server.notify('turn/completed', { threadId: 'child-early', turn: turn('ce-1', 'completed') })
+    server.notify('item/completed', {
+      threadId: 'root-flush',
+      turnId: 'r2',
+      item: activity('interacted', 'a2', 'child-early', '/root/child-early'),
+    })
+    await until(() => root.effects.filter((e) => e.kind === 'subagent').length >= 4)
+
+    const states = root.effects
+      .filter((e) => e.kind === 'subagent' && e.sessionId === 'child-early' && e.state)
+      .map((e) => (e.kind === 'subagent' ? e.state?.kind : undefined))
+    expect(states).toEqual(['running', 'idle'])
   })
 })
 

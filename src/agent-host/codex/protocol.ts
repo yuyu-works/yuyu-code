@@ -106,6 +106,7 @@ export type ThreadSessionSource =
       custom?: string
       subAgent?: SubAgentSource | null
       sub_agent?: SubAgentSource | null
+      subagent?: SubAgentSource | null
       [key: string]: unknown
     }
 

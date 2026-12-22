@@ -30,6 +30,7 @@ import {
   TerminalTools,
   type TerminalToolDeps,
 } from '../terminals/tools'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { addLogSecret } from '@shared/log/process-log'
 import {
   DEFAULT_EXTERNAL_MCP_SETTINGS,
@@ -484,6 +485,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   appVersion: string
   /** 当前宿主平台，用于按平台规则规范化目录路径键（如 Windows 忽略大小写与分隔符）。 */
   platform?: Platform
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?: boolean
   /** The session manager behind the session tools. */
   sessions: SessionToolsDeps
   /**
@@ -1597,8 +1600,11 @@ export class ArtifactService {
     const folderSessions =
       callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const role = this.sessionRoleOf(sessionId)
+    const personalAgentV1 = this.deps.personalAgentV1 ?? PERSONAL_AGENT_V1
     // 按名字取该角色的版本：同名工具的声明可能随角色收窄（如非 Bot 会话的 start_session）。
-    const roleSessionTools = new Map(sessionToolsForRole(role).map((tool) => [tool.name, tool]))
+    const roleSessionTools = new Map(
+      sessionToolsForRole({ ...role, personalAgentV1 }).map((tool) => [tool.name, tool]),
+    )
     // Without a session, as for the Marketplace's page, every tool some agent gets.
     const skills = grant
       ? sessionId !== null
@@ -1620,7 +1626,7 @@ export class ArtifactService {
       grant && !grant.plan
         ? filteredBase.filter((tool) => !isPlanToolName(tool.name))
         : filteredBase
-    const botTools = this.deps.bots ? botToolsForRole(role) : []
+    const botTools = this.deps.bots ? botToolsForRole({ ...role, personalAgentV1 }) : []
     const workflowTools =
       folderSessions !== null
         ? (this.workflowTools?.listedForSessions(folderSessions) ?? [])
