@@ -17,7 +17,7 @@ import type {
   RelayGroup, RelayRoutingMode, ResumeRequest,
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute, parseHostRelayRoutePreference } from './ProtocolTypes';
-import { failurePenalty, PathTimes } from './PathTimes';
+import { failurePenalty, PathPings, PathTimes } from './PathTimes';
 import {
   hostOwnRelays, isOwnRelay, parseHostRelay, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, RELAY_URL,
   relayOriginsForHost, trustedRelay,
@@ -97,6 +97,8 @@ export interface PrepareRelayOptions {
   preferredOrigin?: string;
   /** Optional explicit allowlist of origins to probe (e.g. higher-priority tiers during failback). */
   onlyOrigins?: Set<string>;
+  /** Only relays that the last comparison left in doubt. */
+  onlyInDoubt?: boolean;
 }
 
 export interface PairedHost {
@@ -177,6 +179,7 @@ export interface LiveHostCallbacks {
   expectsResponse?: (id: number) => boolean;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
+  /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
@@ -426,6 +429,8 @@ export class HostConnection {
   private framePingAt: number = 0;
   private pingSending: boolean = false;
   private pingEarlyCompared: boolean = false;
+  /** Times the path by this connection's pings, once the session is here. */
+  private pings: PathPings | null = null;
   private protocol: number = 1;
   private received: number = 0;
   private unacked: number = 0;
@@ -581,9 +586,27 @@ export class HostConnection {
   }
   get failure(): Error | null { return this.ended; }
 
+  /** Has `pings` time the path from now on, as the session begins here. */
+  timePath(pings: PathPings): void {
+    if (!this.online || this.protocol < 3) return;
+    this.pings = pings;
+    pings.begin();
+  }
+
+  /** Resolves once the path's last round trip is not being checked. */
+  async pathChecked(): Promise<void> {
+    await this.pings?.checked();
+  }
+
+  /** Sends a ping that only times the path: the heartbeat alone ends a silent connection. */
+  sendPing(): void {
+    void this.control({ type: 'ping' });
+  }
+
   /** Freeze the delivery cursor before a resume hello can move the host's outbox. */
   hold(): void {
     this.held = true;
+    this.pings?.stop();
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
     clearTimeout(this.earlyCompareTimer);
@@ -616,6 +639,7 @@ export class HostConnection {
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
   keepAsStandby(): void {
+    this.pings = null;
     this.aside = true;
     this.standing = false;
     this.uploads.clear();
@@ -765,6 +789,7 @@ export class HostConnection {
     if (this.ended !== null) return;
     this.ended = error;
     this.release();
+    this.pings?.stop();
     this.online = false;
     this.downloads.close();
     this.uploads.clear();
@@ -975,7 +1000,8 @@ export class HostConnection {
     const excluded = (origin: string): boolean =>
       origin === options.excluding ||
       (options.excludeOrigins !== undefined && options.excludeOrigins.has(origin)) ||
-      (options.onlyOrigins !== undefined && !options.onlyOrigins.has(origin));
+      (options.onlyOrigins !== undefined && !options.onlyOrigins.has(origin)) ||
+      (options.onlyInDoubt === true && this.pathTimes?.inDoubt(`relay ${origin}`) !== true);
     const isOfficialOrigin = (origin: string): boolean =>
       trustedRelay(origin, RELAY_URL) || (this.options.getRelayPin?.(origin) ?? null) !== null;
     const owns = hostOwnRelays(relay, RELAY_URL);
@@ -1694,7 +1720,8 @@ export class HostConnection {
     }
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
-      if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
+      if (this.pings !== null) this.pings.pong(this.lastRead, this.framePingAt);
+      else if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
       return;
     }
     if (this.aside) {

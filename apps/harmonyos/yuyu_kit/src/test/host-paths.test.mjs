@@ -95,7 +95,10 @@ async function fixture(t, config = {}) {
         await welcome({ received: message.received });
       } else if (message.type === 'ping') {
         if (f.onPing) await f.onPing(round);
-        else await round.send({ type: 'pong' });
+        else if (f.handshakeDelay[path]) {
+          // No sooner than a handshake there, and without holding up what follows.
+          void delay(f.handshakeDelay[path]).then(() => round.closed ? undefined : round.send({ type: 'pong' }));
+        } else await round.send({ type: 'pong' });
       } else if (message.type === 'request') {
         round.requests.push(message);
         if (f.current === round && !f.skipRequest?.(round, message)) {
@@ -120,6 +123,7 @@ async function fixture(t, config = {}) {
           });
           round.incoming = [];
           if (f.handshakeDelay[path]) await delay(f.handshakeDelay[path]);
+          if (f.beforeReply) await f.beforeReply(round);
           frameHandler(reply);
           return;
         }
@@ -168,6 +172,51 @@ async function fixture(t, config = {}) {
   await until(() => f.connected.length === 1);
   return f;
 }
+
+const HK = 'https://hk.yuyu-code-relay.anzhiyu.com';
+const SH = 'https://sh.yuyu-code-relay.anzhiyu.com';
+
+/**
+ * A session over the main relay on a clock that only its round trips move: each handshake and ping
+ * takes what `trips` lists next for its path, whose last entry goes on. Null is never answered.
+ */
+async function timed(t, trips, keepaliveTimings) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 });
+  const pings = [];
+  const travel = round => {
+    const next = trips[round.path];
+    const ms = next.length > 1 ? next.shift() : next[0];
+    if (ms !== null) t.mock.timers.tick(ms);
+    return ms !== null;
+  };
+  const f = await fixture(t, {
+    available: [RELAY_URL, HK], trips, pings, beforeReply: travel, linkOptions: { keepaliveTimings },
+    onPing: async round => {
+      pings.push({ path: round.path, at: Date.now() });
+      if (travel(round)) await round.send({ type: 'pong' });
+    },
+  });
+  f.dialed = path => f.dials.filter(item => item.origin === path).length;
+  // The host answers in order, so what went before a request is answered once that is.
+  f.settled = async () => {
+    const count = f.read.length;
+    const answer = f.request(count + 1);
+    await until(() => f.read.length > count);
+    await f.publish({ type: 'response', id: f.read.at(-1).id, result: null });
+    await answer;
+  };
+  // Lets time pass, and a comparison due by then and the move it may end in come to their end.
+  f.pass = async ms => {
+    t.mock.timers.tick(ms);
+    await until(() => !f.link.comparing);
+    await f.settled();
+  };
+  await f.settled();
+  return f;
+}
+
+/** No ping but those that check a path. */
+const NO_IDLE_PINGS = { quietMs: 3600000 };
 
 test('session resync releases an abandoned stream and ignores its late answer', async t => {
   const f = await fixture(t);
@@ -323,7 +372,7 @@ test('desktop legacy control requires an explicit owner route outside the verifi
 });
 
 test('network recovery moves to faster LAN, keeps the relay and promotes it without redial', async t => {
-  // networkChanged() sends a 0ms local pong alongside the 200ms handshake -> median 100ms (score 35 >= 25 gain over LAN).
+  // The relay's handshake and pings take 200ms (score 102.5, a gain over LAN of more than 25).
   const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
   const relay = f.current;
   f.direct = true;
@@ -377,6 +426,7 @@ test('a host without resume keeps its healthy session when the relay preference 
   await delay(40);
   assert.equal(f.current, old);
   assert.equal(f.rounds.length, 1);
+  assert.equal(old.messages.some(message => message.type === 'ping'), false);
   await f.publish({ type: 'response', id: 1, result: null });
   await pending;
 });
@@ -1002,6 +1052,106 @@ test('connecting over relay automatically schedules comparison after 3 seconds a
   t.mock.timers.tick(1);
   await until(() => f.connected.length === 2);
   assert.equal(f.current.path, 'direct');
+});
+
+test('a slow ping is followed by another at once, and only two in a row compare the paths', async t => {
+  const f = await timed(t, { [RELAY_URL]: [40], [HK]: [45] });
+  await f.pass(3000);
+  assert.equal(f.dialed(HK), 1);
+  const idle = async (...trips) => {
+    f.trips[RELAY_URL] = trips;
+    const count = f.pings.length;
+    t.mock.timers.tick(10000);
+    await until(() => f.pings.length > count);
+    // The answer to the ping, then that to the one it may have been followed by.
+    await f.settled();
+    await f.settled();
+    await f.pass(0);
+  };
+  // Past the time after a comparison in which slow pings ask for no other.
+  for (let i = 0; i < 13; i++) await idle(40);
+
+  const due = Date.now() + 10000;
+  await idle(600, 41);
+  assert.equal(f.dialed(HK), 1);
+  assert.deepEqual(f.pings.slice(-2).map(ping => ping.at - due), [0, 600]);
+
+  await idle(600, 500);
+  assert.equal(f.dialed(HK), 2);
+  assert.equal(f.current.path, HK);
+});
+
+test('a path that lost by its last handshake alone is tried once more, and no other', async t => {
+  const lan = f => f.dials.filter(item => item.host !== undefined).length;
+  await t.test('relay', async t => {
+    const f = await timed(t, { [RELAY_URL]: [200], [HK]: [600, 40], [SH]: [40] }, NO_IDLE_PINGS);
+    await f.pass(3000);
+    assert.equal(f.current.path, RELAY_URL);
+    f.available = [RELAY_URL, SH, HK];
+    await f.pass(9999);
+    assert.equal(f.dialed(HK), 1);
+    await f.pass(1);
+    assert.equal(f.current.path, HK);
+    assert.equal(f.dialed(SH), 0);
+    assert.equal(lan(f), 1);
+  });
+  await t.test('direct address', async t => {
+    const f = await timed(t, { [RELAY_URL]: [200], direct: [600, 40], [HK]: [40] }, NO_IDLE_PINGS);
+    f.available = [RELAY_URL];
+    f.direct = true;
+    await f.pass(3000);
+    assert.equal(f.current.path, RELAY_URL);
+    f.available = [RELAY_URL, HK];
+    await f.pass(10000);
+    assert.equal(f.current.path, 'direct');
+    assert.equal(f.dialed(HK), 0);
+  });
+});
+
+test('a relay that is slow twice is left at that', async t => {
+  const f = await timed(t, { [RELAY_URL]: [200], [HK]: [600, 650] }, NO_IDLE_PINGS);
+  await f.pass(3000);
+  await f.pass(10000);
+  assert.equal(f.dialed(HK), 2);
+  await f.pass(300000);
+  assert.equal(f.dialed(HK), 2);
+  assert.equal(f.current.path, RELAY_URL);
+});
+
+test('a session stays where only its handshake was held up, and leaves where its ping is slow too', async t => {
+  for (const [ping, path] of [[40, RELAY_URL], [400, HK]]) await t.test(`${ping} ms`, async t => {
+    const f = await timed(t, { [RELAY_URL]: [3000, ping], [HK]: [45] }, NO_IDLE_PINGS);
+    await f.pass(3000);
+    assert.equal(f.dialed(HK), 1);
+    assert.equal(f.current.path, path);
+  });
+});
+
+test('a comparison waits for the check of the handshake, unless the relay drains', async t => {
+  await t.test('asked', async t => {
+    const f = await timed(t, { [RELAY_URL]: [3000, null], [HK]: [45] }, NO_IDLE_PINGS);
+    f.link.relayChanged();
+    t.mock.timers.tick(0);
+    await f.settled();
+    assert.equal(f.dialed(HK), 0);
+    t.mock.timers.tick(40);
+    await f.current.send({ type: 'pong' });
+    await f.pass(0);
+    assert.equal(f.dialed(HK), 1);
+    assert.equal(f.current.path, RELAY_URL);
+  });
+  await t.test('draining', async t => {
+    const f = await timed(t, { [RELAY_URL]: [3000, null], direct: [45] }, NO_IDLE_PINGS);
+    f.available = [RELAY_URL];
+    f.direct = true;
+    f.current.drain();
+    await f.pass(0);
+    assert.equal(f.current.path, 'direct');
+    // Nothing is found of the relay any more, though its connection stays as the standby.
+    assert.notEqual(f.link.standby, null);
+    t.mock.timers.tick(3000);
+    assert.equal(f.link.times.rtt(`relay ${RELAY_URL}`), undefined);
+  });
 });
 
 test('link pairing with hanging LAN address starts relay after 250ms head start and cancels LAN socket', async t => {
@@ -1730,12 +1880,16 @@ test('forgetting the failures of a path keeps its round trips', () => {
 const region = 'https://hk.yuyu-code-relay.anzhiyu.com';
 
 // A host on two relays, reached through the region's, which is asked before the main one until it
-// fails. `failed` is what the region service hears of, and the clock moves only through `pass`.
+// fails. `failed` is what the region service hears of, and the clock moves only through `pass`: by
+// 1 ms for each handshake and ping.
 async function onRegionRelay(t, config = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const pass = ms => t.mock.timers.setTime(Date.now() + ms);
   const failed = [];
   const f = await fixture(t, {
     available: [region, RELAY_URL],
+    beforeReply: () => pass(1),
+    onPing: async round => { pass(1); await round.send({ type: 'pong' }); },
     ...config,
     linkOptions: {
       onRelayFailed: origin => failed.push(origin),
@@ -1744,14 +1898,11 @@ async function onRegionRelay(t, config = {}) {
     },
   });
   f.failed = failed;
-  f.pass = ms => t.mock.timers.setTime(Date.now() + ms);
-  // The link reads in order: once it has the event, it has the answer to the ping before.
-  f.answered = async () => {
-    const round = f.current;
-    await until(() => round.messages.some(message => message.type === 'ping'));
-    await f.publish({ type: 'event', event: { type: 'session.summary' } });
-    await until(() => f.received.length === 1);
-  };
+  f.pass = pass;
+  // Waits until the link has read an answer that came after `since`.
+  f.answered = (since = Date.now()) => until(() => f.link.connection.answeredAt > since);
+  // The one to the ping the session begins with, once its handshake is over.
+  await f.answered(1_000_001);
   return f;
 }
 
