@@ -738,6 +738,8 @@ export interface BotList {
   channels: BotChannelView[];
   personalBotId?: string | null;
   routingMode?: BotRoutingMode;
+  /** The Bots by ID in the order the host keeps, empty until one is set. A host that keeps none sends none. */
+  order?: string[];
 }
 
 export interface BotSendMainResult {
