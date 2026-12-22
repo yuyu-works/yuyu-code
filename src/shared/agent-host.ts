@@ -817,6 +817,9 @@ export interface AgentCli {
   update: { version: string; command: string } | null
   // Whether its newer versions can be read, by how it was installed; absent on older hosts.
   checkable?: boolean
+  // yuyu: It is there, does not run, and can be installed again the way it was; absent otherwise,
+  // and on older hosts.
+  canReinstall?: true
   // A newer version found by the last check, even when Kettu cannot run an update command for how
   // the program was installed; null when current or unchecked, absent on older hosts.
   newerVersion?: string | null
@@ -913,7 +916,7 @@ export interface InstallRoute {
    * `copy` is Kettu's own install of the harness's npm or uvx package, which `agents.install` takes
    * without a method; the others are its methods.
    */
-  id: 'copy' | AgentInstallMethod['id']
+  id: 'copy' | ProgramMethod
   /** The command it runs, or the archive's address, quoted for the platform; null for `copy`. */
   command: string | null
   /** The tool it runs with was found on the agent environment's PATH. */
@@ -2209,7 +2212,7 @@ export interface HostContract {
   }
   'agents.clearApiKey': { params: { agentId: AgentId }; result: void }
   'agents.install': {
-    params: { agentId: AgentId; method?: AgentInstallMethod['id'] }
+    params: { agentId: AgentId; method?: ProgramMethod }
     result: void
   }
   // What each way of installing the harness brings, for the install window before it runs.
@@ -3194,6 +3197,12 @@ export interface HostContract {
   'plugins.jobCheckStatus': {
     params: { pluginId: string; job: string }
     result: { job: PluginJobCardView | null }
+  }
+  // The full picture of one ready output, for a local user window to open, copy or save; null once
+  // its temporary file is gone.
+  'plugins.jobImage': {
+    params: { pluginId: string; job: string; index: number }
+    result: AttachmentBytes | null
   }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
@@ -5400,6 +5409,7 @@ export const HOST_METHODS = [
   'plugins.jobCancel',
   'plugins.jobRetryDownload',
   'plugins.jobCheckStatus',
+  'plugins.jobImage',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',

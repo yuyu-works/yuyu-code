@@ -70,133 +70,123 @@ export interface HostInboxStatus {
   recent: InboxRecentItem[];
 }
 
+// The cloud sync state a computer sends: `ConfigSyncState` in the host's src/shared/config-sync.ts, by its names.
+
 export interface HostSyncBackendOption {
   id: string;
-  label: string;
+  name: string;
   kind: string;
-  available: boolean;
-  detail?: string;
 }
 
 export interface HostSyncOnlinePeer {
-  deviceId: string;
+  hostId: string;
   name: string;
   platform: string;
-}
-
-export interface HostSyncDomainInfo {
-  key: string;
-  enabled: boolean;
-  core: boolean;
-  count?: number;
-  bytes?: number;
-  lastSyncedAt?: number;
 }
 
 export interface HostSyncPendingApproval {
   id: string;
   domain: string;
   kind: string;
-  name: string;
-  summary?: string;
+  /** Names the item and where it is from, in the host's words. */
+  summary: string;
   command?: string;
   args?: string[];
   sourceDevice?: string;
+  status: string;
   updatedAt?: number;
 }
 
 export interface HostSyncConflict {
   id: string;
   domain: string;
-  path: string;
+  itemId: string;
+  title: string;
   localUpdatedAt?: number;
   remoteUpdatedAt?: number;
-  summary?: string;
 }
 
 export interface HostSyncKeyHandoffRequest {
-  id: string;
-  fromDeviceId: string;
-  fromDeviceName: string;
-  fromPlatform?: string;
+  requestId: string;
+  /** `outgoing` when that computer asked for the key. The other one then confirms it. */
+  direction: string;
+  peerDeviceId: string;
+  peerDeviceName: string;
   sasCode: string;
-  requestedAt: number;
+  createdAt: number;
   expiresAt?: number;
-  status?: string;
+  status: string;
 }
 
 export interface HostConfigSyncState {
   status: string;
   enabled: boolean;
-  hasKey: boolean;
-  keyInitialized?: boolean;
+  keyInitialized: boolean;
   keyFingerprint?: string;
-  backend: string;
-  domains: string[];
-  lastSyncedAt?: number;
-  pendingChanges: number;
+  lastSyncAt?: number;
+  backendId: string;
+  availableBackends: HostSyncBackendOption[];
   usedBytes: number;
   quotaBytes?: number;
   autoTrustPairedKeyHandoff: boolean;
   requireExecutableGate: boolean;
   error?: string;
-  backends: HostSyncBackendOption[];
-  onlinePeers: HostSyncOnlinePeer[];
+  /** Undefined when the host sent no list. */
+  onlinePeers?: HostSyncOnlinePeer[];
   vaultGeneration?: number;
   objectCount?: number;
   syncedDomainCount?: number;
   relayPushEnabled?: boolean;
   plan?: string;
   cloudOff?: boolean;
-  coreDomains?: HostSyncDomainInfo[];
-  optionalDomains?: HostSyncDomainInfo[];
-  pendingApprovals?: HostSyncPendingApproval[];
-  conflicts?: HostSyncConflict[];
+  /** On or off by key. The host did not say for a key that is missing. */
+  coreDomains: Map<string, boolean>;
+  optionalDomains: Map<string, boolean>;
+  pendingApprovals: HostSyncPendingApproval[];
+  conflicts: HostSyncConflict[];
   handoff?: HostSyncKeyHandoffRequest;
 }
 
 export const SYNC_CORE_DOMAIN_KEYS: string[] = [
   'settings',
-  'agents',
-  'providers',
+  'themes',
+  'skills',
   'mcp',
   'workflows',
-  'skills',
-  'roles',
-  'themes',
-  'bots',
+  'commands-roles',
+  'plugins',
   'memory',
+  'secrets',
+  'hosts-network',
+  'tasks-board',
+  'client-prefs',
 ];
 
 export const SYNC_OPTIONAL_DOMAIN_KEYS: string[] = [
-  'sshVault',
-  'secrets',
-  'sessions',
+  'botPersonas',
+  'routines',
+  'sshBookmarks',
+  'modelProviders',
 ];
 
 export function syncPendingApprovals(state: HostConfigSyncState): HostSyncPendingApproval[] {
-  return state.pendingApprovals !== undefined ? state.pendingApprovals : [];
+  return state.pendingApprovals.filter((item: HostSyncPendingApproval): boolean => item.status === 'pending');
 }
 
 export function syncActiveHandoff(state: HostConfigSyncState): HostSyncKeyHandoffRequest | undefined {
-  const h = state.handoff;
-  if (h === undefined) return undefined;
-  if (h.status === 'approved' || h.status === 'rejected' || h.status === 'expired') return undefined;
-  return h;
+  return state.handoff?.status === 'pending' ? state.handoff : undefined;
 }
 
 export function syncPendingAttentionCount(state: HostConfigSyncState): number {
-  const approvals = syncPendingApprovals(state).length;
-  const conflicts = state.conflicts !== undefined ? state.conflicts.length : 0;
   const handoff = syncActiveHandoff(state) !== undefined ? 1 : 0;
-  return approvals + conflicts + handoff;
+  return syncPendingApprovals(state).length + state.conflicts.length + handoff;
 }
 
+/** Empty for an item that runs no command of its own. */
 export function syncFullCommandLine(item: HostSyncPendingApproval): string {
   const cmd = item.command !== undefined ? item.command.trim() : '';
   const args = item.args !== undefined ? item.args : [];
-  if (cmd.length === 0) return item.summary ?? item.name;
-  return args.length > 0 ? `${cmd} ${args.join(' ')}` : cmd;
+  return cmd.length > 0 && args.length > 0 ? `${cmd} ${args.join(' ')}` : cmd;
 }
 
 export interface RawFileRead {

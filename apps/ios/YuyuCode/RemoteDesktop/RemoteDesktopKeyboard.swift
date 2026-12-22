@@ -14,6 +14,8 @@ struct RemoteDesktopKeyboard: View {
   @State private var typing = RemoteDesktopTyping()
 
   static let rowHeight: CGFloat = 56
+  private static let gap: CGFloat = 6
+  private static let margin: CGFloat = 8
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -55,18 +57,18 @@ struct RemoteDesktopKeyboard: View {
   private var row: some View {
     HStack(spacing: 0) {
       ScrollView(.horizontal) {
-        HStack(spacing: 6) {
+        HStack(spacing: Self.gap) {
           ForEach(modifiers, id: \.self) { modifier($0) }
           key("Esc", says: "Escape") { stream.sendKey(code: "Escape") }
           key("Tab", says: "Tab") { stream.sendKey(code: "Tab") }
           key("⏎", says: "Return") { typing.enter(stream) }
-          key("⌫", says: "Backspace", repeats: true) { typing.backspace(stream) }
+          held(cap("⌫"), says: "Backspace") { typing.backspace(stream, with: $0) }
           arrow(.arrowLeft, "ArrowLeft", says: "Left arrow")
           arrow(.arrowUp, "ArrowUp", says: "Up arrow")
           arrow(.arrowDown, "ArrowDown", says: "Down arrow")
           arrow(.arrowRight, "ArrowRight", says: "Right arrow")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Self.margin)
       }
       .scrollIndicators(.hidden)
 
@@ -99,7 +101,7 @@ struct RemoteDesktopKeyboard: View {
       content
       .foregroundStyle(.white)
       .padding(.horizontal, 4)
-      .frame(minWidth: 48)
+      .containerRelativeFrame(.horizontal) { room, _ in Self.keyWidth(in: room) }
       .frame(height: 44)
       .background(fill, in: shape)
       .overlay(shape.strokeBorder(edge, lineWidth: 0.75))
@@ -107,26 +109,37 @@ struct RemoteDesktopKeyboard: View {
       .contentShape(Rectangle())
   }
 
-  private func key(
-    _ cap: String, says name: LocalizedStringKey, repeats: Bool = false, action: @escaping () -> Void
+  /// The least a finger needs, or up to 54 where the row would seem to end at the edge of the
+  /// screen: a key cut there shows that more follow.
+  private static func keyWidth(in room: CGFloat) -> CGFloat {
+    let least = RemoteDesktopLayout.touch
+    guard margin * 2 + least * 12 + gap * 11 > room else { return least }
+    return stride(from: least, through: 54, by: 0.5).first { width in
+      (0.3...0.7).contains((room - margin).truncatingRemainder(dividingBy: width + gap) / width)
+    } ?? least
+  }
+
+  private func cap(_ text: String, _ weight: UIFont.Weight = .medium) -> some View {
+    Text(verbatim: text).font(.desktop(14, weight)).lineLimit(1).minimumScaleFactor(0.75)
+  }
+
+  private func key(_ text: String, says name: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    Button(action: action) { face(cap(text)) }
+      .buttonStyle(RemoteDesktopPressStyle())
+      .accessibilityLabel(name)
+  }
+
+  private func held(
+    _ cap: some View, says name: LocalizedStringKey, action: @escaping ([RemoteDesktopModifier]) -> Void
   ) -> some View {
-    Button(action: action) {
-      face(Text(verbatim: cap).font(.desktop(14, .medium)).lineLimit(1))
-    }
-    .buttonStyle(RemoteDesktopPressStyle())
-    .buttonRepeatBehavior(repeats ? .enabled : .disabled)
-    .accessibilityLabel(name)
+    HeldKey(modifiers: { stream.stickyModifiers.activeModifiers }, action: action, face: face(cap))
+      .accessibilityLabel(name)
   }
 
   private func arrow(_ icon: ImageResource, _ code: String, says name: LocalizedStringKey) -> some View {
-    Button {
-      stream.sendKey(code: code)
-    } label: {
-      face(Image(icon: icon).font(.system(size: 18, weight: .medium)))
+    held(Image(icon: icon).font(.system(size: 18, weight: .medium)), says: name) {
+      stream.sendKey(code: code, extraModifiers: $0)
     }
-    .buttonStyle(RemoteDesktopPressStyle())
-    .buttonRepeatBehavior(.enabled)
-    .accessibilityLabel(name)
   }
 
   /// One tap holds a modifier for the next key or click, two lock it.
@@ -136,7 +149,7 @@ struct RemoteDesktopKeyboard: View {
       stream.stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
     } label: {
       face(
-        Text(verbatim: cap(of: modifier)).font(.desktop(14, .semibold)).lineLimit(1),
+        cap(of: modifier),
         fill: state == .off ? .white.opacity(0.12) : Palette.switchOn.opacity(state == .locked ? 1 : 0.7),
         edge: .white.opacity(state == .off ? 0.14 : 0.5)
       )
@@ -158,13 +171,27 @@ struct RemoteDesktopKeyboard: View {
     stream.hostIsMacOS ? [.meta, .alt, .ctrl, .shift] : [.ctrl, .alt, .shift, .meta]
   }
 
-  private func cap(of modifier: RemoteDesktopModifier) -> String {
-    let mac = stream.hostIsMacOS
-    return switch modifier {
-    case .meta: mac ? "⌘" : "Win"
-    case .alt: mac ? "⌥" : "Alt"
-    case .ctrl: mac ? "⌃" : "Ctrl"
-    case .shift: mac ? "⇧" : "Shift"
+  /// The Mac's signs are drawn, since a font has some of them smaller than the others.
+  @ViewBuilder
+  private func cap(of modifier: RemoteDesktopModifier) -> some View {
+    if stream.hostIsMacOS {
+      let sign: ImageResource =
+        switch modifier {
+        case .meta: .keyCommand
+        case .alt: .keyOption
+        case .ctrl: .keyControl
+        case .shift: .keyShift
+        }
+      Image(icon: sign).font(.system(size: 21))
+    } else {
+      let word =
+        switch modifier {
+        case .meta: "Win"
+        case .alt: "Alt"
+        case .ctrl: "Ctrl"
+        case .shift: "Shift"
+        }
+      cap(word, .semibold)
     }
   }
 
@@ -179,6 +206,37 @@ struct RemoteDesktopKeyboard: View {
   }
 }
 
+/// A key that goes on while it is held, as a computer's own do, with the modifiers that waited when
+/// the finger came down. SwiftUI's repeating button takes more than a second to start.
+private struct HeldKey<Face: View>: View {
+  let modifiers: () -> [RemoteDesktopModifier]
+  let action: ([RemoteDesktopModifier]) -> Void
+  let face: Face
+  @State private var isDown = false
+  /// It went on, so letting go adds nothing.
+  @State private var wentOn = false
+
+  var body: some View {
+    Button {
+      if !wentOn { action([]) }
+    } label: {
+      face
+    }
+    .buttonStyle(RemoteDesktopPressStyle { isDown = $0 })
+    .task(id: isDown) {
+      wentOn = false
+      guard isDown else { return }
+      let modifiers = modifiers()
+      try? await Task.sleep(for: .seconds(0.4))
+      while !Task.isCancelled {
+        wentOn = true
+        action(modifiers)
+        try? await Task.sleep(for: .seconds(0.08))
+      }
+    }
+  }
+}
+
 /// What the phone's keyboard is in the middle of.
 @Observable
 final class RemoteDesktopTyping {
@@ -187,8 +245,12 @@ final class RemoteDesktopTyping {
   @ObservationIgnored fileprivate weak var field: TypingTextField?
 
   /// Takes a letter off the word being put together, or presses the key on the computer.
-  func backspace(_ stream: RemoteDesktopStream) {
-    if composing.isEmpty { stream.sendKey(code: "Backspace") } else { field?.deleteBackward() }
+  func backspace(_ stream: RemoteDesktopStream, with modifiers: [RemoteDesktopModifier]) {
+    if composing.isEmpty {
+      stream.sendKey(code: "Backspace", extraModifiers: modifiers)
+    } else {
+      field?.deleteBackward()
+    }
   }
 
   /// Ends the word being put together with its letters as they are, or presses the key on the computer.
@@ -232,6 +294,8 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate {
     self.typing = typing
     super.init(frame: .zero)
     delegate = self
+    isAccessibilityElement = false
+    accessibilityElementsHidden = true
     addTarget(self, action: #selector(changed), for: .editingChanged)
     textColor = .clear
     tintColor = .clear
@@ -248,6 +312,9 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// It is larger than it is told to be and lies under the toolbar's keys, which take the finger.
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
 
   /// With an empty field too, the keyboard's delete key goes on while it is held.
   override var hasText: Bool { true }

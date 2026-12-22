@@ -48,6 +48,7 @@ import {
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
   findInLoadedEntries,
+  goneWorktreeHidesComposer,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -113,7 +114,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
-import { WorktreeGoneBar } from '../components/WorktreeGoneBar';
+import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -1687,7 +1688,7 @@ export struct SessionDetailPage {
 
   private shouldShowRequestDock(): boolean {
     if (this.hideComposer || this.isSubAgentSession()) return false;
-    if (this.store.activeSummary !== undefined && isWorktreeGone(this.store.activeSummary.worktree)) return false;
+    if (goneWorktreeHidesComposer(this.store.activeSummary)) return false;
     if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
     if (this.store.activeHost?.signal === 'offline') return false;
     if (this.pendingDockRequests().length === 0) return false;
@@ -2756,6 +2757,17 @@ export struct SessionDetailPage {
             .width('100%')
             .padding({ left: 12, right: 12, top: 4, bottom: 4 });
           }
+          if (isWorktreeGone(this.store.activeSummary.worktree)) {
+            Column() {
+              WorktreeGoneNote({
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
+              });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+          }
           if (this.isReplyingInstead()) {
             Row({ space: 6 }) {
               Column()
@@ -3082,6 +3094,7 @@ export struct SessionDetailPage {
     .height('100%')
     .bindSheet($$this.sheetOpen, this.ActiveSheet, {
       height: SheetSize.LARGE,
+      preferType: this.activeSheetKind === 'media' ? SheetType.CONTENT_COVER : undefined,
       dragBar: true,
       showClose: false,
       backgroundColor: this.palette.card,
@@ -3195,6 +3208,7 @@ export struct SessionDetailPage {
         initialSourceKey: this.mediaViewerInitialKey,
         zh: this.strings.language === 'zh-CN',
         palette: this.palette,
+        topSafeInset: this.topInset,
         onClose: (): void => { this.sheetOpen = false; },
         onShowInFiles: (_path: string): void => {
           this.activePanel = 'files';

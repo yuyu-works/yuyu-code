@@ -9519,9 +9519,13 @@ export class AppStore {
     }));
   }
 
+  desktopReachable(hostId: string): boolean {
+    return !this.desktopLocked && this.foreground && this.hostOnline(hostId);
+  }
+
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
     onDisconnect: () => void): DesktopConnection | undefined {
-    if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
+    if (!this.desktopReachable(hostId)) return undefined;
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 

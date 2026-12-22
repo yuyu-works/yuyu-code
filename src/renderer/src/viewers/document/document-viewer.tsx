@@ -937,7 +937,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       const given = writing.cursor ?? null
       const cursor: AgentCursor | null = given
         ? {
-            mark: (into) => drawMark(given.agent, into),
+            mark: (into) => drawMark(given.agent, given.icon ?? null, into),
             name: given.name,
             text: given.text,
             replacing: given.replacing,

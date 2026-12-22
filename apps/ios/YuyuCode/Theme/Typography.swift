@@ -123,9 +123,12 @@ enum Typography {
     return made
   }
 
-  /// The system font at `size` and `weight` scaled like `style`, as UIKit text takes it.
-  static func system(_ size: CGFloat, _ weight: UIFont.Weight = .regular, like style: UIFont.TextStyle) -> UIFont {
-    scaledFont(size, weight, like: style).ui
+  /// The system font at `size` and `weight` scaled like `style`, up to `largest` times its size, as
+  /// UIKit text takes it.
+  static func system(
+    _ size: CGFloat, _ weight: UIFont.Weight = .regular, like style: UIFont.TextStyle, largest: CGFloat? = nil
+  ) -> UIFont {
+    scaledFont(size, weight, like: style, maximumPointSize: largest.map { size * $0 }).ui
   }
 
   /// The system font of `style` at Kettu's text size.

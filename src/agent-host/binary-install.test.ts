@@ -10,6 +10,7 @@ import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
   brewCaskOf,
+  bunShimTarget,
   decodePnpmNativeShimTarget,
   globalInstallOf,
   installMethodOf,
@@ -1345,6 +1346,95 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
         '@opencode/cli',
       ],
     })
+  })
+})
+
+describe('what package managers leave on Windows (#775)', () => {
+  it('finds the file that a launcher of bun starts', () => {
+    // What bun 1.3.14 writes for a script Node.js runs, and for a program.
+    const script = Buffer.concat([
+      Buffer.from(
+        'install\\global\\node_modules\\@openai\\codex\\bin\\codex.js"\0node ',
+        'utf16le',
+      ),
+      Buffer.from('6c0000000a00000037ab', 'hex'),
+    ])
+    const program = Buffer.concat([
+      Buffer.from('install\\global\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\0', 'utf16le'),
+      Buffer.from('30ab', 'hex'),
+    ])
+    const bun = 'C:\\Users\\alice\\.bun'
+    expect(bunShimTarget(script, `${bun}\\bin\\codex.exe`)).toBe(
+      `${bun}\\install\\global\\node_modules\\@openai\\codex\\bin\\codex.js`,
+    )
+    expect(bunShimTarget(program, `${bun}\\bin\\opencode.exe`)).toBe(
+      `${bun}\\install\\global\\node_modules\\@opencode\\cli\\bin\\opencode.exe`,
+    )
+    expect(bunShimTarget(Buffer.from('not one'), `${bun}\\bin\\codex.exe`)).toBeNull()
+  })
+
+  it("takes no install for npm's that lies in pnpm's store", () => {
+    const link = 'store/v11/links/@openai/codex/0.178.0/abbc191d/node_modules/@openai/codex/bin'
+    expect(
+      globalInstallOf(`/home/alice/.local/share/pnpm/${link}/codex.js`, '@openai/codex', 'linux'),
+    ).toBeNull()
+    expect(
+      globalInstallOf(
+        `C:\\Users\\alice\\AppData\\Local\\pnpm\\${link.replaceAll('/', '\\')}\\codex.js`,
+        '@openai/codex',
+        'win32',
+      ),
+    ).toBeNull()
+  })
+
+  it('updates the native Claude Code that a package manager put there', async () => {
+    const update = (method: 'npm' | 'bun', program: string) =>
+      updatePlan(CLAUDE_CODE.installs!, method, { ...planContext(), program })
+    expect((await update('bun', 'C:\\Users\\alice\\.bun\\bin\\claude.exe'))?.command).toBe(
+      "bun add -g '@anthropic-ai/claude-code@latest'",
+    )
+    expect(await update('npm', 'C:\\Users\\alice\\npm\\claude.cmd')).toBeNull()
+  })
+})
+
+describe('installing a program that does not run again (#776)', () => {
+  const PKG = '@opencode/cli'
+  it.each([
+    ['npm', `npm install -g --allow-scripts=${PKG} ${PKG}@latest`],
+    [
+      'pnpm',
+      `pnpm remove -g --global-dir /g ${PKG}; pnpm add -g --global-dir /g --allow-build=${PKG} ${PKG}@latest`,
+    ],
+    ['bun', `bun remove -g ${PKG}; bun add -g --trust ${PKG}@latest`],
+    [
+      'yarn',
+      `yarn global remove --global-folder /g ${PKG}; yarn global add --global-folder /g ${PKG}@latest`,
+    ],
+    ['brew', 'brew reinstall anomalyco/tap/opencode-v2'],
+    ['script', 'curl -fsSL https://opencode.ai/v2/install | bash'],
+  ] as const)('replaces what %s left', async (method, command) => {
+    const tools = ['npm', 'pnpm', 'bun', 'yarn', 'brew', 'bash', 'curl']
+    const plan = await updatePlan(OPENCODE.installs!, method, {
+      ...planContext({ platform: 'linux', executables: tools.map((name) => `/usr/bin/${name}`) }),
+      program: '/home/alice/bin/opencode',
+      globalDir: '/g',
+      broken: true,
+    })
+    expect(plan?.command).toBe(command)
+    expect(plan?.run).not.toBeNull()
+    const [first, second] = command.split('; ')
+    expect(plan?.first).toEqual(
+      second ? { program: `/usr/bin/${method}`, args: first!.split(' ').slice(1) } : undefined,
+    )
+  })
+
+  it('does not count on WinGet to upgrade to the version that is there', async () => {
+    const plan = await updatePlan(CLAUDE_CODE.installs!, 'winget', {
+      ...planContext(),
+      program: 'C:\\Users\\alice\\claude.exe',
+      broken: true,
+    })
+    expect(plan?.command).toBe('winget install --id Anthropic.ClaudeCode -e --force')
   })
 })
 

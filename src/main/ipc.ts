@@ -16,6 +16,7 @@ import {
 } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
+import { withoutAgentPictures } from '@shared/agent-icon'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -1121,7 +1122,7 @@ export function registerIpcHandlers({
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-    actionLog.info('settings.update', { patch })
+    actionLog.info('settings.update', { patch: withoutAgentPictures(patch) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>

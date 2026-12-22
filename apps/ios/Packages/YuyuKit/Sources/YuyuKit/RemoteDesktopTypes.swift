@@ -1377,12 +1377,17 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
     public var left: Double
     public var bottom: Double
     public var right: Double
+    /// Whether the unzoomed video gets smaller to fit between them, on a screen with room to spare.
+    public var shrinksVideo: Bool
 
-    public init(top: Double = 0, left: Double = 0, bottom: Double = 0, right: Double = 0) {
+    public init(
+      top: Double = 0, left: Double = 0, bottom: Double = 0, right: Double = 0, shrinksVideo: Bool = false
+    ) {
       self.top = top
       self.left = left
       self.bottom = bottom
       self.right = right
+      self.shrinksVideo = shrinksVideo
     }
   }
 
@@ -1419,7 +1424,8 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
 
   /// Where the scaled video rests along one axis, and how far it can be panned either way. It stays
   /// as near the middle as the covers let it. Too large to fit between them, it can be panned until
-  /// its own edges come out from under them; unzoomed it is shown whole instead, under them if need be.
+  /// its own edges come out from under them; unzoomed it is shown whole instead, under them if need be
+  /// and they do not shrink it.
   private func rest(
     _ length: Double, in container: Double, near: Double, far: Double
   ) -> (origin: Double, reach: Double) {
@@ -1432,7 +1438,12 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
   }
 
   private func rest(videoSize: Size, containerSize: Size) -> (video: Rect, reachX: Double, reachY: Double) {
-    let base = Self.aspectFitRect(videoSize: videoSize, containerSize: containerSize)
+    var room = containerSize
+    if covers.shrinksVideo {
+      room.width -= covers.left + covers.right
+      room.height -= covers.top + covers.bottom
+    }
+    let base = Self.aspectFitRect(videoSize: videoSize, containerSize: room)
     let width = base.width * scale
     let height = base.height * scale
     let x = rest(width, in: containerSize.width, near: covers.left, far: covers.right)

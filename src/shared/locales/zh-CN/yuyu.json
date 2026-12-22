@@ -405,6 +405,11 @@
     "about": {
       "doubao": "字节跳动官方豆包 Agent 命令行，面向终端与自动化工作流。",
       "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+    },
+    "reinstall": {
+      "open": "重新安装…",
+      "title": "重新安装 {{name}}",
+      "body": "电脑上的 {{name}} 运行不了。鱼鱼 Code 会在后台用原来的方式重新安装它，装好后重新检测。"
     }
   },
   "onboarding": {
@@ -963,7 +968,7 @@
       "sentMayBeCharged": "请求已经发出，可能已计费。",
       "notSentSafe": "未发出，可重新生成。",
       "unknownTitle": "结果待确认",
-      "unknownExplain": "等待回应期间应用关闭或断线。重新生成前，请先查原任务或核对服务商账单。",
+      "unknownExplain": "等待回应时应用关闭或断线，没能确认结果。请求已经发出，可能已经收费。重新生成前，请先核对服务商的账单。",
       "failure": {
         "address_restricted": {
           "title": "地址受限",
@@ -971,7 +976,7 @@
         },
         "download_domain_blocked": {
           "title": "下载域名未获准",
-          "body": "服务返回的图片地址不在插件已核准的下载域名列表中，已阻止下载。"
+          "body": "服务返回的图片地址不在插件已核准的下载域名列表中，已阻止下载。请换一个直接返回图片的模型或服务。"
         },
         "connection_failed": {
           "title": "连接失败",
@@ -988,7 +993,7 @@
         },
         "service_error": {
           "title": "服务商返回错误",
-          "body": "服务商拒绝了此次请求或处理失败。"
+          "body": "服务商拒绝了此次请求或处理失败。请核对 API 密钥、模型名和账户余额。"
         },
         "parse_failed": {
           "title": "无法解析服务返回",
@@ -1015,8 +1020,9 @@
           "body": "你已拒绝这次请求，未向服务发送数据。"
         },
         "expired": {
-          "title": "确认已超时",
-          "body": "超过 90 秒未确认，请求已取消且未发送。"
+          "title": "已过期",
+          "bodyNotSent": "90 秒内没有确认，或者排队时应用重启了。请求没有发出。",
+          "bodySent": "服务给的图片链接已经过期，没能取回图片。"
         }
       },
       "actions": {
@@ -1031,6 +1037,16 @@
         "mayChargeAgain": "可能再次收费",
         "actionFailed": "操作失败，请重试。"
       }
+    },
+    "image": {
+      "open": "打开第 {{place}} 张图片",
+      "save": "另存第 {{place}} 张图片",
+      "saveAs": "另存为…",
+      "saved": "图片已保存",
+      "saveFailed": "没能保存图片。",
+      "gone": "图片已经清掉了，找不回来。",
+      "keptUntil": "图片只留到 {{time}}，要留的请先另存。",
+      "cleared": "图片已经清掉。画好的图在这里只留 {{minutes}} 分钟，要留的请先另存。"
     }
   },
   "queueReorder": {
@@ -1279,6 +1295,29 @@
       "name": "单独显示在一级",
       "description": "打开后，智能体新开的会话直接显示在一级，不缩在父会话下面。以前开的不变。",
       "keywords": "一级 顶层 子会话 父会话 单独显示 缩进 侧栏"
+    }
+  },
+  "agentIcon": {
+    "name": "图标",
+    "description": "侧栏、会话、菜单、额度等各处都用这个图标。",
+    "descriptionShared": "侧栏、会话、菜单、额度等各处都用这个图标。几个账号一起换，颜色圆点不变。",
+    "of": "{{name}} 的图标",
+    "keywords": "图标 换图标 更换图标 自定义图标 标志 头像 外观 图片 icon logo mark avatar",
+    "default": "默认",
+    "presets": {
+      "openai": "OpenAI"
+    },
+    "picture": "你的图片",
+    "choose": "选择图片…",
+    "replace": "换一张…",
+    "reset": "恢复默认",
+    "hint": "可以用 PNG、JPEG、WebP 或 SVG 图片。图片只存在这台设备上，不会同步。",
+    "hintWeb": "可以用 PNG、JPEG、WebP 或 SVG 图片。图片只存在这个浏览器里，不会同步。",
+    "errors": {
+      "tooLarge": "图片太大了，最大 {{size}} MB、边长 {{px}} 像素。图标没有变。",
+      "unsupported": "这个文件不是 PNG、JPEG、WebP 或 SVG 图片。图标没有变。",
+      "unreadable": "这张图片打不开，或者是空白的，换一张再试。图标没有变。",
+      "svg": "这个 SVG 太复杂，或者里面有画不出来的内容，导出成 PNG 再选。图标没有变。"
     }
   }
 }
