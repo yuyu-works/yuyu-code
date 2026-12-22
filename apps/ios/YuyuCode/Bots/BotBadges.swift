@@ -2,28 +2,64 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
+/// Caps a badge's width to `maxWidth` without stretching shorter labels up to the cap,
+/// while still shrinking cleanly when the parent proposes less than `maxWidth`.
+private struct BotBadgeMaxWidthLayout: Layout {
+  let maxWidth: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let child = subviews.first else { return .zero }
+    let cap = GeometrySafety.nonNegativeFinite(maxWidth)
+    let cappedWidth = GeometrySafety.cappedDimension(proposal.width, max: cap)
+    let size = child.sizeThatFits(
+      ProposedViewSize(width: cappedWidth, height: GeometrySafety.proposalWidth(proposal.height))
+    )
+    return CGSize(
+      width: GeometrySafety.clamped(size.width, min: 0, max: cap),
+      height: GeometrySafety.nonNegativeFinite(size.height)
+    )
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard let child = subviews.first else { return }
+    child.place(
+      at: CGPoint(x: bounds.midX, y: bounds.midY),
+      anchor: .center,
+      proposal: ProposedViewSize(
+        width: GeometrySafety.nonNegativeFinite(bounds.width),
+        height: GeometrySafety.nonNegativeFinite(bounds.height)
+      )
+    )
+  }
+}
+
 /// 外部触发来源的紧凑徽标（如 TG / FS / GH / RT），完全由插件元数据动态驱动。
 struct BotSourceBadge: View {
   let kind: BotRequestSourceKind
   /// 插件提供的简标或标题（`source.channelShortLabel ?? source.channelTitle`）。
   var label: String? = nil
   var compact: Bool = false
+  var maxWidth: CGFloat? = nil
 
   var body: some View {
     let text = resolvedText
     let style = resolvedStyle(for: text)
-    Text(text)
-      .font(Typography.scaled(compact ? 10 : 10.5, .bold, relativeTo: .caption2))
-      .foregroundStyle(style.ink)
-      .padding(.horizontal, compact ? 5 : 5.5)
-      .frame(minHeight: compact ? 18 : 20)
-      .background(style.tint, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-      .fixedSize()
+    BotBadgeMaxWidthLayout(maxWidth: maxWidth ?? (compact ? 160 : 200)) {
+      Text(verbatim: text)
+        .font(Typography.scaled(compact ? 10 : 10.5, .bold, relativeTo: .caption2))
+        .foregroundStyle(style.ink)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, compact ? 5 : 5.5)
+        .frame(minHeight: compact ? 18 : 20)
+        .background(style.tint, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+        .fixedSize(horizontal: false, vertical: true)
+    }
   }
 
   private var resolvedText: String {
-    if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-      return label
+    if let normalized = BotNoticeDisplay.singleLineText(label) {
+      return normalized
     }
     switch kind {
     case .channel: return String(localized: "Channel")
@@ -32,7 +68,8 @@ struct BotSourceBadge: View {
     case .handoff: return String(localized: "Handoff")
     case .mention: return String(localized: "Mention")
     case .main: return String(localized: "Chat")
-    case .other(let value): return value.isEmpty ? String(localized: "Channel") : value
+    case .other(let value):
+      return BotNoticeDisplay.singleLineText(value) ?? String(localized: "Channel")
     }
   }
 
@@ -76,19 +113,22 @@ struct BotChannelMicroTag: View {
 
   var body: some View {
     let label = channel.badgeLabel(locale: WorkflowLocale.code)
-    HStack(spacing: 3.5) {
-      Circle()
-        .fill(dotColor)
-        .frame(width: 5, height: 5)
-      Text(verbatim: label)
-        .lineLimit(1)
+    BotBadgeMaxWidthLayout(maxWidth: 140) {
+      HStack(spacing: 3.5) {
+        Circle()
+          .fill(dotColor)
+          .frame(width: 5, height: 5)
+        Text(verbatim: label)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .font(Typography.scaled(10, .semibold, relativeTo: .caption2))
+      .foregroundStyle(Palette.ink2)
+      .padding(.horizontal, 5.5)
+      .frame(height: 18)
+      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+      .fixedSize(horizontal: false, vertical: true)
     }
-    .font(Typography.scaled(10, .semibold, relativeTo: .caption2))
-    .foregroundStyle(Palette.ink2)
-    .padding(.horizontal, 5.5)
-    .frame(height: 18)
-    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-    .fixedSize()
   }
 
   private var dotColor: Color {
@@ -115,14 +155,17 @@ struct BotMiniTag: View {
   }
 
   var body: some View {
-    text
-      .font(Typography.scaled(10, .semibold, relativeTo: .caption2))
-      .foregroundStyle(Palette.ink2)
-      .lineLimit(1)
-      .padding(.horizontal, 5.5)
-      .frame(height: 18)
-      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-      .fixedSize()
+    BotBadgeMaxWidthLayout(maxWidth: 180) {
+      text
+        .font(Typography.scaled(10, .semibold, relativeTo: .caption2))
+        .foregroundStyle(Palette.ink2)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 5.5)
+        .frame(height: 18)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .fixedSize(horizontal: false, vertical: true)
+    }
   }
 }
 
@@ -182,18 +225,22 @@ struct BotChannelPill: View {
         channel.state == .error
         ? (ink: Palette.danger, tint: Palette.dangerTint)
         : BotChannelTone.style(for: channel.channelKey)
-      HStack(spacing: 4) {
-        if showDot {
-          Circle().fill(dotColor).frame(width: 6, height: 6)
+      BotBadgeMaxWidthLayout(maxWidth: 180) {
+        HStack(spacing: 4) {
+          if showDot {
+            Circle().fill(dotColor).frame(width: 6, height: 6)
+          }
+          Text(verbatim: label)
+            .lineLimit(1)
+            .truncationMode(.tail)
         }
-        Text(verbatim: label).lineLimit(1)
+        .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
+        .foregroundStyle(style.ink)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(style.tint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .fixedSize(horizontal: false, vertical: true)
       }
-      .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-      .foregroundStyle(style.ink)
-      .padding(.horizontal, 7)
-      .padding(.vertical, 2.5)
-      .background(style.tint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-      .fixedSize()
     }
   }
 
@@ -253,35 +300,38 @@ struct BotOriginBadge: View {
   var compact: Bool = false
 
   var body: some View {
-    HStack(spacing: compact ? 3 : 4) {
-      if let bot {
-        BotAvatarView(
-          avatar: bot.avatar,
-          size: compact ? 14 : 15,
-          host: botHost,
-          botId: bot.id,
-          fallbackName: bot.name,
-          showStatusDot: false
-        )
-      } else {
-        Image(icon: .bot)
-          .font(Typography.icon(11))
-          .foregroundStyle(Palette.ink3)
+    BotBadgeMaxWidthLayout(maxWidth: compact ? 110 : 180) {
+      HStack(spacing: compact ? 3 : 4) {
+        if let bot {
+          BotAvatarView(
+            avatar: bot.avatar,
+            size: compact ? 14 : 15,
+            host: botHost,
+            botId: bot.id,
+            fallbackName: bot.name,
+            showStatusDot: false
+          )
+        } else {
+          Image(icon: .bot)
+            .font(Typography.icon(11))
+            .foregroundStyle(Palette.ink3)
+        }
+        BotBadgeMaxWidthLayout(maxWidth: compact ? 68 : 100) {
+          Text(verbatim: displayHandle)
+            .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        if !compact, let source = ref.sourceKind, source.isExternal {
+          BotSourceBadge(kind: source, label: sourceLabel, compact: true, maxWidth: 64)
+        }
       }
-      Text(verbatim: displayHandle)
-        .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-        .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .frame(maxWidth: compact ? 68 : nil, alignment: .leading)
-      if !compact, let source = ref.sourceKind, source.isExternal {
-        BotSourceBadge(kind: source, label: sourceLabel, compact: true)
-      }
+      .padding(.horizontal, 5)
+      .padding(.vertical, 1.5)
+      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+      .fixedSize(horizontal: false, vertical: true)
     }
-    .padding(.horizontal, 5)
-    .padding(.vertical, 1.5)
-    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-    .fixedSize()
   }
 
   private var displayHandle: String {

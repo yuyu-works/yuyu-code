@@ -34,6 +34,7 @@ import type {
   TaskSummary,
 } from '@yuyu/kit';
 import type { AppStore, OverviewResolvedRecord } from '../state/AppStore';
+import { botWorkAskedInChats } from '../state/RequestStore';
 import type { NeedItem } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { overviewStrings } from '../theme/OverviewStrings';
@@ -151,7 +152,7 @@ export function basenameOfFolder(path: string): string {
 }
 
 function blockingCategoryOf(item: NeedItem): ReviewFilterCategory {
-  const req = item.request;
+  const req = item.request?.asks ?? item.request;
   if (req !== undefined) {
     if (req.kind === 'plan' || req.kind === 'decision' || req.kind === 'questions' ||
       req.kind === 'suggestion' || req.kind === 'genui' || req.kind === 'mcp_ask') {
@@ -327,7 +328,7 @@ export function reviewItemIsMonoTitle(item: UnifiedReviewItem, lang: AppLanguage
 export function reviewItemTagLabel(item: UnifiedReviewItem, lang: AppLanguage): string {
   const s = overviewStrings(lang);
   if (item.kind === 'blocking' && item.needItem !== undefined) {
-    const req = item.needItem.request;
+    const req = item.needItem.request?.asks ?? item.needItem.request;
     if (req !== undefined) {
       if (req.kind === 'permission') {
         const perm = req.entry?.permission;
@@ -359,7 +360,7 @@ export function reviewItemTagLabel(item: UnifiedReviewItem, lang: AppLanguage): 
 
 export function reviewItemTone(item: UnifiedReviewItem): AgentInboxTone {
   if (item.kind === 'blocking' && item.needItem !== undefined) {
-    const perm = item.needItem.request?.entry?.permission;
+    const perm = (item.needItem.request?.asks ?? item.needItem.request)?.entry?.permission;
     if (perm !== undefined && permissionRiskOf(perm) === 'destructive') {
       return 'danger';
     }
@@ -476,8 +477,9 @@ export function buildPanoramaLiveJobs(
 ): PanoramaLiveJob[] {
   const s = overviewStrings(lang);
   const out: PanoramaLiveJob[] = [];
-  const seenSessionIds = new Set<string>();
   const allowHost = (hid: string): boolean => hostScope === null || hid === hostScope;
+  const botRequestsHere = store.botRequests.filter((r: BotRequest): boolean => allowHost(r.hostId));
+  const seenSessionIds = botWorkAskedInChats(store.bots, botRequestsHere, store.botSessions);
 
   // 1. Running workflow tasks
   for (let i = 0; i < store.tasks.length; i++) {

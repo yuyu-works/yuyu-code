@@ -1,0 +1,642 @@
+// Shared contracts for team workspaces, device enrollment, key handoff, recovery, rotation,
+// repository binding, and plain-text resource publishing across main, preload, renderer, and web.
+
+export type TeamRole = 'owner' | 'admin' | 'member'
+export type ProjectRole = 'lead' | 'member'
+export type TeamRecoveryMode = 'members-only' | 'company'
+export type TeamDeviceKind =
+  'computer' | 'phone' | 'team-recovery' | 'project-recovery' | 'company-recovery'
+export type TeamApprovalMethod =
+  'genesis' | 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas' | 'recovery'
+
+export type TeamMemberStatus =
+  'active' | 'waiting-key' | 'pending-confirm' | 'suspended' | 'removed'
+
+export type MyTeamDeviceStatus =
+  | 'approved'
+  | 'pending-enroll'
+  | 'waiting-approval'
+  | 'needs-method4-confirm'
+  | 'revoked'
+  | 'removed'
+  | 'keyring-unavailable'
+  /** A browser, which is no device of a team and holds none of its keys. */
+  | 'browser'
+
+export type TeamErrorCode =
+  | 'keyring_unavailable'
+  | 'desktop_only'
+  | 'offline_only'
+  | 'unauthorized'
+  | 'not_found'
+  | 'chain_conflict'
+  | 'rekey_pending'
+  | 'restore_replay_mode'
+  | 'last_lead'
+  | 'invalid_code'
+  | 'wrong_device_code'
+  | 'sas_mismatch'
+  | 'sas_expired'
+  | 'request_expired'
+  | 'anchor_mismatch'
+  | 'preview_mismatch'
+  | 'scope_locked'
+  | 'device_limit'
+  | 'too_many_requests'
+  | 'owner_device'
+  | 'storage_full'
+  | 'validation'
+  | 'needs_server'
+  | 'needs_sign_in'
+  | 'network'
+  | 'service'
+
+export type TeamActionResult<T = void> =
+  | { ok: true; data: T }
+  | {
+      ok: false
+      code: TeamErrorCode
+      message?: string
+      projectIds?: string[]
+      /** With `wrong_device_code`: the request the code belongs to. */
+      requestId?: string
+    }
+
+/**
+ * Where the content shown came from. `partial`: some of it could not be read just now and is the
+ * last known. `offline` and `signed-out`: all of it is, and nothing can be changed.
+ */
+export type TeamConnection = 'online' | 'partial' | 'offline' | 'signed-out'
+
+export interface TeamScopeLockState {
+  level: 'none' | 'locked' | 'alarm'
+  reasonCode?: string
+  message?: string
+  detectedAt?: number
+}
+
+export interface Method4PreviewConfirmation {
+  previewRecovery: TeamRecoveryMode
+  previewCompanyFingerprint: string | null
+  verifiedRecovery: TeamRecoveryMode
+  verifiedCompanyFingerprint: string | null
+  mismatch: boolean
+}
+
+export interface TeamDeviceResetNotice {
+  accountId: string
+  displayName: string | null
+  detectedAt: number
+}
+
+export interface TeamSummary {
+  teamId: string
+  instanceId: string
+  instanceName: string
+  instanceOrigin: string
+  company: boolean
+  name: string
+  myAccountId: string
+  myRole: TeamRole
+  recoveryMode: TeamRecoveryMode
+  companyRecoveryFingerprint: string | null
+  memberCount: number
+  projectCount: number
+  myDeviceId: string | null
+  myDeviceFingerprint: string | null
+  myDeviceStatus: MyTeamDeviceStatus
+  chainSeq: number
+  keyEpoch: number
+  rekeyPending: boolean
+  rekeyPendingSince: number | null
+  restoreReplayMode: boolean
+  lockState: TeamScopeLockState
+  pendingApprovalsCount: number
+  deviceResetNotices: TeamDeviceResetNotice[]
+  method4Confirmation: Method4PreviewConfirmation | null
+  connection: TeamConnection
+  /** When the server last answered, in ms; null when it never has on this computer. */
+  syncedAt: number | null
+  removedInfo?: {
+    byName: string | null
+    at: number | null
+    keysCleared: boolean
+  }
+}
+
+export interface TeamMemberRecord {
+  accountId: string
+  /** Null while the server has given no name. An account's ID is never shown for one. */
+  displayName: string | null
+  role: TeamRole
+  status: TeamMemberStatus
+  deviceCount: number
+  projectIds: string[]
+  joinedAt: number | null
+}
+
+export interface TeamDeviceRecord {
+  deviceId: string
+  accountId: string | null
+  ownerName: string | null
+  kind: TeamDeviceKind
+  fingerprint: string
+  addedSeq: number
+  revoked: boolean
+  isCurrentDevice: boolean
+  custodianAccountId?: string | null
+  projectId?: string | null
+}
+
+export interface TeamInviteRecord {
+  inviteId: string
+  teamId: string
+  inviterId?: string | null
+  targetAccountId: string | null
+  targetLabel: string | null
+  claimedBy?: string | null
+  projectId: string | null
+  projectName: string | null
+  status: 'open' | 'pending' | 'claimed' | 'revoked' | 'expired'
+  webLink: string
+  /** Populated locally only on the inviter's device for directed invites; never sent to server. */
+  nativeLink: string | null
+  /** Four-part `<token>.<v>.<seq>.<hash>` copyable code for directed invites. */
+  fourPartCode: string | null
+  expiresAt: string
+  createdAt: string
+}
+
+export interface TeamSasChallengeView {
+  approverAccountId: string
+  approverName: string | null
+  approverDeviceId: string
+  approverFingerprint: string
+  nonceBase64: string
+  expiresAt: string
+}
+
+export interface TeamEnrollmentRequestView {
+  requestId: string
+  accountId: string
+  accountName: string | null
+  deviceId: string
+  kind: 'computer' | 'phone'
+  fingerprint: string
+  inviteId: string | null
+  hasLinkMac: boolean
+  linkMacVerified: boolean
+  isOwnDevice: boolean
+  isAllDevicesLostReset: boolean
+  revealed: boolean
+  /** Computed 3-group 5-digit safety code once commitment-reveal completes on this device. */
+  safetyCode: string | null
+  approverChallengeSent: boolean
+  /** The 10 minutes of the check this device started are over; only a new request can be checked. */
+  checkTimedOut: boolean
+  expiresAt: string
+}
+
+export interface MyPendingEnrollmentView {
+  requestId: string
+  deviceId: string
+  fingerprint: string
+  qrPayload: string
+  inviteId: string | null
+  hasLinkMac: boolean
+  challenges: TeamSasChallengeView[]
+  lockedApproverDeviceId: string | null
+  revealed: boolean
+  safetyCode: string | null
+  /** True when the 48-hour enrollment request expired or was withdrawn on the server. */
+  expired?: boolean
+  /** True when the 10-minute SAS check timed out after locking/revealing. */
+  sasTimedOut?: boolean
+  expiresAt: string
+}
+
+export interface TeamPendingTransferAcceptView {
+  accountId: string
+  accountName: string | null
+  acceptDeviceId: string
+  acceptDeviceFingerprint: string | null
+  oldRecoveryDeviceId: string
+  newRecoveryFingerprint: string
+  issuedTeamSeq: number
+  issuedTeamHeadStale: boolean
+  expiresAt: string
+  isMyAcceptance: boolean
+}
+
+export interface TeamRekeyTaskView {
+  id: string
+  projectId: string | null
+  reason: string
+  targetAccountId: string | null
+  targetDeviceId: string | null
+  createdAt: string
+}
+
+export type GitHostType = 'github' | 'gitlab' | 'gitea' | 'custom'
+
+export interface DecryptedRepoLocator {
+  repoId: string
+  hostType: GitHostType
+  canonicalUrl: string
+  immutableRepoId?: string
+  defaultBranch?: string
+  displayName?: string
+  version: number
+  marked?: boolean
+}
+
+export type LocalRepoBindingStatus =
+  'unbound' | 'bound' | 'needs-rebind' | 'needs-sync' | 'fork-mismatch' | 'host-disallowed'
+
+export interface LocalRepoBindingRecord {
+  projectId: string
+  repoId: string
+  localPath: string
+  remoteName: string
+  detectedRemoteUrl: string | null
+  detectedBranch: string | null
+  baselineCommit: string | null
+  status: LocalRepoBindingStatus
+  statusDetail?: string
+  checkedAt: number
+}
+
+export interface LocalRepoCandidate {
+  localPath: string
+  remoteName: string | null
+  remoteUrl: string | null
+  branch: string | null
+  status: 'match' | 'fork' | 'host-disallowed' | 'needs-sync' | 'mismatch' | 'no-remote'
+  detail?: string
+}
+
+export interface TeamProjectMemberRecord {
+  accountId: string
+  displayName: string | null
+  role: ProjectRole
+  unconfirmed?: boolean
+  blocked?: boolean
+}
+
+export interface TeamProjectSummary {
+  projectId: string
+  teamId: string
+  code: string
+  name: string | null
+  description: string | null
+  myRole: ProjectRole | null
+  leadCount: number
+  memberCount: number
+  leaderless: boolean
+  empty: boolean
+  members: TeamProjectMemberRecord[]
+  hasProjectRecovery: boolean
+  projectRecoveryCustodianId: string | null
+  projectRecoveryCustodianName: string | null
+  chainSeq: number
+  keyEpoch: number
+  rekeyPending: boolean
+  recovering: boolean
+  writesPaused: boolean
+  markedPublicationsCount: number
+  repo: DecryptedRepoLocator | null
+  localBinding: LocalRepoBindingRecord | null
+  activeResourcesCount: number
+  lockState: TeamScopeLockState
+}
+
+export type TeamResourceKind = 'skill' | 'prompt'
+export type TeamResourceScope = 'team' | 'project'
+export type TeamResourceWithdrawalReason = 'superseded' | 'security' | 'policy' | 'other'
+export type TeamResourceWithdrawalMode = 'block-new' | 'security-stop'
+
+export interface TeamResourceWithdrawalInfo {
+  reason: TeamResourceWithdrawalReason
+  mode: TeamResourceWithdrawalMode
+  fromScope: TeamResourceScope
+}
+
+export interface DecryptedResourceVersion {
+  resourceId: string
+  scope: TeamResourceScope
+  projectId: string | null
+  kind: TeamResourceKind
+  name: string
+  body: string
+  summary: string | null
+  version: number
+  digestHex: string
+  authorDeviceId: string
+  createdAt: string
+  /** True when pinned in the verified type-4 activation table (any project for team scope) and not withdrawn. */
+  active: boolean
+  /** Project IDs whose verified type-4 activation table currently activates this version. */
+  activeProjectIds?: string[]
+  withdrawn: TeamResourceWithdrawalInfo | null
+  marked: boolean
+}
+
+export interface TeamPostRemovalChecklist {
+  memberAccountId: string
+  memberName: string | null
+  removedAt: number
+  revokedDeviceCount: number
+  rotatedProjects: Array<{
+    projectId: string
+    projectName: string
+    status: 'rotated' | 'pending' | 'empty-needs-recovery'
+    recipientCount: number
+  }>
+  externalItems: Array<{
+    id: string
+    kind: 'git' | 'model'
+    host: string
+    markedDone: boolean
+  }>
+}
+
+export interface TeamDetailSnapshot {
+  summary: TeamSummary
+  members: TeamMemberRecord[]
+  invites: TeamInviteRecord[]
+  devices: TeamDeviceRecord[]
+  enrollmentRequests: TeamEnrollmentRequestView[]
+  myPendingEnrollment: MyPendingEnrollmentView | null
+  transferAccepts: TeamPendingTransferAcceptView[]
+  rekeyTasks: TeamRekeyTaskView[]
+  projects: TeamProjectSummary[]
+  resources: DecryptedResourceVersion[]
+  postRemovalChecklists: TeamPostRemovalChecklist[]
+  companyRecoveryNotice?: {
+    fromOwnerName: string | null
+    toOwnerName: string | null
+    seq: number
+  } | null
+}
+
+export interface TeamsSnapshot {
+  activeTeamId: string | null
+  keyringAvailable: boolean
+  isWebShrinkOnly: boolean
+  /**
+   * Whether each server's list of the account's teams came when last asked for. Without `read` a
+   * server that has no team in `teams` may still have one.
+   */
+  teamLists: Record<string, 'read' | 'failed'>
+  teams: TeamSummary[]
+  byTeamId: Record<string, TeamDetailSnapshot>
+}
+
+export interface RecoveryCodeChallengeGroup {
+  /** 1-based group index among the 14 Crockford groups (after the 4-char prefix). */
+  index: number
+  expected: string
+}
+
+export interface PreparedRecoveryCode {
+  /** Formatted code (e.g. `YTRK-XXXX-...`) shown once for user transcription. */
+  code: string
+  /** Derived 6-group 5-digit fingerprint of the recovery identity. */
+  fingerprint: string
+  /** Four randomly selected groups the user must transcribe back to confirm backup. */
+  verifyGroups: RecoveryCodeChallengeGroup[]
+  /** Opaque temporary token referencing the seed in main-process memory; never persisted to disk. */
+  draftToken: string
+}
+
+export interface CreateTeamInput {
+  instanceId: string
+  name: string
+  recoveryMode: TeamRecoveryMode
+  /** Must match discovery `companyRecoveryKey.fingerprint` when `recoveryMode === 'company'`. */
+  verifiedCompanyFingerprint?: string
+  recoveryDraftToken: string
+  confirmedGroups: Array<{ index: number; value: string }>
+}
+
+export interface CreateInviteInput {
+  teamId: string
+  targetAccountId?: string | null
+  targetLabel?: string | null
+  projectId?: string | null
+}
+
+export interface CreateProjectInput {
+  teamId: string
+  name: string
+  description?: string
+  enableProjectRecovery: boolean
+  recoveryDraftToken?: string
+  confirmedGroups?: Array<{ index: number; value: string }>
+}
+
+export interface PublishResourceInput {
+  teamId: string
+  scope: TeamResourceScope
+  projectId?: string | null
+  resourceId?: string | null
+  kind: TeamResourceKind
+  name: string
+  body: string
+  summary?: string
+}
+
+export interface WithdrawResourceInput {
+  teamId: string
+  scope: TeamResourceScope
+  projectId?: string | null
+  resourceId: string
+  resourceScope: TeamResourceScope
+  version: number
+  reason: TeamResourceWithdrawalReason
+  mode: TeamResourceWithdrawalMode
+}
+
+export interface RegisterRepoInput {
+  teamId: string
+  projectId: string
+  repoId?: string | null
+  hostType: GitHostType
+  remoteUrl: string
+  immutableRepoId?: string
+  defaultBranch?: string
+  displayName?: string
+}
+
+export interface PlainTextDiffLine {
+  kind: 'same' | 'added' | 'removed'
+  text: string
+}
+
+export interface InviteChainPreview {
+  instanceId: string
+  instanceName: string
+  origin: string
+  teamId: string
+  teamName: string
+  inviterId: string
+  inviterName: string | null
+  projectId: string | null
+  /** Names of projects are encrypted, so before joining there is only the code. */
+  projectCode: string | null
+  recoveryMode: TeamRecoveryMode
+  companyRecoveryFingerprint: string | null
+  method: 3 | 4
+  anchorVerified: boolean
+  expiresAt: string
+}
+
+/** Preload & web API for team workspaces, device enrollment, keys, recovery, binding, and resources. */
+export interface TeamsApi {
+  snapshot(): Promise<TeamsSnapshot>
+  syncAll(): Promise<TeamsSnapshot>
+  syncTeam(instanceId: string, teamId: string): Promise<TeamActionResult<TeamDetailSnapshot>>
+  setActiveTeam(teamId: string | null): Promise<TeamsSnapshot>
+  prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>>
+  cancelRecoveryDraft(draftToken: string): Promise<void>
+  createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>>
+  createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>>
+  revokeInvite(teamId: string, inviteId: string): Promise<TeamActionResult<void>>
+  previewInviteWithChain(
+    rawInput: string,
+    explicitInstanceId?: string,
+  ): Promise<TeamActionResult<InviteChainPreview>>
+  joinAndEnrollFromInvite(
+    rawInput: string,
+    explicitInstanceId?: string,
+  ): Promise<
+    TeamActionResult<{
+      teamId: string
+      status: 'active' | 'pending'
+      /** Null when this computer is already approved, so nothing was claimed or requested. */
+      requestId: string | null
+    }>
+  >
+  startOwnDeviceEnrollment(
+    teamId: string,
+    explicitInstanceId?: string,
+  ): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>>
+  startSasChallenge(
+    teamId: string,
+    requestId: string,
+  ): Promise<TeamActionResult<{ expiresAt: string }>>
+  lockAndRevealSas(
+    teamId: string,
+    approverDeviceId: string,
+  ): Promise<TeamActionResult<{ safetyCode: string }>>
+  approveDeviceRequest(params: {
+    teamId: string
+    requestId: string
+    method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    scannedQrPayload?: string
+    confirmedSafetyCodeGroups?: string[]
+  }): Promise<TeamActionResult<void>>
+  confirmMethod4Join(teamId: string, accept: boolean): Promise<TeamActionResult<void>>
+  changeMemberRole(
+    teamId: string,
+    accountId: string,
+    newRole: Exclude<TeamRole, 'owner'>,
+  ): Promise<TeamActionResult<void>>
+  removeOrSuspendMember(params: {
+    teamId: string
+    accountId: string
+    action: 'remove' | 'suspend'
+    force?: boolean
+  }): Promise<TeamActionResult<TeamPostRemovalChecklist | null>>
+  togglePostRemovalExternalItem(
+    teamId: string,
+    memberAccountId: string,
+    itemId: string,
+  ): Promise<TeamActionResult<void>>
+  revokeDevice(teamId: string, deviceId: string): Promise<TeamActionResult<void>>
+  rotateScopeKeys(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
+  recoverTeamWithCode(params: {
+    teamId: string
+    recoveryCode: string
+    newRecoveryDraftToken?: string
+    confirmedGroups?: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>>
+  rotateTeamRecoveryCode(params: {
+    teamId: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>>
+  recoverEmptyProjectWithCode(params: {
+    teamId: string
+    projectId: string
+    recoveryCode: string
+    newLeadAccountId: string
+  }): Promise<TeamActionResult<{ batchesSubmitted: number }>>
+  prepareTransferAccept(params: {
+    teamId: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<{ expiresAt: string }>>
+  revokeTransferAccept(teamId: string): Promise<TeamActionResult<void>>
+  executeOwnerTransfer(params: {
+    teamId: string
+    newOwnerAccountId: string
+    oldRecoveryCode?: string
+  }): Promise<TeamActionResult<{ missingHistoryEpochs: number[] }>>
+  replayRestoreHistory(
+    teamId: string,
+    projectId?: string | null,
+  ): Promise<TeamActionResult<{ applied: number }>>
+  createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
+  setProjectMemberRole(params: {
+    teamId: string
+    projectId: string
+    accountId: string
+    role: ProjectRole
+  }): Promise<TeamActionResult<void>>
+  removeProjectMember(
+    teamId: string,
+    projectId: string,
+    accountId: string,
+  ): Promise<TeamActionResult<void>>
+  rotateProjectRecoveryCode(params: {
+    teamId: string
+    projectId: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>>
+  registerProjectRepo(input: RegisterRepoInput): Promise<TeamActionResult<{ repoId: string }>>
+  inspectLocalRepoFolder(
+    teamId: string,
+    projectId: string,
+    folderPath: string,
+  ): Promise<TeamActionResult<LocalRepoBindingRecord>>
+  scanLocalRepoCandidates(
+    teamId: string,
+    projectId: string,
+    searchRoots: readonly string[],
+  ): Promise<TeamActionResult<LocalRepoCandidate[]>>
+  bindLocalRepoFolder(
+    teamId: string,
+    projectId: string,
+    folderPath: string,
+  ): Promise<TeamActionResult<LocalRepoBindingRecord>>
+  unbindLocalRepoFolder(teamId: string, projectId: string): Promise<TeamActionResult<void>>
+  publishResourceVersion(
+    input: PublishResourceInput,
+  ): Promise<TeamActionResult<{ resourceId: string; version: number; digestHex: string }>>
+  activateProjectResources(params: {
+    teamId: string
+    projectId: string
+    entries: Array<{
+      resourceId: string
+      scope: TeamResourceScope
+      version: number
+      digestHex: string
+    }>
+  }): Promise<TeamActionResult<void>>
+  withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>>
+  resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
+  dismissRemovedTeam(teamId: string): Promise<TeamActionResult<void>>
+  onChanged(listener: (snapshot: TeamsSnapshot) => void): () => void
+}

@@ -200,27 +200,46 @@ struct BotNoticeCard: View {
     let live = model.host.botRequests.first { $0.id == entry.requestId }
     let status = live?.status ?? entry.job.status
     let badge = BotV2Labels.requestStatusLabel(status, of: live)
+    let display = BotNoticeDisplay.resolve(
+      entry: entry,
+      routineFallbackLabel: String(localized: "Routine")
+    )
 
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 6) {
-        BotSourceBadge(kind: entry.sourceKind, label: entry.sourceLabel, compact: true)
-        if let sender = entry.senderLabel, !sender.isEmpty {
+        BotSourceBadge(
+          kind: entry.sourceKind,
+          label: display.badgeLabel,
+          compact: true,
+          maxWidth: display.senderLabel == nil ? 180 : 120
+        )
+        .layoutPriority(1)
+        if let sender = display.senderLabel {
           Text(verbatim: sender)
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.ink2)
             .lineLimit(1)
+            .truncationMode(.tail)
         }
         Spacer(minLength: 4)
         Text("Visible only to you")
           .font(Typography.scaled(11, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(2)
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
 
-      if !entry.asked.isEmpty {
-        Text(verbatim: entry.asked)
+      if let asked = display.asked {
+        Text(verbatim: asked)
           .font(Typography.scaled(13.5, relativeTo: .footnote))
           .foregroundStyle(Palette.ink)
           .lineLimit(3)
+          .truncationMode(.tail)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
 
       Button {
@@ -240,25 +259,32 @@ struct BotNoticeCard: View {
           } else {
             Image(icon: .taskDaily).font(Typography.icon(13)).foregroundStyle(Palette.ink2)
           }
-          Text(verbatim: entry.job.title.isEmpty ? entry.job.projectName : entry.job.title)
+          Text(verbatim: display.jobTitle)
             .font(Typography.scaled(13, .medium, relativeTo: .footnote))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
-          Spacer()
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
           Text(verbatim: badge.text)
             .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
             .foregroundStyle(badge.ink)
+            .lineLimit(1)
             .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
             .background(badge.tint, in: Capsule())
+            .fixedSize(horizontal: true, vertical: true)
+            .layoutPriority(1)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
       }
       .buttonStyle(.plain)
     }
     .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(Palette.card, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)

@@ -458,7 +458,7 @@ data class Project(
     val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
     val customName: Boolean? = null,
-    /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
+    /** Custom sidebar icon (built-in icon with optional preset color, emoji, or custom image); null uses the default folder mark. */
     val icon: ProjectIcon? = null,
     /** Every source folder (`path` first) when the project spans multiple folders. */
     val folders: List<String>? = null,

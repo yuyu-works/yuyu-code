@@ -312,7 +312,10 @@ const INITIALIZE = {
  * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
  * suggestions on.
  */
-async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
+async function everythingOn(
+  sessions: object = {},
+  more: Partial<ArtifactServiceDeps> = {},
+): Promise<ArtifactService> {
   const deps = {
     log: () => {},
     plan: {},
@@ -326,6 +329,7 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     inbox: {},
     fileAccess: {},
     skills: { of: () => [] },
+    ...more,
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
   services.push(service)
@@ -834,6 +838,19 @@ describe('an agent that drops tools past a budget of its own', () => {
     for (const tool of tools) {
       if (tool !== gateway) expect(size(gateway)).toBeLessThan(size(tool))
     }
+  })
+
+  // The assistant's start_session also takes the reason its receipt shows.
+  it('stays within 16800 bytes with the Personal Agent on', async () => {
+    const service = await everythingOn({}, { personalAgentV1: true })
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
+    const start = result!.tools.find((tool) => tool.name === 'start_session')
+    expect(start?.inputSchema.properties).toHaveProperty('routing_reason')
+    const bytes = result!.tools.reduce(
+      (sum, tool) => sum + JSON.stringify(declared(tool)).length,
+      0,
+    )
+    expect(bytes).toBeLessThanOrEqual(16800)
   })
 
   it('declares workflow step tools directly for step sessions on gateway agents within 16800 bytes', async () => {

@@ -1,0 +1,6272 @@
+// Main-process TeamManager orchestrating the v5.1 team key protocol:
+// team/project lifecycle, device enrollment (QR, commitment-reveal SAS, 4-part directed links),
+// envelope handoff & lazy backfill, automatic shrink-only rekey, YTRK/YPRK recovery & batched
+// empty-project recovery, atomic owner transfer, backup restore replay, local repository binding,
+// and plain-text resource publishing/activation/withdrawal.
+
+import { equalBytes } from '@noble/ciphers/utils.js'
+import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js'
+import {
+  decodeCanonicalBase64Key32,
+  parseNativeTeamInviteDeepLink,
+  parseTeamInviteLink,
+  type InstanceCompanyRecoveryKey,
+} from '@shared/instances'
+import {
+  bytes as cborBytes,
+  decode,
+  encode,
+  fields,
+  list as cborList,
+  map as cborMap,
+  ProtocolError,
+} from '@shared/team-crypto/cbor'
+import {
+  active,
+  initial,
+  lead,
+  manager as isTeamManager,
+  objectKey,
+  receive,
+  type Publication,
+  type State,
+} from '@shared/team-crypto/chain'
+import { parseCommit } from '@shared/team-crypto/commit'
+import { openEnvelope, sealEnvelope } from '@shared/team-crypto/envelope'
+import {
+  confirmCode,
+  decodeCode,
+  enrollMac,
+  fingerprint,
+  nonceCommit,
+  parseInvite,
+  recovery,
+  recoveryCode,
+  safetyCode,
+  signEnrollment,
+  verifyEnrollment,
+  verifyInvite,
+} from '@shared/team-crypto/identity'
+import {
+  checkVersion,
+  confirmPreview,
+  effective,
+  mergeWithdrawals,
+  requiredVersions,
+  type Verified,
+} from '@shared/team-crypto/local'
+import {
+  decryptObject,
+  objectDigest,
+  rewrap,
+  sealObject,
+  unwrapDEK,
+  verifyObject,
+  verifyRewrap,
+  wrapAAD,
+} from '@shared/team-crypto/object'
+import {
+  deviceID,
+  digest,
+  generateDevice,
+  head as parseHead,
+  keyCheck,
+  type Head,
+  type Keys,
+} from '@shared/team-crypto/suite'
+import {
+  buildProjectAutoRekeyCommit,
+  buildProjectEmptyRecoveryBatchCommit,
+  buildProjectGenesisCommits,
+  buildProjectMemberGrantOrRoleCommit,
+  buildProjectMemberRevokeCommit,
+  buildProjectPublishControlCommit,
+  buildProjectRecoveryAddOrRotateCommit,
+  buildPureRotationCommit,
+  buildTeamAddMemberAndDeviceCommit,
+  buildTeamAddOwnDeviceCommit,
+  buildTeamGenesisCommit,
+  buildTeamPublishControlCommit,
+  buildTeamRecoveryCommit,
+  buildTeamRemoveMemberCommit,
+  buildTeamRevokeDeviceCommit,
+  buildTeamRoleChangeCommit,
+  buildTeamRotateRecoveryCodeCommit,
+  buildTeamTransferOwnerCommit,
+  bytesToUuid,
+  decodeActivationTable,
+  decodeProjectMetadata,
+  decodeRepoLocator,
+  decodeResourceVersion,
+  decodeWithdrawalList,
+  encodeActivationTable,
+  encodeProjectMetadata,
+  encodeRepoLocator,
+  encodeResourceVersion,
+  encodeWithdrawalList,
+  fromBase64,
+  fromBase64Url,
+  generateUuidV4,
+  isGitHostAllowed,
+  normalizeGitRemoteUrl,
+  pickRecoveryVerifyGroups,
+  signTransferAccept,
+  toBase64,
+  toBase64Url,
+  uuidToBytes,
+  validatePlainTextResource,
+  verifyRecoveryGroups,
+  type ActivationTableEntry,
+  type CreateInviteInput,
+  type CreateProjectInput,
+  type CreateTeamInput,
+  type DecryptedResourceVersion,
+  type LocalRepoBindingRecord,
+  type LocalRepoCandidate,
+  type MyPendingEnrollmentView,
+  type PreparedRecoveryCode,
+  type ProjectRole,
+  type PublishResourceInput,
+  type RegisterRepoInput,
+  type SigningDevice,
+  type TeamActionResult,
+  type TeamConnection,
+  type TeamDetailSnapshot,
+  type TeamDeviceKind,
+  type TeamDeviceRecord,
+  type TeamEnrollmentRequestView,
+  type TeamErrorCode,
+  type TeamInviteRecord,
+  type TeamMemberRecord,
+  type TeamPendingTransferAcceptView,
+  type TeamPostRemovalChecklist,
+  type TeamProjectSummary,
+  type TeamRecoveryMode,
+  type TeamResourceScope,
+  type TeamResourceWithdrawalInfo,
+  type TeamRole,
+  type TeamScopeLockState,
+  type TeamsSnapshot,
+  type TeamSummary,
+  type WithdrawalEntry,
+  type WithdrawResourceInput,
+} from '@shared/teams'
+import type { InstanceFetch } from '../instances/tls'
+import type { IdentityCipher } from '../remote-identity'
+import { canProtectSecrets } from '../secret-storage'
+import {
+  TeamHttpClient,
+  type TeamHttpError,
+  type TeamHttpResult,
+  type WireChainResponse,
+  type WireDeviceRequest,
+  type WireDeviceRequestDetail,
+  type WireEnvelopeRecord,
+  type WireInviteRecord,
+  type WireMemberRecord,
+  type WireObjectRecord,
+  type WireRekeyTask,
+  type WireTeamSummary,
+  type WireTransferAccept,
+} from './http'
+import { inspectLocalFolderForRepo, scanCandidateFoldersForRepo } from './repo-binding'
+import {
+  deleteTeamLocalDirectory,
+  emptyTeamSecrets,
+  emptyTeamState,
+  KeyringUnavailableError,
+  listLocalTeamIds,
+  readTeamRepoBindings,
+  readTeamSecrets,
+  readTeamState,
+  wipeTeamSecretsAndCache,
+  writeTeamRepoBindings,
+  writeTeamSecrets,
+  writeTeamState,
+  type StoredChainCommit,
+  type StoredList,
+  type StoredOfflineTeamCache,
+  type StoredPendingEnrollment,
+  type StoredTeamDeviceKey,
+  type StoredTeamSecrets,
+  type StoredTeamState,
+} from './storage'
+
+export interface TeamLogger {
+  info(message: string, meta?: Record<string, unknown>): void
+  warn(message: string, meta?: Record<string, unknown>): void
+  error(message: string, meta?: Record<string, unknown>): void
+}
+
+/** A saved server and the account last signed in to it, which is all that saved teams need. */
+export interface TeamAccountContext {
+  /** Registry key (`'official'` or saved instance UUID). */
+  instanceId: string
+  /** Storage folder key (`'official'` or 32-char hex storageKey). */
+  storageKey: string
+  origin: string
+  name: string
+  mode: 'hosted' | 'self-hosted'
+  accountId: string
+}
+
+export interface TeamAccount extends TeamAccountContext {
+  /** `closed`: signed in, but the space in use does not let the app ask this server. */
+  access: 'open' | 'signed-out' | 'closed'
+}
+
+export interface TeamTransportContext extends TeamAccountContext {
+  /** Server installation UUIDv4 used in the team key protocol. */
+  instanceUuid: string
+  egress: 'hosted' | 'internal'
+  recovery: 'members-only' | 'company-optional'
+  receiptPk?: string
+  receiptVerifyKeys?: string[]
+  companyRecoveryKey?: InstanceCompanyRecoveryKey
+  allowedGitHosts?: string[]
+  allowedModelEndpoints?: string[]
+  accountName: string | null
+  instanceAdmin: boolean
+  bearer: string
+  fetcher: InstanceFetch
+}
+
+export interface TeamManagerOptions {
+  userDataPath: string
+  cipher: IdentityCipher
+  resolveTransport: (instanceId: string) => Promise<TeamTransportContext | null>
+  /** Every known account, whether or not its sign-in is still good. */
+  listAccounts: () => TeamAccount[]
+  changed: (snapshot: TeamsSnapshot) => void
+  log: TeamLogger
+  /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
+  rekeyJitterMs?: number
+  now?: () => number
+}
+
+interface RecoveryDraft {
+  kind: 3 | 4
+  seed: Uint8Array
+  code: string
+  verifyGroups: PreparedRecoveryCode['verifyGroups']
+  createdAt: number
+}
+
+type EnvelopePageReader = (
+  fromEpoch: number,
+) => Promise<TeamHttpResult<{ envelopes: WireEnvelopeRecord[]; nextEpoch?: number }>>
+
+interface VerifiedReplay {
+  state: State
+  verified: Verified[]
+  accountBySeq: Map<number, Uint8Array | undefined>
+  keyCheckByEpoch: Map<number, Uint8Array>
+  statesBySeq: Map<number, State>
+  publicationsByVersion: Map<string, Map<number, Publication>>
+  allDevicesResetAccounts: Set<string>
+  companyTransferNotice: { fromHex: string; toHex: string; seq: number } | null
+}
+
+type ProjectReplay = Pick<
+  VerifiedReplay,
+  'state' | 'verified' | 'keyCheckByEpoch' | 'statesBySeq' | 'publicationsByVersion'
+> & {
+  /** What still counts once the team's own changes are taken into account. */
+  effective: ReturnType<typeof effective> | null
+}
+
+const DRAFT_TTL_MS = 15 * 60_000
+const REPLAY_BATCH_MAX_COMMITS = 500
+const REPLAY_BATCH_MAX_BYTES = 1_800_000
+const BACKFILL_BATCH_MAX = 500
+/** How long a safety code check may take, by the server's rule. */
+const CHECK_MS = 10 * 60_000
+/** How long to wait before a server that could not be reached is asked again. */
+const RETRY_MS = 60_000
+
+function isConfirmedServerNotFound(err: TeamHttpError): boolean {
+  return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
+}
+
+function isServerRefusal(err: TeamHttpError): boolean {
+  return err.fromServer && (err.status === 403 || err.status === 404)
+}
+
+type TeamFailure = Extract<TeamActionResult, { ok: false }>
+
+function mapHttpError(err: TeamHttpError): TeamFailure {
+  if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
+  if (err.errorCode === 'rekey_pending')
+    return { ok: false, code: 'rekey_pending', message: err.message }
+  if (err.errorCode === 'restore_replay_mode') {
+    return { ok: false, code: 'restore_replay_mode', message: err.message }
+  }
+  if (err.errorCode === 'chain_conflict')
+    return { ok: false, code: 'chain_conflict', message: err.message }
+  if (err.errorCode === 'last_lead') {
+    return { ok: false, code: 'last_lead', projectIds: err.projectIds, message: err.message }
+  }
+  if (err.status === 401 || err.status === 403 || err.errorCode === 'commit_forbidden') {
+    return { ok: false, code: 'unauthorized', message: err.message }
+  }
+  if (err.status === 404) return { ok: false, code: 'not_found', message: err.message }
+  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'storage_full' }
+  return { ok: false, code: 'service', message: err.message ?? err.errorCode }
+}
+
+/** For asking and approving, where the server counts devices and open requests. */
+function mapDeviceError(err: TeamHttpError): TeamFailure {
+  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
+  if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
+  return mapHttpError(err)
+}
+
+/** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
+function nameIn(value: unknown): string | null {
+  return (typeof value === 'string' && value.trim()) || null
+}
+
+function mapProtocolError(err: unknown): TeamFailure {
+  if (err instanceof KeyringUnavailableError) return { ok: false, code: 'keyring_unavailable' }
+  if (err instanceof ProtocolError) {
+    if (err.code === 'offline_only') return { ok: false, code: 'offline_only' }
+    if (err.code === 'commit_forbidden') return { ok: false, code: 'unauthorized' }
+    if (err.code === 'chain_conflict' || err.code === 'sync_required') {
+      return { ok: false, code: 'chain_conflict' }
+    }
+    if (err.code === 'invalid_signature') return { ok: false, code: 'invalid_code' }
+    return { ok: false, code: 'validation', message: err.code }
+  }
+  return {
+    ok: false,
+    code: 'service',
+    message: err instanceof Error ? err.message : String(err),
+  }
+}
+
+function toSigningDevice(stored: StoredTeamDeviceKey): SigningDevice {
+  return {
+    seed: fromBase64(stored.seedB64),
+    secret: fromBase64(stored.secretB64),
+    sign: fromBase64(stored.signB64),
+    kem: fromBase64(stored.kemB64),
+  }
+}
+
+function envelopeMapToWire(
+  map: Map<string, Uint8Array>,
+): Array<{ deviceId: string; envelope: string }> {
+  return [...map.entries()].map(([deviceId, env]) => ({
+    deviceId,
+    envelope: toBase64(env),
+  }))
+}
+
+function deviceKindLabel(kind: number): TeamDeviceKind {
+  switch (kind) {
+    case 1:
+      return 'computer'
+    case 2:
+      return 'phone'
+    case 3:
+      return 'team-recovery'
+    case 4:
+      return 'project-recovery'
+    default:
+      return 'company-recovery'
+  }
+}
+
+function receiptKeysOf(ctx: TeamTransportContext): Uint8Array[] {
+  const out: Uint8Array[] = []
+  const candidates = [ctx.receiptPk, ...(ctx.receiptVerifyKeys ?? [])]
+  for (const raw of candidates) {
+    if (!raw) continue
+    const decoded = decodeCanonicalBase64Key32(raw)
+    if (decoded) out.push(decoded)
+  }
+  return out
+}
+
+function encodeEnvelopeJson(commit: { body: Uint8Array; signature: Uint8Array }) {
+  return {
+    body: toBase64(commit.body),
+    signature: toBase64(commit.signature),
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve()
+}
+
+/** A team's files as read, with what a sync has changed in them since. */
+interface LocalTeam {
+  secrets: StoredTeamSecrets | null
+  /** The secrets are there and the keyring would not open them. */
+  keysUnread: boolean
+  localState: StoredTeamState
+}
+
+interface SyncOutcome {
+  /** Absent for a team that is neither saved here nor known to the server. */
+  detail?: TeamDetailSnapshot
+  failure?: TeamFailure
+  /** One chain refers to a part of another that was not read yet. */
+  behind?: boolean
+}
+
+/** `requestId` is null when this computer already was in, so nothing was claimed or asked. */
+interface Joined {
+  teamId: string
+  status: 'active' | 'pending'
+  requestId: string | null
+}
+
+type Contents = Array<{ version: number; plain: Uint8Array }>
+
+/** A published record, checked against the chain that names it. */
+interface Published<T> {
+  /** Names the publication and its versions in force, to tell a saved copy of them from others. */
+  source: string
+  latest: number
+  /** Absent when it could not be read just now. */
+  value?: T
+}
+
+/** A team or project whose shared content is read: its chain, and the keys that open the content. */
+interface ContentScope {
+  projectId?: string
+  state: State
+  projectStates?: Map<number, State>
+  publications: Map<string, Map<number, Publication>>
+  /** Versions in force by record, for a project whose chain may leave some out. */
+  versions?: Map<string, number[]>
+  keys: Record<string, string>
+  readChain: () => Promise<TeamHttpResult<WireChainResponse>>
+}
+
+/** What one pass over a team has read so far. */
+interface SyncPass {
+  ctx: TeamTransportContext
+  http: TeamHttpClient
+  teamId: string
+  localState: StoredTeamState
+  team: VerifiedReplay
+  /** The team as last known, for what cannot be read now. */
+  last: TeamDetailSnapshot | null
+  names: Map<string, string>
+  /** Null while this computer may neither open nor sign anything. */
+  secrets: StoredTeamSecrets | null
+  tasks: WireRekeyTask[] | null
+  restoring: boolean
+  resync: string | undefined
+  missing: TeamHttpError[]
+  behind: boolean
+  teamScope: ContentScope | null
+  lists: Pick<StoredOfflineTeamCache, 'withdrawals' | 'activations'>
+  withdrawn: Map<string, TeamResourceWithdrawalInfo>
+  /** By project, the resource versions its activation table turns on. */
+  activeIn: Map<string, Set<string>>
+  resources: DecryptedResourceVersion[]
+}
+
+function isLocked(state: StoredTeamState, projectId?: string | null): boolean {
+  const project = projectId ? state.projectLockStates[projectId] : undefined
+  return state.lockState.level !== 'none' || (project !== undefined && project.level !== 'none')
+}
+
+/** A list as read. The server refusing it means nothing in it is ours; null means unread. */
+function itemsOf<T, R>(
+  res: TeamHttpResult<T>,
+  pick: (data: T) => R[],
+  missing: TeamHttpError[],
+): R[] | null {
+  if (res.ok) return pick(res.data)
+  if (isServerRefusal(res)) return []
+  missing.push(res)
+  return null
+}
+
+function sameBase64(a: string | undefined, b: string): boolean {
+  try {
+    return a !== undefined && equalBytes(fromBase64(a), fromBase64(b))
+  } catch {
+    return false
+  }
+}
+
+/** A request's own signed words. The server only passes them on, so what it adds must agree. */
+function readEnrollment(ctx: TeamTransportContext, teamId: string, wire: WireDeviceRequest) {
+  const request = verifyEnrollment({
+    body: fromBase64(wire.body),
+    signature: fromBase64(wire.signature),
+  })
+  const same =
+    bytesToUuid(request.instance) === ctx.instanceUuid &&
+    bytesToUuid(request.team) === teamId &&
+    bytesToUuid(request.request) === wire.requestId &&
+    bytesToUuid(request.account) === wire.accountId &&
+    bytesToUuid(deviceID(request)) === wire.deviceId
+  if (!same) throw new ProtocolError('invalid_object')
+  return request
+}
+
+/** Opens one recipient's key envelopes into `keys`. Returns the epochs that would not open. */
+async function openEnvelopes(
+  recipient: Uint8Array,
+  secret: Uint8Array,
+  chain: { state: State; keyCheckByEpoch: Map<number, Uint8Array> },
+  envelopes: readonly WireEnvelopeRecord[],
+  keys: Record<string, string>,
+): Promise<number[]> {
+  const { instance, team, project } = chain.state
+  const damaged: number[] = []
+  for (const { epoch, envelope } of envelopes) {
+    const check = chain.keyCheckByEpoch.get(epoch)
+    if (!check || keys[String(epoch)]) continue
+    try {
+      const key = await openEnvelope(
+        { instance, team, ...(project ? { project } : {}), epoch, recipient, check },
+        secret,
+        fromBase64(envelope),
+      )
+      keys[String(epoch)] = toBase64(key)
+      key.fill(0)
+    } catch {
+      damaged.push(epoch)
+    }
+  }
+  return damaged
+}
+
+const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
+  `${r.scope}:${r.resourceId}:${r.version}`
+
+/** A published record and its versions in force, with a name for exactly these. */
+function publishedAt(
+  scope: Pick<ContentScope, 'state' | 'versions'>,
+  type: 1 | 2 | 4 | 5,
+  objectId: string,
+) {
+  const key = objectKey(type, uuidToBytes(objectId))
+  const latest = scope.state.publications.get(key)
+  if (!latest) return null
+  const inForce = scope.versions ? (scope.versions.get(key) ?? []) : [latest.version]
+  const source = [latest.version, bytesToHex(latest.digest), ...inForce].join(':')
+  return { key, latest, inForce, source }
+}
+
+/** A scope's list as saved: empty when it never published one, null when a newer one is out. */
+function entriesInForce<T>(
+  saved: StoredList<T> | undefined,
+  scope: Pick<ContentScope, 'state' | 'versions'>,
+  type: 4 | 5,
+  objectId: string,
+): T[] | null {
+  const published = publishedAt(scope, type, objectId)
+  if (!published) return []
+  return saved?.source === published.source ? saved.entries : null
+}
+
+/** The content of the newest version in force, or null when none is. */
+function newest<T>(read: (plain: Uint8Array) => T) {
+  return (contents: Contents) => {
+    const last = contents.at(-1)
+    return last ? { ...read(last.plain), version: last.version } : null
+  }
+}
+
+function activationsIn(contents: Contents): ActivationTableEntry[] {
+  const last = contents.at(-1)
+  return last ? decodeActivationTable(last.plain).entries : []
+}
+
+/** What the versions in force withdraw together. */
+function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
+  const rows = new Map(
+    contents.map((c) => [c.version, cborList(cborMap(decode(c.plain, true), [0]).get(0))]),
+  )
+  const merged = mergeWithdrawals([...rows.keys()], rows)
+  return decodeWithdrawalList(encode(fields(merged), true)).entries
+}
+
+/** Files a list just read. False when one is out that this computer has not read. */
+function keepList<T>(
+  store: Record<string, StoredList<T>>,
+  key: string,
+  read: Published<T[]> | null,
+): boolean {
+  if (!read) {
+    delete store[key]
+    return true
+  }
+  if (read.value) store[key] = { source: read.source, entries: read.value }
+  return store[key]?.source === read.source
+}
+
+/** Notes what a scope's list withdraws. A stop replaces an entry that only blocks new use. */
+function addWithdrawn(pass: SyncPass, from: string): void {
+  for (const entry of pass.lists.withdrawals[from]?.entries ?? []) {
+    const key = resourceKey(entry)
+    if (pass.withdrawn.has(key) && entry.mode !== 'security-stop') continue
+    const { reason, mode } = entry
+    pass.withdrawn.set(key, { reason, mode, fromScope: from === 'team' ? 'team' : 'project' })
+  }
+}
+
+function addActive(pass: SyncPass, projectId: string): void {
+  const entries = pass.lists.activations[projectId]?.entries ?? []
+  pass.activeIn.set(projectId, new Set(entries.map((e) => `${resourceKey(e)}:${e.digestHex}`)))
+}
+
+/** Nothing counts as in use in a team or project that is paused. */
+function applyLocks(detail: TeamDetailSnapshot, state: StoredTeamState): TeamDetailSnapshot {
+  return {
+    ...detail,
+    summary: { ...detail.summary, lockState: state.lockState },
+    projects: detail.projects.map((p) => ({
+      ...p,
+      lockState: state.projectLockStates[p.projectId] ?? { level: 'none' },
+    })),
+    resources: detail.resources.map((r) => {
+      const activeProjectIds = (r.activeProjectIds ?? []).filter((id) => !isLocked(state, id))
+      return { ...r, activeProjectIds, active: activeProjectIds.length > 0 }
+    }),
+  }
+}
+
+/** What may be saved: invite links and safety codes are only for the run that made them. */
+function withoutCodes(detail: TeamDetailSnapshot): TeamDetailSnapshot {
+  return {
+    ...detail,
+    invites: detail.invites.map((invite) => ({
+      ...invite,
+      webLink: '',
+      nativeLink: null,
+      fourPartCode: null,
+    })),
+    enrollmentRequests: detail.enrollmentRequests.map((r) => ({ ...r, safetyCode: null })),
+    myPendingEnrollment: null,
+  }
+}
+
+/** A listed project of which nothing has been read yet. */
+function unreadProject(teamId: string, projectId: string): TeamProjectSummary {
+  return {
+    projectId,
+    teamId,
+    code: '',
+    name: null,
+    description: null,
+    myRole: null,
+    leadCount: 0,
+    memberCount: 0,
+    leaderless: false,
+    empty: false,
+    members: [],
+    hasProjectRecovery: false,
+    projectRecoveryCustodianId: null,
+    projectRecoveryCustodianName: null,
+    chainSeq: 0,
+    keyEpoch: 0,
+    rekeyPending: false,
+    recovering: false,
+    writesPaused: true,
+    markedPublicationsCount: 0,
+    repo: null,
+    localBinding: null,
+    activeResourcesCount: 0,
+    lockState: { level: 'none' },
+  }
+}
+
+export class TeamManager {
+  private activeTeamId: string | null = null
+  private keyringAvailable = true
+  private details = new Map<string, TeamDetailSnapshot>()
+  private teamLists = new Map<string, 'read' | 'failed'>()
+  /** Maps teamId -> owning instanceId for quick command routing. */
+  private teamInstances = new Map<string, string>()
+  /** Ephemeral in-memory cache of one-time web invite links returned by `POST T/invites`. */
+  private recentInviteLinks = new Map<string, string>()
+  /** Ephemeral recovery code seeds kept strictly in memory until confirmed or cancelled. */
+  private recoveryDrafts = new Map<string, RecoveryDraft>()
+  private queues = new Map<string, Promise<unknown>>()
+  private knownAccounts = ''
+  private retry: ReturnType<typeof setTimeout> | null = null
+  private readonly now: () => number
+  private readonly rekeyJitterMs: number
+
+  constructor(private readonly options: TeamManagerOptions) {
+    this.now = options.now ?? Date.now
+    this.rekeyJitterMs = options.rekeyJitterMs ?? 3_000
+  }
+
+  private emit(): void {
+    this.options.changed(this.snapshot())
+  }
+
+  /** Runs one action on a team in its turn. What it throws comes back as a failure. */
+  async act<T>(
+    teamId: string,
+    run: () => Promise<TeamActionResult<T>>,
+  ): Promise<TeamActionResult<T>> {
+    try {
+      return await this.exclusive(teamId, run)
+    } catch (err) {
+      return mapProtocolError(err)
+    }
+  }
+
+  /**
+   * Runs one team's work after what is already queued for it. A sync and an action both read the
+   * team's files and later write them whole, so side by side one would undo the other, a new device
+   * key included. Creating, joining and the full sync take it themselves. Every other method that
+   * names a team expects its caller to, through `act`, because taking it twice never ends.
+   */
+  private exclusive<T>(teamId: string, run: () => Promise<T>): Promise<T> {
+    const result = (this.queues.get(teamId) ?? Promise.resolve()).then(run)
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.queues.set(teamId, settled)
+    void settled.then(() => {
+      if (this.queues.get(teamId) === settled) this.queues.delete(teamId)
+    })
+    return result
+  }
+
+  snapshot(): TeamsSnapshot {
+    const teams: TeamSummary[] = []
+    const byTeamId: Record<string, TeamDetailSnapshot> = {}
+    for (const [teamId, detail] of this.details.entries()) {
+      teams.push(detail.summary)
+      byTeamId[teamId] = detail
+    }
+    teams.sort((a, b) => a.name.localeCompare(b.name))
+    return {
+      activeTeamId: this.activeTeamId,
+      keyringAvailable: this.keyringAvailable,
+      isWebShrinkOnly: false,
+      teamLists: Object.fromEntries(this.teamLists),
+      teams,
+      byTeamId,
+    }
+  }
+
+  setActiveTeam(teamId: string | null): TeamsSnapshot {
+    this.activeTeamId = teamId && this.details.has(teamId) ? teamId : null
+    this.emit()
+    return this.snapshot()
+  }
+
+  async refreshKeyringStatus(): Promise<boolean> {
+    this.keyringAvailable = await canProtectSecrets(this.options.cipher)
+    return this.keyringAvailable
+  }
+
+  private async ensureKeyring(): Promise<boolean> {
+    const ok = await this.refreshKeyringStatus()
+    return ok
+  }
+
+  private cleanupExpiredDrafts(): void {
+    const cutoff = this.now() - DRAFT_TTL_MS
+    for (const [token, draft] of this.recoveryDrafts.entries()) {
+      if (draft.createdAt < cutoff) {
+        draft.seed.fill(0)
+        this.recoveryDrafts.delete(token)
+      }
+    }
+  }
+
+  /** Generates a one-time YTRK (kind 3) or YPRK (kind 4) draft and 4 random verification groups. */
+  async prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>> {
+    this.cleanupExpiredDrafts()
+    if (!(await this.ensureKeyring())) {
+      return { ok: false, code: 'keyring_unavailable' }
+    }
+    const seed = randomBytes(32)
+    const derived = recovery(seed, kind)
+    const fp = fingerprint({ sign: derived.sign, kem: derived.kem })
+    derived.signSeed.fill(0)
+    derived.secret.fill(0)
+
+    const code = recoveryCode(seed, kind)
+    const verifyGroups = pickRecoveryVerifyGroups(code)
+    const draftToken = generateUuidV4()
+    this.recoveryDrafts.set(draftToken, {
+      kind,
+      seed,
+      code,
+      verifyGroups,
+      createdAt: this.now(),
+    })
+    return {
+      ok: true,
+      data: { code, fingerprint: fp, verifyGroups, draftToken },
+    }
+  }
+
+  cancelRecoveryDraft(draftToken: string): void {
+    const draft = this.recoveryDrafts.get(draftToken)
+    if (draft) {
+      draft.seed.fill(0)
+      this.recoveryDrafts.delete(draftToken)
+    }
+  }
+
+  private consumeRecoveryDraft(
+    draftToken: string,
+    expectedKind: 3 | 4,
+    confirmedGroups: ReadonlyArray<{ index: number; value: string }>,
+  ): { ok: true; seed: Uint8Array } | { ok: false; code: TeamErrorCode } {
+    this.cleanupExpiredDrafts()
+    const draft = this.recoveryDrafts.get(draftToken)
+    if (!draft || draft.kind !== expectedKind) {
+      return { ok: false, code: 'invalid_code' }
+    }
+    if (!verifyRecoveryGroups(draft.code, confirmedGroups)) {
+      return { ok: false, code: 'invalid_code' }
+    }
+    const seedCopy = Uint8Array.from(draft.seed)
+    draft.seed.fill(0)
+    this.recoveryDrafts.delete(draftToken)
+    return { ok: true, seed: seedCopy }
+  }
+
+  /** The account a team belongs to, for what needs only the files here. */
+  private accountOf(teamId: string): TeamAccount | undefined {
+    const instanceId = this.teamInstances.get(teamId)
+    return this.options.listAccounts().find((a) => a.instanceId === instanceId)
+  }
+
+  private async resolveTeamContext(
+    teamId: string,
+    explicitInstanceId?: string,
+  ): Promise<{ ctx: TeamTransportContext; http: TeamHttpClient } | null> {
+    const instanceId = explicitInstanceId ?? this.teamInstances.get(teamId)
+    if (!instanceId) return null
+    const ctx = await this.options.resolveTransport(instanceId)
+    if (!ctx) return null
+    return { ctx, http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher) }
+  }
+
+  /**
+   * What an action needs that signs for a team: a connection, this device, and no pause. `repair`
+   * is for rotating keys, which is how a damaged key envelope is replaced.
+   */
+  private async openToSign(
+    teamId: string,
+    projectId?: string | null,
+    repair = false,
+  ): Promise<
+    | {
+        ok: true
+        ctx: TeamTransportContext
+        http: TeamHttpClient
+        secrets: StoredTeamSecrets & { device: StoredTeamDeviceKey }
+        localState: StoredTeamState
+      }
+    | TeamFailure
+  > {
+    if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const { ctx, http } = resolved
+    const { secrets, keysUnread, localState } = await this.readLocal(ctx, teamId)
+    if (keysUnread) return { ok: false, code: 'keyring_unavailable' }
+    const device = secrets?.device
+    if (!secrets || !device) return { ok: false, code: 'unauthorized' }
+    const repairable = repair && localState.lockState.reasonCode === 'invalid_envelope'
+    if (localState.method4Confirmation || (isLocked(localState, projectId) && !repairable)) {
+      return { ok: false, code: 'scope_locked' }
+    }
+    return { ok: true, ctx, http, secrets: { ...secrets, device }, localState }
+  }
+
+  /** Replays stored commits with mandatory receipt verification to derive authoritative chain state. */
+  private replayTeamChain(
+    ctx: TeamTransportContext,
+    teamId: string,
+    commits: readonly StoredChainCommit[],
+  ): VerifiedReplay {
+    const mode: 1 | 2 = ctx.mode === 'hosted' ? 1 : 2
+    const receiptPks = receiptKeysOf(ctx)
+    if (commits.length > 0 && receiptPks.length === 0) {
+      throw new ProtocolError('invalid_receipt')
+    }
+    let state = initial(
+      { instance: uuidToBytes(ctx.instanceUuid), team: uuidToBytes(teamId) },
+      mode,
+    )
+    const verified: Verified[] = []
+    const accountBySeq = new Map<number, Uint8Array | undefined>()
+    const keyCheckByEpoch = new Map<number, Uint8Array>()
+    const statesBySeq = new Map<number, State>()
+    const publicationsByVersion = new Map<string, Map<number, Publication>>()
+    const hadRevokedAllDevices = new Set<string>()
+    const allDevicesResetAccounts = new Set<string>()
+    let companyTransferNotice: VerifiedReplay['companyTransferNotice'] = null
+
+    for (const row of commits) {
+      const rawBody = fromBase64(row.bodyB64)
+      const rawSig = fromBase64(row.signatureB64)
+      const rawReceipt = fromBase64(row.receiptB64)
+      const parsed = parseCommit(rawBody)
+      const commitHash = digest('commit-hash', rawBody)
+      if (parsed.seq !== row.seq || !equalBytes(fromBase64(row.hashB64), commitHash)) {
+        throw new ProtocolError('chain_conflict')
+      }
+      const signerDev = state.devices.get(bytesToHex(parsed.signer))
+      const signerAccount =
+        signerDev && signerDev.kind <= 2 && signerDev.account
+          ? hexToBytes(signerDev.account)
+          : undefined
+      const prevOwnerHex = state.owner
+
+      // Enforce discovery mode & recovery consistency at genesis.
+      if (parsed.seq === 0 && parsed.ops[0]?.code === 1) {
+        if (ctx.mode === 'hosted' && parsed.ops[0].recovery === 2) {
+          throw new ProtocolError('commit_forbidden')
+        }
+      }
+
+      const next = receive(state, { body: rawBody, signature: rawSig }, rawReceipt, receiptPks)
+
+      // Record historical control-object publications keyed by (type, id) -> version -> Publication.
+      for (const op of parsed.ops) {
+        if (op.code === 9) {
+          const pk = objectKey(op.type, op.target)
+          const pub = next.publications.get(pk)
+          if (pub) {
+            const byVer = publicationsByVersion.get(pk) ?? new Map<number, Publication>()
+            byVer.set(op.version, pub)
+            publicationsByVersion.set(pk, byVer)
+          }
+        }
+      }
+
+      // Detect a kind-5 company recovery owner transfer for prominent member notice.
+      if (signerDev?.kind === 5) {
+        const op5 = parsed.ops.find((o) => o.code === 5)
+        if (op5 && op5.code === 5) {
+          companyTransferNotice = {
+            fromHex: prevOwnerHex,
+            toHex: bytesToHex(op5.target),
+            seq: parsed.seq,
+          }
+        }
+      }
+
+      // Detect a full device replacement (member had >=1 device, then 0 active devices, then added via 3/4/5).
+      for (const op of parsed.ops) {
+        if (op.code === 7) {
+          const targetDev = state.devices.get(bytesToHex(op.target))
+          if (targetDev && targetDev.kind <= 2 && targetDev.account) {
+            const remaining = [...next.devices.values()].filter(
+              (d) => !d.revoked && d.kind <= 2 && d.account === targetDev.account,
+            ).length
+            if (remaining === 0) hadRevokedAllDevices.add(targetDev.account)
+          }
+        }
+        if (op.code === 6 && op.kind <= 2 && op.target && [3, 4, 5].includes(op.method)) {
+          const acctHex = bytesToHex(op.target)
+          if (hadRevokedAllDevices.has(acctHex)) {
+            allDevicesResetAccounts.add(acctHex)
+          }
+        }
+      }
+
+      verified.push({ commit: parsed, hash: commitHash, account: signerAccount })
+      accountBySeq.set(parsed.seq, signerAccount)
+      statesBySeq.set(parsed.seq, next)
+      if (next.epoch > 0 && next.check) {
+        keyCheckByEpoch.set(next.epoch, next.check)
+      }
+      state = next
+    }
+
+    return {
+      state,
+      verified,
+      accountBySeq,
+      keyCheckByEpoch,
+      statesBySeq,
+      publicationsByVersion,
+      allDevicesResetAccounts,
+      companyTransferNotice,
+    }
+  }
+
+  private replayProjectChain(
+    ctx: TeamTransportContext,
+    teamId: string,
+    projectId: string,
+    commits: readonly StoredChainCommit[],
+    team: VerifiedReplay,
+  ): ProjectReplay {
+    const mode: 1 | 2 = ctx.mode === 'hosted' ? 1 : 2
+    const receiptPks = receiptKeysOf(ctx)
+    if (commits.length > 0 && receiptPks.length === 0) {
+      throw new ProtocolError('invalid_receipt')
+    }
+    let state = initial(
+      {
+        instance: uuidToBytes(ctx.instanceUuid),
+        team: uuidToBytes(teamId),
+        project: uuidToBytes(projectId),
+      },
+      mode,
+    )
+    const verified: Verified[] = []
+    const keyCheckByEpoch = new Map<number, Uint8Array>()
+    const statesBySeq = new Map<number, State>()
+    const publicationsByVersion = new Map<string, Map<number, Publication>>()
+
+    for (const row of commits) {
+      const rawBody = fromBase64(row.bodyB64)
+      const rawSig = fromBase64(row.signatureB64)
+      const rawReceipt = fromBase64(row.receiptB64)
+      const parsed = parseCommit(rawBody)
+      const commitHash = digest('commit-hash', rawBody)
+      if (parsed.seq !== row.seq || !equalBytes(fromBase64(row.hashB64), commitHash)) {
+        throw new ProtocolError('chain_conflict')
+      }
+      const teamRefSeq = parsed.teamHead?.[0]
+      if (teamRefSeq === undefined) throw new ProtocolError('chain_conflict')
+      const teamSnapshot = team.statesBySeq.get(teamRefSeq)
+      if (!teamSnapshot) throw new ProtocolError('sync_required')
+      const signerDev =
+        teamSnapshot.devices.get(bytesToHex(parsed.signer)) ??
+        state.devices.get(bytesToHex(parsed.signer))
+      const signerAccount =
+        signerDev && signerDev.kind <= 2 && signerDev.account
+          ? hexToBytes(signerDev.account)
+          : undefined
+
+      const next = receive(
+        state,
+        { body: rawBody, signature: rawSig },
+        rawReceipt,
+        receiptPks,
+        teamSnapshot,
+      )
+
+      for (const op of parsed.ops) {
+        if (op.code === 28) {
+          const pk = objectKey(op.type, op.target)
+          const pub = next.publications.get(pk)
+          if (pub) {
+            const byVer = publicationsByVersion.get(pk) ?? new Map<number, Publication>()
+            byVer.set(op.version, pub)
+            publicationsByVersion.set(pk, byVer)
+          }
+        }
+      }
+
+      verified.push({
+        commit: parsed,
+        hash: commitHash,
+        account: signerAccount,
+      })
+      if (next.epoch > 0 && next.check) {
+        keyCheckByEpoch.set(next.epoch, next.check)
+      }
+      statesBySeq.set(row.seq, next)
+      state = next
+    }
+
+    return {
+      state,
+      verified,
+      keyCheckByEpoch,
+      statesBySeq,
+      publicationsByVersion,
+      effective: verified.length > 0 ? effective(verified, team.verified) : null,
+    }
+  }
+
+  /** Reads every envelope of a device, page by page. `failed` is set when a page did not come. */
+  private async fetchAllEnvelopes(
+    readPage: EnvelopePageReader,
+  ): Promise<{ envelopes: WireEnvelopeRecord[]; failed: TeamHttpError | null }> {
+    const envelopes: WireEnvelopeRecord[] = []
+    let cursor = 1
+    while (true) {
+      const res = await readPage(cursor)
+      if (!res.ok) return { envelopes, failed: res }
+      envelopes.push(...res.data.envelopes)
+      const next = res.data.nextEpoch
+      if (next === undefined || next <= cursor || res.data.envelopes.length === 0) break
+      cursor = next
+    }
+    return { envelopes, failed: null }
+  }
+
+  /** Reads a control object using type-specific cloud routes, querying `/versions/{v}` for history. */
+  private async fetchControlObjectVersion(
+    http: TeamHttpClient,
+    teamId: string,
+    projectId: string | undefined,
+    type: 1 | 2 | 4 | 5,
+    objectId: string,
+    version: number,
+    latestVersion: number,
+  ): Promise<TeamHttpResult<WireObjectRecord>> {
+    const readType = (ver?: number) => {
+      if (type === 5 && !projectId) return http.getTeamWithdrawals(teamId, ver)
+      if (!projectId) return http.getTeamWithdrawals(teamId, ver)
+      if (type === 1) return http.getProjectMetadata(teamId, projectId, ver)
+      if (type === 2) return http.getProjectRepo(teamId, projectId, objectId, ver)
+      if (type === 4) return http.getProjectActivations(teamId, projectId, ver)
+      return http.getProjectWithdrawals(teamId, projectId, ver)
+    }
+    if (version === latestVersion) {
+      const latestRes = await readType(undefined)
+      if (!latestRes.ok) return latestRes
+      if (latestRes.data.version === version) return latestRes
+      if (latestRes.data.version > version) {
+        return readType(version)
+      }
+      // Server returned an older version than the chain's latest publication.
+      return { ok: false, status: 409, errorCode: 'version_rollback', fromServer: true }
+    }
+    return readType(version)
+  }
+
+  private async raiseScopeAlarm(
+    ctx: TeamTransportContext,
+    _http: TeamHttpClient,
+    teamId: string,
+    localState: StoredTeamState,
+    reasonCode: string,
+    messageText: string,
+    projectId?: string,
+    head?: Head,
+  ): Promise<void> {
+    const lock: TeamScopeLockState = {
+      level: 'alarm',
+      reasonCode,
+      message: messageText,
+      detectedAt: this.now(),
+    }
+    if (projectId) {
+      localState.projectLockStates[projectId] = lock
+    } else {
+      localState.lockState = lock
+    }
+    await this.saveState(ctx, teamId, localState)
+    const shown = this.details.get(teamId)
+    if (shown) this.show(applyLocks(shown, localState))
+    this.options.log.warn('Team security alarm triggered', {
+      teamId,
+      projectId,
+      reasonCode,
+      headSeq: head?.[0],
+    })
+  }
+
+  /** Creates a new team with verified 4-group YTRK backup, genesis commit, and epoch-1 envelopes. */
+  createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>> {
+    const teamId = generateUuidV4()
+    return this.exclusive(teamId, () => this.createTeamAs(teamId, input))
+  }
+
+  private async createTeamAs(
+    teamId: string,
+    input: CreateTeamInput,
+  ): Promise<TeamActionResult<{ teamId: string }>> {
+    if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
+    const name = input.name.trim()
+    if (!name || name.length > 100)
+      return { ok: false, code: 'validation', message: 'Invalid team name' }
+
+    const ctx = await this.options.resolveTransport(input.instanceId)
+    if (!ctx) return { ok: false, code: 'unauthorized' }
+    if (input.recoveryMode === 'company') {
+      if (
+        ctx.mode !== 'self-hosted' ||
+        ctx.recovery !== 'company-optional' ||
+        !ctx.companyRecoveryKey
+      ) {
+        return {
+          ok: false,
+          code: 'unauthorized',
+          message: 'Company recovery is not available on this server',
+        }
+      }
+      if (input.verifiedCompanyFingerprint?.trim() !== ctx.companyRecoveryKey.fingerprint) {
+        return { ok: false, code: 'invalid_code', message: 'Company recovery fingerprint mismatch' }
+      }
+    }
+
+    const draft = this.consumeRecoveryDraft(input.recoveryDraftToken, 3, input.confirmedGroups)
+    if (!draft.ok) return draft
+
+    const ownerDevice = generateDevice()
+    const ownerDeviceId = bytesToUuid(deviceID(ownerDevice))
+    const companyRecoveryKeys: Keys | undefined =
+      input.recoveryMode === 'company' && ctx.companyRecoveryKey
+        ? {
+            sign: fromBase64(ctx.companyRecoveryKey.signPk),
+            kem: fromBase64(ctx.companyRecoveryKey.kemPk),
+          }
+        : undefined
+
+    try {
+      const genesis = await buildTeamGenesisCommit({
+        instanceId: ctx.instanceUuid,
+        teamId,
+        mode: ctx.mode === 'hosted' ? 1 : 2,
+        recoveryMode: input.recoveryMode === 'company' ? 2 : 1,
+        ownerAccountId: ctx.accountId,
+        ownerDevice,
+        ownerDeviceKind: 1,
+        teamRecoverySeed: draft.seed,
+        companyRecoveryKeys,
+      })
+
+      const receiptPks = receiptKeysOf(ctx)
+      if (receiptPks.length === 0) {
+        return { ok: false, code: 'service' }
+      }
+
+      const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
+      const res = await http.createTeam({
+        id: teamId,
+        name,
+        recovery: input.recoveryMode,
+        teamCommit: encodeEnvelopeJson(genesis),
+        teamEnvelopes: envelopeMapToWire(genesis.envelopes),
+      })
+      if (!res.ok) return mapHttpError(res)
+
+      const commitHash = digest('commit-hash', genesis.body)
+      receive(
+        initial(
+          { instance: uuidToBytes(ctx.instanceUuid), team: uuidToBytes(teamId) },
+          ctx.mode === 'hosted' ? 1 : 2,
+        ),
+        { body: genesis.body, signature: genesis.signature },
+        fromBase64(res.data.receipt),
+        receiptPks,
+      )
+
+      const secrets = emptyTeamSecrets()
+      secrets.device = {
+        deviceId: ownerDeviceId,
+        kind: 1,
+        seedB64: toBase64(ownerDevice.seed),
+        secretB64: toBase64(ownerDevice.secret),
+        signB64: toBase64(ownerDevice.sign),
+        kemB64: toBase64(ownerDevice.kem),
+      }
+      secrets.teamKeys['1'] = toBase64(genesis.epochKey)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        this.options.cipher,
+        secrets,
+      )
+
+      const localState = await readTeamState(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+      )
+      localState.teamChain = [
+        {
+          seq: 0,
+          hashB64: toBase64(commitHash),
+          bodyB64: toBase64(genesis.body),
+          signatureB64: toBase64(genesis.signature),
+          receiptB64: res.data.receipt,
+        },
+      ]
+      await writeTeamState(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        localState,
+      )
+
+      this.teamInstances.set(teamId, ctx.instanceId)
+      await this.syncTeam(ctx.instanceId, teamId)
+      this.activeTeamId = teamId
+      this.emit()
+      return { ok: true, data: { teamId } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      draft.seed.fill(0)
+      ownerDevice.seed.fill(0)
+      ownerDevice.secret.fill(0)
+    }
+  }
+
+  /** Syncs again when an account was added, left, or signed in or out since the last call. */
+  accountsChanged(): void {
+    const accounts = this.options.listAccounts()
+    const known = accounts.map((a) => [a.instanceId, a.accountId, a.access].join(' ')).join('\n')
+    if (known === this.knownAccounts) return
+    this.knownAccounts = known
+    this.teamLists.clear()
+    void this.syncAllTeams()
+  }
+
+  /** Asks again in a while, since nothing tells when a server can be reached again. */
+  private retryLater(): void {
+    this.retry ??= setTimeout(() => {
+      this.retry = null
+      const waiting = new Set<string>()
+      for (const [instanceId, state] of this.teamLists) {
+        if (state === 'failed') waiting.add(instanceId)
+      }
+      for (const { summary } of this.details.values()) {
+        const { instanceId, connection } = summary
+        if (connection === 'offline' || connection === 'partial') waiting.add(instanceId)
+      }
+      for (const account of this.options.listAccounts()) {
+        if (waiting.has(account.instanceId)) void this.syncAccount(account)
+      }
+    }, RETRY_MS)
+    this.retry.unref()
+  }
+
+  /** Syncs the teams of every known account. One that cannot be reached shows what was saved. */
+  async syncAllTeams(): Promise<TeamsSnapshot> {
+    await this.refreshKeyringStatus()
+    const accounts = this.options.listAccounts()
+    for (const [teamId, { summary }] of this.details) {
+      const known = accounts.some(
+        (a) => a.instanceId === summary.instanceId && a.accountId === summary.myAccountId,
+      )
+      if (!known) this.forgetTeam(teamId)
+    }
+    await Promise.all(accounts.map((account) => this.syncAccount(account)))
+    this.emit()
+    return this.snapshot()
+  }
+
+  private async syncAccount(account: TeamAccount): Promise<void> {
+    const { instanceId, storageKey, accountId } = account
+    const saved = await listLocalTeamIds(this.options.userDataPath, storageKey, accountId)
+    const each = async (teamId: string, run: () => Promise<unknown>) => {
+      try {
+        await this.exclusive(teamId, run)
+      } catch (err) {
+        this.options.log.warn('Team sync failed', { teamId, error: String(err) })
+      }
+    }
+    const showSaved = (teamId: string, connection: TeamConnection) =>
+      each(teamId, async () => {
+        this.teamInstances.set(teamId, instanceId)
+        const local = await this.readLocal(account, teamId)
+        this.show(this.savedDetail(account, teamId, local, connection))
+      })
+
+    // An unreachable server takes long to give up on, so what is saved shows before it is asked.
+    const closed = account.access === 'closed'
+    for (const teamId of saved) {
+      if (this.details.has(teamId) && !closed) continue
+      await showSaved(teamId, account.access === 'signed-out' ? 'signed-out' : 'online')
+    }
+    if (closed) return
+    const ctx = await this.options.resolveTransport(instanceId)
+    if (ctx && ctx.accountId !== accountId) return
+    const list = ctx && (await new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams())
+    if (account.access === 'open') {
+      this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
+      if (!list?.ok) this.retryLater()
+    }
+    if (list && !list.ok && list.status === 0) {
+      for (const teamId of saved) await showSaved(teamId, 'offline')
+      return
+    }
+    const listed = list?.ok ? list.data.teams : null
+    for (const teamId of new Set([...(listed ?? []).map((t) => t.id), ...saved])) {
+      await each(teamId, () => this.syncTeam(instanceId, teamId, listed))
+    }
+  }
+
+  /**
+   * Brings one team up to date: its chain first, then this computer's place in it, its keys, and
+   * last the content they open. What cannot be read just now stays as it was last known.
+   *
+   * `listed` is the account's team list when the caller has read it, `null` when it did not come.
+   * `resync` names the team or project whose lock goes once its record has been checked again.
+   */
+  async syncTeam(
+    instanceId: string,
+    teamId: string,
+    listed?: readonly WireTeamSummary[] | null,
+    resync?: string,
+  ): Promise<TeamActionResult<TeamDetailSnapshot>> {
+    const account = this.options.listAccounts().find((a) => a.instanceId === instanceId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    this.teamInstances.set(teamId, instanceId)
+    try {
+      let outcome = await this.syncPass(account, teamId, listed, resync)
+      // A commit made between two reads leaves one chain referring to more than was read.
+      if (outcome.behind) outcome = await this.syncPass(account, teamId, listed, resync)
+      const { detail, failure } = outcome
+      if (detail) this.show(detail)
+      else this.forgetTeam(teamId)
+      if (failure || !detail) return failure ?? { ok: false, code: 'not_found' }
+      return { ok: true, data: detail }
+    } catch (err) {
+      this.options.log.warn('Team sync failed', { teamId, error: String(err) })
+      return mapProtocolError(err)
+    }
+  }
+
+  private async syncPass(
+    account: TeamAccount,
+    teamId: string,
+    listed: readonly WireTeamSummary[] | null | undefined,
+    resync: string | undefined,
+  ): Promise<SyncOutcome> {
+    const local = await this.readLocal(account, teamId)
+    const { localState } = local
+    const asSaved = (connection: TeamConnection, failure?: TeamFailure): SyncOutcome => ({
+      detail: this.savedDetail(account, teamId, local, connection),
+      failure,
+    })
+
+    const ctx = await this.options.resolveTransport(account.instanceId)
+    if (!ctx || ctx.accountId !== account.accountId) {
+      return account.access === 'signed-out'
+        ? asSaved('signed-out', { ok: false, code: 'unauthorized' })
+        : asSaved('offline', { ok: false, code: 'network' })
+    }
+    // Without its receipt keys nothing this server says can be checked, which is no failed check.
+    if (receiptKeysOf(ctx).length === 0) return asSaved('offline', { ok: false, code: 'service' })
+
+    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true)
+    const [teams, pulled] = await Promise.all([
+      listed === undefined
+        ? http.listTeams().then((res) => (res.ok ? res.data.teams : null))
+        : listed,
+      this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
+    ])
+    const meta = teams?.find((t) => t.id === teamId)
+    if (!pulled.ok) {
+      // A refusal alone says nothing about a removal: the account's own list has to agree.
+      const out = isServerRefusal(pulled) && teams !== null && !meta
+      if (!out) {
+        const signedOut = pulled.fromServer && pulled.status === 401
+        return asSaved(signedOut ? 'signed-out' : 'offline', mapHttpError(pulled))
+      }
+      const { secrets, keysUnread } = local
+      const saved = secrets || keysUnread || localState.teamChain.length > 0
+      if (!saved && !localState.removedInfo) return {}
+      if (!this.isJoining(ctx, teamId, local)) return this.leaveTeam(ctx, teamId)
+    }
+
+    const chain = pulled.ok ? pulled.chain : localState.teamChain
+    const replay = await this.acceptTeamChain(ctx, http, teamId, localState, chain)
+    if (!replay) return asSaved('online')
+    localState.removedInfo = null
+    if (resync === teamId && localState.lockState.level === 'locked') {
+      localState.lockState = { level: 'none' }
+    }
+    if (meta) localState.cachedTeamName = meta.name
+
+    if (!(await this.takeApproval(ctx, http, teamId, local, replay))) return asSaved('online')
+    if (local.secrets?.device) {
+      const own = replay.state.devices.get(bytesToHex(uuidToBytes(local.secrets.device.deviceId)))
+      if (own?.revoked) return this.leaveTeam(ctx, teamId)
+      if (!own && localState.lockState.level === 'none') {
+        // The keys held here prove the record was longer once. One that was cut short is no proof
+        // of a removal, and these may be the only keys left.
+        localState.lockState = {
+          level: 'locked',
+          reasonCode: 'device_missing',
+          detectedAt: this.now(),
+        }
+      }
+    }
+    await this.saveState(ctx, teamId, localState)
+    return this.readTeam({ ctx, http, teamId, local, replay, teams, resync })
+  }
+
+  /** Forgets a team this account or computer is no longer in, except for the notice of it. */
+  private async leaveTeam(ctx: TeamTransportContext, teamId: string): Promise<SyncOutcome> {
+    return { detail: this.removedDetail(ctx, teamId, await this.wipe(ctx, teamId, true)) }
+  }
+
+  /**
+   * Whether this account only asked to join and never was in, so that a refusal ends the request and
+   * is no removal. Without the keyring the request itself cannot be read; the chain still tells.
+   */
+  private isJoining(ctx: TeamTransportContext, teamId: string, local: LocalTeam): boolean {
+    const asked = local.secrets
+      ? Boolean(local.secrets.pendingEnrollment && !local.secrets.device)
+      : local.keysUnread
+    if (!asked || local.localState.removedInfo) return false
+    try {
+      const { members } = this.replayTeamChain(ctx, teamId, local.localState.teamChain).state
+      return !members.has(bytesToHex(uuidToBytes(ctx.accountId)))
+    } catch {
+      return true
+    }
+  }
+
+  /**
+   * Takes this computer into the team once the device it asked for is on the checked chain. False
+   * when that approval cannot be trusted: its keys are gone then and the team is paused.
+   */
+  private async takeApproval(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    local: LocalTeam,
+    replay: VerifiedReplay,
+  ): Promise<boolean> {
+    const { secrets, localState } = local
+    const pending = secrets?.pendingEnrollment
+    if (!secrets || !pending || secrets.device) return true
+    const entry = replay.state.devices.get(bytesToHex(uuidToBytes(pending.deviceId)))
+    if (!entry || entry.revoked) return true
+
+    let fault = this.approvalFault(pending, replay)
+    if (!fault && pending.method4Preview) {
+      const { recovery: previewRecovery, companyFingerprint } = pending.method4Preview
+      const verifiedRecovery = replay.state.recovery === 2 ? 'company' : 'members-only'
+      const kind5 = [...replay.state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
+      const verifiedFingerprint = kind5 ? fingerprint({ sign: kind5.sign, kem: kind5.kem }) : null
+      const mismatch =
+        previewRecovery !== verifiedRecovery || companyFingerprint !== verifiedFingerprint
+      localState.method4Confirmation = {
+        previewRecovery,
+        previewCompanyFingerprint: companyFingerprint,
+        verifiedRecovery,
+        verifiedCompanyFingerprint: verifiedFingerprint,
+        mismatch,
+      }
+      if (mismatch) fault = 'preview_mismatch'
+    }
+    if (fault) {
+      const message = 'The approval of this computer does not match what was checked before.'
+      const { head } = replay.state
+      await this.raiseScopeAlarm(ctx, http, teamId, localState, fault, message, undefined, head)
+      await this.wipe(ctx, teamId, false)
+      local.secrets = null
+      await this.saveState(ctx, teamId, localState)
+      return false
+    }
+    const { deviceId, kind, seedB64, secretB64, signB64, kemB64 } = pending
+    secrets.device = { deviceId, kind, seedB64, secretB64, signB64, kemB64 }
+    secrets.pendingEnrollment = null
+    await this.saveSecrets(ctx, teamId, secrets)
+    return true
+  }
+
+  /**
+   * Why the approval on the chain cannot be trusted, or null. The entry the invite named must be on
+   * the chain, and an approval by safety code must be signed by the device that code came from.
+   */
+  private approvalFault(
+    pending: StoredPendingEnrollment,
+    replay: VerifiedReplay,
+  ): 'anchor_mismatch' | 'invalid_signature' | 'preview_mismatch' | null {
+    const { inviteAnchor, lockedApproverDeviceId, lockedApproverSignB64 } = pending
+    if (inviteAnchor) {
+      const named = replay.verified[inviteAnchor.seq]
+      if (!named || !equalBytes(named.hash, fromBase64(inviteAnchor.hashB64))) {
+        return 'anchor_mismatch'
+      }
+    }
+    for (const { commit } of replay.verified) {
+      for (const op of commit.ops) {
+        if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== pending.deviceId) continue
+        if (!lockedApproverDeviceId || !lockedApproverSignB64) {
+          const byCode = Boolean(pending.method4Preview) || op.method === 2 || op.method === 4
+          return byCode ? 'invalid_signature' : null
+        }
+        const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
+        return signer &&
+          bytesToUuid(commit.signer) === lockedApproverDeviceId &&
+          equalBytes(signer.sign, fromBase64(lockedApproverSignB64))
+          ? null
+          : 'invalid_signature'
+      }
+    }
+    return 'invalid_signature'
+  }
+
+  /** Reads what a checked chain leads to: keys, people, requests, projects and shared content. */
+  private async readTeam(read: {
+    ctx: TeamTransportContext
+    http: TeamHttpClient
+    teamId: string
+    local: LocalTeam
+    replay: VerifiedReplay
+    teams: readonly WireTeamSummary[] | null
+    resync: string | undefined
+  }): Promise<SyncOutcome> {
+    const { ctx, http, teamId, local, teams, resync } = read
+    const { secrets, localState } = local
+    let { replay } = read
+    const meta = teams?.find((t) => t.id === teamId)
+    const last = this.lastDetail(ctx, teamId, secrets)
+    const missing: TeamHttpError[] = []
+    const restoring = teams
+      ? Boolean(meta?.restoreReplayMode)
+      : (last?.summary.restoreReplayMode ?? false)
+    const mayUse = () =>
+      Boolean(secrets?.device) && !localState.method4Confirmation && !isLocked(localState)
+
+    if (secrets?.device && mayUse()) {
+      const { deviceId } = secrets.device
+      await this.resignTransferAccept(ctx, http, teamId, replay.state, secrets)
+      const damaged = await this.readKeys(
+        secrets.device,
+        replay,
+        secrets.teamKeys,
+        missing,
+        (fromEpoch) => http.getTeamEnvelopes(teamId, deviceId, fromEpoch),
+      )
+      const { epoch, head } = replay.state
+      if (damaged.includes(epoch) && !secrets.teamKeys[String(epoch)]) {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          teamId,
+          localState,
+          'invalid_envelope',
+          'Current team key envelope failed verification; rotate keys to recover.',
+          undefined,
+          head,
+        )
+      }
+    }
+
+    let tasks = itemsOf(await http.getRekeyTasks(teamId), (data) => data.tasks, missing)
+    if (secrets && mayUse() && !restoring && tasks?.some((t) => !t.projectId)) {
+      const { state } = replay
+      if (await this.processTeamRekeyTasks(ctx, http, teamId, state, secrets, localState, tasks)) {
+        const more = await this.pullChain(localState.teamChain, (seq) =>
+          http.getTeamChain(teamId, seq),
+        )
+        if (more.ok) {
+          const longer = await this.acceptTeamChain(ctx, http, teamId, localState, more.chain)
+          if (!longer) return { detail: this.savedDetail(ctx, teamId, local, 'online') }
+          replay = longer
+        } else {
+          missing.push(more)
+        }
+        const left = await http.getRekeyTasks(teamId)
+        if (left.ok) tasks = left.data.tasks
+      }
+    }
+
+    const [membersRes, requestsRes, invitesRes, acceptsRes, projectsRes] = await Promise.all([
+      http.listMembers(teamId),
+      http.listDeviceRequests(teamId),
+      http.listInvites(teamId),
+      http.listTransferAccepts(teamId),
+      http.listProjects(teamId),
+    ])
+    const memberRows = itemsOf(membersRes, (data) => data.members, missing)
+    const requestRows = itemsOf(requestsRes, (data) => data.requests, missing)
+    const inviteRows = itemsOf(invitesRes, (data) => data.invites, missing)
+    const acceptRows = itemsOf(acceptsRes, (data) => data.accepts, missing)
+    const projectRows = itemsOf(projectsRes, (data) => data.projects, missing)
+
+    const names = new Map(Object.entries(localState.cachedMemberNames ?? {}))
+    for (const { accountId, displayName } of memberRows ?? []) {
+      const name = nameIn(displayName)
+      if (name) names.set(accountId, name)
+    }
+    localState.cachedMemberNames = Object.fromEntries(names)
+    this.noteTeamEvents(localState, replay, names)
+
+    const pass: SyncPass = {
+      ctx,
+      http,
+      teamId,
+      localState,
+      team: replay,
+      last,
+      names,
+      secrets: mayUse() ? secrets : null,
+      tasks,
+      restoring,
+      resync,
+      missing,
+      behind: false,
+      teamScope: null,
+      lists: {
+        withdrawals: { ...secrets?.offlineCache?.withdrawals },
+        activations: { ...secrets?.offlineCache?.activations },
+      },
+      withdrawn: new Map(),
+      activeIn: new Map(),
+      resources: [],
+    }
+
+    const myPendingEnrollment = secrets?.pendingEnrollment
+      ? await this.readOwnRequest(pass, secrets, secrets.pendingEnrollment)
+      : null
+    const enrollmentRequests = requestRows
+      ? await this.readRequests(pass, secrets, requestRows)
+      : (last?.enrollmentRequests ?? [])
+    if (secrets && requestsRes.ok) {
+      const open = new Set(requestsRes.data.requests.map((r) => r.requestId))
+      for (const id of Object.keys(secrets.approverChallenges)) {
+        if (!open.has(id)) delete secrets.approverChallenges[id]
+      }
+    }
+
+    // The team's own list can withdraw anything in it, so nothing counts as in use without it.
+    const teamListRead = await this.readTeamContent(pass)
+    let projects = last?.projects ?? []
+    if (!isLocked(localState)) {
+      const { userDataPath } = this.options
+      const { storageKey, accountId } = ctx
+      const bindings = await readTeamRepoBindings(userDataPath, storageKey, accountId, teamId)
+      const rows = projectRows ?? projects.map((p) => ({ id: p.projectId, code: p.code }))
+      projects = []
+      for (const row of rows) {
+        projects.push(await this.syncProject(pass, row, bindings[row.id] ?? null))
+      }
+    }
+    let resources = last?.resources ?? []
+    if (pass.secrets && !isLocked(localState)) {
+      resources = pass.resources.map((r) => {
+        const key = resourceKey(r)
+        const withdrawn = pass.withdrawn.get(key) ?? null
+        const activeProjectIds: string[] = []
+        for (const [projectId, versions] of pass.activeIn) {
+          if (versions.has(`${key}:${r.digestHex}`)) activeProjectIds.push(projectId)
+        }
+        return {
+          ...r,
+          withdrawn,
+          activeProjectIds: withdrawn || !teamListRead ? [] : activeProjectIds,
+        }
+      })
+    }
+
+    const people = this.peopleOf(pass, memberRows, projects)
+    const projectNames = new Map(projects.map((p) => [p.projectId, p.name]))
+    const rekeyTasks =
+      tasks?.map((t) => ({
+        id: t.id,
+        projectId: t.projectId ?? null,
+        reason: t.reason,
+        targetAccountId: t.targetAccountId ?? null,
+        targetDeviceId: t.targetDeviceId ?? null,
+        createdAt: t.createdAt,
+      })) ??
+      last?.rekeyTasks ??
+      []
+    const teamRekeys = rekeyTasks.filter((t) => !t.projectId)
+    const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
+    const { state } = replay
+    const kind5 = [...state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
+    const connection = missing.some((err) => err.status === 401)
+      ? 'signed-out'
+      : missing.length > 0 || pass.behind
+        ? 'partial'
+        : 'online'
+    const base = this.emptyDetail(ctx, teamId, localState)
+    const detail: TeamDetailSnapshot = {
+      ...base,
+      summary: {
+        ...base.summary,
+        ...this.ownDevice(local),
+        name: localState.cachedTeamName ?? last?.summary.name ?? base.summary.name,
+        myRole:
+          state.owner === myAccountHex
+            ? 'owner'
+            : state.members.get(myAccountHex)?.role === 1
+              ? 'admin'
+              : 'member',
+        recoveryMode: state.recovery === 2 ? 'company' : 'members-only',
+        companyRecoveryFingerprint: kind5
+          ? fingerprint({ sign: kind5.sign, kem: kind5.kem })
+          : null,
+        memberCount: people.members.filter((m) => m.status !== 'removed').length,
+        projectCount: projects.length,
+        chainSeq: state.head?.[0] ?? 0,
+        keyEpoch: state.epoch,
+        rekeyPending: teamRekeys.length > 0,
+        rekeyPendingSince: teamRekeys[0] ? Date.parse(teamRekeys[0].createdAt) : null,
+        restoreReplayMode: restoring,
+        pendingApprovalsCount: enrollmentRequests.length,
+        connection,
+        syncedAt: connection === 'online' ? this.now() : (last?.summary.syncedAt ?? this.now()),
+      },
+      members: people.members,
+      devices: people.devices.map((d) => ({
+        ...d,
+        isCurrentDevice: d.deviceId === secrets?.device?.deviceId,
+      })),
+      invites: inviteRows
+        ? this.invitesOf(ctx, teamId, secrets, inviteRows, names, projectNames)
+        : (last?.invites ?? []),
+      enrollmentRequests,
+      myPendingEnrollment,
+      transferAccepts: acceptRows
+        ? this.transferAcceptsOf(ctx, state, acceptRows, names)
+        : (last?.transferAccepts ?? []),
+      rekeyTasks,
+      projects,
+      resources,
+    }
+
+    if (secrets) {
+      if (!localState.method4Confirmation && !isLocked(localState)) {
+        secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
+      }
+      await this.saveSecrets(ctx, teamId, secrets)
+    }
+    await this.saveState(ctx, teamId, localState)
+    return { detail: applyLocks(detail, localState), behind: pass.behind }
+  }
+
+  private async readLocal(account: TeamAccountContext, teamId: string): Promise<LocalTeam> {
+    const { userDataPath, cipher } = this.options
+    const { storageKey, accountId } = account
+    const localState = await readTeamState(userDataPath, storageKey, accountId, teamId)
+    try {
+      const secrets = await readTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher)
+      return { secrets, keysUnread: false, localState }
+    } catch (err) {
+      if (!(err instanceof KeyringUnavailableError)) throw err
+      await this.refreshKeyringStatus()
+      return { secrets: null, keysUnread: true, localState }
+    }
+  }
+
+  /** Saves the team's keys. `unread`: the ones saved before would not open, and are kept aside. */
+  private saveSecrets(
+    account: TeamAccountContext,
+    teamId: string,
+    secrets: StoredTeamSecrets,
+    unread = false,
+  ): Promise<void> {
+    const { userDataPath, cipher } = this.options
+    const { storageKey, accountId } = account
+    return writeTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher, secrets, unread)
+  }
+
+  private saveState(
+    account: TeamAccountContext,
+    teamId: string,
+    localState: StoredTeamState,
+  ): Promise<void> {
+    const { storageKey, accountId } = account
+    return writeTeamState(this.options.userDataPath, storageKey, accountId, teamId, localState)
+  }
+
+  /** Deletes the team's keys and saved content. After a removal, a notice of it stays. */
+  private wipe(
+    account: TeamAccountContext,
+    teamId: string,
+    removed: boolean,
+  ): Promise<StoredTeamState> {
+    return wipeTeamSecretsAndCache(
+      this.options.userDataPath,
+      account.storageKey,
+      account.accountId,
+      teamId,
+      removed ? { byName: null, at: this.now(), keysCleared: true } : null,
+    )
+  }
+
+  private show(detail: TeamDetailSnapshot): void {
+    const { teamId, connection } = detail.summary
+    this.details.set(teamId, detail)
+    if (connection === 'offline' || connection === 'partial') this.retryLater()
+    this.emit()
+  }
+
+  private forgetTeam(teamId: string): void {
+    this.details.delete(teamId)
+    this.teamInstances.delete(teamId)
+    if (this.activeTeamId === teamId) this.activeTeamId = null
+  }
+
+  private emptyDetail(
+    account: TeamAccountContext,
+    teamId: string,
+    localState: StoredTeamState,
+  ): TeamDetailSnapshot {
+    return {
+      summary: {
+        teamId,
+        instanceId: account.instanceId,
+        instanceName: account.name,
+        instanceOrigin: account.origin,
+        company: account.mode === 'self-hosted',
+        name: localState.cachedTeamName ?? 'Team',
+        myAccountId: account.accountId,
+        myRole: 'member',
+        recoveryMode: 'members-only',
+        companyRecoveryFingerprint: null,
+        memberCount: 0,
+        projectCount: 0,
+        myDeviceId: null,
+        myDeviceFingerprint: null,
+        myDeviceStatus: 'pending-enroll',
+        chainSeq: 0,
+        keyEpoch: 0,
+        rekeyPending: false,
+        rekeyPendingSince: null,
+        restoreReplayMode: false,
+        lockState: localState.lockState,
+        pendingApprovalsCount: 0,
+        deviceResetNotices: localState.deviceResetNotices,
+        method4Confirmation: localState.method4Confirmation,
+        connection: 'online',
+        syncedAt: null,
+      },
+      members: [],
+      invites: [],
+      devices: [],
+      enrollmentRequests: [],
+      myPendingEnrollment: null,
+      transferAccepts: [],
+      rekeyTasks: [],
+      projects: [],
+      resources: [],
+      postRemovalChecklists: localState.postRemovalChecklists,
+      companyRecoveryNotice: localState.companyRecoveryNotice,
+    }
+  }
+
+  private removedDetail(
+    account: TeamAccountContext,
+    teamId: string,
+    localState: StoredTeamState,
+  ): TeamDetailSnapshot {
+    const detail = this.emptyDetail(account, teamId, localState)
+    const removedInfo = localState.removedInfo ?? undefined
+    return { ...detail, summary: { ...detail.summary, myDeviceStatus: 'removed', removedInfo } }
+  }
+
+  /** The team as last read, in this run or an earlier one. Null when it never was. */
+  private lastDetail(
+    account: TeamAccountContext,
+    teamId: string,
+    secrets: StoredTeamSecrets | null,
+  ): TeamDetailSnapshot | null {
+    const saved = secrets?.offlineCache?.detail ?? null
+    const shown = this.details.get(teamId)
+    if (!shown || shown.summary.syncedAt === null) return saved
+    if (shown.summary.myAccountId !== account.accountId) return saved
+    // What was read while the keyring was locked lacks all that the keys open.
+    return saved && shown.summary.myDeviceStatus === 'keyring-unavailable' ? saved : shown
+  }
+
+  /** This computer's place in the team. */
+  private ownDevice({ secrets, keysUnread, localState }: LocalTeam) {
+    const own = secrets?.device ?? secrets?.pendingEnrollment
+    const myDeviceStatus: TeamSummary['myDeviceStatus'] =
+      keysUnread || !this.keyringAvailable
+        ? 'keyring-unavailable'
+        : localState.method4Confirmation
+          ? 'needs-method4-confirm'
+          : secrets?.device
+            ? 'approved'
+            : own
+              ? 'waiting-approval'
+              : 'pending-enroll'
+    return {
+      myDeviceId: own?.deviceId ?? null,
+      myDeviceFingerprint: own
+        ? fingerprint({ sign: fromBase64(own.signB64), kem: fromBase64(own.kemB64) })
+        : null,
+      myDeviceStatus,
+    }
+  }
+
+  /** The team as last known, for when the server cannot be asked or its answer not be used. */
+  private savedDetail(
+    account: TeamAccountContext,
+    teamId: string,
+    local: LocalTeam,
+    connection: TeamConnection,
+  ): TeamDetailSnapshot {
+    const { secrets, localState } = local
+    if (localState.removedInfo) return this.removedDetail(account, teamId, localState)
+    const last =
+      this.lastDetail(account, teamId, secrets) ?? this.emptyDetail(account, teamId, localState)
+    const pending = secrets?.pendingEnrollment
+    return applyLocks(
+      {
+        ...last,
+        summary: {
+          ...last.summary,
+          ...this.ownDevice(local),
+          instanceName: account.name,
+          method4Confirmation: localState.method4Confirmation,
+          connection,
+        },
+        myPendingEnrollment: pending ? this.pendingView(pending, last.myPendingEnrollment) : null,
+        postRemovalChecklists: localState.postRemovalChecklists,
+      },
+      localState,
+    )
+  }
+
+  /** This computer's request as saved, with what the server last said of it. */
+  private pendingView(
+    pe: StoredPendingEnrollment,
+    last?: MyPendingEnrollmentView | null,
+  ): MyPendingEnrollmentView {
+    const known = last?.requestId === pe.requestId ? last : null
+    return {
+      requestId: pe.requestId,
+      deviceId: pe.deviceId,
+      fingerprint: fingerprint({ sign: fromBase64(pe.signB64), kem: fromBase64(pe.kemB64) }),
+      qrPayload: pe.qrPayload,
+      inviteId: pe.inviteId ?? null,
+      hasLinkMac: pe.hasLinkMac,
+      challenges: known?.challenges ?? [],
+      lockedApproverDeviceId: pe.lockedApproverDeviceId ?? null,
+      revealed: pe.revealed,
+      safetyCode: known?.safetyCode ?? null,
+      expired: Boolean(known?.expired) || Date.parse(pe.expiresAt) <= this.now(),
+      sasTimedOut: known?.sasTimedOut ?? false,
+      expiresAt: pe.expiresAt,
+    }
+  }
+
+  /** Reads what a chain has added since `stored`. Nothing is kept before it has been checked. */
+  private async pullChain(
+    stored: readonly StoredChainCommit[],
+    readPage: (fromSeq: number) => Promise<TeamHttpResult<WireChainResponse>>,
+  ): Promise<{ ok: true; chain: StoredChainCommit[] } | TeamHttpError> {
+    const chain = [...stored]
+    let hasMore = true
+    while (hasMore) {
+      const res = await readPage(chain.length)
+      if (!res.ok) return res
+      const before = chain.length
+      for (const c of res.data.commits) {
+        if (c.seq < chain.length) continue
+        chain.push({
+          seq: c.seq,
+          hashB64: c.hash,
+          bodyB64: c.body,
+          signatureB64: c.signature,
+          receiptB64: c.receipt,
+        })
+      }
+      hasMore = res.data.hasMore && chain.length > before
+    }
+    return { ok: true, chain }
+  }
+
+  /** Checks a team's chain and keeps it. One that fails the check pauses the team instead. */
+  private async acceptTeamChain(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    localState: StoredTeamState,
+    chain: StoredChainCommit[],
+  ): Promise<VerifiedReplay | null> {
+    try {
+      const replay = this.replayTeamChain(ctx, teamId, chain)
+      localState.teamChain = chain
+      return replay
+    } catch (err) {
+      const reason = err instanceof ProtocolError ? err.code : 'chain_conflict'
+      const message = 'Team verification history failed integrity checks.'
+      await this.raiseScopeAlarm(ctx, http, teamId, localState, reason, message)
+      return null
+    }
+  }
+
+  /**
+   * Checks a project's chain and keeps it. One that fails the check pauses the project. One that
+   * refers to commits not read yet is only behind, and waits for them.
+   */
+  private async acceptProjectChain(
+    pass: SyncPass,
+    projectId: string,
+    chain: StoredChainCommit[],
+  ): Promise<ProjectReplay | null> {
+    const { ctx, http, teamId, localState, team } = pass
+    try {
+      const replay = this.replayProjectChain(ctx, teamId, projectId, chain, team)
+      localState.projectChains[projectId] = chain
+      return replay
+    } catch (err) {
+      const reason = err instanceof ProtocolError ? err.code : 'chain_conflict'
+      if (reason === 'sync_required') {
+        pass.behind = true
+        return null
+      }
+      const message = 'Project verification history failed integrity checks.'
+      await this.raiseScopeAlarm(ctx, http, teamId, localState, reason, message, projectId)
+      return null
+    }
+  }
+
+  /** Opens this device's missing keys of a scope. Returns the epochs whose envelope is damaged. */
+  private async readKeys(
+    device: StoredTeamDeviceKey,
+    chain: { state: State; keyCheckByEpoch: Map<number, Uint8Array> },
+    keys: Record<string, string>,
+    missing: TeamHttpError[],
+    readPage: EnvelopePageReader,
+  ): Promise<number[]> {
+    const { envelopes, failed } = await this.fetchAllEnvelopes(readPage)
+    if (failed && !isServerRefusal(failed)) missing.push(failed)
+    const secret = fromBase64(device.secretB64)
+    try {
+      return await openEnvelopes(uuidToBytes(device.deviceId), secret, chain, envelopes, keys)
+    } finally {
+      secret.fill(0)
+    }
+  }
+
+  /** Re-signs this account's acceptance of a transfer when the team has moved on since. */
+  private async resignTransferAccept(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    teamState: State,
+    secrets: StoredTeamSecrets,
+  ): Promise<void> {
+    const pending = secrets.pendingTransferAccept
+    if (!secrets.device || pending?.acceptDeviceId !== secrets.device.deviceId) return
+    if (!teamState.head || teamState.head[0] === pending.issuedTeamSeq) return
+    if (!(Date.parse(pending.expiresAt) > this.now())) return
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const resigned = signTransferAccept({
+        instanceId: ctx.instanceUuid,
+        teamId,
+        newOwnerAccountId: ctx.accountId,
+        oldRecoveryDeviceId: pending.oldRecoveryDeviceId,
+        newRecoveryKeys: {
+          sign: fromBase64(pending.newSignB64),
+          kem: fromBase64(pending.newKemB64),
+        },
+        acceptDevice: signing,
+        issuedTeamHead: teamState.head,
+      })
+      const posted = await http.postTransferAccept(teamId, {
+        acceptDeviceId: pending.acceptDeviceId,
+        oldRecoveryDeviceId: pending.oldRecoveryDeviceId,
+        newSignPk: pending.newSignB64,
+        newKemPk: pending.newKemB64,
+        issuedTeamHead: { seq: teamState.head[0], hash: toBase64(teamState.head[1]) },
+        signature: toBase64(resigned.signature),
+      })
+      if (!posted.ok) return
+      pending.issuedTeamSeq = teamState.head[0]
+      pending.issuedTeamHashB64 = toBase64(teamState.head[1])
+      await this.saveSecrets(ctx, teamId, secrets)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Notes an owner set by company recovery, and members who had to replace all their devices. */
+  private noteTeamEvents(
+    localState: StoredTeamState,
+    replay: VerifiedReplay,
+    names: Map<string, string>,
+  ): void {
+    const nameOf = (accountId: string) => names.get(accountId) ?? null
+    const uuidOf = (hex: string) => bytesToUuid(hexToBytes(hex))
+    if (replay.companyTransferNotice) {
+      const { fromHex, toHex, seq } = replay.companyTransferNotice
+      localState.companyRecoveryNotice = {
+        fromOwnerName: nameOf(uuidOf(fromHex)),
+        toOwnerName: nameOf(uuidOf(toHex)),
+        seq,
+      }
+    }
+    for (const accountId of [...replay.allDevicesResetAccounts].map(uuidOf)) {
+      const noted = localState.deviceResetNotices.find((n) => n.accountId === accountId)
+      if (noted) {
+        noted.displayName = nameOf(accountId) ?? noted.displayName
+        continue
+      }
+      localState.deviceResetNotices.push({
+        accountId,
+        displayName: nameOf(accountId),
+        detectedAt: this.now(),
+      })
+    }
+  }
+
+  /** Whether a check can still be finished. The server's word goes before this computer's clock. */
+  private isLive(challenge: { expiresAt: string; expired?: boolean }): boolean {
+    return !(challenge.expired ?? Date.parse(challenge.expiresAt) <= this.now())
+  }
+
+  /** What the server says of this computer's own request, with the safety code once revealed. */
+  private async readOwnRequest(
+    pass: SyncPass,
+    secrets: StoredTeamSecrets,
+    pe: StoredPendingEnrollment,
+  ): Promise<MyPendingEnrollmentView> {
+    const { ctx, http, teamId, localState, names } = pass
+    const res = await http.getDeviceRequest(teamId, pe.requestId)
+    if (!res.ok) {
+      if (isServerRefusal(res)) return { ...this.pendingView(pe), expired: true }
+      pass.missing.push(res)
+      return this.pendingView(pe, pass.last?.myPendingEnrollment)
+    }
+    const { status, challenges, revealedNonce } = res.data
+    // Approved after this pass read the chain. If the next one does not show it either, it is over.
+    if (status === 'approved') pass.behind = true
+    const expired = status !== 'pending'
+    const live = challenges.filter((c) => this.isLive(c))
+    const locked = live.find((c) => c.approverDeviceId === pe.lockedApproverDeviceId)
+
+    // The answer to an earlier reveal may have been lost: the server then holds this very nonce.
+    if (pe.lockedApproverDeviceId && !pe.revealed && sameBase64(revealedNonce, pe.deviceNonceB64)) {
+      pe.revealed = true
+      await this.saveSecrets(ctx, teamId, secrets)
+    }
+
+    let code: string | null = null
+    if (!expired && pe.revealed && locked) {
+      try {
+        code = this.applicantCode(ctx, teamId, pe, locked.nonce)
+      } catch {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          teamId,
+          localState,
+          'invalid_signature',
+          'Server safety code challenge changed after locking.',
+          undefined,
+          pass.team.state.head,
+        )
+      }
+    }
+    return {
+      ...this.pendingView(pe),
+      challenges: live.map((c) => ({
+        approverAccountId: c.approverAccountId,
+        approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
+        approverDeviceId: c.approverDeviceId,
+        approverFingerprint: fingerprint({ sign: fromBase64(c.signPk), kem: fromBase64(c.kemPk) }),
+        nonceBase64: c.nonce,
+        expiresAt: c.expiresAt,
+      })),
+      safetyCode: code,
+      expired,
+      // Each device can check a request only once, so nobody can start over on this one.
+      sasTimedOut:
+        !expired &&
+        (pe.lockedApproverDeviceId ? !locked : challenges.length > 0 && live.length === 0),
+    }
+  }
+
+  /** The code to compare with the locked approver. Throws when the server's nonce is another. */
+  private applicantCode(
+    ctx: TeamTransportContext,
+    teamId: string,
+    pe: StoredPendingEnrollment,
+    serverNonce: string,
+  ): string {
+    const nonce = fromBase64(pe.deviceNonceB64)
+    return safetyCode(
+      {
+        instance: uuidToBytes(ctx.instanceUuid),
+        team: uuidToBytes(teamId),
+        account: uuidToBytes(ctx.accountId),
+        sign: fromBase64(pe.signB64),
+        kem: fromBase64(pe.kemB64),
+        kind: pe.kind,
+        request: uuidToBytes(pe.requestId),
+        commitment: nonceCommit(nonce),
+      },
+      nonce,
+      { sign: fromBase64(pe.lockedApproverSignB64!), kem: fromBase64(pe.lockedApproverKemB64!) },
+      fromBase64(pe.lockedApproverNonceB64!),
+      fromBase64(serverNonce),
+    )
+  }
+
+  /** The requests waiting for an approval. Malformed or wrongly signed ones are left out. */
+  private async readRequests(
+    pass: SyncPass,
+    secrets: StoredTeamSecrets | null,
+    rows: readonly WireDeviceRequest[],
+  ): Promise<TeamEnrollmentRequestView[]> {
+    const { ctx, teamId, names } = pass
+    const teamDevices = [...pass.team.state.devices.values()]
+    const views: TeamEnrollmentRequestView[] = []
+    for (const row of rows) {
+      let request: ReturnType<typeof readEnrollment>
+      try {
+        request = readEnrollment(ctx, teamId, row)
+      } catch {
+        continue
+      }
+      const invite = row.inviteId ? secrets?.inviteSecrets[row.inviteId] : undefined
+      let linkMacVerified = false
+      if (row.inviteId && invite && request.mac) {
+        try {
+          const target = uuidToBytes(invite.targetAccountId)
+          verifyInvite(request, uuidToBytes(row.inviteId), target, fromBase64(invite.secretVB64))
+          linkMacVerified = true
+        } catch {
+          linkMacVerified = false
+        }
+      }
+      const check = await this.readOwnCheck(pass, secrets, row, request)
+      const account = bytesToHex(request.account)
+      const theirs = teamDevices.filter((d) => d.kind <= 2 && d.account === account)
+      views.push({
+        requestId: row.requestId,
+        accountId: row.accountId,
+        accountName: names.get(row.accountId) ?? nameIn(row.displayName),
+        deviceId: row.deviceId,
+        kind: request.kind === 2 ? 'phone' : 'computer',
+        fingerprint: fingerprint({ sign: request.sign, kem: request.kem }),
+        inviteId: row.inviteId ?? null,
+        hasLinkMac: Boolean(request.mac),
+        linkMacVerified,
+        isOwnDevice: row.accountId === ctx.accountId,
+        isAllDevicesLostReset: theirs.length > 0 && theirs.every((d) => d.revoked),
+        ...check,
+        expiresAt: row.expiresAt,
+      })
+    }
+    return views
+  }
+
+  /** Where the safety code check stands that this device started on a request, if it did. */
+  private async readOwnCheck(
+    pass: SyncPass,
+    secrets: StoredTeamSecrets | null,
+    row: WireDeviceRequest,
+    request: ReturnType<typeof readEnrollment>,
+  ): Promise<
+    Pick<
+      TeamEnrollmentRequestView,
+      'approverChallengeSent' | 'checkTimedOut' | 'revealed' | 'safetyCode'
+    >
+  > {
+    const { ctx, http, teamId, localState } = pass
+    const own = secrets?.device
+    const check = secrets?.approverChallenges[row.requestId]
+    const none = {
+      approverChallengeSent: false,
+      checkTimedOut: false,
+      revealed: Boolean(row.revealedNonce),
+      safetyCode: null,
+    }
+    if (!own || !check) return none
+    const res = await http.getDeviceRequest(teamId, row.requestId)
+    if (!res.ok) {
+      if (!isServerRefusal(res)) pass.missing.push(res)
+      const before = pass.last?.enrollmentRequests.find((r) => r.requestId === row.requestId)
+      return {
+        ...none,
+        approverChallengeSent: true,
+        checkTimedOut: before?.checkTimedOut ?? false,
+        safetyCode: before?.safetyCode ?? null,
+      }
+    }
+    const mine = res.data.challenges.find((c) => c.approverDeviceId === own.deviceId)
+    const checkTimedOut = mine ? !this.isLive(mine) : this.now() - check.createdAt > CHECK_MS
+    const { revealedNonce } = res.data
+    let code: string | null = null
+    if (revealedNonce) {
+      try {
+        const nonce = fromBase64(revealedNonce)
+        if (!equalBytes(nonceCommit(nonce), fromBase64(check.nonceCommitB64))) {
+          throw new ProtocolError('invalid_signature')
+        }
+        if (mine && !checkTimedOut) {
+          const keys = { sign: fromBase64(own.signB64), kem: fromBase64(own.kemB64) }
+          const sent = fromBase64(check.approverNonceB64)
+          code = safetyCode(request, nonce, keys, sent, fromBase64(mine.nonce))
+        }
+      } catch {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          teamId,
+          localState,
+          'invalid_signature',
+          'The safety code nonces do not match what this device recorded.',
+        )
+      }
+    }
+    return {
+      approverChallengeSent: Boolean(mine) || checkTimedOut,
+      checkTimedOut,
+      revealed: Boolean(revealedNonce),
+      safetyCode: code,
+    }
+  }
+
+  private peopleOf(
+    pass: SyncPass,
+    rows: WireMemberRecord[] | null,
+    projects: TeamProjectSummary[],
+  ): Pick<TeamDetailSnapshot, 'members' | 'devices'> {
+    const { names, last } = pass
+    const { state } = pass.team
+    const nameOf = (accountId: string) => names.get(accountId) ?? null
+    const uuidOf = (hex: string) => bytesToUuid(hexToBytes(hex))
+    const deviceRows = [...state.devices.entries()]
+    const memberIds = new Set([
+      ...[...state.members.keys()].map(uuidOf),
+      ...(rows ?? last?.members ?? []).map((m) => m.accountId),
+    ])
+    const members = [...memberIds].map((accountId): TeamMemberRecord => {
+      const hex = bytesToHex(uuidToBytes(accountId))
+      const onChain = state.members.get(hex)
+      const row = rows?.find((m) => m.accountId === accountId)
+      const before = rows ? undefined : last?.members.find((m) => m.accountId === accountId)
+      const deviceCount = deviceRows.filter(
+        ([, d]) => !d.revoked && d.kind <= 2 && d.account === hex,
+      ).length
+      const suspended = (row ?? before)?.status === 'suspended'
+      const pending = row?.status === 'pending' || before?.status === 'pending-confirm'
+      return {
+        accountId,
+        displayName: nameOf(accountId),
+        role:
+          state.owner === hex
+            ? 'owner'
+            : onChain?.role === 1
+              ? 'admin'
+              : ((row ?? before)?.role ?? 'member'),
+        status: suspended
+          ? 'suspended'
+          : pending
+            ? 'pending-confirm'
+            : onChain && deviceCount > 0
+              ? 'active'
+              : 'waiting-key',
+        deviceCount,
+        projectIds: projects
+          .filter((p) => p.members.some((m) => m.accountId === accountId))
+          .map((p) => p.projectId),
+        joinedAt: row?.joinedAt ? Date.parse(row.joinedAt) : (before?.joinedAt ?? null),
+      }
+    })
+    const devices = deviceRows.map(([hex, d]): TeamDeviceRecord => {
+      const accountId = d.account ? uuidOf(d.account) : null
+      return {
+        deviceId: uuidOf(hex),
+        accountId,
+        ownerName: accountId ? nameOf(accountId) : null,
+        kind: deviceKindLabel(d.kind),
+        fingerprint: fingerprint({ sign: d.sign, kem: d.kem }),
+        addedSeq: d.added,
+        revoked: d.revoked,
+        isCurrentDevice: false,
+      }
+    })
+    return { members, devices }
+  }
+
+  /** The open invites. Directed links hold a secret that only this computer has. */
+  private invitesOf(
+    ctx: TeamTransportContext,
+    teamId: string,
+    secrets: StoredTeamSecrets | null,
+    rows: WireInviteRecord[],
+    names: Map<string, string>,
+    projectNames: Map<string, string | null>,
+  ): TeamInviteRecord[] {
+    return rows.map((row) => {
+      const local = secrets?.inviteSecrets[row.id]
+      const claimedBy = row.claimedBy ?? null
+      const target = row.accountId ?? claimedBy
+      const token = local?.fourPartCode.split('.')[0]
+      return {
+        inviteId: row.id,
+        teamId,
+        inviterId: row.inviterId ?? null,
+        targetAccountId: row.accountId ?? null,
+        targetLabel: target ? (names.get(target) ?? nameIn(row.claimantDisplayName)) : null,
+        claimedBy,
+        projectId: row.projectId ?? null,
+        projectName: row.projectId ? (projectNames.get(row.projectId) ?? null) : null,
+        status: claimedBy ? 'pending' : 'open',
+        webLink:
+          this.recentInviteLinks.get(row.id) ?? (token ? `${ctx.origin}/team/invite#${token}` : ''),
+        nativeLink: local?.nativeLink ?? null,
+        fourPartCode: local?.fourPartCode ?? null,
+        expiresAt: row.expiresAt,
+        createdAt: local ? new Date(local.createdAt).toISOString() : '',
+      }
+    })
+  }
+
+  private transferAcceptsOf(
+    ctx: TeamTransportContext,
+    state: State,
+    rows: WireTransferAccept[],
+    names: Map<string, string>,
+  ): TeamPendingTransferAcceptView[] {
+    return rows.map((a) => {
+      const device = state.devices.get(bytesToHex(uuidToBytes(a.acceptDeviceId)))
+      return {
+        accountId: a.accountId,
+        accountName: names.get(a.accountId) ?? null,
+        acceptDeviceId: a.acceptDeviceId,
+        acceptDeviceFingerprint: device
+          ? fingerprint({ sign: device.sign, kem: device.kem })
+          : null,
+        oldRecoveryDeviceId: a.oldRecoveryDeviceId,
+        newRecoveryFingerprint: fingerprint({
+          sign: fromBase64(a.newSignPk),
+          kem: fromBase64(a.newKemPk),
+        }),
+        issuedTeamSeq: a.issuedTeamHead.seq,
+        issuedTeamHeadStale: a.issuedTeamHead.seq !== state.head?.[0],
+        expiresAt: a.expiresAt,
+        isMyAcceptance: a.accountId === ctx.accountId,
+      }
+    })
+  }
+
+  /** Reads what the whole team shares. False when it is not known what the team has withdrawn. */
+  private async readTeamContent(pass: SyncPass): Promise<boolean> {
+    const { http, teamId, localState, team, lists, secrets } = pass
+    if (!secrets) return false
+    const scope: ContentScope = {
+      state: team.state,
+      publications: team.publicationsByVersion,
+      keys: secrets.teamKeys,
+      readChain: () => http.getTeamChain(teamId, localState.teamChain.length),
+    }
+    pass.teamScope = scope
+    const read = await this.readPublished(pass, scope, 5, teamId, withdrawalsIn)
+    const current = keepList(lists.withdrawals, 'team', read)
+    addWithdrawn(pass, 'team')
+    const kept = pass.last?.resources.filter((r) => r.scope === 'team') ?? []
+    pass.resources.push(...(await this.readResources(pass, scope, kept)))
+    return current
+  }
+
+  /**
+   * Reads the versions of a published record that are in force, oldest first, and checks each
+   * against the entry that published it. A version the server does not have, or one that fails its
+   * check, pauses the scope. One that did not come, or whose key is not here yet, is only unread.
+   */
+  private async readPublished<T>(
+    pass: SyncPass,
+    scope: ContentScope,
+    type: 1 | 2 | 4 | 5,
+    objectId: string,
+    read: (contents: Contents) => T,
+  ): Promise<Published<T> | null> {
+    const { ctx, http, teamId, localState } = pass
+    const { projectId } = scope
+    const published = publishedAt(scope, type, objectId)
+    if (!published) return null
+    const { key, latest, inForce, source } = published
+    const unread: Published<T> = { source, latest: latest.version }
+    if (isLocked(localState, projectId)) return unread
+    const alarm = async (reason: string, message: string) => {
+      const { head } = scope.state
+      await this.raiseScopeAlarm(ctx, http, teamId, localState, reason, message, projectId, head)
+      return unread
+    }
+    const contents: Contents = []
+    let complete = true
+    let before: { version: number; team: Head; project?: Head } | null = null
+    for (const version of requiredVersions(inForce, latest.version).sort((a, b) => a - b)) {
+      const res = await this.fetchControlObjectVersion(
+        http,
+        teamId,
+        projectId,
+        type,
+        objectId,
+        version,
+        latest.version,
+      )
+      if (!res.ok) {
+        // Someone who has just lost access is told "not found" too, and then for the chain as well.
+        if (isConfirmedServerNotFound(res) && (await scope.readChain()).ok) {
+          return alarm('invalid_object', 'A published record is missing from the server.')
+        }
+        pass.missing.push(res)
+        return unread
+      }
+      const publication =
+        scope.publications.get(key)?.get(version) ??
+        (version === latest.version ? latest : undefined)
+      if (!publication) return alarm('invalid_object', 'A record in force was never published.')
+      const object = this.verifyAndDecryptObject(
+        pass.team.statesBySeq,
+        scope.projectStates,
+        res.data,
+        scope.keys,
+        localState,
+        projectId,
+        publication,
+        version === latest.version,
+      )
+      if (!object.ok && object.reason === 'invalid') {
+        return alarm('invalid_object', 'A published record failed verification.')
+      }
+      if (object.versionPoint) {
+        try {
+          if (before) checkVersion(before, object.versionPoint)
+        } catch {
+          return alarm('chain_conflict', 'A published record refers to an older chain head.')
+        }
+        before = object.versionPoint
+      }
+      if (!inForce.includes(version)) continue
+      if (object.ok) contents.push({ version, plain: object.plain })
+      else complete = false
+    }
+    if (!complete) return unread
+    try {
+      return { ...unread, value: read(contents) }
+    } catch {
+      return alarm('invalid_object', 'A published record could not be decoded.')
+    }
+  }
+
+  /** The latest version of each resource in a scope. What did not come is the copy last read. */
+  private async readResources(
+    pass: SyncPass,
+    scope: ContentScope,
+    kept: DecryptedResourceVersion[],
+  ): Promise<DecryptedResourceVersion[]> {
+    const { http, teamId, localState } = pass
+    const { projectId } = scope
+    if (isLocked(localState, projectId)) return kept
+    const res = projectId
+      ? await http.listProjectResources(teamId, projectId)
+      : await http.listTeamResources(teamId)
+    const rows = itemsOf(res, (data) => data.resources, pass.missing)
+    if (!rows) return kept
+    const out: DecryptedResourceVersion[] = []
+    for (const { id } of rows) {
+      const read = await this.readResource(pass, scope, id)
+      if (isLocked(localState, projectId)) return kept
+      const copy = read ?? kept.find((r) => r.resourceId === id)
+      if (copy) out.push(copy)
+    }
+    return out
+  }
+
+  /** Reads one resource, its latest version unless one is named. Null when it cannot be opened. */
+  private async readResource(
+    pass: SyncPass,
+    scope: ContentScope,
+    resourceId: string,
+    version?: number,
+  ): Promise<DecryptedResourceVersion | null> {
+    const { ctx, http, teamId, localState } = pass
+    const { projectId } = scope
+    const read = async () => {
+      const res = projectId
+        ? await http.getProjectResourceVersion(teamId, projectId, resourceId, version)
+        : await http.getTeamResourceVersion(teamId, resourceId, version)
+      if (!res.ok) {
+        pass.missing.push(res)
+        return null
+      }
+      return this.tryDecryptResourceVersion(
+        pass.team.statesBySeq,
+        scope.projectStates,
+        resourceId,
+        res.data,
+        scope.keys,
+        localState,
+        projectId ? 'project' : 'team',
+        projectId ?? null,
+        version === undefined,
+      )
+    }
+    // A cache on the way can answer with an old version once. A server that keeps doing so has
+    // gone back.
+    let resource = await read()
+    if (resource === 'rollback') resource = await read()
+    if (resource !== 'rollback') return resource
+    await this.raiseScopeAlarm(
+      ctx,
+      http,
+      teamId,
+      localState,
+      'chain_conflict',
+      'Resource version rollback detected.',
+      projectId,
+      scope.state.head,
+    )
+    return null
+  }
+
+  /** Brings one project up to date. One that cannot be read just now stays as last known. */
+  private async syncProject(
+    pass: SyncPass,
+    row: { id: string; code: string },
+    localBinding: LocalRepoBindingRecord | null,
+  ): Promise<TeamProjectSummary> {
+    const { ctx, http, teamId, localState, team, names, secrets, lists } = pass
+    const projectId = row.id
+    const before = pass.last?.projects.find((p) => p.projectId === projectId)
+    const kept = pass.last?.resources.filter((r) => r.projectId === projectId) ?? []
+    const asBefore = (): TeamProjectSummary => {
+      pass.resources.push(...kept)
+      addWithdrawn(pass, projectId)
+      addActive(pass, projectId)
+      const last = before ?? unreadProject(teamId, projectId)
+      return { ...last, code: row.code, localBinding, writesPaused: true }
+    }
+    const pull = (stored: readonly StoredChainCommit[]) =>
+      this.pullChain(stored, (seq) => http.getProjectChain(teamId, projectId, seq))
+
+    const pulled = await pull(localState.projectChains[projectId] ?? [])
+    if (!pulled.ok) {
+      pass.missing.push(pulled)
+      return asBefore()
+    }
+    let project = await this.acceptProjectChain(pass, projectId, pulled.chain)
+    if (!project) return asBefore()
+    if (pass.resync === projectId && localState.projectLockStates[projectId]?.level === 'locked') {
+      delete localState.projectLockStates[projectId]
+    }
+
+    let tasks = pass.tasks?.filter((t) => t.projectId === projectId)
+    const device = isLocked(localState, projectId) ? null : secrets?.device
+    if (secrets && device && tasks?.length && !pass.restoring && !project.state.recovering) {
+      const rotated = await this.processProjectRekeyTasks(
+        ctx,
+        http,
+        teamId,
+        projectId,
+        team.state,
+        project.state,
+        secrets,
+        tasks,
+      )
+      if (rotated) {
+        const more = await pull(pulled.chain)
+        if (more.ok) {
+          project = await this.acceptProjectChain(pass, projectId, more.chain)
+          if (!project) return asBefore()
+        } else {
+          pass.missing.push(more)
+        }
+        const left = await http.getRekeyTasks(teamId)
+        if (left.ok) tasks = left.data.tasks.filter((t) => t.projectId === projectId)
+      }
+    }
+
+    let name = before?.name ?? null
+    let description = before?.description ?? null
+    let repo = before?.repo ?? null
+    if (secrets && device) {
+      const keys = (secrets.projectKeys[projectId] ??= {})
+      await this.readKeys(device, project, keys, pass.missing, (fromEpoch) =>
+        http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
+      )
+      const scope: ContentScope = {
+        projectId,
+        state: project.state,
+        projectStates: project.statesBySeq,
+        publications: project.publicationsByVersion,
+        versions: project.effective?.versions,
+        keys,
+        readChain: () =>
+          http.getProjectChain(teamId, projectId, localState.projectChains[projectId]!.length),
+      }
+      const about = await this.readPublished(
+        pass,
+        scope,
+        1,
+        projectId,
+        newest(decodeProjectMetadata),
+      )
+      if (about?.value) {
+        name = about.value.name
+        description = about.value.description ?? null
+      }
+      const repoRecord = [...project.state.publications.values()].find((p) => p.type === 2)
+      if (repoRecord) {
+        const repoId = bytesToUuid(repoRecord.id)
+        const at = await this.readPublished(pass, scope, 2, repoId, newest(decodeRepoLocator))
+        if (at?.value) repo = { ...at.value, repoId, marked: at.value.version !== at.latest }
+        else if (at?.value === null) repo = null
+      } else {
+        repo = null
+      }
+
+      const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
+      const tableRead = keepList(lists.activations, projectId, table)
+      const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
+      const withdrawalsRead = keepList(lists.withdrawals, projectId, withdrawals)
+      addWithdrawn(pass, projectId)
+      if (tableRead && withdrawalsRead) addActive(pass, projectId)
+
+      pass.resources.push(...(await this.readResources(pass, scope, kept)))
+      // A version in use stays there to read when a newer one is out.
+      for (const entry of lists.activations[projectId]?.entries ?? []) {
+        const same = (r: DecryptedResourceVersion) =>
+          resourceKey(r) === resourceKey(entry) && r.digestHex === entry.digestHex
+        const from = entry.scope === 'team' ? pass.teamScope : scope
+        if (!from || pass.resources.some(same)) continue
+        const copy =
+          pass.last?.resources.find(same) ??
+          (await this.readResource(pass, from, entry.resourceId, entry.version))
+        if (copy && same(copy)) pass.resources.push(copy)
+      }
+    } else {
+      pass.resources.push(...kept)
+      addWithdrawn(pass, projectId)
+    }
+
+    const { state, effective: inForce } = project
+    const memberHexes = [...state.members.keys()].filter((hex) => active(state, team.state, hex))
+    const leads = memberHexes.filter((hex) => lead(state, team.state, hex))
+    const roleOf = (hex: string): ProjectRole =>
+      state.members.get(hex)?.role === 1 ? 'lead' : 'member'
+    const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
+    const kind4 = [...state.devices.values()].find((d) => d.kind === 4 && !d.revoked)
+    const custodianId = kind4?.account ? bytesToUuid(hexToBytes(kind4.account)) : null
+    const rekeyPending = tasks ? tasks.length > 0 : (before?.rekeyPending ?? false)
+    return {
+      projectId,
+      teamId,
+      code: row.code,
+      name,
+      description,
+      myRole: memberHexes.includes(myAccountHex) ? roleOf(myAccountHex) : null,
+      leadCount: leads.length,
+      memberCount: memberHexes.length,
+      leaderless: memberHexes.length > 0 && leads.length === 0,
+      empty: memberHexes.length === 0,
+      members: memberHexes.map((hex) => {
+        const accountId = bytesToUuid(hexToBytes(hex))
+        return {
+          accountId,
+          displayName: names.get(accountId) ?? null,
+          role: roleOf(hex),
+          unconfirmed: inForce?.unconfirmed.has(hex) ?? false,
+          blocked: inForce?.blocked.has(hex) ?? false,
+        }
+      }),
+      hasProjectRecovery: Boolean(kind4),
+      projectRecoveryCustodianId: custodianId,
+      projectRecoveryCustodianName: custodianId ? (names.get(custodianId) ?? null) : null,
+      chainSeq: state.head?.[0] ?? 0,
+      keyEpoch: state.epoch,
+      rekeyPending,
+      recovering: state.recovering,
+      writesPaused: Boolean(inForce?.pauseWrites) || rekeyPending || state.recovering,
+      markedPublicationsCount: inForce?.marked.size ?? 0,
+      repo,
+      localBinding,
+      activeResourcesCount: secrets
+        ? (pass.activeIn.get(projectId)?.size ?? 0)
+        : (before?.activeResourcesCount ?? 0),
+      lockState: { level: 'none' },
+    }
+  }
+
+  /**
+   * Executes pending shrink-only `team_rekey` tasks automatically after strict safety checks.
+   * Refuses and raises a security alarm if any task attempts to remove the owner, revoke an owner
+   * device, revoke a recovery identity, or perform an unauthorized action.
+   */
+  private async processTeamRekeyTasks(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    teamState: State,
+    secrets: StoredTeamSecrets,
+    localState: StoredTeamState,
+    tasks: readonly WireRekeyTask[],
+  ): Promise<boolean> {
+    if (!secrets.device) return false
+    const teamTasks = tasks.filter((t) => !t.projectId)
+    if (teamTasks.length === 0) return false
+
+    const ownerUuid = bytesToUuid(hexToBytes(teamState.owner))
+    for (const task of teamTasks) {
+      if (
+        (task.reason === 'member_removed' ||
+          task.reason === 'member_suspended' ||
+          task.reason === 'account_disabled' ||
+          task.reason === 'account_erased') &&
+        task.targetAccountId === ownerUuid
+      ) {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          teamId,
+          localState,
+          'commit_forbidden',
+          'Refused unsafe key update targeting the team owner.',
+          undefined,
+          teamState.head,
+        )
+        return false
+      }
+      if (task.reason === 'device_revoked' && task.targetDeviceId) {
+        const dev = teamState.devices.get(bytesToHex(uuidToBytes(task.targetDeviceId)))
+        if (dev && (dev.kind >= 3 || dev.account === teamState.owner)) {
+          await this.raiseScopeAlarm(
+            ctx,
+            http,
+            teamId,
+            localState,
+            'commit_forbidden',
+            'Refused unsafe key update targeting a protected device.',
+            undefined,
+            teamState.head,
+          )
+          return false
+        }
+      }
+    }
+
+    if (this.rekeyJitterMs > 0) {
+      const jitter = Math.floor(Math.random() * this.rekeyJitterMs)
+      await sleep(jitter)
+    }
+
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const first = teamTasks[0]!
+      const anchors = (first.projectAnchors ?? []).map((a) => ({
+        projectId: a.projectId,
+        head: [a.seq, fromBase64(a.hash)] as Head,
+      }))
+
+      if (
+        (first.reason === 'member_removed' ||
+          first.reason === 'member_suspended' ||
+          first.reason === 'account_disabled' ||
+          first.reason === 'account_erased') &&
+        first.targetAccountId
+      ) {
+        const reasonMap = {
+          member_removed: 'removed',
+          member_suspended: 'suspended',
+          account_disabled: 'disabled',
+          account_erased: 'erased',
+        } as const
+        const built = await buildTeamRemoveMemberCommit({
+          state: teamState,
+          signer: signing,
+          accountId: first.targetAccountId,
+          reason: reasonMap[first.reason],
+          eventIds: [first.id],
+          anchors,
+        })
+        const res = await http.appendTeamChain(teamId, {
+          commit: encodeEnvelopeJson(built),
+          envelopes: envelopeMapToWire(built.envelopes),
+        })
+        if (res.ok) {
+          secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+          await writeTeamSecrets(
+            this.options.userDataPath,
+            ctx.storageKey,
+            ctx.accountId,
+            teamId,
+            this.options.cipher,
+            secrets,
+          )
+          return true
+        }
+      } else if (first.reason === 'device_revoked' && first.targetDeviceId) {
+        const built = await buildTeamRevokeDeviceCommit({
+          state: teamState,
+          signer: signing,
+          deviceId: first.targetDeviceId,
+          reason: 1,
+          eventIds: [first.id],
+          anchors,
+        })
+        const res = await http.appendTeamChain(teamId, {
+          commit: encodeEnvelopeJson(built),
+          envelopes: envelopeMapToWire(built.envelopes),
+        })
+        if (res.ok) {
+          secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+          await writeTeamSecrets(
+            this.options.userDataPath,
+            ctx.storageKey,
+            ctx.accountId,
+            teamId,
+            this.options.cipher,
+            secrets,
+          )
+          return true
+        }
+      } else if (first.reason === 'wrap_limit' || first.reason === 'restore') {
+        const built = await buildPureRotationCommit({
+          state: teamState,
+          signer: signing,
+          eventIds: [first.id],
+        })
+        const res = await http.appendTeamChain(teamId, {
+          commit: encodeEnvelopeJson(built),
+          envelopes: envelopeMapToWire(built.envelopes),
+        })
+        if (res.ok) {
+          secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+          await writeTeamSecrets(
+            this.options.userDataPath,
+            ctx.storageKey,
+            ctx.accountId,
+            teamId,
+            this.options.cipher,
+            secrets,
+          )
+          return true
+        }
+      }
+      return false
+    } catch {
+      // Conflicts or transient errors will retry on next sync.
+      return false
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /**
+   * Executes pending project-scoped `team_rekey` tasks automatically:
+   * removes departed/revoked project members (`op 23`), revokes orphaned kind-4 custodian (`op 25`),
+   * and rotates PK (`op 27`) carrying field 10 (`eventIds`).
+   */
+  private async processProjectRekeyTasks(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    projectId: string,
+    teamState: State,
+    projState: State,
+    secrets: StoredTeamSecrets,
+    tasks: readonly WireRekeyTask[],
+  ): Promise<boolean> {
+    if (!secrets.device || projState.recovering) return false
+    const projTasks = tasks.filter((t) => t.projectId === projectId)
+    if (projTasks.length === 0) return false
+    const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
+    if (!active(projState, teamState, myAccountHex)) return false
+
+    const removals: Array<{
+      accountId: string
+      reason: 'lead-revoked' | 'team-removed' | 'disabled' | 'erased'
+    }> = []
+    const eventIds: string[] = []
+    for (const task of projTasks) {
+      // A commit holds 64 steps, and revoking the recovery device and rotating take two of them.
+      if (eventIds.length >= 62) break
+      if (
+        task.reason === 'project_member_removed' ||
+        task.reason === 'member_removed' ||
+        task.reason === 'member_suspended' ||
+        task.reason === 'account_disabled' ||
+        task.reason === 'account_erased'
+      ) {
+        if (!task.targetAccountId) continue
+        const targetHex = bytesToHex(uuidToBytes(task.targetAccountId))
+        if (targetHex === myAccountHex) continue
+        const mapped =
+          task.reason === 'project_member_removed'
+            ? 'lead-revoked'
+            : task.reason === 'account_disabled'
+              ? 'disabled'
+              : task.reason === 'account_erased'
+                ? 'erased'
+                : 'team-removed'
+        if (projState.members.has(targetHex)) {
+          removals.push({ accountId: task.targetAccountId, reason: mapped })
+        }
+        eventIds.push(task.id)
+      } else if (
+        task.reason === 'device_revoked' ||
+        task.reason === 'company_key_rotated' ||
+        task.reason === 'wrap_limit' ||
+        task.reason === 'restore'
+      ) {
+        eventIds.push(task.id)
+      }
+    }
+    if (eventIds.length === 0) return false
+
+    if (this.rekeyJitterMs > 0) {
+      const jitter = Math.floor(Math.random() * this.rekeyJitterMs)
+      await sleep(jitter)
+    }
+
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const built = await buildProjectAutoRekeyCommit({
+        projectState: projState,
+        teamState,
+        signer: signing,
+        removals,
+        eventIds,
+      })
+      const res = await http.appendProjectChain(teamId, projectId, {
+        commit: encodeEnvelopeJson(built),
+        envelopes: envelopeMapToWire(built.envelopes),
+      })
+      if (!res.ok) return false
+      secrets.projectKeys[projectId] = {
+        ...(secrets.projectKeys[projectId] ?? {}),
+        [String(built.nextState.epoch)]: toBase64(built.epochKey),
+      }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        this.options.cipher,
+        secrets,
+      )
+      return true
+    } catch {
+      return false
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  private resolveStatesForObjectHeader(
+    header: Uint8Array,
+    teamStatesBySeq: Map<number, State>,
+    projStatesBySeq?: Map<number, State>,
+    isRewrap = false,
+  ): { scopeState: State; teamState?: State; teamHead: Head; projectHead?: Head } | null {
+    try {
+      const required = isRewrap
+        ? [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12]
+        : [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13]
+      const m = cborMap(decode(header), required, [3, 10])
+      const th = parseHead(m.get(9))
+      const teamSnap = teamStatesBySeq.get(th[0])
+      if (!teamSnap) return null
+      if (projStatesBySeq) {
+        if (!m.has(10)) return null
+        const ph = parseHead(m.get(10))
+        const projSnap = projStatesBySeq.get(ph[0])
+        if (!projSnap) return null
+        return { scopeState: projSnap, teamState: teamSnap, teamHead: th, projectHead: ph }
+      }
+      return { scopeState: teamSnap, teamHead: th }
+    } catch {
+      return null
+    }
+  }
+
+  private unwrapObjectDek(
+    teamStatesBySeq: Map<number, State>,
+    projStatesBySeq: Map<number, State> | undefined,
+    verified: ReturnType<typeof verifyObject>,
+    record: WireObjectRecord,
+    keysByEpoch: Record<string, string>,
+  ): Uint8Array | null {
+    const directKeyB64 = keysByEpoch[String(verified.ctx.epoch)]
+    if (directKeyB64) {
+      const epochKey = fromBase64(directKeyB64)
+      try {
+        return unwrapDEK(epochKey, verified.wrapNonce, verified.wrapped, wrapAAD(verified.ctx))
+      } finally {
+        epochKey.fill(0)
+      }
+    }
+    // Try verified rewrap records whose epoch is held by this device.
+    for (const w of record.wraps ?? []) {
+      try {
+        const wBody = fromBase64(w.record)
+        const wSig = fromBase64(w.signature)
+        const wStates = this.resolveStatesForObjectHeader(
+          wBody,
+          teamStatesBySeq,
+          projStatesBySeq,
+          true,
+        )
+        if (!wStates) continue
+        const wVerified = verifyRewrap(
+          wStates.scopeState,
+          wStates.teamState,
+          { body: wBody, signature: wSig },
+          verified.ctx,
+        )
+        const wKeyB64 = keysByEpoch[String(wVerified.ctx.epoch)]
+        if (!wKeyB64) continue
+        const wKey = fromBase64(wKeyB64)
+        try {
+          return unwrapDEK(
+            wKey,
+            wVerified.wrapNonce,
+            wVerified.wrapped,
+            wrapAAD({ ...verified.ctx, epoch: wVerified.ctx.epoch }),
+          )
+        } finally {
+          wKey.fill(0)
+        }
+      } catch {
+        // Ignore unusable rewrap candidate and continue.
+      }
+    }
+    return null
+  }
+
+  private verifyAndDecryptObject(
+    teamStatesBySeq: Map<number, State>,
+    projStatesBySeq: Map<number, State> | undefined,
+    record: WireObjectRecord,
+    keysByEpoch: Record<string, string>,
+    localState: StoredTeamState,
+    projectId: string | undefined,
+    pub?: Publication,
+    enforceWatermark = true,
+  ):
+    | {
+        ok: true
+        plain: Uint8Array
+        versionPoint: { version: number; team: Head; project?: Head }
+        verified: ReturnType<typeof verifyObject>
+      }
+    | {
+        ok: false
+        reason: 'invalid' | 'no_key'
+        versionPoint?: { version: number; team: Head; project?: Head }
+      } {
+    try {
+      const header = fromBase64(record.header)
+      const ciphertext = fromBase64(record.ciphertext)
+      const signature = fromBase64(record.signature)
+      const resolved = this.resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
+      if (!resolved) return { ok: false, reason: 'invalid' }
+      const verified = verifyObject(
+        resolved.scopeState,
+        resolved.teamState,
+        { body: header, signature },
+        ciphertext,
+        pub,
+      )
+      const versionPoint = {
+        version: verified.ctx.version,
+        team: resolved.teamHead,
+        ...(resolved.projectHead ? { project: resolved.projectHead } : {}),
+      }
+      if (enforceWatermark) {
+        const wmKey = `${projectId ?? 'team'}:${verified.ctx.type}:${bytesToUuid(verified.ctx.id)}`
+        const prev = localState.highestVersions[wmKey]
+        if (prev) {
+          checkVersion(
+            {
+              version: prev.version,
+              team: [prev.teamSeq, fromBase64(prev.teamHashB64)],
+              ...(prev.projectSeq !== undefined && prev.projectHashB64
+                ? { project: [prev.projectSeq, fromBase64(prev.projectHashB64)] }
+                : {}),
+            },
+            versionPoint,
+          )
+        }
+        if (!prev || verified.ctx.version >= prev.version) {
+          localState.highestVersions[wmKey] = {
+            version: verified.ctx.version,
+            teamSeq: resolved.teamHead[0],
+            teamHashB64: toBase64(resolved.teamHead[1]),
+            ...(resolved.projectHead
+              ? {
+                  projectSeq: resolved.projectHead[0],
+                  projectHashB64: toBase64(resolved.projectHead[1]),
+                }
+              : {}),
+          }
+        }
+      }
+      const dek = this.unwrapObjectDek(
+        teamStatesBySeq,
+        projStatesBySeq,
+        verified,
+        record,
+        keysByEpoch,
+      )
+      if (!dek) return { ok: false, reason: 'no_key', versionPoint }
+      try {
+        const plain = decryptObject(dek, verified.nonce, header, ciphertext, verified.ctx.type)
+        return { ok: true, plain, versionPoint, verified }
+      } finally {
+        dek.fill(0)
+      }
+    } catch {
+      return { ok: false, reason: 'invalid' }
+    }
+  }
+
+  private tryDecryptResourceVersion(
+    teamStatesBySeq: Map<number, State>,
+    projStatesBySeq: Map<number, State> | undefined,
+    resourceId: string,
+    item: WireObjectRecord,
+    keysByEpoch: Record<string, string>,
+    localState: StoredTeamState,
+    scope: 'team' | 'project',
+    projectId: string | null,
+    enforceWatermark: boolean,
+  ): DecryptedResourceVersion | 'rollback' | null {
+    try {
+      const header = fromBase64(item.header)
+      const ciphertext = fromBase64(item.ciphertext)
+      const signature = fromBase64(item.signature)
+      const resolved = this.resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
+      if (!resolved) return null
+      const verified = verifyObject(
+        resolved.scopeState,
+        resolved.teamState,
+        { body: header, signature },
+        ciphertext,
+      )
+      if (verified.ctx.type !== 3 || bytesToUuid(verified.ctx.id) !== resourceId) return null
+      if (enforceWatermark) {
+        const wmKey = `${projectId ?? 'team'}:3:${resourceId}`
+        const prev = localState.highestVersions[wmKey]
+        const after = {
+          version: verified.ctx.version,
+          team: resolved.teamHead,
+          ...(resolved.projectHead ? { project: resolved.projectHead } : {}),
+        }
+        if (prev) {
+          try {
+            checkVersion(
+              {
+                version: prev.version,
+                team: [prev.teamSeq, fromBase64(prev.teamHashB64)],
+                ...(prev.projectSeq !== undefined && prev.projectHashB64
+                  ? { project: [prev.projectSeq, fromBase64(prev.projectHashB64)] }
+                  : {}),
+              },
+              after,
+            )
+          } catch {
+            return 'rollback'
+          }
+        }
+        if (!prev || verified.ctx.version >= prev.version) {
+          localState.highestVersions[wmKey] = {
+            version: verified.ctx.version,
+            teamSeq: resolved.teamHead[0],
+            teamHashB64: toBase64(resolved.teamHead[1]),
+            ...(resolved.projectHead
+              ? {
+                  projectSeq: resolved.projectHead[0],
+                  projectHashB64: toBase64(resolved.projectHead[1]),
+                }
+              : {}),
+          }
+        }
+      }
+      const dek = this.unwrapObjectDek(
+        teamStatesBySeq,
+        projStatesBySeq,
+        verified,
+        item,
+        keysByEpoch,
+      )
+      if (!dek) return null
+      let plain: Uint8Array
+      try {
+        plain = decryptObject(dek, verified.nonce, header, ciphertext, verified.ctx.type)
+      } finally {
+        dek.fill(0)
+      }
+      const decoded = decodeResourceVersion(plain)
+      return {
+        resourceId,
+        scope,
+        projectId,
+        kind: decoded.kind,
+        name: decoded.name,
+        body: decoded.body,
+        summary: decoded.summary ?? null,
+        version: verified.ctx.version,
+        digestHex: bytesToHex(objectDigest(header, ciphertext)),
+        authorDeviceId: bytesToUuid(verified.signer),
+        createdAt: item.createdAt ?? new Date().toISOString(),
+        active: false,
+        activeProjectIds: [],
+        withdrawn: null,
+        marked: false,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /** Creates a single-use team invite; for directed invites, keeps verification secret `v` strictly local. */
+  async createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>> {
+    const team = await this.openToSign(input.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    const res = await http.createInvite(input.teamId, {
+      ...(input.targetAccountId ? { accountId: input.targetAccountId } : {}),
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+    })
+    if (!res.ok) return mapHttpError(res)
+
+    const inviteId = res.data.id
+    this.recentInviteLinks.set(inviteId, res.data.link)
+    let nativeLink: string | null = null
+    let fourPartCode: string | null = null
+    const parsedWeb = parseTeamInviteLink(res.data.link, { allowLoopbackHttp: true })
+    if (input.targetAccountId && parsedWeb) {
+      // Directed invite: generate 16B local secret `v`, never put `v` in https:// link.
+      const secretV = randomBytes(16)
+      const head = localState.teamChain.at(-1)!
+      const hashUrl = toBase64Url(fromBase64(head.hashB64))
+      const vUrl = toBase64Url(secretV)
+      fourPartCode = `${parsedWeb.token}.${vUrl}.${head.seq}.${hashUrl}`
+      nativeLink = `yuyu://team/invite/${ctx.instanceUuid}#${fourPartCode}`
+      secrets.inviteSecrets[inviteId] = {
+        secretVB64: toBase64(secretV),
+        targetAccountId: input.targetAccountId,
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        nativeLink,
+        fourPartCode,
+        createdAt: this.now(),
+      }
+      secretV.fill(0)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        input.teamId,
+        this.options.cipher,
+        secrets,
+      )
+    }
+
+    await this.syncTeam(ctx.instanceId, input.teamId)
+    return {
+      ok: true,
+      data: {
+        inviteId,
+        teamId: input.teamId,
+        inviterId: ctx.accountId,
+        targetAccountId: input.targetAccountId ?? null,
+        targetLabel: input.targetLabel ?? null,
+        claimedBy: null,
+        projectId: input.projectId ?? null,
+        projectName: null,
+        status: 'open',
+        webLink: res.data.link,
+        nativeLink,
+        fourPartCode,
+        expiresAt: res.data.expiresAt,
+        createdAt: new Date().toISOString(),
+      },
+    }
+  }
+
+  /** Withdraws an invite and immediately deletes any local verification secret `v`. */
+  async revokeInvite(teamId: string, inviteId: string): Promise<TeamActionResult<void>> {
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const res = await resolved.http.revokeInvite(teamId, inviteId)
+    if (!res.ok) return mapHttpError(res)
+    this.recentInviteLinks.delete(inviteId)
+    try {
+      const secrets = await readTeamSecrets(
+        this.options.userDataPath,
+        resolved.ctx.storageKey,
+        resolved.ctx.accountId,
+        teamId,
+        this.options.cipher,
+      )
+      if (secrets && secrets.inviteSecrets[inviteId]) {
+        delete secrets.inviteSecrets[inviteId]
+        await writeTeamSecrets(
+          this.options.userDataPath,
+          resolved.ctx.storageKey,
+          resolved.ctx.accountId,
+          teamId,
+          this.options.cipher,
+          secrets,
+        )
+      }
+    } catch {
+      // Ignore keyring read failure when clearing local invite secret.
+    }
+    await this.syncTeam(resolved.ctx.instanceId, teamId)
+    return { ok: true, data: undefined }
+  }
+
+  private async resolveInviteInput(
+    rawInput: string,
+    explicitInstanceId?: string,
+  ): Promise<
+    | {
+        ok: true
+        ctx: TeamTransportContext
+        http: TeamHttpClient
+        token: string
+        method: 3 | 4
+        secretV?: Uint8Array
+        anchor?: Head
+      }
+    | { ok: false; code: TeamErrorCode; message?: string }
+  > {
+    const trimmed = rawInput.trim()
+    // 1. Native deep link: `yuyu://team/invite/<instanceId>#<token>[.<v>.<seq>.<hash>]`
+    const native = parseNativeTeamInviteDeepLink(trimmed)
+    if (native) {
+      const ctx = await this.findTransportByInstanceUuid(native.instanceId)
+      if (!ctx) return { ok: false, code: 'needs_server' }
+      return {
+        ok: true,
+        ctx,
+        http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
+        token: native.token,
+        method: native.method,
+        ...(native.method === 3 &&
+        native.secret &&
+        native.hash !== undefined &&
+        native.seq !== undefined
+          ? {
+              secretV: fromBase64Url(native.secret),
+              anchor: [native.seq, fromBase64Url(native.hash)] as Head,
+            }
+          : {}),
+      }
+    }
+
+    // 2. HTTPS web invite link (always 1-part -> method 4!)
+    const web = parseTeamInviteLink(trimmed, { allowLoopbackHttp: true })
+    if (web) {
+      const ctx = await this.findTransportByOrigin(web.origin)
+      if (!ctx) return { ok: false, code: 'needs_server' }
+      return {
+        ok: true,
+        ctx,
+        http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
+        token: web.token,
+        method: 4,
+      }
+    }
+
+    // 3. Pasted 4-part or 1-part invite code: REQUIRES explicit instanceId (never probe multiple instances!).
+    if (!explicitInstanceId) {
+      return {
+        ok: false,
+        code: 'validation',
+        message: 'Select a server before checking an invite code',
+      }
+    }
+    const ctx = await this.options.resolveTransport(explicitInstanceId)
+    if (!ctx) return { ok: false, code: 'unauthorized' }
+    try {
+      const parts = trimmed.split('.')
+      const parsed = parseInvite(trimmed, ctx.instanceUuid, parts.length === 4)
+      return {
+        ok: true,
+        ctx,
+        http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
+        token: parts[0]!,
+        method: parsed.method,
+        ...(parsed.method === 3 ? { secretV: parsed.secret, anchor: parsed.anchor } : {}),
+      }
+    } catch {
+      return { ok: false, code: 'invalid_code' }
+    }
+  }
+
+  private async findTransportByInstanceUuid(uuid: string): Promise<TeamTransportContext | null> {
+    for (const { instanceId } of this.options.listAccounts()) {
+      const ctx = await this.options.resolveTransport(instanceId)
+      if (ctx && ctx.instanceUuid === uuid) return ctx
+    }
+    return null
+  }
+
+  private async findTransportByOrigin(origin: string): Promise<TeamTransportContext | null> {
+    for (const { instanceId } of this.options.listAccounts()) {
+      const ctx = await this.options.resolveTransport(instanceId)
+      if (ctx && ctx.origin === origin) return ctx
+    }
+    return null
+  }
+
+  /**
+   * Previews an invite before joining, fetching and verifying the team chain:
+   * - Method 3 (4-part directed): verifies `chain[anchor.seq].hash === anchor.hash` (mismatch -> error).
+   * - Method 4 (1-part / web / open): returns `anchorVerified: false` and NEVER stores chain as trust anchor.
+   */
+  async previewInviteWithChain(
+    rawInput: string,
+    explicitInstanceId?: string,
+  ): Promise<
+    TeamActionResult<{
+      instanceId: string
+      instanceName: string
+      origin: string
+      teamId: string
+      teamName: string
+      inviterId: string
+      inviterName: string | null
+      projectId: string | null
+      projectCode: string | null
+      recoveryMode: TeamRecoveryMode
+      companyRecoveryFingerprint: string | null
+      method: 3 | 4
+      anchorVerified: boolean
+      expiresAt: string
+    }>
+  > {
+    const resolved = await this.resolveInviteInput(rawInput, explicitInstanceId)
+    if (!resolved.ok) return resolved
+    const { ctx, http, token, method, anchor } = resolved
+
+    const previewRes = await http.previewInvite(token)
+    if (!previewRes.ok) return mapHttpError(previewRes)
+    const p = previewRes.data
+
+    // Fetch full invite team chain using `hasMore` pagination.
+    const commits: StoredChainCommit[] = []
+    let chainTeamId: string | undefined = p.teamId
+    let fromSeq = 0
+    let hasMore = true
+    while (hasMore) {
+      const chainRes = await http.fetchInviteChain(token, fromSeq)
+      if (!chainRes.ok) return mapHttpError(chainRes)
+      if (!chainTeamId && chainRes.data.teamId) chainTeamId = chainRes.data.teamId
+      for (const c of chainRes.data.commits) {
+        if (c.seq < commits.length) continue
+        commits.push({
+          seq: c.seq,
+          hashB64: c.hash,
+          bodyB64: c.body,
+          signatureB64: c.signature,
+          receiptB64: c.receipt,
+        })
+      }
+      fromSeq = commits.length
+      hasMore = chainRes.data.hasMore && chainRes.data.commits.length > 0
+    }
+    if (!chainTeamId) return { ok: false, code: 'service' }
+
+    try {
+      const replay = this.replayTeamChain(ctx, chainTeamId, commits)
+      const isDirected = p.requiresConfirmation === false
+      const effectiveMethod: 3 | 4 = method === 3 && isDirected && anchor ? 3 : 4
+      if (effectiveMethod === 3 && anchor) {
+        const anchoredRow = replay.verified[anchor[0]]
+        if (!anchoredRow || !equalBytes(anchoredRow.hash, anchor[1])) {
+          return {
+            ok: false,
+            code: 'anchor_mismatch',
+          }
+        }
+      }
+      const kind5 = [...replay.state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
+      const recoveryMode: TeamRecoveryMode =
+        replay.state.recovery === 2 ? 'company' : 'members-only'
+      return {
+        ok: true,
+        data: {
+          instanceId: ctx.instanceId,
+          instanceName: ctx.name,
+          origin: ctx.origin,
+          teamId: chainTeamId,
+          teamName: p.name,
+          inviterId: p.inviterId,
+          inviterName: nameIn(p.inviterDisplayName),
+          projectId: null,
+          projectCode: p.projectCode ?? null,
+          recoveryMode,
+          companyRecoveryFingerprint: kind5
+            ? fingerprint({ sign: kind5.sign, kem: kind5.kem })
+            : null,
+          method: effectiveMethod,
+          anchorVerified: effectiveMethod === 3,
+          expiresAt: p.expiresAt ?? '',
+        },
+      }
+    } catch (err) {
+      return mapProtocolError(err)
+    }
+  }
+
+  /** Claims a verified invite and immediately submits a signed device enrollment request. */
+  async joinAndEnrollFromInvite(
+    rawInput: string,
+    explicitInstanceId?: string,
+  ): Promise<TeamActionResult<Joined>> {
+    if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
+    const preview = await this.previewInviteWithChain(rawInput, explicitInstanceId)
+    if (!preview.ok) return preview
+    const resolved = await this.resolveInviteInput(rawInput, explicitInstanceId)
+    if (!resolved.ok) return resolved
+    const { ctx, http, token, secretV, anchor } = resolved
+    const { anchorVerified, recoveryMode, companyRecoveryFingerprint, teamId, teamName } =
+      preview.data
+
+    return this.act<Joined>(teamId, async () => {
+      const held = await this.takeStock(ctx, teamId)
+      if (!held.ok) return held
+      if (held.device) return { ok: true, data: { teamId, status: 'active', requestId: null } }
+
+      const claimRes = await http.claimInvite(token)
+      if (!claimRes.ok) return mapHttpError(claimRes)
+      const { inviteId, status } = claimRes.data
+      if (claimRes.data.teamId !== teamId) return { ok: false, code: 'service' }
+      this.teamInstances.set(teamId, ctx.instanceId)
+      const enrolled = await this.createDeviceEnrollmentInternal({
+        ctx,
+        http,
+        teamId,
+        teamName,
+        inviteId,
+        ...(anchorVerified && anchor
+          ? { secretV, inviteAnchor: { seq: anchor[0], hashB64: toBase64(anchor[1]) } }
+          : {
+              method4Preview: {
+                recovery: recoveryMode,
+                companyFingerprint: companyRecoveryFingerprint,
+              },
+            }),
+      })
+      if (!enrolled.ok) return enrolled
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: true, data: { teamId, status, requestId: enrolled.data.requestId } }
+    })
+  }
+
+  /** Asks for this computer to be approved, again when an earlier request ran out. */
+  async startOwnDeviceEnrollment(
+    teamId: string,
+    explicitInstanceId?: string,
+  ): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>> {
+    if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
+    const resolved = await this.resolveTeamContext(teamId, explicitInstanceId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const { ctx, http } = resolved
+    const held = await this.takeStock(ctx, teamId)
+    if (!held.ok) return held
+    const { asked, device } = held
+    if (device) {
+      return asked?.deviceId === device.deviceId
+        ? { ok: true, data: { requestId: asked.requestId, qrPayload: asked.qrPayload } }
+        : { ok: false, code: 'validation' }
+    }
+    const res = await this.createDeviceEnrollmentInternal({
+      ctx,
+      http,
+      teamId,
+      ...(asked?.method4Preview ? { method4Preview: asked.method4Preview } : {}),
+      ...(asked?.inviteAnchor ? { inviteAnchor: asked.inviteAnchor } : {}),
+    })
+    if (!res.ok) return res
+    await this.syncTeam(ctx.instanceId, teamId)
+    return { ok: true, data: { requestId: res.data.requestId, qrPayload: res.data.qrPayload } }
+  }
+
+  /**
+   * What this computer holds of a team before it asks for approval. The server is asked first: a
+   * request about to be replaced may just have been approved, and its keys are only here; a device
+   * from before may have been revoked since.
+   */
+  private async takeStock(
+    ctx: TeamTransportContext,
+    teamId: string,
+  ): Promise<
+    | { ok: true; device: StoredTeamDeviceKey | null; asked: StoredPendingEnrollment | null }
+    | TeamFailure
+  > {
+    const before = (await this.readLocal(ctx, teamId)).secrets
+    const asked = before?.pendingEnrollment ?? null
+    if (!asked && !before?.device) return { ok: true, device: null, asked }
+    const synced = await this.syncTeam(ctx.instanceId, teamId)
+    if (!synced.ok) return synced
+    const { secrets, localState } = await this.readLocal(ctx, teamId)
+    if (!secrets?.device) return { ok: true, device: null, asked }
+    if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
+    return { ok: true, device: secrets.device, asked }
+  }
+
+  private async createDeviceEnrollmentInternal(params: {
+    ctx: TeamTransportContext
+    http: TeamHttpClient
+    teamId: string
+    teamName?: string
+    inviteId?: string
+    secretV?: Uint8Array
+    method4Preview?: StoredPendingEnrollment['method4Preview']
+    inviteAnchor?: StoredPendingEnrollment['inviteAnchor']
+  }): Promise<TeamActionResult<{ requestId: string; deviceId: string; qrPayload: string }>> {
+    const { ctx, http, teamId, inviteId, secretV, method4Preview, inviteAnchor } = params
+    const { secrets, keysUnread, localState } = await this.readLocal(ctx, teamId)
+    if (secrets?.device) return { ok: false, code: 'validation' }
+    const dev = generateDevice()
+    const deviceNonce = randomBytes(16)
+    const requestId = generateUuidV4()
+    const devId = bytesToUuid(deviceID(dev))
+    try {
+      const commitment = nonceCommit(deviceNonce)
+      const mac =
+        inviteId && secretV
+          ? enrollMac(
+              {
+                instance: uuidToBytes(ctx.instanceUuid),
+                team: uuidToBytes(teamId),
+                account: uuidToBytes(ctx.accountId),
+                sign: dev.sign,
+                kem: dev.kem,
+                kind: 1,
+              },
+              uuidToBytes(inviteId),
+              secretV,
+            )
+          : undefined
+      const signed = signEnrollment(
+        {
+          instance: uuidToBytes(ctx.instanceUuid),
+          team: uuidToBytes(teamId),
+          account: uuidToBytes(ctx.accountId),
+          sign: dev.sign,
+          kem: dev.kem,
+          kind: 1,
+          commitment,
+          request: uuidToBytes(requestId),
+          ...(inviteId ? { invite: uuidToBytes(inviteId) } : {}),
+          ...(mac ? { mac } : {}),
+        },
+        dev.seed,
+      )
+      const qrPayload = `yuyu-team-enroll:${toBase64Url(signed.body)}`
+      const res = await http.createDeviceRequest(teamId, {
+        body: toBase64(signed.body),
+        signature: toBase64(signed.signature),
+      })
+      if (!res.ok) return mapDeviceError(res)
+
+      // Without a device of its own nothing saved here is trusted yet, a pause after a refused
+      // approval included, so a new request starts from an empty record. Keys that would not open
+      // may still belong to a device that is in.
+      if (!keysUnread) {
+        const cachedTeamName = params.teamName ?? localState.cachedTeamName
+        await this.saveState(ctx, teamId, {
+          ...emptyTeamState(),
+          ...(cachedTeamName ? { cachedTeamName } : {}),
+        })
+      }
+      const existing = secrets ?? emptyTeamSecrets()
+      existing.pendingEnrollment = {
+        requestId,
+        deviceId: devId,
+        kind: 1,
+        seedB64: toBase64(dev.seed),
+        secretB64: toBase64(dev.secret),
+        signB64: toBase64(dev.sign),
+        kemB64: toBase64(dev.kem),
+        deviceNonceB64: toBase64(deviceNonce),
+        qrPayload,
+        ...(inviteId ? { inviteId } : {}),
+        hasLinkMac: Boolean(mac),
+        revealed: false,
+        expiresAt: res.data.expiresAt,
+        ...(method4Preview ? { method4Preview } : {}),
+        ...(inviteAnchor ? { inviteAnchor } : {}),
+      }
+      await this.saveSecrets(ctx, teamId, existing, keysUnread)
+      return { ok: true, data: { requestId, deviceId: devId, qrPayload } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      dev.seed.fill(0)
+      dev.secret.fill(0)
+      deviceNonce.fill(0)
+    }
+  }
+
+  /** Reads one open request from the server and checks what it says of itself. */
+  private async readRequest(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    requestId: string,
+  ): Promise<
+    | { ok: true; wire: WireDeviceRequestDetail; request: ReturnType<typeof readEnrollment> }
+    | TeamFailure
+  > {
+    const res = await http.getDeviceRequest(teamId, requestId)
+    if (!res.ok) {
+      return isServerRefusal(res) ? { ok: false, code: 'request_expired' } : mapHttpError(res)
+    }
+    if (res.data.status !== 'pending') return { ok: false, code: 'request_expired' }
+    try {
+      return { ok: true, wire: res.data, request: readEnrollment(ctx, teamId, res.data) }
+    } catch {
+      return { ok: false, code: 'service' }
+    }
+  }
+
+  /** Step 2 of commitment-reveal SAS: approver sends sticky 16B challenge nonce. */
+  async startSasChallenge(
+    teamId: string,
+    requestId: string,
+  ): Promise<TeamActionResult<{ expiresAt: string }>> {
+    const team = await this.openToSign(teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets } = team
+    const read = await this.readRequest(ctx, http, teamId, requestId)
+    if (!read.ok) return read
+    const { deviceId } = secrets.device
+    const mine = read.wire.challenges.find((c) => c.approverDeviceId === deviceId)
+    let check = secrets.approverChallenges[requestId]
+    // A device checks a request once. When that has run out, or its nonce is lost, or the new
+    // device already compares with someone else, only a new request can be checked.
+    const over = mine ? !check || !this.isLive(mine) : Boolean(read.wire.revealedNonce)
+    if (over) return { ok: false, code: 'sas_expired' }
+
+    if (!check) {
+      // Kept before it is sent, and sent again as it is (never overwritten).
+      check = {
+        nonceCommitB64: toBase64(read.request.commitment),
+        approverDeviceId: deviceId,
+        approverNonceB64: toBase64(randomBytes(16)),
+        createdAt: this.now(),
+      }
+      secrets.approverChallenges[requestId] = check
+      await this.saveSecrets(ctx, teamId, secrets)
+    }
+    const res = await http.postSasChallenge(teamId, requestId, {
+      approverDeviceId: check.approverDeviceId,
+      nonce: check.approverNonceB64,
+    })
+    if (!res.ok) {
+      return res.fromServer && res.status === 409
+        ? { ok: false, code: 'sas_expired' }
+        : mapHttpError(res)
+    }
+    await this.syncTeam(ctx.instanceId, teamId)
+    return { ok: true, data: { expiresAt: res.data.expiresAt } }
+  }
+
+  /** Step 3 of commitment-reveal SAS: applicant locks single approver challenge, then reveals nonce. */
+  async lockAndRevealSas(
+    teamId: string,
+    approverDeviceId: string,
+  ): Promise<TeamActionResult<{ safetyCode: string }>> {
+    if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const { ctx, http } = resolved
+    const { secrets, localState } = await this.readLocal(ctx, teamId)
+    const pe = secrets?.pendingEnrollment
+    if (!secrets || !pe) return { ok: false, code: 'not_found' }
+    if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
+    // A reveal may have gone out as soon as one was locked, so it is never given to a second.
+    if (pe.lockedApproverDeviceId && pe.lockedApproverDeviceId !== approverDeviceId) {
+      return {
+        ok: false,
+        code: 'validation',
+        message: 'Start a new device request to verify with a different approver.',
+      }
+    }
+
+    const read = await http.getDeviceRequest(teamId, pe.requestId)
+    if (!read.ok) {
+      return isServerRefusal(read) ? { ok: false, code: 'request_expired' } : mapHttpError(read)
+    }
+    if (read.data.status !== 'pending') {
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: false, code: 'request_expired' }
+    }
+    const chosen = read.data.challenges.find((c) => c.approverDeviceId === approverDeviceId)
+    if (!chosen || !this.isLive(chosen)) return { ok: false, code: 'sas_expired' }
+
+    // Persist locked approver BEFORE sending /reveal!
+    if (!pe.lockedApproverDeviceId) {
+      pe.lockedApproverDeviceId = chosen.approverDeviceId
+      pe.lockedApproverNonceB64 = chosen.nonce
+      pe.lockedApproverSignB64 = chosen.signPk
+      pe.lockedApproverKemB64 = chosen.kemPk
+      await this.saveSecrets(ctx, teamId, secrets)
+    }
+    let code: string
+    try {
+      code = this.applicantCode(ctx, teamId, pe, chosen.nonce)
+    } catch {
+      await this.raiseScopeAlarm(
+        ctx,
+        http,
+        teamId,
+        localState,
+        'invalid_signature',
+        'Server safety code challenge changed after locking.',
+      )
+      return { ok: false, code: 'sas_mismatch' }
+    }
+
+    if (!pe.revealed) {
+      if (!sameBase64(read.data.revealedNonce, pe.deviceNonceB64)) {
+        const sent = await http.revealSasNonce(teamId, pe.requestId, pe.deviceNonceB64)
+        if (!sent.ok) {
+          // The answer may have been lost on the way: the server then holds this very nonce.
+          const again = await http.getDeviceRequest(teamId, pe.requestId)
+          if (!again.ok || !sameBase64(again.data.revealedNonce, pe.deviceNonceB64)) {
+            if (isServerRefusal(sent)) return { ok: false, code: 'request_expired' }
+            return sent.fromServer && sent.status === 409
+              ? { ok: false, code: 'sas_expired' }
+              : mapHttpError(sent)
+          }
+        }
+      }
+      pe.revealed = true
+      await this.saveSecrets(ctx, teamId, secrets)
+    }
+    await this.syncTeam(ctx.instanceId, teamId)
+    return { ok: true, data: { safetyCode: code } }
+  }
+
+  /**
+   * Approves a pending device enrollment request on an already-approved device.
+   * - `invite-link`: verifies local `enroll-mac` against saved `v`, then deletes `v`.
+   * - `own-qr`: verifies scanned `yuyu-team-enroll:...` against `GET T/devices/requests/{id}`.
+   * - `own-sas` / `admin-sas`: requires all 3 groups of the commitment-reveal safety code (no skip!).
+   * - Open-invite claimants are admitted via `POST T/invites/{id}/confirm` with optional project grant.
+   */
+  async approveDeviceRequest(params: {
+    teamId: string
+    requestId: string
+    method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    scannedQrPayload?: string
+    confirmedSafetyCodeGroups?: string[]
+  }): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(params.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    // Fetch exact device request detail directly (`GET T/devices/requests/{id}`).
+    const read = await this.readRequest(ctx, http, params.teamId, params.requestId)
+    if (!read.ok) return read
+    const { wire, request: parsedReq } = read
+    const rawReqBody = fromBase64(wire.body)
+    const {
+      accountId: reqAccountId,
+      deviceId: reqDeviceId,
+      inviteId: reqInviteId,
+      revealedNonce: reqRevealedNonce,
+    } = wire
+    const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+    const teamState = teamReplay.state
+    const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
+    const targetHex = bytesToHex(uuidToBytes(reqAccountId))
+    const existingActiveCount = [...teamState.devices.values()].filter(
+      (d) => !d.revoked && d.kind <= 2 && d.account === targetHex,
+    ).length
+    const isOwnRequest = reqAccountId === ctx.accountId
+
+    // Explicitly enforce approval method vs target account and active device count preconditions.
+    if (params.method === 'own-qr' || params.method === 'own-sas') {
+      if (!isOwnRequest || existingActiveCount === 0) {
+        return { ok: false, code: 'unauthorized' }
+      }
+    } else {
+      if (
+        isOwnRequest ||
+        existingActiveCount > 0 ||
+        !isTeamManager(teamState, myAccountHex) ||
+        targetHex === teamState.owner
+      ) {
+        return { ok: false, code: 'unauthorized' }
+      }
+    }
+
+    // Method-specific verification (zero bypass!).
+    if (params.method === 'own-qr') {
+      const qr = params.scannedQrPayload?.trim() ?? ''
+      if (!qr.startsWith('yuyu-team-enroll:')) {
+        return { ok: false, code: 'invalid_code' }
+      }
+      let scannedBytes: Uint8Array
+      let scannedInstanceId: string
+      let scannedTeamId: string
+      let scannedAccountId: string
+      let scannedRequestId: string
+      try {
+        scannedBytes = fromBase64Url(qr.slice('yuyu-team-enroll:'.length))
+        const m = cborMap(decode(scannedBytes), [0, 1, 2, 3, 4, 5, 6, 7], [8, 9])
+        scannedInstanceId = bytesToUuid(cborBytes(m.get(0), 16))
+        scannedTeamId = bytesToUuid(cborBytes(m.get(1), 16))
+        scannedAccountId = bytesToUuid(cborBytes(m.get(2), 16))
+        scannedRequestId = bytesToUuid(cborBytes(m.get(7), 16))
+      } catch {
+        return { ok: false, code: 'invalid_code' }
+      }
+      if (
+        scannedInstanceId !== ctx.instanceUuid ||
+        scannedTeamId !== params.teamId ||
+        scannedAccountId !== ctx.accountId
+      ) {
+        return { ok: false, code: 'invalid_code' }
+      }
+      // Different requestId means the user pasted the approval code of another pending device;
+      // reject cleanly without locking the team. Alarm only when the SAME requestId differs.
+      if (scannedRequestId !== params.requestId) {
+        return { ok: false, code: 'wrong_device_code', requestId: scannedRequestId }
+      }
+      if (!equalBytes(scannedBytes, rawReqBody)) {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          params.teamId,
+          localState,
+          'invalid_signature',
+          'Scanned device QR payload did not match server enrollment request.',
+        )
+        return { ok: false, code: 'invalid_code' }
+      }
+    } else if (params.method === 'invite-link') {
+      const inviteId = reqInviteId
+      const localSecret = inviteId ? secrets.inviteSecrets[inviteId] : undefined
+      if (!inviteId || !localSecret) {
+        return { ok: false, code: 'invalid_code' }
+      }
+      try {
+        verifyInvite(
+          parsedReq,
+          uuidToBytes(inviteId),
+          uuidToBytes(localSecret.targetAccountId),
+          fromBase64(localSecret.secretVB64),
+        )
+      } catch {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          params.teamId,
+          localState,
+          'invalid_signature',
+          'Invite link verification MAC failed.',
+        )
+        return { ok: false, code: 'invalid_code' }
+      }
+    } else {
+      // Commitment-reveal SAS (`own-sas` or `admin-sas`): verify locked nonce vs server challenge & all 3 groups!
+      const challenge = secrets.approverChallenges[params.requestId]
+      const myServerChallenge = wire.challenges.find(
+        (c) => c.approverDeviceId === secrets.device.deviceId,
+      )
+      if (!challenge) {
+        return { ok: false, code: 'validation' }
+      }
+      if (!myServerChallenge || !this.isLive(myServerChallenge)) {
+        return { ok: false, code: 'sas_expired' }
+      }
+      if (!reqRevealedNonce) {
+        return { ok: false, code: 'validation' }
+      }
+      const revealed = fromBase64(reqRevealedNonce)
+      if (!equalBytes(nonceCommit(revealed), fromBase64(challenge.nonceCommitB64))) {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          params.teamId,
+          localState,
+          'invalid_signature',
+          'Safety code commitment mismatch.',
+        )
+        return { ok: false, code: 'sas_mismatch' }
+      }
+      let expectedCode: string
+      try {
+        expectedCode = safetyCode(
+          parsedReq,
+          revealed,
+          { sign: fromBase64(secrets.device.signB64), kem: fromBase64(secrets.device.kemB64) },
+          fromBase64(challenge.approverNonceB64),
+          fromBase64(myServerChallenge.nonce),
+        )
+      } catch {
+        await this.raiseScopeAlarm(
+          ctx,
+          http,
+          params.teamId,
+          localState,
+          'invalid_signature',
+          'Server safety code challenge did not match local locked nonce.',
+        )
+        return { ok: false, code: 'sas_mismatch' }
+      }
+      try {
+        confirmCode(expectedCode, params.confirmedSafetyCodeGroups ?? [])
+      } catch {
+        return { ok: false, code: 'sas_mismatch' }
+      }
+    }
+
+    const signing = toSigningDevice(secrets.device)
+    let projectGrantId: string | null = null
+    const isNewMember = existingActiveCount === 0
+    try {
+      if (existingActiveCount > 0) {
+        // Own additional device (method 1 or 2): no rotation, lazy backfill TK and all project PKs.
+        const built = buildTeamAddOwnDeviceCommit({
+          state: teamState,
+          signer: signing,
+          accountId: reqAccountId,
+          newDevice: { sign: parsedReq.sign, kem: parsedReq.kem },
+          newDeviceKind: parsedReq.kind as 1 | 2,
+          method: params.method === 'own-qr' ? 1 : 2,
+          requestId: params.requestId,
+        })
+        const teamBackfill = await this.buildBackfillEnvelopesForDevice(
+          teamState,
+          undefined,
+          reqDeviceId,
+          parsedReq.kem,
+          secrets.teamKeys,
+          teamState.members.get(targetHex)?.epoch ?? 1,
+        )
+        const res = await http.approveDeviceRequest(params.teamId, params.requestId, {
+          teamCommit: encodeEnvelopeJson(built),
+          backfillEnvelopes: teamBackfill.slice(0, BACKFILL_BATCH_MAX),
+        })
+        if (!res.ok) return mapDeviceError(res)
+
+        // Upload any remaining team backfill batches (> 500 epochs) via POST T/envelopes.
+        for (let i = BACKFILL_BATCH_MAX; i < teamBackfill.length; i += BACKFILL_BATCH_MAX) {
+          await http.postTeamEnvelopes(params.teamId, {
+            senderDeviceId: secrets.device.deviceId,
+            envelopes: teamBackfill.slice(i, i + BACKFILL_BATCH_MAX),
+          })
+        }
+
+        // Backfill PK envelopes for every project the member belongs to.
+        for (const [projId, projChain] of Object.entries(localState.projectChains)) {
+          const projKeys = secrets.projectKeys[projId]
+          if (!projKeys || Object.keys(projKeys).length === 0 || projChain.length === 0) continue
+          try {
+            const projReplay = this.replayProjectChain(
+              ctx,
+              params.teamId,
+              projId,
+              projChain,
+              teamReplay,
+            )
+            if (!active(projReplay.state, built.nextState, targetHex)) continue
+            const minEpoch = projReplay.state.members.get(targetHex)?.epoch ?? 1
+            const projBackfill = await this.buildBackfillEnvelopesForDevice(
+              projReplay.state,
+              built.nextState,
+              reqDeviceId,
+              parsedReq.kem,
+              projKeys,
+              minEpoch,
+            )
+            for (let i = 0; i < projBackfill.length; i += BACKFILL_BATCH_MAX) {
+              await http.postProjectEnvelopes(params.teamId, projId, {
+                senderDeviceId: secrets.device.deviceId,
+                envelopes: projBackfill.slice(i, i + BACKFILL_BATCH_MAX),
+              })
+            }
+          } catch {
+            // Skip locked or uninitialized project during own-device backfill.
+          }
+        }
+      } else {
+        // New member or all-devices-lost reset (method 3 or 4): rotate TK!
+        const built = await buildTeamAddMemberAndDeviceCommit({
+          state: teamState,
+          signer: signing,
+          memberAccountId: reqAccountId,
+          memberDevice: { sign: parsedReq.sign, kem: parsedReq.kem },
+          memberDeviceKind: parsedReq.kind as 1 | 2,
+          method: params.method === 'invite-link' ? 3 : 4,
+          requestId: params.requestId,
+        })
+
+        // Detect pending open invite and optional attached project grant.
+        const invitesRes = await http.listInvites(params.teamId)
+        if (!invitesRes.ok) return mapHttpError(invitesRes)
+        const matchingOpenInvite = invitesRes.data.invites.find(
+          (inv) =>
+            !inv.accountId &&
+            ((reqInviteId && inv.id === reqInviteId) || inv.claimedBy === reqAccountId),
+        )
+        const attachedProjectId =
+          matchingOpenInvite?.projectId ??
+          (reqInviteId ? secrets.inviteSecrets[reqInviteId]?.projectId : undefined) ??
+          null
+
+        let projectGrant:
+          | {
+              projectId: string
+              commit: { body: string; signature: string }
+              envelopes: Array<{ deviceId: string; envelope: string }>
+              epoch: number
+              epochKey: Uint8Array
+            }
+          | undefined
+        if (attachedProjectId && localState.projectChains[attachedProjectId]?.length) {
+          try {
+            const projReplay = this.replayProjectChain(
+              ctx,
+              params.teamId,
+              attachedProjectId,
+              localState.projectChains[attachedProjectId]!,
+              teamReplay,
+            )
+            if (
+              lead(projReplay.state, built.nextState, myAccountHex) &&
+              !projReplay.state.members.has(targetHex)
+            ) {
+              const builtProj = await buildProjectMemberGrantOrRoleCommit({
+                projectState: projReplay.state,
+                teamState: built.nextState,
+                signer: signing,
+                accountId: reqAccountId,
+                role: 'member',
+              })
+              if (builtProj.envelopes && builtProj.epochKey) {
+                projectGrant = {
+                  projectId: attachedProjectId,
+                  commit: encodeEnvelopeJson(builtProj),
+                  envelopes: envelopeMapToWire(builtProj.envelopes),
+                  epoch: builtProj.nextState.epoch,
+                  epochKey: builtProj.epochKey,
+                }
+              }
+            }
+          } catch {
+            // If project chain isn't ready, server will reject or allow manual grant after sync.
+          }
+        }
+
+        if (matchingOpenInvite) {
+          if (params.method !== 'admin-sas') {
+            return { ok: false, code: 'unauthorized' }
+          }
+          const confirmRes = await http.confirmOpenInvite(params.teamId, matchingOpenInvite.id, {
+            accountId: reqAccountId,
+            teamCommit: encodeEnvelopeJson(built),
+            teamEnvelopes: envelopeMapToWire(built.envelopes),
+            ...(projectGrant
+              ? {
+                  projectCommit: projectGrant.commit,
+                  projectEnvelopes: projectGrant.envelopes,
+                }
+              : {}),
+          })
+          if (!confirmRes.ok) return mapHttpError(confirmRes)
+        } else {
+          const res = await http.approveDeviceRequest(params.teamId, params.requestId, {
+            teamCommit: encodeEnvelopeJson(built),
+            teamEnvelopes: envelopeMapToWire(built.envelopes),
+            ...(projectGrant
+              ? {
+                  projectCommit: projectGrant.commit,
+                  projectEnvelopes: projectGrant.envelopes,
+                }
+              : {}),
+          })
+          if (!res.ok) return mapDeviceError(res)
+        }
+
+        secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+        if (projectGrant) {
+          projectGrantId = projectGrant.projectId
+          secrets.projectKeys[projectGrant.projectId] = {
+            ...(secrets.projectKeys[projectGrant.projectId] ?? {}),
+            [String(projectGrant.epoch)]: toBase64(projectGrant.epochKey),
+          }
+          projectGrant.epochKey.fill(0)
+        }
+      }
+
+      // Immediately erase invite verification secret `v` and SAS challenge after approval!
+      if (reqInviteId) {
+        delete secrets.inviteSecrets[reqInviteId]
+        this.recentInviteLinks.delete(reqInviteId)
+      }
+      delete secrets.approverChallenges[params.requestId]
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      // Rewrap published records under the new epochs so the new member can decrypt them without historical keys.
+      if (isNewMember) await this.rewrapPublished(ctx, http, params.teamId)
+      if (projectGrantId) await this.rewrapPublished(ctx, http, params.teamId, projectGrantId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  private async buildBackfillEnvelopesForDevice(
+    scopeState: State,
+    teamState: State | undefined,
+    recipientDeviceId: string,
+    recipientKemPk: Uint8Array,
+    keysByEpoch: Record<string, string>,
+    minEpoch: number,
+  ): Promise<Array<{ epoch: number; deviceId: string; envelope: string }>> {
+    const scope = scopeState.project
+      ? { instance: scopeState.instance, team: scopeState.team, project: scopeState.project }
+      : { instance: scopeState.instance, team: scopeState.team }
+    const recipientBytes = uuidToBytes(recipientDeviceId)
+    // Newest epoch first so the new device unlocks immediately (lazy backfill order).
+    const epochs = Object.keys(keysByEpoch)
+      .map(Number)
+      .filter((e) => Number.isFinite(e) && e >= minEpoch && e <= scopeState.epoch)
+      .sort((a, b) => b - a)
+    const out: Array<{ epoch: number; deviceId: string; envelope: string }> = []
+    for (const epoch of epochs) {
+      const rawKey = fromBase64(keysByEpoch[String(epoch)]!)
+      try {
+        const env = await sealEnvelope(
+          {
+            ...scope,
+            epoch,
+            recipient: recipientBytes,
+            check: keyCheck(scope, epoch, rawKey),
+          },
+          recipientKemPk,
+          rawKey,
+        )
+        out.push({ epoch, deviceId: recipientDeviceId, envelope: toBase64(env) })
+      } finally {
+        rawKey.fill(0)
+      }
+    }
+    void teamState
+    return out
+  }
+
+  /** Completes the method-4 secondary confirmation after the team chain is anchored. */
+  async confirmMethod4Join(teamId: string, accept: boolean): Promise<TeamActionResult<void>> {
+    const account = this.accountOf(teamId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    const { localState } = await this.readLocal(account, teamId)
+    const pending = localState.method4Confirmation
+    if (!pending) return { ok: true, data: undefined }
+    if (!accept || pending.mismatch) {
+      await this.wipe(account, teamId, false)
+      await this.syncTeam(account.instanceId, teamId)
+      return accept ? { ok: false, code: 'preview_mismatch' } : { ok: true, data: undefined }
+    }
+    try {
+      confirmPreview(
+        {
+          recovery: pending.previewRecovery === 'company' ? 2 : 1,
+          fingerprint: pending.previewCompanyFingerprint ?? undefined,
+        },
+        {
+          recovery: pending.verifiedRecovery === 'company' ? 2 : 1,
+          fingerprint: pending.verifiedCompanyFingerprint ?? undefined,
+        },
+        true,
+      )
+    } catch {
+      return { ok: false, code: 'preview_mismatch' }
+    }
+    localState.method4Confirmation = null
+    await this.saveState(account, teamId, localState)
+    await this.syncTeam(account.instanceId, teamId)
+    return { ok: true, data: undefined }
+  }
+
+  /** Changes a member's team role (owner only; demoting admin rotates TK). */
+  async changeMemberRole(
+    teamId: string,
+    accountId: string,
+    newRole: Exclude<TeamRole, 'owner'>,
+  ): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const teamState = this.replayTeamChain(ctx, teamId, localState.teamChain).state
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const built = await buildTeamRoleChangeCommit({
+        state: teamState,
+        signer: signing,
+        accountId,
+        newRole,
+      })
+      const res = await http.patchMember(teamId, accountId, {
+        role: newRole,
+        teamCommit: encodeEnvelopeJson(built),
+        ...(built.envelopes ? { teamEnvelopes: envelopeMapToWire(built.envelopes) } : {}),
+      })
+      if (!res.ok) return mapHttpError(res)
+      if (built.epochKey) {
+        secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+        await writeTeamSecrets(
+          this.options.userDataPath,
+          ctx.storageKey,
+          ctx.accountId,
+          teamId,
+          this.options.cipher,
+          secrets,
+        )
+      }
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Removes or suspends a member, anchoring affected projects (field 12) and creating a post-removal checklist. */
+  async removeOrSuspendMember(params: {
+    teamId: string
+    accountId: string
+    action: 'remove' | 'suspend'
+    force?: boolean
+  }): Promise<TeamActionResult<TeamPostRemovalChecklist | null>> {
+    const team = await this.openToSign(params.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const teamState = this.replayTeamChain(ctx, params.teamId, localState.teamChain).state
+    const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
+    if (params.force && teamState.owner !== myAccountHex) {
+      return { ok: false, code: 'unauthorized' }
+    }
+    const anchorsRes = await http.getTeamAnchors(params.teamId, { accountIds: [params.accountId] })
+    if (!anchorsRes.ok) return mapHttpError(anchorsRes)
+    const anchors = anchorsRes.data.anchors.map((a) => ({
+      projectId: a.projectId,
+      head: [a.seq, fromBase64(a.hash)] as Head,
+    }))
+
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const targetHex = bytesToHex(uuidToBytes(params.accountId))
+      const revokedCount = [...teamState.devices.values()].filter(
+        (d) => !d.revoked && d.kind <= 2 && d.account === targetHex,
+      ).length
+      const built = await buildTeamRemoveMemberCommit({
+        state: teamState,
+        signer: signing,
+        accountId: params.accountId,
+        reason: params.action === 'suspend' ? 'suspended' : 'removed',
+        anchors,
+      })
+      const res = await http.patchMember(params.teamId, params.accountId, {
+        status: params.action === 'suspend' ? 'suspended' : 'removed',
+        ...(params.force ? { force: true } : {}),
+        teamCommit: encodeEnvelopeJson(built),
+        teamEnvelopes: envelopeMapToWire(built.envelopes),
+      })
+      if (!res.ok) return mapHttpError(res)
+
+      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        this.options.cipher,
+        secrets,
+      )
+
+      // Build Frame B6 post-removal checklist (external Git & model hosts must be revoked outside Yuyu Code).
+      const detail = this.details.get(params.teamId)
+      const memberName =
+        detail?.members.find((m) => m.accountId === params.accountId)?.displayName ?? null
+      const checklist: TeamPostRemovalChecklist = {
+        memberAccountId: params.accountId,
+        memberName,
+        removedAt: this.now(),
+        revokedDeviceCount: revokedCount,
+        rotatedProjects: (detail?.projects ?? [])
+          .filter((p) => p.members.some((m) => m.accountId === params.accountId))
+          .map((p) => ({
+            projectId: p.projectId,
+            projectName: p.name ?? p.code,
+            status: p.memberCount <= 1 ? 'empty-needs-recovery' : 'pending',
+            recipientCount: Math.max(0, p.memberCount - 1),
+          })),
+        externalItems: [
+          ...(ctx.allowedGitHosts ?? []).map((host, i) => ({
+            id: `git-${i}`,
+            kind: 'git' as const,
+            host,
+            markedDone: false,
+          })),
+          ...(ctx.allowedModelEndpoints ?? []).map((host, i) => ({
+            id: `model-${i}`,
+            kind: 'model' as const,
+            host,
+            markedDone: false,
+          })),
+        ],
+      }
+      localState.postRemovalChecklists = [
+        checklist,
+        ...localState.postRemovalChecklists.slice(0, 4),
+      ]
+      await writeTeamState(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        localState,
+      )
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: checklist }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  async togglePostRemovalExternalItem(
+    teamId: string,
+    memberAccountId: string,
+    itemId: string,
+  ): Promise<TeamActionResult<void>> {
+    const account = this.accountOf(teamId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    const { localState } = await this.readLocal(account, teamId)
+    const cl = localState.postRemovalChecklists.find((c) => c.memberAccountId === memberAccountId)
+    const item = cl?.externalItems.find((i) => i.id === itemId)
+    if (item) {
+      item.markedDone = !item.markedDone
+      await this.saveState(account, teamId, localState)
+      const shown = this.details.get(teamId)
+      const { postRemovalChecklists } = localState
+      if (shown) this.show({ ...shown, postRemovalChecklists })
+    }
+    return { ok: true, data: undefined }
+  }
+
+  /** Revokes a member's device (op 7 + op 8 + field 12 anchors). */
+  async revokeDevice(teamId: string, deviceId: string): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const teamState = this.replayTeamChain(ctx, teamId, localState.teamChain).state
+    const anchorsRes = await http.getTeamAnchors(teamId, { deviceIds: [deviceId] })
+    if (!anchorsRes.ok) return mapHttpError(anchorsRes)
+    const anchors = anchorsRes.data.anchors.map((a) => ({
+      projectId: a.projectId,
+      head: [a.seq, fromBase64(a.hash)] as Head,
+    }))
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const built = await buildTeamRevokeDeviceCommit({
+        state: teamState,
+        signer: signing,
+        deviceId,
+        reason: 1,
+        anchors,
+      })
+      const res = await http.appendTeamChain(teamId, {
+        commit: encodeEnvelopeJson(built),
+        envelopes: envelopeMapToWire(built.envelopes),
+      })
+      if (!res.ok) return mapHttpError(res)
+      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Triggers a manual or garbage-envelope recovery pure rotation (`[op 8]` / `[op 27]`). */
+  async rotateScopeKeys(
+    teamId: string,
+    projectId?: string | null,
+  ): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(teamId, projectId, true)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const teamReplay = this.replayTeamChain(ctx, teamId, localState.teamChain)
+    const signing = toSigningDevice(secrets.device)
+    try {
+      if (!projectId) {
+        const built = await buildPureRotationCommit({
+          state: teamReplay.state,
+          signer: signing,
+        })
+        const res = await http.appendTeamChain(teamId, {
+          commit: encodeEnvelopeJson(built),
+          envelopes: envelopeMapToWire(built.envelopes),
+        })
+        if (!res.ok) return mapHttpError(res)
+        secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+        // Only clear an envelope-corruption lock; preserve fork/rollback/signature alarms.
+        if (localState.lockState.reasonCode === 'invalid_envelope') {
+          localState.lockState = { level: 'none' }
+        }
+      } else {
+        const projReplay = this.replayProjectChain(
+          ctx,
+          teamId,
+          projectId,
+          localState.projectChains[projectId] ?? [],
+          teamReplay,
+        )
+        const rekeyRes = await http.getRekeyTasks(teamId)
+        const openProjTasks = rekeyRes.ok
+          ? rekeyRes.data.tasks.filter((t) => t.projectId === projectId)
+          : []
+        if (openProjTasks.length > 0) {
+          const handled = await this.processProjectRekeyTasks(
+            ctx,
+            http,
+            teamId,
+            projectId,
+            teamReplay.state,
+            projReplay.state,
+            secrets,
+            openProjTasks,
+          )
+          if (handled) {
+            await this.syncTeam(ctx.instanceId, teamId)
+            return { ok: true, data: undefined }
+          }
+        }
+        const built = await buildPureRotationCommit({
+          state: projReplay.state,
+          teamState: teamReplay.state,
+          signer: signing,
+        })
+        const res = await http.appendProjectChain(teamId, projectId, {
+          commit: encodeEnvelopeJson(built),
+          envelopes: envelopeMapToWire(built.envelopes),
+        })
+        if (!res.ok) return mapHttpError(res)
+        secrets.projectKeys[projectId] = {
+          ...(secrets.projectKeys[projectId] ?? {}),
+          [String(built.nextState.epoch)]: toBase64(built.epochKey),
+        }
+        if (localState.projectLockStates[projectId]?.reasonCode === 'invalid_envelope') {
+          localState.projectLockStates[projectId] = { level: 'none' }
+        }
+      }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await writeTeamState(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        localState,
+      )
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Recovers team ownership access using `YTRK`. Immediately rejects `YCRS` with `offline_only`. */
+  async recoverTeamWithCode(params: {
+    teamId: string
+    recoveryCode: string
+    newRecoveryDraftToken?: string
+    confirmedGroups?: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>> {
+    // Strictly reject YCRS company recovery shares before touching keyring or network.
+    const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
+    if (normalized.startsWith('YCRS')) {
+      return {
+        ok: false,
+        code: 'offline_only',
+        message: 'Company recovery shares can only be used in the offline Company Recovery Tool.',
+      }
+    }
+    let oldSeed: Uint8Array
+    try {
+      oldSeed = decodeCode(params.recoveryCode, 3)
+    } catch (err) {
+      return mapProtocolError(err)
+    }
+
+    if (!(await this.ensureKeyring())) {
+      oldSeed.fill(0)
+      return { ok: false, code: 'keyring_unavailable' }
+    }
+    const resolved = await this.resolveTeamContext(params.teamId)
+    if (!resolved) {
+      oldSeed.fill(0)
+      return { ok: false, code: 'unauthorized' }
+    }
+    const { ctx, http } = resolved
+
+    let newSeed: Uint8Array
+    if (params.newRecoveryDraftToken && params.confirmedGroups) {
+      const consumed = this.consumeRecoveryDraft(
+        params.newRecoveryDraftToken,
+        3,
+        params.confirmedGroups,
+      )
+      if (!consumed.ok) {
+        oldSeed.fill(0)
+        return consumed
+      }
+      newSeed = consumed.seed
+    } else {
+      newSeed = randomBytes(32)
+    }
+
+    const newDevice = generateDevice()
+    const oldKind3 = recovery(oldSeed, 3)
+    const newKind3 = recovery(newSeed, 3)
+    try {
+      const held = await this.readLocal(ctx, params.teamId)
+      const { localState } = held
+      if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
+      const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+      const teamState = teamReplay.state
+      const oldKind3Id = bytesToUuid(deviceID(oldKind3))
+      const onChain = teamState.devices.get(bytesToHex(deviceID(oldKind3)))
+      if (!onChain || onChain.revoked || onChain.kind !== 3) {
+        return { ok: false, code: 'invalid_code' }
+      }
+
+      // Pull & unwrap all historical TK envelopes held by old kind 3 with pagination.
+      const history = await this.fetchAllEnvelopes((fromEpoch) =>
+        http.getTeamEnvelopes(params.teamId, oldKind3Id, fromEpoch),
+      )
+      if (history.failed) return mapHttpError(history.failed)
+      const historicalTks: Record<string, string> = {}
+      const { secret } = oldKind3
+      await openEnvelopes(deviceID(oldKind3), secret, teamReplay, history.envelopes, historicalTks)
+
+      const anchorsRes = await http.getTeamAnchors(params.teamId, { accountIds: [ctx.accountId] })
+      if (!anchorsRes.ok) return mapHttpError(anchorsRes)
+      const anchors = anchorsRes.data.anchors.map((a) => ({
+        projectId: a.projectId,
+        head: [a.seq, fromBase64(a.hash)] as Head,
+      }))
+
+      const built = await buildTeamRecoveryCommit({
+        state: teamState,
+        oldRecoverySeed: oldSeed,
+        newOwnerDevice: newDevice,
+        newOwnerDeviceKind: 1,
+        newRecoverySeed: newSeed,
+        anchors,
+      })
+
+      const newKind3Id = bytesToUuid(deviceID(newKind3))
+      const newDevId = bytesToUuid(deviceID(newDevice))
+      const backfill = [
+        ...(await this.buildBackfillEnvelopesForDevice(
+          teamState,
+          undefined,
+          newKind3Id,
+          newKind3.kem,
+          historicalTks,
+          1,
+        )),
+        ...(await this.buildBackfillEnvelopesForDevice(
+          teamState,
+          undefined,
+          newDevId,
+          newDevice.kem,
+          historicalTks,
+          teamState.members.get(teamState.owner)?.epoch ?? 1,
+        )),
+      ]
+
+      const res = await http.appendTeamChain(params.teamId, {
+        commit: encodeEnvelopeJson(built),
+        envelopes: envelopeMapToWire(built.envelopes),
+        backfillEnvelopes: backfill,
+      })
+      if (!res.ok) return mapHttpError(res)
+
+      // The old device is out with its requests and checks. Its keys still open project content that
+      // the recovery code says nothing about.
+      const secrets: StoredTeamSecrets = {
+        ...(held.secrets ?? emptyTeamSecrets()),
+        pendingEnrollment: null,
+        approverChallenges: {},
+        pendingTransferAccept: null,
+      }
+      secrets.device = {
+        deviceId: newDevId,
+        kind: 1,
+        seedB64: toBase64(newDevice.seed),
+        secretB64: toBase64(newDevice.secret),
+        signB64: toBase64(newDevice.sign),
+        kemB64: toBase64(newDevice.kem),
+      }
+      secrets.teamKeys = {
+        ...secrets.teamKeys,
+        ...historicalTks,
+        [String(built.nextState.epoch)]: toBase64(built.epochKey),
+      }
+      await this.saveSecrets(ctx, params.teamId, secrets, held.keysUnread)
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      oldSeed.fill(0)
+      newSeed.fill(0)
+      newDevice.seed.fill(0)
+      newDevice.secret.fill(0)
+      oldKind3.signSeed.fill(0)
+      oldKind3.secret.fill(0)
+      newKind3.signSeed.fill(0)
+      newKind3.secret.fill(0)
+    }
+  }
+
+  /** Rotates the team's `YTRK` using the owner's approved device after 4-group confirmation. */
+  async rotateTeamRecoveryCode(params: {
+    teamId: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(params.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const draft = this.consumeRecoveryDraft(params.recoveryDraftToken, 3, params.confirmedGroups)
+    if (!draft.ok) return draft
+    const teamState = this.replayTeamChain(ctx, params.teamId, localState.teamChain).state
+    const signing = toSigningDevice(secrets.device)
+    const newKind3 = recovery(draft.seed, 3)
+    try {
+      const built = await buildTeamRotateRecoveryCodeCommit({
+        state: teamState,
+        signer: signing,
+        newRecoverySeed: draft.seed,
+      })
+      const backfill = await this.buildBackfillEnvelopesForDevice(
+        teamState,
+        undefined,
+        bytesToUuid(deviceID(newKind3)),
+        newKind3.kem,
+        secrets.teamKeys,
+        1,
+      )
+      const res = await http.appendTeamChain(params.teamId, {
+        commit: encodeEnvelopeJson(built),
+        envelopes: envelopeMapToWire(built.envelopes),
+        backfillEnvelopes: backfill,
+      })
+      if (!res.ok) return mapHttpError(res)
+      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      draft.seed.fill(0)
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      newKind3.signSeed.fill(0)
+      newKind3.secret.fill(0)
+    }
+  }
+
+  /** Recovers an empty members-only project using `YPRK` (automatically handles >64-member batches). */
+  async recoverEmptyProjectWithCode(params: {
+    teamId: string
+    projectId: string
+    recoveryCode: string
+    newLeadAccountId: string
+  }): Promise<TeamActionResult<{ batchesSubmitted: number }>> {
+    const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
+    if (normalized.startsWith('YCRS')) {
+      return {
+        ok: false,
+        code: 'offline_only',
+        message: 'Company recovery shares can only be used in the offline Company Recovery Tool.',
+      }
+    }
+    let yprkSeed: Uint8Array
+    try {
+      yprkSeed = decodeCode(params.recoveryCode, 4)
+    } catch (err) {
+      return mapProtocolError(err)
+    }
+
+    if (!(await this.ensureKeyring())) {
+      yprkSeed.fill(0)
+      return { ok: false, code: 'keyring_unavailable' }
+    }
+    const resolved = await this.resolveTeamContext(params.teamId)
+    if (!resolved) {
+      yprkSeed.fill(0)
+      return { ok: false, code: 'unauthorized' }
+    }
+    const { ctx, http } = resolved
+    const kind4 = recovery(yprkSeed, 4)
+    try {
+      const { localState } = await this.readLocal(ctx, params.teamId)
+      if (isLocked(localState, params.projectId)) return { ok: false, code: 'scope_locked' }
+      const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+      // Ensure local project chain is up to date (owner may not be a project member yet!).
+      const pulled = await this.pullChain(
+        localState.projectChains[params.projectId] ?? [],
+        (fromSeq) => http.getProjectChain(params.teamId, params.projectId, fromSeq),
+      )
+      if (!pulled.ok) return mapHttpError(pulled)
+      const projReplay = this.replayProjectChain(
+        ctx,
+        params.teamId,
+        params.projectId,
+        pulled.chain,
+        teamReplay,
+      )
+      let projState = projReplay.state
+
+      // Pull & unwrap all historical PK envelopes held by kind 4 so final batch backfills them to the new lead.
+      const kind4Id = bytesToUuid(deviceID(kind4))
+      const history = await this.fetchAllEnvelopes((fromEpoch) =>
+        http.getProjectEnvelopes(params.teamId, params.projectId, kind4Id, fromEpoch),
+      )
+      if (history.failed) return mapHttpError(history.failed)
+      const historicalPks: Record<string, string> = {}
+      const { secret } = kind4
+      await openEnvelopes(deviceID(kind4), secret, projReplay, history.envelopes, historicalPks)
+
+      const newLeadHex = bytesToHex(uuidToBytes(params.newLeadAccountId))
+      const newLeadDevices = [...teamReplay.state.devices.entries()].filter(
+        ([, d]) => !d.revoked && d.kind <= 2 && d.account === newLeadHex,
+      )
+
+      let batches = 0
+      while (true) {
+        const batch = await buildProjectEmptyRecoveryBatchCommit({
+          projectState: projState,
+          teamState: teamReplay.state,
+          projectRecoverySeed: yprkSeed,
+          newLeadAccountId: params.newLeadAccountId,
+        })
+        let backfillEnvelopes:
+          Array<{ epoch: number; deviceId: string; envelope: string }> | undefined
+        if (batch.isFinal && Object.keys(historicalPks).length > 0 && newLeadDevices.length > 0) {
+          backfillEnvelopes = []
+          for (const [devHex, dev] of newLeadDevices) {
+            const devUuid = bytesToUuid(hexToBytes(devHex))
+            const sealed = await this.buildBackfillEnvelopesForDevice(
+              projState,
+              teamReplay.state,
+              devUuid,
+              dev.kem,
+              historicalPks,
+              1,
+            )
+            backfillEnvelopes.push(...sealed)
+          }
+        }
+        const res = await http.appendProjectChain(params.teamId, params.projectId, {
+          commit: encodeEnvelopeJson(batch),
+          ...(batch.envelopes ? { envelopes: envelopeMapToWire(batch.envelopes) } : {}),
+          ...(backfillEnvelopes && backfillEnvelopes.length > 0 ? { backfillEnvelopes } : {}),
+        })
+        if (!res.ok) return mapHttpError(res)
+        projState = batch.nextState
+        batches++
+        if (batch.isFinal) break
+      }
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: { batchesSubmitted: batches } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      yprkSeed.fill(0)
+      kind4.signSeed.fill(0)
+      kind4.secret.fill(0)
+    }
+  }
+
+  /** Step 1 of atomic owner transfer: new owner confirms new YTRK & pre-signs transfer-accept. */
+  async prepareTransferAccept(params: {
+    teamId: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<{ expiresAt: string }>> {
+    const team = await this.openToSign(params.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const draft = this.consumeRecoveryDraft(params.recoveryDraftToken, 3, params.confirmedGroups)
+    if (!draft.ok) return draft
+    const teamState = this.replayTeamChain(ctx, params.teamId, localState.teamChain).state
+    const oldKind3 = [...teamState.devices.entries()].find(([, d]) => d.kind === 3 && !d.revoked)
+    if (!oldKind3 || !teamState.head) {
+      draft.seed.fill(0)
+      return { ok: false, code: 'validation' }
+    }
+    const oldKind3Uuid = bytesToUuid(hexToBytes(oldKind3[0]))
+    const newKind3 = recovery(draft.seed, 3)
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const signed = signTransferAccept({
+        instanceId: ctx.instanceUuid,
+        teamId: params.teamId,
+        newOwnerAccountId: ctx.accountId,
+        oldRecoveryDeviceId: oldKind3Uuid,
+        newRecoveryKeys: { sign: newKind3.sign, kem: newKind3.kem },
+        acceptDevice: signing,
+        issuedTeamHead: teamState.head,
+      })
+      const postRes = await http.postTransferAccept(params.teamId, {
+        acceptDeviceId: secrets.device.deviceId,
+        oldRecoveryDeviceId: oldKind3Uuid,
+        newSignPk: toBase64(newKind3.sign),
+        newKemPk: toBase64(newKind3.kem),
+        issuedTeamHead: { seq: teamState.head[0], hash: toBase64(teamState.head[1]) },
+        signature: toBase64(signed.signature),
+      })
+      if (!postRes.ok) return mapHttpError(postRes)
+
+      // Retain ONLY the public keys of the new kind-3 recovery identity (seed is immediately zeroed!).
+      secrets.pendingTransferAccept = {
+        acceptDeviceId: secrets.device.deviceId,
+        oldRecoveryDeviceId: oldKind3Uuid,
+        newSignB64: toBase64(newKind3.sign),
+        newKemB64: toBase64(newKind3.kem),
+        issuedTeamSeq: teamState.head[0],
+        issuedTeamHashB64: toBase64(teamState.head[1]),
+        expiresAt: postRes.data.expiresAt,
+      }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: { expiresAt: postRes.data.expiresAt } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      draft.seed.fill(0)
+      newKind3.signSeed.fill(0)
+      newKind3.secret.fill(0)
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  async revokeTransferAccept(teamId: string): Promise<TeamActionResult<void>> {
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const res = await resolved.http.deleteTransferAccept(teamId)
+    if (!res.ok) return mapHttpError(res)
+    try {
+      const secrets = await readTeamSecrets(
+        this.options.userDataPath,
+        resolved.ctx.storageKey,
+        resolved.ctx.accountId,
+        teamId,
+        this.options.cipher,
+      )
+      if (secrets && secrets.pendingTransferAccept) {
+        secrets.pendingTransferAccept = null
+        await writeTeamSecrets(
+          this.options.userDataPath,
+          resolved.ctx.storageKey,
+          resolved.ctx.accountId,
+          teamId,
+          this.options.cipher,
+          secrets,
+        )
+      }
+    } catch {
+      // Ignore keyring error during cancel.
+    }
+    await this.syncTeam(resolved.ctx.instanceId, teamId)
+    return { ok: true, data: undefined }
+  }
+
+  /** Step 2 of atomic owner transfer: original owner submits `[op 5, op 7, op 6, op 8]` + envelopes. */
+  async executeOwnerTransfer(params: {
+    teamId: string
+    newOwnerAccountId: string
+    oldRecoveryCode?: string
+  }): Promise<TeamActionResult<{ missingHistoryEpochs: number[] }>> {
+    if (params.oldRecoveryCode) {
+      const norm = params.oldRecoveryCode.replace(/[\s-]/g, '').toUpperCase()
+      if (norm.startsWith('YCRS')) return { ok: false, code: 'offline_only' }
+    }
+    const team = await this.openToSign(params.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    const acceptsRes = await http.listTransferAccepts(params.teamId)
+    if (!acceptsRes.ok) return mapHttpError(acceptsRes)
+    const targetAccept = acceptsRes.data.accepts.find(
+      (a) => a.accountId === params.newOwnerAccountId,
+    )
+    if (!targetAccept) return { ok: false, code: 'not_found' }
+
+    const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+    const teamState = teamReplay.state
+    const newRecoveryKeys: Keys = {
+      sign: fromBase64(targetAccept.newSignPk),
+      kem: fromBase64(targetAccept.newKemPk),
+    }
+
+    const signing = toSigningDevice(secrets.device)
+    let oldKind3Seed: Uint8Array | null = null
+    let oldKind3Derived: ReturnType<typeof recovery> | null = null
+    try {
+      const backfillKeys: Record<string, string> = { ...secrets.teamKeys }
+      let commitSigner: SigningDevice = signing
+      if (params.oldRecoveryCode) {
+        oldKind3Seed = decodeCode(params.oldRecoveryCode, 3)
+        oldKind3Derived = recovery(oldKind3Seed, 3)
+        const oldKind3Id = bytesToUuid(deviceID(oldKind3Derived))
+        const onChainOld = teamState.devices.get(bytesToHex(deviceID(oldKind3Derived)))
+        if (!onChainOld || onChainOld.revoked || onChainOld.kind !== 3) {
+          return { ok: false, code: 'invalid_code' }
+        }
+        // Pull old kind-3 historical TK envelopes with pagination so new kind-3 gets full team history.
+        const history = await this.fetchAllEnvelopes((fromEpoch) =>
+          http.getTeamEnvelopes(params.teamId, oldKind3Id, fromEpoch),
+        )
+        if (history.failed) return mapHttpError(history.failed)
+        await openEnvelopes(
+          deviceID(oldKind3Derived),
+          oldKind3Derived.secret,
+          teamReplay,
+          history.envelopes,
+          backfillKeys,
+        )
+        commitSigner = {
+          seed: oldKind3Derived.signSeed,
+          secret: oldKind3Derived.secret,
+          sign: oldKind3Derived.sign,
+          kem: oldKind3Derived.kem,
+        }
+      }
+      const built = await buildTeamTransferOwnerCommit({
+        state: teamState,
+        signer: commitSigner,
+        newOwnerAccountId: params.newOwnerAccountId,
+        acceptDeviceId: targetAccept.acceptDeviceId,
+        acceptSignature: fromBase64(targetAccept.signature),
+        newRecoveryKeys,
+      })
+
+      const newKind3Id = bytesToUuid(deviceID(newRecoveryKeys))
+      const backfill = await this.buildBackfillEnvelopesForDevice(
+        teamState,
+        undefined,
+        newKind3Id,
+        newRecoveryKeys.kem,
+        backfillKeys,
+        1,
+      )
+      const coveredEpochs = new Set(backfill.map((b) => b.epoch))
+      const missingHistoryEpochs: number[] = []
+      for (let e = 1; e <= teamState.epoch; e++) {
+        if (!coveredEpochs.has(e)) missingHistoryEpochs.push(e)
+      }
+
+      const res = await http.executeTransfer(params.teamId, {
+        accountId: params.newOwnerAccountId,
+        teamCommit: encodeEnvelopeJson(built),
+        teamEnvelopes: envelopeMapToWire(built.envelopes),
+        backfillEnvelopes: backfill,
+      })
+      if (!res.ok) return mapHttpError(res)
+
+      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: { missingHistoryEpochs } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      oldKind3Seed?.fill(0)
+      oldKind3Derived?.signSeed.fill(0)
+      oldKind3Derived?.secret.fill(0)
+    }
+  }
+
+  /** Uploads verified local chain commits and server receipts in <=2 MiB / <=500-commit batches. */
+  async replayRestoreHistory(
+    teamId: string,
+    projectId?: string | null,
+  ): Promise<TeamActionResult<{ applied: number }>> {
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const { ctx, http } = resolved
+    const localState = await readTeamState(
+      this.options.userDataPath,
+      ctx.storageKey,
+      ctx.accountId,
+      teamId,
+    )
+    const source = projectId ? (localState.projectChains[projectId] ?? []) : localState.teamChain
+    if (source.length === 0) return { ok: true, data: { applied: 0 } }
+
+    let totalApplied = 0
+    let batch: Array<{ body: string; signature: string; receipt: string }> = []
+    let batchBytes = 0
+
+    const flush = async (): Promise<TeamActionResult<void>> => {
+      if (batch.length === 0) return { ok: true, data: undefined }
+      const res = projectId
+        ? await http.replayProjectChain(teamId, projectId, batch)
+        : await http.replayTeamChain(teamId, batch)
+      if (!res.ok) return mapHttpError(res)
+      totalApplied += res.data.applied
+      batch = []
+      batchBytes = 0
+      return { ok: true, data: undefined }
+    }
+
+    for (const c of source) {
+      const entry = { body: c.bodyB64, signature: c.signatureB64, receipt: c.receiptB64 }
+      const approxSize = entry.body.length + entry.signature.length + entry.receipt.length + 64
+      if (
+        batch.length >= REPLAY_BATCH_MAX_COMMITS ||
+        (batch.length > 0 && batchBytes + approxSize > REPLAY_BATCH_MAX_BYTES)
+      ) {
+        const flushed = await flush()
+        if (!flushed.ok) return flushed
+      }
+      batch.push(entry)
+      batchBytes += approxSize
+    }
+    const finalFlush = await flush()
+    if (!finalFlush.ok) return finalFlush
+
+    await this.syncTeam(ctx.instanceId, teamId)
+    return { ok: true, data: { applied: totalApplied } }
+  }
+
+  /** Creates a new project atomically (seq 0 genesis + seq 1 type 1 metadata + optional YPRK). */
+  async createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>> {
+    const name = input.name.trim()
+    if (!name || name.length > 128) return { ok: false, code: 'validation' }
+    const team = await this.openToSign(input.teamId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    let projectRecoverySeed: Uint8Array | undefined
+    if (input.enableProjectRecovery) {
+      if (!input.recoveryDraftToken || !input.confirmedGroups) {
+        return { ok: false, code: 'invalid_code' }
+      }
+      const consumed = this.consumeRecoveryDraft(input.recoveryDraftToken, 4, input.confirmedGroups)
+      if (!consumed.ok) return consumed
+      projectRecoverySeed = consumed.seed
+    }
+
+    const projectId = generateUuidV4()
+    const teamState = this.replayTeamChain(ctx, input.teamId, localState.teamChain).state
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const built = await buildProjectGenesisCommits({
+        teamState,
+        projectId,
+        creatorAccountId: ctx.accountId,
+        signer: signing,
+        metadataPayload: encodeProjectMetadata({ name, description: input.description }),
+        projectRecoverySeed,
+      })
+      const res = await http.createProject(input.teamId, {
+        id: projectId,
+        header: toBase64(built.metadataObject.header),
+        ciphertext: toBase64(built.metadataObject.ciphertext),
+        signature: toBase64(built.metadataObject.signature),
+        genesisCommit: encodeEnvelopeJson(built.genesisCommit),
+        projectEnvelopes: envelopeMapToWire(built.envelopes),
+        publishCommit: encodeEnvelopeJson(built.metadataCommit),
+      })
+      if (!res.ok) return mapHttpError(res)
+
+      secrets.projectKeys[projectId] = { '1': toBase64(built.epochKey) }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        input.teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, input.teamId)
+      return { ok: true, data: { projectId } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      projectRecoverySeed?.fill(0)
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Grants or updates a project member's role (also supports leaderless owner promotion). */
+  async setProjectMemberRole(params: {
+    teamId: string
+    projectId: string
+    accountId: string
+    role: ProjectRole
+  }): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(params.teamId, params.projectId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+    const projState = this.replayProjectChain(
+      ctx,
+      params.teamId,
+      params.projectId,
+      localState.projectChains[params.projectId] ?? [],
+      teamReplay,
+    ).state
+
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const built = await buildProjectMemberGrantOrRoleCommit({
+        projectState: projState,
+        teamState: teamReplay.state,
+        signer: signing,
+        accountId: params.accountId,
+        role: params.role,
+      })
+      const res = await http.putProjectMember(params.teamId, params.projectId, params.accountId, {
+        role: params.role,
+        projectCommit: encodeEnvelopeJson(built),
+        ...(built.envelopes ? { projectEnvelopes: envelopeMapToWire(built.envelopes) } : {}),
+      })
+      if (!res.ok) return mapHttpError(res)
+      if (built.epochKey) {
+        secrets.projectKeys[params.projectId] = {
+          ...(secrets.projectKeys[params.projectId] ?? {}),
+          [String(built.nextState.epoch)]: toBase64(built.epochKey),
+        }
+        await writeTeamSecrets(
+          this.options.userDataPath,
+          ctx.storageKey,
+          ctx.accountId,
+          params.teamId,
+          this.options.cipher,
+          secrets,
+        )
+      }
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      if (!projState.members.has(bytesToHex(uuidToBytes(params.accountId)))) {
+        await this.rewrapPublished(ctx, http, params.teamId, params.projectId)
+      }
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Rewrap published records at the current epoch so new members can read them without historical keys. */
+  private async rewrapPublished(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    projectId?: string,
+  ): Promise<void> {
+    const { secrets, localState } = await this.readLocal(ctx, teamId)
+    if (!secrets?.device || isLocked(localState, projectId)) return
+    const team = this.replayTeamChain(ctx, teamId, localState.teamChain)
+    const projectChain = projectId ? localState.projectChains[projectId] : undefined
+    if (projectId && !projectChain?.length) return
+    const project =
+      projectId && projectChain
+        ? this.replayProjectChain(ctx, teamId, projectId, projectChain, team)
+        : undefined
+    const { state } = project ?? team
+    const keys = projectId ? (secrets.projectKeys[projectId] ?? {}) : secrets.teamKeys
+    const currentKeyB64 = keys[String(state.epoch)]
+    if (!currentKeyB64) return
+    const currentKey = fromBase64(currentKeyB64)
+    const signing = toSigningDevice(secrets.device)
+    const wraps: Array<{ record: string; signature: string }> = []
+    try {
+      for (const pub of state.publications.values()) {
+        if (pub.type !== 1 && pub.type !== 2 && pub.type !== 4 && pub.type !== 5) continue
+        const objId = bytesToUuid(pub.id)
+        const objRes = await this.fetchControlObjectVersion(
+          http,
+          teamId,
+          projectId,
+          pub.type,
+          objId,
+          pub.version,
+          pub.version,
+        )
+        if (!objRes.ok) continue
+        const header = fromBase64(objRes.data.header)
+        const ciphertext = fromBase64(objRes.data.ciphertext)
+        const signature = fromBase64(objRes.data.signature)
+        const resolved = this.resolveStatesForObjectHeader(
+          header,
+          team.statesBySeq,
+          project?.statesBySeq,
+        )
+        if (!resolved) continue
+        const verified = verifyObject(
+          resolved.scopeState,
+          resolved.teamState,
+          { body: header, signature },
+          ciphertext,
+          pub,
+        )
+        if (verified.ctx.epoch >= state.epoch) continue
+        const dek = this.unwrapObjectDek(
+          team.statesBySeq,
+          project?.statesBySeq,
+          verified,
+          objRes.data,
+          keys,
+        )
+        if (!dek) continue
+        try {
+          const wrapped = rewrap(
+            verified.ctx,
+            state,
+            project ? team.state : undefined,
+            uuidToBytes(secrets.device.deviceId),
+            signing.seed,
+            currentKey,
+            dek,
+          )
+          wraps.push({
+            record: toBase64(wrapped.body),
+            signature: toBase64(wrapped.signature),
+          })
+        } finally {
+          dek.fill(0)
+        }
+      }
+      for (let i = 0; i < wraps.length; i += 100) {
+        const batch = { wraps: wraps.slice(i, i + 100) }
+        await (projectId
+          ? http.postProjectObjectWraps(teamId, projectId, batch)
+          : http.postTeamObjectWraps(teamId, batch))
+      }
+    } catch {
+      // Best-effort rewrap; failure never rolls back an already-committed member grant.
+    } finally {
+      currentKey.fill(0)
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Removes a project member and rotates PK (auto-revoking kind 4 if custodian removed). */
+  async removeProjectMember(
+    teamId: string,
+    projectId: string,
+    accountId: string,
+  ): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(teamId, projectId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const teamReplay = this.replayTeamChain(ctx, teamId, localState.teamChain)
+    const projState = this.replayProjectChain(
+      ctx,
+      teamId,
+      projectId,
+      localState.projectChains[projectId] ?? [],
+      teamReplay,
+    ).state
+
+    const signing = toSigningDevice(secrets.device)
+    try {
+      const built = await buildProjectMemberRevokeCommit({
+        projectState: projState,
+        teamState: teamReplay.state,
+        signer: signing,
+        accountId,
+        reason: 'lead-revoked',
+      })
+      const res = await http.deleteProjectMember(teamId, projectId, accountId, {
+        projectCommit: encodeEnvelopeJson(built),
+        projectEnvelopes: envelopeMapToWire(built.envelopes),
+      })
+      if (!res.ok) return mapHttpError(res)
+      secrets.projectKeys[projectId] = {
+        ...(secrets.projectKeys[projectId] ?? {}),
+        [String(built.nextState.epoch)]: toBase64(built.epochKey),
+      }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+    }
+  }
+
+  /** Adds or rotates a project's `YPRK` (lead only, requires 4-group confirmation). */
+  async rotateProjectRecoveryCode(params: {
+    teamId: string
+    projectId: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(params.teamId, params.projectId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    const draft = this.consumeRecoveryDraft(params.recoveryDraftToken, 4, params.confirmedGroups)
+    if (!draft.ok) return draft
+    const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+    const projState = this.replayProjectChain(
+      ctx,
+      params.teamId,
+      params.projectId,
+      localState.projectChains[params.projectId] ?? [],
+      teamReplay,
+    ).state
+
+    const signing = toSigningDevice(secrets.device)
+    const newKind4 = recovery(draft.seed, 4)
+    try {
+      const built = await buildProjectRecoveryAddOrRotateCommit({
+        projectState: projState,
+        teamState: teamReplay.state,
+        signer: signing,
+        custodianAccountId: ctx.accountId,
+        newProjectRecoverySeed: draft.seed,
+      })
+      const backfill = await this.buildBackfillEnvelopesForDevice(
+        projState,
+        teamReplay.state,
+        bytesToUuid(deviceID(newKind4)),
+        newKind4.kem,
+        secrets.projectKeys[params.projectId] ?? {},
+        1,
+      )
+      const res = await http.appendProjectChain(params.teamId, params.projectId, {
+        commit: encodeEnvelopeJson(built),
+        envelopes: envelopeMapToWire(built.envelopes),
+        backfillEnvelopes: backfill,
+      })
+      if (!res.ok) return mapHttpError(res)
+      secrets.projectKeys[params.projectId] = {
+        ...(secrets.projectKeys[params.projectId] ?? {}),
+        [String(built.nextState.epoch)]: toBase64(built.epochKey),
+      }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        params.teamId,
+        this.options.cipher,
+        secrets,
+      )
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      draft.seed.fill(0)
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      newKind4.signSeed.fill(0)
+      newKind4.secret.fill(0)
+    }
+  }
+
+  /** Registers or updates a project's signed Git repository locator (type 2 + op 28). */
+  async registerProjectRepo(
+    input: RegisterRepoInput,
+  ): Promise<TeamActionResult<{ repoId: string }>> {
+    const normalized = normalizeGitRemoteUrl(input.remoteUrl)
+    if (!normalized)
+      return { ok: false, code: 'validation', message: 'Invalid Git repository address' }
+
+    const team = await this.openToSign(input.teamId, input.projectId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+    if (!isGitHostAllowed(normalized.host, ctx.allowedGitHosts)) {
+      return {
+        ok: false,
+        code: 'validation',
+        message: 'This Git host is not allowed by your company settings.',
+      }
+    }
+
+    const teamReplay = this.replayTeamChain(ctx, input.teamId, localState.teamChain)
+    const project = this.replayProjectChain(
+      ctx,
+      input.teamId,
+      input.projectId,
+      localState.projectChains[input.projectId] ?? [],
+      teamReplay,
+    )
+    if (project.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+    const projState = project.state
+
+    const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
+    if (!pkB64) return { ok: false, code: 'unauthorized' }
+    const existingRepoPub = [...projState.publications.values()].find((p) => p.type === 2)
+    const repoId = existingRepoPub
+      ? bytesToUuid(existingRepoPub.id)
+      : (input.repoId ?? generateUuidV4())
+
+    const signing = toSigningDevice(secrets.device)
+    const pk = fromBase64(pkB64)
+    try {
+      const built = buildProjectPublishControlCommit({
+        projectState: projState,
+        teamState: teamReplay.state,
+        signer: signing,
+        epochKey: pk,
+        objectType: 2,
+        objectId: repoId,
+        payload: encodeRepoLocator({
+          hostType: input.hostType,
+          canonicalUrl: normalized.canonicalUrl,
+          immutableRepoId: input.immutableRepoId,
+          defaultBranch: input.defaultBranch,
+          displayName: input.displayName ?? `${normalized.namespace}/${normalized.repoName}`,
+        }),
+      })
+      const commitWire = encodeEnvelopeJson(built)
+      const headerB64 = toBase64(built.object.header)
+      const ciphertextB64 = toBase64(built.object.ciphertext)
+      const signatureB64 = toBase64(built.object.signature)
+      const res = existingRepoPub
+        ? await http.updateProjectRepo(input.teamId, input.projectId, repoId, {
+            header: headerB64,
+            ciphertext: ciphertextB64,
+            signature: signatureB64,
+            commit: commitWire,
+          })
+        : await http.registerProjectRepo(input.teamId, input.projectId, {
+            id: repoId,
+            header: headerB64,
+            ciphertext: ciphertextB64,
+            signature: signatureB64,
+            commit: commitWire,
+          })
+      if (!res.ok) return mapHttpError(res)
+      await this.syncTeam(ctx.instanceId, input.teamId)
+      return { ok: true, data: { repoId } }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      pk.fill(0)
+    }
+  }
+
+  /** Inspects a user-chosen local folder against the project's signed repository locator. */
+  async inspectLocalRepoFolder(
+    teamId: string,
+    projectId: string,
+    folderPath: string,
+  ): Promise<TeamActionResult<LocalRepoBindingRecord>> {
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const detail = this.details.get(teamId)
+    const proj = detail?.projects.find((p) => p.projectId === projectId)
+    if (!proj?.repo) return { ok: false, code: 'not_found' }
+    const inspected = await inspectLocalFolderForRepo(folderPath, proj.repo, {
+      allowedGitHosts: resolved.ctx.allowedGitHosts,
+    })
+    return { ok: true, data: { projectId, ...inspected } }
+  }
+
+  /** Scans parent directories read-only for local folders matching or forking the project repo. */
+  async scanLocalRepoCandidates(
+    teamId: string,
+    projectId: string,
+    searchRoots: readonly string[],
+  ): Promise<TeamActionResult<LocalRepoCandidate[]>> {
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const detail = this.details.get(teamId)
+    const proj = detail?.projects.find((p) => p.projectId === projectId)
+    if (!proj?.repo) return { ok: false, code: 'not_found' }
+    const candidates = await scanCandidateFoldersForRepo(searchRoots, proj.repo, {
+      allowedGitHosts: resolved.ctx.allowedGitHosts,
+    })
+    return { ok: true, data: candidates }
+  }
+
+  /** Binds a verified local folder to a project repository (stored strictly on this computer). */
+  async bindLocalRepoFolder(
+    teamId: string,
+    projectId: string,
+    folderPath: string,
+  ): Promise<TeamActionResult<LocalRepoBindingRecord>> {
+    const inspected = await this.inspectLocalRepoFolder(teamId, projectId, folderPath)
+    if (!inspected.ok) return inspected
+    if (inspected.data.status !== 'bound' && inspected.data.status !== 'needs-sync') {
+      return {
+        ok: false,
+        code: 'validation',
+        message: inspected.data.statusDetail ?? 'Folder does not match this project repository',
+      }
+    }
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const bindings = await readTeamRepoBindings(
+      this.options.userDataPath,
+      resolved.ctx.storageKey,
+      resolved.ctx.accountId,
+      teamId,
+    )
+    bindings[projectId] = inspected.data
+    await writeTeamRepoBindings(
+      this.options.userDataPath,
+      resolved.ctx.storageKey,
+      resolved.ctx.accountId,
+      teamId,
+      bindings,
+    )
+    await this.syncTeam(resolved.ctx.instanceId, teamId)
+    return { ok: true, data: inspected.data }
+  }
+
+  async unbindLocalRepoFolder(teamId: string, projectId: string): Promise<TeamActionResult<void>> {
+    const resolved = await this.resolveTeamContext(teamId)
+    if (!resolved) return { ok: false, code: 'unauthorized' }
+    const bindings = await readTeamRepoBindings(
+      this.options.userDataPath,
+      resolved.ctx.storageKey,
+      resolved.ctx.accountId,
+      teamId,
+    )
+    delete bindings[projectId]
+    await writeTeamRepoBindings(
+      this.options.userDataPath,
+      resolved.ctx.storageKey,
+      resolved.ctx.accountId,
+      teamId,
+      bindings,
+    )
+    await this.syncTeam(resolved.ctx.instanceId, teamId)
+    return { ok: true, data: undefined }
+  }
+
+  /** Publishes an encrypted plain-text skill or prompt version (type 3; does NOT auto-activate). */
+  async publishResourceVersion(
+    input: PublishResourceInput,
+  ): Promise<TeamActionResult<{ resourceId: string; version: number; digestHex: string }>> {
+    const checkPlain = validatePlainTextResource({
+      kind: input.kind,
+      name: input.name,
+      body: input.body,
+      summary: input.summary,
+    })
+    if (!checkPlain.ok) {
+      return { ok: false, code: 'validation', message: checkPlain.reason }
+    }
+
+    const team = await this.openToSign(
+      input.teamId,
+      input.scope === 'project' ? input.projectId : null,
+    )
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    const teamReplay = this.replayTeamChain(ctx, input.teamId, localState.teamChain)
+    const detail = this.details.get(input.teamId)
+    const resourceId = input.resourceId ?? generateUuidV4()
+    const existingVersions = (detail?.resources ?? []).filter(
+      (r) => r.scope === input.scope && r.resourceId === resourceId,
+    )
+    const nextVersion =
+      existingVersions.length > 0 ? Math.max(...existingVersions.map((v) => v.version)) + 1 : 1
+    const isNew = existingVersions.length === 0
+
+    const signing = toSigningDevice(secrets.device)
+    const rawPayload = encodeResourceVersion({
+      kind: input.kind,
+      name: input.name,
+      body: input.body,
+      summary: input.summary,
+    })
+
+    let scopeKey: Uint8Array | null = null
+    try {
+      if (input.scope === 'team') {
+        const tkB64 = secrets.teamKeys[String(teamReplay.state.epoch)]
+        if (!tkB64) return { ok: false, code: 'unauthorized' }
+        scopeKey = fromBase64(tkB64)
+        const sealed = sealObject(
+          {
+            instance: teamReplay.state.instance,
+            team: teamReplay.state.team,
+            type: 3,
+            id: uuidToBytes(resourceId),
+            version: nextVersion,
+            epoch: teamReplay.state.epoch,
+          },
+          teamReplay.state,
+          undefined,
+          deviceID(signing),
+          signing.seed,
+          scopeKey,
+          rawPayload,
+        )
+        const kindCode: 1 | 2 = input.kind === 'skill' ? 1 : 2
+        const res = isNew
+          ? await http.createTeamResource(input.teamId, {
+              id: resourceId,
+              kind: kindCode,
+              header: toBase64(sealed.body),
+              ciphertext: toBase64(sealed.ciphertext),
+              signature: toBase64(sealed.signature),
+            })
+          : await http.updateTeamResource(input.teamId, resourceId, {
+              header: toBase64(sealed.body),
+              ciphertext: toBase64(sealed.ciphertext),
+              signature: toBase64(sealed.signature),
+            })
+        if (!res.ok) return mapHttpError(res)
+        await this.syncTeam(ctx.instanceId, input.teamId)
+        return {
+          ok: true,
+          data: {
+            resourceId,
+            version: nextVersion,
+            digestHex: bytesToHex(objectDigest(sealed.body, sealed.ciphertext)),
+          },
+        }
+      }
+
+      if (!input.projectId) return { ok: false, code: 'validation' }
+      const project = this.replayProjectChain(
+        ctx,
+        input.teamId,
+        input.projectId,
+        localState.projectChains[input.projectId] ?? [],
+        teamReplay,
+      )
+      if (project.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+      const projState = project.state
+      const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
+      if (!pkB64) return { ok: false, code: 'unauthorized' }
+      scopeKey = fromBase64(pkB64)
+      const sealed = sealObject(
+        {
+          instance: projState.instance,
+          team: projState.team,
+          project: projState.project,
+          type: 3,
+          id: uuidToBytes(resourceId),
+          version: nextVersion,
+          epoch: projState.epoch,
+        },
+        projState,
+        teamReplay.state,
+        deviceID(signing),
+        signing.seed,
+        scopeKey,
+        rawPayload,
+      )
+      const kindCode: 1 | 2 = input.kind === 'skill' ? 1 : 2
+      const res = isNew
+        ? await http.createProjectResource(input.teamId, input.projectId, {
+            id: resourceId,
+            kind: kindCode,
+            header: toBase64(sealed.body),
+            ciphertext: toBase64(sealed.ciphertext),
+            signature: toBase64(sealed.signature),
+          })
+        : await http.updateProjectResource(input.teamId, input.projectId, resourceId, {
+            header: toBase64(sealed.body),
+            ciphertext: toBase64(sealed.ciphertext),
+            signature: toBase64(sealed.signature),
+          })
+      if (!res.ok) return mapHttpError(res)
+      await this.syncTeam(ctx.instanceId, input.teamId)
+      return {
+        ok: true,
+        data: {
+          resourceId,
+          version: nextVersion,
+          digestHex: bytesToHex(objectDigest(sealed.body, sealed.ciphertext)),
+        },
+      }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      scopeKey?.fill(0)
+    }
+  }
+
+  /** Publishes the project's active resource version table (type 4 + op 28). */
+  async activateProjectResources(params: {
+    teamId: string
+    projectId: string
+    entries: ActivationTableEntry[]
+  }): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(params.teamId, params.projectId)
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
+    const project = this.replayProjectChain(
+      ctx,
+      params.teamId,
+      params.projectId,
+      localState.projectChains[params.projectId] ?? [],
+      teamReplay,
+    )
+    if (project.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+    const projState = project.state
+    const inUse = entriesInForce(
+      secrets.offlineCache?.activations[params.projectId],
+      { state: projState, versions: project.effective?.versions },
+      4,
+      params.projectId,
+    )
+    if (!inUse) return { ok: false, code: 'network' }
+    // The table is written whole, and the caller only knows the versions this computer can show.
+    const shown = this.details.get(params.teamId)?.resources ?? []
+    const known = new Set([...shown, ...params.entries].map(resourceKey))
+    const entries = [...params.entries, ...inUse.filter((e) => !known.has(resourceKey(e)))]
+    const pkB64 = secrets.projectKeys[params.projectId]?.[String(projState.epoch)]
+    if (!pkB64) return { ok: false, code: 'unauthorized' }
+
+    const signing = toSigningDevice(secrets.device)
+    const pk = fromBase64(pkB64)
+    try {
+      const built = buildProjectPublishControlCommit({
+        projectState: projState,
+        teamState: teamReplay.state,
+        signer: signing,
+        epochKey: pk,
+        objectType: 4,
+        objectId: params.projectId,
+        payload: encodeActivationTable({ entries }),
+      })
+      const res = await http.putProjectActivations(params.teamId, params.projectId, {
+        header: toBase64(built.object.header),
+        ciphertext: toBase64(built.object.ciphertext),
+        signature: toBase64(built.object.signature),
+        commit: encodeEnvelopeJson(built),
+      })
+      if (!res.ok) return mapHttpError(res)
+      await this.syncTeam(ctx.instanceId, params.teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      pk.fill(0)
+    }
+  }
+
+  /** Appends a withdrawal entry to the team (op 9) or project (op 28) withdrawal list (type 5). */
+  async withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>> {
+    const team = await this.openToSign(
+      input.teamId,
+      input.scope === 'project' ? input.projectId : null,
+    )
+    if (!team.ok) return team
+    const { ctx, http, secrets, localState } = team
+
+    const teamReplay = this.replayTeamChain(ctx, input.teamId, localState.teamChain)
+    const signing = toSigningDevice(secrets.device)
+    let scopeKey: Uint8Array | null = null
+    try {
+      const target = {
+        resourceId: input.resourceId,
+        scope: input.resourceScope,
+        version: input.version,
+      }
+      // The list is written whole. Building on one that is not the current one would undo what
+      // others withdrew, so without it nothing is written.
+      const withTarget = (entries: WithdrawalEntry[]) => [
+        ...entries.filter((e) => resourceKey(e) !== resourceKey(target)),
+        { ...target, reason: input.reason, mode: input.mode },
+      ]
+      const saved = secrets.offlineCache?.withdrawals
+
+      if (input.scope === 'team') {
+        const entries = entriesInForce(saved?.team, teamReplay, 5, input.teamId)
+        if (!entries) return { ok: false, code: 'network' }
+        const tkB64 = secrets.teamKeys[String(teamReplay.state.epoch)]
+        if (!tkB64) return { ok: false, code: 'unauthorized' }
+        scopeKey = fromBase64(tkB64)
+        const built = buildTeamPublishControlCommit({
+          state: teamReplay.state,
+          signer: signing,
+          epochKey: scopeKey,
+          payload: encodeWithdrawalList({ entries: withTarget(entries) }),
+        })
+        const res = await http.putTeamWithdrawals(input.teamId, {
+          header: toBase64(built.object.header),
+          ciphertext: toBase64(built.object.ciphertext),
+          signature: toBase64(built.object.signature),
+          commit: encodeEnvelopeJson(built),
+        })
+        if (!res.ok) return mapHttpError(res)
+      } else {
+        if (!input.projectId) return { ok: false, code: 'validation' }
+        const project = this.replayProjectChain(
+          ctx,
+          input.teamId,
+          input.projectId,
+          localState.projectChains[input.projectId] ?? [],
+          teamReplay,
+        )
+        const projState = project.state
+        const entries = entriesInForce(
+          saved?.[input.projectId],
+          { state: projState, versions: project.effective?.versions },
+          5,
+          input.projectId,
+        )
+        if (!entries) return { ok: false, code: 'network' }
+        const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
+        if (!pkB64) return { ok: false, code: 'unauthorized' }
+        scopeKey = fromBase64(pkB64)
+        const built = buildProjectPublishControlCommit({
+          projectState: projState,
+          teamState: teamReplay.state,
+          signer: signing,
+          epochKey: scopeKey,
+          objectType: 5,
+          objectId: input.projectId,
+          payload: encodeWithdrawalList({ entries: withTarget(entries) }),
+        })
+        const res = await http.putProjectWithdrawals(input.teamId, input.projectId, {
+          header: toBase64(built.object.header),
+          ciphertext: toBase64(built.object.ciphertext),
+          signature: toBase64(built.object.signature),
+          commit: encodeEnvelopeJson(built),
+        })
+        if (!res.ok) return mapHttpError(res)
+      }
+      await this.syncTeam(ctx.instanceId, input.teamId)
+      return { ok: true, data: undefined }
+    } catch (err) {
+      return mapProtocolError(err)
+    } finally {
+      signing.seed.fill(0)
+      signing.secret.fill(0)
+      scopeKey?.fill(0)
+    }
+  }
+
+  /**
+   * Checks a paused team or project again. Its lock goes only once the record has passed, and an
+   * alarm never goes this way. The verified history held here stays, so a shorter one still fails.
+   */
+  async resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>> {
+    const account = this.accountOf(teamId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    const { localState } = await this.readLocal(account, teamId)
+    const lock = projectId ? localState.projectLockStates[projectId] : localState.lockState
+    if (lock?.level === 'alarm') return { ok: false, code: 'scope_locked' }
+    const synced = await this.syncTeam(account.instanceId, teamId, undefined, projectId ?? teamId)
+    if (!synced.ok) return synced
+    const after = (await this.readLocal(account, teamId)).localState
+    return isLocked(after, projectId)
+      ? { ok: false, code: 'scope_locked' }
+      : { ok: true, data: undefined }
+  }
+
+  /** Removes a team the user was removed from out of the local switcher list (Frame B7). */
+  async dismissRemovedTeam(teamId: string): Promise<TeamActionResult<void>> {
+    const account = this.accountOf(teamId)
+    if (!account) return { ok: false, code: 'unauthorized' }
+    // This deletes the team's folder, so it is only for one whose keys are already gone.
+    const { localState } = await this.readLocal(account, teamId)
+    if (!localState.removedInfo) return { ok: false, code: 'validation' }
+    const { storageKey, accountId } = account
+    await deleteTeamLocalDirectory(this.options.userDataPath, storageKey, accountId, teamId)
+    this.forgetTeam(teamId)
+    this.emit()
+    return { ok: true, data: undefined }
+  }
+
+  stop(): void {
+    if (this.retry) clearTimeout(this.retry)
+    this.retry = null
+    for (const draft of this.recoveryDrafts.values()) {
+      draft.seed.fill(0)
+    }
+    this.recoveryDrafts.clear()
+  }
+}
+
+export { isTeamManager }

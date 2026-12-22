@@ -199,6 +199,14 @@ export interface BotDeliverableCodeChange {
 
 export type BotDeliverable = BotDeliverableArtifact | BotDeliverableFile | BotDeliverableCodeChange;
 
+/** Words in a result that the user can pass on as they are, as the computer set them apart. */
+export interface HandoffReply {
+  label: string;
+  text: string;
+  /** The result without them. */
+  rest: string;
+}
+
 /** What came back from a job handed to a Bot, on the message its computer adds to the chat. */
 export interface FromHandoff {
   /** The hand-off's id. */
@@ -210,6 +218,7 @@ export interface FromHandoff {
   failed: boolean;
   /** The Bot's answer, or the sentence the computer closed the job with. */
   result: string;
+  reply?: HandoffReply;
   tookMs: number;
   deliverables: BotDeliverable[];
 }

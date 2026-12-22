@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -487,5 +496,74 @@ describe('ArtifactFiles remote artifact handling (#7549)', () => {
     await expect(files.exportAs(null, missingId, 1, 'pdf', async () => [])).rejects.toMatchObject({
       code: 'not_found',
     })
+  })
+
+  it('makes one file to send of a version, named by its title inside the temporary folder', async () => {
+    const page = path.join(contentDir, 'page')
+    await writeFile(page, '<h1>Page</h1>', 'utf8')
+    const version = (title: string, type?: 'sheet'): ArtifactContentResult => ({
+      kind: 'found',
+      version: 1,
+      title,
+      key: '0'.repeat(64),
+      strict: false,
+      files: [{ path: 'index.html', file: page, size: 13 }],
+      ...(type && { type: { name: type, format: 1 } }),
+    })
+    const canvasId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    const store = new Map<string, ArtifactContentResult>([
+      [ARTIFACT_ID, version('../Quote: 11/12?', 'sheet')],
+      [artifactRef(HOST_A, ARTIFACT_ID), version('Quote.XLSX', 'sheet')],
+      [artifactRef(HOST_B, ARTIFACT_ID), version('Page')],
+      [
+        canvasId,
+        {
+          ...version('Canvas'),
+          files: [{ path: 'canvas.json', file: page, size: 13 }],
+        } as ArtifactContentResult,
+      ],
+    ])
+    const files = new ArtifactFiles({
+      contentDir,
+      remoteDir: contentDir,
+      tempDir,
+      content: async (id) => store.get(id) ?? { kind: 'not_found' },
+      importFile: async () => ({ failed: 'unavailable' }),
+    })
+    const make = vi.fn(async (_: unknown, __: unknown, format: string) => [
+      { path: 'made', bytes: Buffer.from(`as ${format}`) },
+    ])
+
+    const sheet = await files.sendable(ARTIFACT_ID, 1, make)
+    const named = await files.sendable(artifactRef(HOST_A, ARTIFACT_ID), 1, make)
+    const printed = await files.sendable(artifactRef(HOST_B, ARTIFACT_ID), 1, make)
+
+    for (const file of [sheet, named, printed]) assertWindowsSafeRelativePath(tempDir, file)
+    expect([sheet, named, printed].map((file) => path.basename(file))).toEqual([
+      '-Quote- 11-12-.xlsx',
+      'Quote.XLSX',
+      'Page.pdf',
+    ])
+    expect(new Set([sheet, named, printed].map((file) => path.dirname(file))).size).toBe(3)
+    expect(await readFile(sheet, 'utf8')).toBe('as xlsx')
+    expect(await readFile(printed, 'utf8')).toBe('as pdf')
+
+    // The same version is not converted again, until someone edits the file made of it.
+    expect(await files.sendable(ARTIFACT_ID, 1, make)).toBe(sheet)
+    expect(make).toHaveBeenCalledTimes(3)
+    await utimes(sheet, 1, 1)
+    await writeFile(sheet, 'edited', 'utf8')
+    expect(await files.sendable(ARTIFACT_ID, 1, make)).toBe(sheet)
+    expect(await readFile(sheet, 'utf8')).toBe('as xlsx')
+
+    for (const [id, number] of [
+      [canvasId, 1],
+      ['art_01J9Z3K4V5W6X7Y8Z9A0B1C2D9', 1],
+      ['../../etc', 1],
+      [ARTIFACT_ID, 0],
+    ]) {
+      await expect(files.sendable(id, number, make)).rejects.toThrow()
+    }
+    expect(make).toHaveBeenCalledTimes(4)
   })
 })

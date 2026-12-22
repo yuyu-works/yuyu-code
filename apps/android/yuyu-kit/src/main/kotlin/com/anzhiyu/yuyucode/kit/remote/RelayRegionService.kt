@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.remote
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -303,6 +304,7 @@ class RelayRegionService(
     private val rdAccount: () -> String? = { null },
     private val accountSession: () -> Long = { 0L },
     private val allowActivation: () -> Boolean = { true },
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -446,7 +448,7 @@ class RelayRegionService(
     )
 
     private val mutex = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private var saved: Saved = Saved()

@@ -467,18 +467,32 @@ struct SwarmLanesView: View {
   }
 
   private func approvalPopover(_ task: SwarmLaneTask) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(verbatim: task.title)
-        .font(Typography.scaled(13.5, .medium, relativeTo: .subheadline))
-        .foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
+    let command = task.approval?.command
+    return VStack(alignment: .leading, spacing: 6) {
+      // The words scroll on their own, so that the answers under them stay on the screen.
+      ScrollView {
+        VStack(alignment: .leading, spacing: 6) {
+          if let heading = command == nil ? task.title : task.approval?.heading {
+            Text(verbatim: heading)
+              .font(Typography.scaled(13.5, .medium, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink)
+          }
 
-      if let ask = task.ask, !ask.isEmpty {
-        Text(verbatim: ask)
-          .font(Typography.scaled(12.5, relativeTo: .caption))
-          .foregroundStyle(Palette.ink2)
-          .fixedSize(horizontal: false, vertical: true)
+          if let command {
+            RequestCommand(text: command, lines: nil)
+          }
+
+          if let ask = task.ask, !ask.isEmpty {
+            Text(verbatim: ask)
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink2)
+          }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
+      .scrollBounceBehavior(.basedOnSize)
+      .frame(maxHeight: 240)
 
       HStack(spacing: 8) {
         Spacer(minLength: 0)

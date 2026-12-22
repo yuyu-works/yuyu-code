@@ -1032,9 +1032,11 @@ export struct StoreThreadEntryView {
         BotWorkRequestCard({
           store: this.store,
           hostId: this.hostId,
+          sessionId: this.sessionId,
           entry: this.row.entries[0].botWorkRequest,
           palette: this.palette,
           lang: this.strings.language,
+          isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
         });
       } else if (this.row.entries[0].kind === 'routine_change' && this.row.entries[0].routineChange !== undefined) {

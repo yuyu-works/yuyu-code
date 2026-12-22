@@ -1,0 +1,60 @@
+// The page a team opens on, for the main area, the sidebar and every way into a team or out of it.
+
+import type { TeamDetailSnapshot } from '@shared/teams'
+import { switchActiveInstance, useInstancesStore } from '@renderer/stores/instances'
+import { selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
+import {
+  openNewSession,
+  openTeamDevices,
+  openTeamMembers,
+  openTeamProject,
+  type MainView,
+} from '@renderer/stores/view'
+import { needsTeamDevice } from './team-ui-model'
+
+type TeamView = Extract<MainView, { kind: 'team-devices' | 'team-members' | 'team-project' }>
+
+/** What this computer has to settle comes first, then the first project. */
+function teamLanding({ summary, projects }: TeamDetailSnapshot): TeamView {
+  const { teamId } = summary
+  if (
+    needsTeamDevice(summary) ||
+    summary.removedInfo ||
+    summary.lockState.level !== 'none' ||
+    summary.method4Confirmation !== null
+  ) {
+    return { kind: 'team-devices', teamId }
+  }
+  // A browser reads nothing of a project, only who is in it.
+  return projects[0] && summary.myDeviceStatus !== 'browser'
+    ? { kind: 'team-project', teamId, projectId: projects[0].projectId }
+    : { kind: 'team-members', teamId }
+}
+
+/** What the main area shows: a team that is open without a page of its own shows its first one. */
+export function shownMain(main: MainView, team: TeamDetailSnapshot | null): MainView {
+  return team && (main.kind === 'launch' || main.kind === 'new') ? teamLanding(team) : main
+}
+
+/** Makes a team the active one and shows it. */
+export async function openTeam(teamId: string): Promise<void> {
+  await selectActiveTeam(teamId)
+  const team = useTeamsStore.getState().snapshot?.byTeamId[teamId]
+  if (!team) return
+  const view = teamLanding(team)
+  if (view.kind === 'team-devices') openTeamDevices(teamId)
+  else if (view.kind === 'team-members') openTeamMembers(teamId)
+  else openTeamProject(teamId, view.projectId)
+}
+
+/**
+ * Leaves the open team and shows New session on a server, or on this computer. Everything stays as
+ * it was when the switch fails.
+ */
+export async function openServer(instanceId: string): Promise<boolean> {
+  const active = useInstancesStore.getState().snapshot?.activeInstanceId
+  if (instanceId !== active && !(await switchActiveInstance(instanceId))) return false
+  await selectActiveTeam(null)
+  openNewSession(null, null)
+  return true
+}

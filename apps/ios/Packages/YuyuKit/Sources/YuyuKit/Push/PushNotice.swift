@@ -63,6 +63,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var deliverableCount: Int?
   /// Primary deliverable metadata enabling a direct "View artifact" action from the notification.
   public var primaryDeliverable: PushDeliverable?
+  /// Optional plan limit level (`"warning"`, `"reached"`, or `"reset"`) carried on `.planLimit` notices.
+  public var limitLevel: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
@@ -70,7 +72,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
     quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil,
     soundScenario: YuyuNotificationSoundScenario? = nil,
     botId: String? = nil, botName: String? = nil, deliverableCount: Int? = nil,
-    primaryDeliverable: PushDeliverable? = nil
+    primaryDeliverable: PushDeliverable? = nil,
+    limitLevel: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -89,6 +92,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.botName = botName
     self.deliverableCount = deliverableCount
     self.primaryDeliverable = primaryDeliverable
+    self.limitLevel = limitLevel
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -162,7 +166,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
       botId: content.facts.botId,
       botName: detailsVisible ? content.facts.botName : nil,
       deliverableCount: detailsVisible ? content.facts.deliverableCount : nil,
-      primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil)
+      primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
+      limitLevel: content.facts.limitLevel)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.

@@ -7,7 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
-import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from './DomainModels';
+import type { ConfigChoice, PermissionRequest, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
@@ -1116,6 +1116,11 @@ export interface BotWorkPermissionResult {
   device?: FromDevice;
 }
 
+export interface AskingBot {
+  botId: string;
+  botName: string;
+}
+
 export interface BotWorkRequestEntry {
   id: string;
   workSessionId: string;
@@ -1131,6 +1136,10 @@ export interface BotWorkRequestEntry {
   permission?: PermissionRequest;
   permissionResult?: BotWorkPermissionResult;
   reason?: string;
+  /** The Bot whose work asks, where that is not the chat's own. */
+  askedBy?: AskingBot;
+  /** The request as the work's own session shows it: a permission, a question, a plan or a form. */
+  step?: ThreadEntry;
   after?: string;
 }
 
