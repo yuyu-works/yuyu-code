@@ -3507,7 +3507,7 @@ function screenshotHashes(value: unknown): string[] {
   return value as string[]
 }
 
-const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'link', 'private', 'unlisted']
+const LISTING_VISIBILITIES: readonly unknown[] = [...PUBLISH_VISIBILITIES, 'unlisted']
 
 function listingChange(value: unknown): ListingChange {
   const o = fields(value)
@@ -3526,7 +3526,7 @@ function listingChange(value: unknown): ListingChange {
     throw invalidParams(`about must be a string of at most ${LISTING_ABOUT_CHARS} characters`)
   }
   if (o.visibility !== undefined && !LISTING_VISIBILITIES.includes(o.visibility)) {
-    throw invalidParams('visibility must be public, link, private or unlisted')
+    throw invalidParams('visibility must be public, private or unlisted')
   }
   const category = o.category === null ? null : listingCategory(o, 'category')
   const locales =
@@ -4489,7 +4489,7 @@ export function createValidators(
         throw invalidParams('decision must be confirm or later')
       }
       if (o.visibility !== undefined && !PUBLISH_VISIBILITIES.includes(o.visibility as never)) {
-        throw invalidParams('visibility must be public, link or private')
+        throw invalidParams('visibility must be public or private')
       }
       if (
         o.notes !== undefined &&
@@ -4789,7 +4789,7 @@ export function createValidators(
       const o = fields(params)
       const draftId = optionalString(o, 'draftId', ID_CHARS)
       if (o.visibility !== undefined && !PUBLISH_VISIBILITIES.includes(o.visibility as never)) {
-        throw invalidParams('visibility must be public, link or private')
+        throw invalidParams('visibility must be public or private')
       }
       if (
         o.notes !== undefined &&

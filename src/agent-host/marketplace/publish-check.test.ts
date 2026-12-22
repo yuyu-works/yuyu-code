@@ -8,6 +8,7 @@ import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LISTING_LINE_CHARS, PUBLISH_LIMITS } from '@shared/market-publish'
 import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { png } from '../plugins/icon-fixture'
 import {
   checkFolder,
@@ -1051,8 +1052,8 @@ steps:
       },
     ])
     expect(listingIssueProblems(check).map((p) => p.message)).toEqual([
-      'The one-line description (en) is 11 characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.',
-      'The one-line description (zh-CN) is 3 CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.',
+      `The one-line description (en) is 11 characters too long to fit on one line in a list. Shorten it: ${PRODUCT_NAME} doesn’t cut it.`,
+      `The one-line description (zh-CN) is 3 CJK characters too long to fit on one line in a list. Shorten it: ${PRODUCT_NAME} doesn’t cut it.`,
     ])
   })
 

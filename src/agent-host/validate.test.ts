@@ -1038,7 +1038,7 @@ describe('createValidators', () => {
       about: null,
       categories: ['development'],
       notes: null,
-      visibility: 'link',
+      visibility: 'private',
       updatedAt: 1,
     }
     const save = (given: Record<string, unknown>) =>
@@ -1055,8 +1055,8 @@ describe('createValidators', () => {
     rejects(() => save({ manifest: { slug: 'pr', name: 'pr', kind: 'nope', version: '1.0.0' } }))
     rejects(() => save({ listingId: '../x' }))
 
-    // Anyone with the link is its own value; unlisted stays a listing its publisher took out.
-    expect(update({ visibility: 'link' })).toEqual({ id, change: { visibility: 'link' } })
+    // yuyu: our service has no listing seen by its link alone.
+    rejects(() => update({ visibility: 'link' }))
     rejects(() => update({}))
     rejects(() => update({ visibility: 'everyone' }))
     rejects(() => update({ name: '' }))
@@ -1149,7 +1149,7 @@ describe('createValidators', () => {
         },
       }),
     )
-    expect(publish({ visibility: 'link' })).toMatchObject({ visibility: 'link' })
+    rejects(() => publish({ visibility: 'link' }))
     rejects(() => publish({ visibility: 'unlisted' }))
     rejects(() => publish({ notes: 'x'.repeat(4001) }))
     rejects(() => publish({ handle: 'Not A Handle' }))

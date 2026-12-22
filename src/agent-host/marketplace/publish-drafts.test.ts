@@ -80,7 +80,7 @@ describe('the publish page’s edits', () => {
     about: '#### What it does',
     categories: ['development', 'documents'],
     notes: null,
-    visibility: 'link',
+    visibility: 'private',
     examples: ['Write the description for this branch'],
     homepage: null,
     license: 'MIT',

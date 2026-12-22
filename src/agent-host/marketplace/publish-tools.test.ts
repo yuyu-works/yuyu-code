@@ -620,7 +620,7 @@ describe('a first publish’s listing text', () => {
       ...answer,
       listing: { categories: ['dev'], locales: { en: { name: 'Changelog' } }, license: 'MIT' },
     })
-    const taken = ['slug', 'name', 'kind', 'description', 'about', 'version', 'visibility']
+    const taken = ['slug', 'name', 'kind', 'description', 'about', 'version', 'visibility', 'adds']
     expect(Object.keys(published(harness.calls)!).filter((key) => !taken.includes(key))).toEqual([])
   })
 
