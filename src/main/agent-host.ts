@@ -1,4 +1,5 @@
 import type { PluginProfiles } from './plugin-profiles'
+import type { PluginJobRunner } from './plugin-job-runner'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -249,6 +250,7 @@ export interface AgentHostDeps {
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   profiles?: PluginProfiles
+  jobRunner?: PluginJobRunner
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
@@ -1580,6 +1582,81 @@ export class AgentHost {
       }
       case 'host:plugin-media-cancel':
         cancelPluginImage(message.id)
+        break
+      case 'host:plugin-job-prepare': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-prepare-result',
+            callId,
+            result: { ok: false, code: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .prepare(message)
+          .catch(() => ({ ok: false as const, code: 'unavailable' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-prepare-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-execute': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-execute-result',
+            callId,
+            result: { ok: false, sent: false, failureCode: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .execute(message)
+          .catch(() => ({ ok: false, sent: false, failureCode: 'unavailable' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-execute-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-poll': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-execute-result',
+            callId,
+            result: { ok: false, sent: true, failureCode: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .poll(message)
+          .catch(() => ({ ok: false, sent: true, failureCode: 'unavailable' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-execute-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-download': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-download-result',
+            callId,
+            result: { ok: false, errorCode: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .download(message)
+          .catch(() => ({ ok: false, errorCode: 'connection_failed' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-download-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-abort':
+        if (typeof message.callId === 'string') this.deps.jobRunner?.abort(message.callId)
         break
       case 'host:focus-window': {
         this.deps.focusWindow?.()

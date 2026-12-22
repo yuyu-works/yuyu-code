@@ -167,9 +167,7 @@ import { HostHarnessesPage } from './HostHarnessesPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
-import { HostOwnRelayPage } from './HostOwnRelayPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
-import { HostRemoteActivityPage } from './HostRemoteActivityPage';
 import { HostReportPage } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
@@ -248,9 +246,7 @@ type NavRouteKind =
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
-  | 'host_own_relay'
   | 'host_plugins'
-  | 'host_remote_activity'
   | 'host_notifications'
   | 'host_artifacts_permissions'
   | 'host_devices'
@@ -1010,9 +1006,7 @@ struct Index {
     else if (dest === 'agents') kind = 'host_agents';
     else if (dest === 'harnesses') kind = 'host_harnesses';
     else if (dest === 'sharing') kind = 'host_sharing';
-    else if (dest === 'ownRelay') kind = 'host_own_relay';
     else if (dest === 'plugins') kind = 'host_plugins';
-    else if (dest === 'remote') kind = 'host_remote_activity';
     else if (dest === 'notifications') kind = 'host_notifications';
     else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
     else if (dest === 'mobileDevices') kind = 'host_devices';
@@ -2366,15 +2360,6 @@ struct Index {
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
       });
-    } else if (route.kind === 'host_own_relay') {
-      HostOwnRelayPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
-      });
     } else if (route.kind === 'host_plugins') {
       HostPluginsSettingsPage({
         store: this.store,
@@ -2384,16 +2369,6 @@ struct Index {
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
-      });
-    } else if (route.kind === 'host_remote_activity') {
-      HostRemoteActivityPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
-        onOpenOwnRelay: (): void => this.openHostManage(route.hostId ?? '', 'ownRelay'),
       });
     } else if (route.kind === 'host_notifications') {
       HostNotificationsSettingsPage({

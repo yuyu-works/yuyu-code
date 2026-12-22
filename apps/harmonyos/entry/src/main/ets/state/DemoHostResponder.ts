@@ -219,16 +219,10 @@ export class DemoHostResponder {
         return this.hostSettings();
       case 'remote.status':
         return this.remoteStatus();
-      case 'remote.overview':
-        return this.remoteOverview();
       case 'remote.activity':
-        return this.remoteActivity();
-      case 'remote.pairingLink':
-        return { url: 'https://code.anzhiyu.com/pair#demo-harmonyos', shortCode: '482-917', expiresAt: this.baseNow + 300000 };
+        return this.remoteActivity(params.id === 'demo-harmony-phone');
       case 'remote.pendingDiscovery':
         return null;
-      case 'remote.probeRegions':
-        return { regions: this.relayRegionsList() };
       case 'forwards.status':
         return this.forwardsStatus();
       case 'forwards.disconnectAll':
@@ -681,11 +675,21 @@ export class DemoHostResponder {
       remote: {
         enabled: true,
         name: this.isMac ? 'Demo Mac Studio' : 'HK Build Server',
+        terminal: true,
+        direct: { enabled: true, web: false, port: 9876, addresses: [] },
+        relay: true,
+        relayMode: 'priority',
         officialRelay: true,
-        ownRelay: !this.isMac,
-        ownRelayUrl: !this.isMac ? 'https://relay.example.com' : '',
-        directPort: 9876,
+        communityRelay: true,
+        ownRelays: this.isMac ? [] : [{ id: 'demo-own', name: null, url: 'https://relay.example.com', pin: null, enabled: true }],
+        relayOrder: this.isMac ? ['official', 'community'] : ['own:demo-own', 'official', 'community'],
+        ownRelayEnabled: !this.isMac,
+        ownRelay: this.isMac ? null : { url: 'https://relay.example.com', pin: null },
         discoverable: true,
+        preventSleep: this.isMac ? 'ac' : 'off',
+        allowUserForwards: true,
+        allowLanForwards: false,
+        inbox: { dir: null, requireConfirm: false },
       },
       harness: { defaultAgent: 'claude-code' },
       proxy: { enabled: false },
@@ -730,18 +734,16 @@ export class DemoHostResponder {
     };
   }
 
-  private remoteOverview(): JsonObj {
-    return {
-      status: this.remoteStatus(),
-      activeSessions: this.isMac ? 4 : 2,
-      activeClients: 1,
-    };
-  }
-
-  private remoteActivity(): JsonObj[] {
+  private remoteActivity(thisDevice: boolean): JsonObj[] {
+    const now = this.baseNow;
+    if (!thisDevice) {
+      return [{ at: now - 5400000, kind: 'connected' }, { at: now - 1728000000, kind: 'paired' }];
+    }
     return [
-      { id: 'act-1', deviceName: 'HUAWEI Mate 90 Pro', platform: 'harmonyos', action: 'connected', route: this.isMac ? 'lan' : 'relay', at: this.baseNow - 60000 },
-      { id: 'act-2', deviceName: 'iPhone 16 Pro', platform: 'ios', action: 'approved_tool', route: 'relay', at: this.baseNow - 5400000 },
+      { at: now - 60000, kind: 'connected' },
+      { at: now - 3600000, kind: 'session-created', sessionId: DEMO_HERO_SESSION_RAW_ID, title: 'Polish the home screen' },
+      { at: now - 7200000, kind: 'terminal-opened', projectPath: this.isMac ? DEMO_PROJECT_MAIN : DEMO_PROJECT_CLOUD },
+      { at: now - 864000000, kind: 'paired' },
     ];
   }
 

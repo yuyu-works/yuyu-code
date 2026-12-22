@@ -11,7 +11,7 @@ import type { AgentId } from '@shared/thread'
 import { findCommand, getEnv, type Env } from './find-command'
 import type { ManifestBinarySpec } from './manifest-binary-update'
 import { formatCommand, quotePowerShell } from './quote'
-import { isVersion } from './versions'
+import { compareVersions, isVersion } from './versions'
 
 /** One platform's release archive, as the ACP Registry lists it. */
 export interface ArchiveEntry {
@@ -107,6 +107,12 @@ export interface BinaryInstalls {
   npmTag?: string
   /** The npm route skips the package's install scripts, as the vendor's own command does. */
   ignoreScripts?: true
+  /**
+   * yuyu: The npm package is not whole until its own install script has run, which for most puts the
+   * program in place. npm 12 and pnpm 10 skip install scripts, so the commands let this package's
+   * run, and no other's.
+   */
+  needsInstallScript?: boolean
   archive?: ArchiveRoute
   /** The routes in the vendor's order, the recommended first; archive, Homebrew, script, npm otherwise. */
   order?: AgentInstallMethod['id'][]
@@ -124,6 +130,18 @@ export const NPM_GLOBAL_FLAGS = [
 function npmSpec(installs: BinaryInstalls, at = installs.npmTag): string {
   return at ? `${installs.npm}@${at}` : (installs.npm ?? '')
 }
+
+/**
+ * yuyu: Lets npm run the package's own install script. npm knows the flag since 11.16; an older one
+ * runs every script anyway and ignores the flag, as long as `=` keeps its value from being taken
+ * for a package to install.
+ */
+function allowScript(installs: BinaryInstalls): string[] {
+  return installs.needsInstallScript ? [`--allow-scripts=${installs.npm}`] : []
+}
+
+// yuyu: The first pnpm that skips install scripts. It knows --allow-build only since 10.4.
+const PNPM_SKIPS_SCRIPTS = '10.0.0'
 
 /** The registry's key for a platform and architecture, such as `darwin-aarch64`. */
 export function archiveKey(platform: Platform, arch: string): string {
@@ -412,6 +430,7 @@ export async function installPlans(
       'install',
       '-g',
       ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+      ...allowScript(installs),
       npmSpec(installs),
     ]
     const command = formatCommand({ command: 'npm', args: npmArgs }, platform)
@@ -861,6 +880,8 @@ export async function updatePlan(
     brewCask?: string | null
     /** The version a package manager installs; its newest when not given. */
     version?: string
+    /** yuyu: The version a tool says it is, or null when it does not answer. */
+    versionOf?(program: string): Promise<string | null>
   },
 ): Promise<UpdatePlan | null> {
   const { platform } = ctx
@@ -916,6 +937,7 @@ export async function updatePlan(
         '-g',
         ...(ctx.npmPrefix ? ['--prefix', ctx.npmPrefix] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+        ...allowScript(installs),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
       return {
@@ -927,13 +949,20 @@ export async function updatePlan(
     case 'bun':
     case 'yarn': {
       if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
+      const tool = await findCommand(method, ctx)
+      // yuyu: A pnpm that does not know the flag refuses the command and changes nothing, which beats
+      // a program that does not run, so only a pnpm known to run every script goes without it. bun
+      // remembers the packages it was told to trust, and yarn runs every script.
+      const allow = method === 'pnpm' && !!installs.needsInstallScript
+      const pnpm = allow && tool ? ((await ctx.versionOf?.(tool)) ?? null) : null
+      const allowed = allow && !(pnpm && compareVersions(pnpm, PNPM_SKIPS_SCRIPTS) < 0)
       const args = [
         ...GLOBAL_ADD[method],
         ...(ctx.globalDir && method !== 'bun' ? [DIR_FLAG[method], ctx.globalDir] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+        ...(allowed ? [`--allow-build=${installs.npm}`] : []),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
-      const tool = await findCommand(method, ctx)
       return {
         command: formatCommand({ command: method, args }, platform),
         run: tool ? { program: tool, args } : null,

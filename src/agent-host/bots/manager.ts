@@ -5206,6 +5206,14 @@ export class BotManager {
     }
   }
 
+  /** The hand-off `id` names, in flight or ended. */
+  private handoffViewById(id: string): BotHandoffView | undefined {
+    const ended = this.handoffHistory.find((item) => item.id === id)
+    if (ended) return ended
+    const record = this.handoffs.get(id) ?? this.settlingHandoffs.get(id)
+    return record ? this.handoffView(record) : undefined
+  }
+
   /**
    * The hand-offs along a chain `botId` is on, in flight or ended in the last week, the newest
    * first, at most `BOT_HANDOFF_VIEW_MAX`.
@@ -7004,7 +7012,6 @@ export class BotManager {
           reassignedFrom: fromRef,
         },
       )
-      const createdHandoff = started.handoffId ? this.handoffs.get(started.handoffId) : undefined
       const finalTargetRef: BotReassignRef = {
         kind: 'bot',
         botId: targetBot.id,
@@ -7034,6 +7041,7 @@ export class BotManager {
         destinationLabel: `${targetBot.name} (@${targetBot.handle})`,
         destinationKind: 'bot',
       })
+      const createdHandoff = started.handoffId ? this.handoffViewById(started.handoffId) : undefined
       return {
         ...(sourceRequest ? { previousRequestId: sourceRequest.id } : {}),
         ...(liveHandoff
@@ -7041,7 +7049,7 @@ export class BotManager {
           : endedHandoff
             ? { previousHandoffId: endedHandoff.id }
             : {}),
-        ...(createdHandoff ? { handoff: this.handoffView(createdHandoff) } : {}),
+        ...(createdHandoff ? { handoff: createdHandoff } : {}),
         ...(originalPromptUnavailable ? { originalPromptUnavailable: true as const } : {}),
         rememberedMemoryId,
       }
@@ -7119,7 +7127,7 @@ export class BotManager {
         ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
       },
     })
-    if (BOT_TERMINAL_STATUSES.has(createdRequest.status)) {
+    if (createdRequest.status !== 'delivered' && BOT_TERMINAL_STATUSES.has(createdRequest.status)) {
       const message = cleanText(createdRequest.error) ?? 'The replacement work did not start.'
       throw new HostError('conflict', `${selfBot.name} could not start the work: ${message}`, {
         reason: 'bot_start_failed',
@@ -13875,7 +13883,8 @@ export class BotManager {
     } finally {
       this.startingHandoffs.delete(record.id)
     }
-    if (BOT_TERMINAL_STATUSES.has(request.status)) {
+    // Quick work can be done before its dispatch returns, and settles the hand-off itself.
+    if (request.status !== 'delivered' && BOT_TERMINAL_STATUSES.has(request.status)) {
       const message = cleanText(request.error) ?? 'The work did not start.'
       await this.settleHandoff(record, 'failed', message, true, false)
       throw new HostError('conflict', `${bot.name} could not start the work: ${message}`, {
@@ -24792,6 +24801,8 @@ export class BotManager {
   }
 
   private async syncHandoffEntry(handoff: BotHandoffRecord): Promise<void> {
+    // A hand-off settled meanwhile keeps the result its card shows.
+    if (!this.handoffs.has(handoff.id)) return
     const dispatches = this.buildHandoffDispatches(handoff)
     const deliverables = this.collectHandoffDeliverables(handoff)
     const targetPatch = this.syncHandoffTargetLocation(handoff)

@@ -1044,6 +1044,43 @@ describe('limits', () => {
     expect(texts.filter((text) => text.includes('user:s')).length).toBe(0)
   })
 
+  it('masks what a listener threw before it cuts the message', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'long',
+      `kettu.on('sync.getStatus', (text) => {
+         throw new Error(text + ' https://user:secret-password@example.test' + ' '.repeat(9999))
+       })`,
+    )
+    // The second kind gets so much shorter when it is masked that its end, cut at 1,524, is shown.
+    const long = `https://ann:${'x'.repeat(1200)}@example.test `
+    const texts: string[] = []
+    for (let i = 0; i < 60; i++) {
+      for (const before of ['x'.repeat(440 + i), long.padEnd(1440 + i, '. ')]) {
+        const { errors } = await manager.hook('long', 'sync.getStatus', before, 'call')
+        texts.push(...errors)
+      }
+    }
+    expect(texts).toHaveLength(120)
+    expect(texts.every((text) => text.length <= 503)).toBe(true)
+    expect(texts.filter((text) => text.includes('user:<')).length).toBeGreaterThan(0)
+    expect(texts.filter((text) => text.includes('user:s'))).toEqual([])
+  })
+
+  it('takes any answer that a script makes the engine give for its listeners', async () => {
+    const { manager, wake } = setup()
+    const answers = ['null', '7', '{"answers":1,"errors":2}', '{"answers":[3],"errors":[4,"five"]}']
+    for (const [i, answer] of answers.entries()) {
+      await wake(
+        `odd-${i}`,
+        `kettu.on('session.started', () => { JSON.stringify = () => ${JSON.stringify(answer)} })`,
+      )
+      expect(await manager.hook(`odd-${i}`, 'session.started', {}, 'call')).toEqual(
+        i === 3 ? { answers: [3], errors: ['five'] } : { answers: [], errors: [] },
+      )
+    }
+  })
+
   it('says what kind of value a script threw without making it in the host', async () => {
     const symbols = vi.spyOn(Symbol, 'for')
     const logs: string[] = []
@@ -1300,6 +1337,65 @@ describe('turns', () => {
     await events
     await manager.event('late', 'go', null)
     expect(logs.map(({ text }) => text)).not.toContain('asked')
+  })
+})
+
+describe('calls made for a user action', () => {
+  it('carry its invocation across turns, and no other call does', async () => {
+    const calls: [string, string | undefined][] = []
+    const { env } = await reading(
+      `kettu.on('act', async (name) => {
+         setTimeout(() => kettu.call(name + ' timer'), 1)
+         await kettu.call(name + ' first')
+         await kettu.call(name + ' second')
+       })
+       kettu.on('look', async () => {
+         await kettu.call('look first')
+         await kettu.call('look second')
+       })`,
+      {
+        callHost: (name, _args, invocation) => {
+          calls.push([name, invocation])
+        },
+      },
+    )
+    await Promise.all([
+      env.hook('act', 'a', 'call', 'inv-a'),
+      env.hook('look', null, 'call'),
+      env.hook('act', 'b', 'call', 'inv-b'),
+    ])
+    await vi.waitFor(() => expect(calls).toHaveLength(8))
+    expect(Object.fromEntries(calls)).toEqual({
+      'a first': 'inv-a',
+      'a second': 'inv-a',
+      'a timer': undefined,
+      'b first': 'inv-b',
+      'b second': 'inv-b',
+      'b timer': undefined,
+      'look first': undefined,
+      'look second': undefined,
+    })
+  })
+
+  it('count toward the same limits, and none starts once the plugin is stopped', async () => {
+    const started: unknown[][] = []
+    const { env } = await reading(
+      `const submit = (text) =>
+         kettu.call('yuyu.jobs.submit', text).then(() => 'ok', (error) => error.code)
+       kettu.on('act', () => Promise.all([submit('x'.repeat(100)), submit('one'), submit('two')]))
+       kettu.on('loop', () => { submit('late'); for (;;) {} })`,
+      {
+        callHost: (_name, args, invocation) => {
+          started.push([args[0], invocation])
+        },
+        limits: { ...LIMITS, messageChars: 64, pending: 1 },
+      },
+    )
+    const { answers } = await env.hook('act', null, 'call', 'inv-a')
+    expect(answers).toEqual([['too_large', 'ok', 'busy']])
+    expect(await code(env.hook('loop', null, 'call', 'inv-b'))).toBe('crashed')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(started).toEqual([['one', 'inv-a']])
   })
 })
 

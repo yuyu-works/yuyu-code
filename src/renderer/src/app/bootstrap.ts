@@ -125,6 +125,11 @@ import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plug
 import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
 import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import {
+  clearLocalPluginJobs,
+  loadPendingPluginJobConsents,
+  receivePluginJobEvent,
+} from '@renderer/stores/plugin-jobs'
+import {
   clearHostPluginProjectAdds,
   loadPendingPluginProjectAdds,
   receivePluginProjectAddEvent,
@@ -275,6 +280,7 @@ export function refreshHostPlugins(
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
   if (receivePluginPermission(event, hostId, isWeb)) return
+  if (receivePluginJobEvent(event, hostId, isWeb)) return
   if (hostId === null) fromLocalHostEvent(event)
   // Another host's requests of devices of the account, which this computer may answer too.
   if (hostId !== null && hostRequestEvent(hostId, event)) return
@@ -641,6 +647,7 @@ export async function loadHostState(): Promise<void> {
     loadHostModelProviders(null),
     loadHostSshForwards(null),
     loadPendingPluginProjectAdds(null),
+    ...(isWeb ? [] : [loadPendingPluginJobConsents()]),
   ])
   scheduleMarketplaceWarmup()
 }
@@ -902,7 +909,10 @@ export function bootstrap(): Promise<unknown> {
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
-    if (state !== 'connected') usePluginPermissions.setState({ pending: [] })
+    if (state !== 'connected') {
+      usePluginPermissions.setState({ pending: [] })
+      clearLocalPluginJobs()
+    }
     // The host keeps the session through the drop: nothing is read again.
     if (state === 'resuming') return
     if (state !== 'connected') {
@@ -1141,6 +1151,7 @@ export function bootstrap(): Promise<unknown> {
   void loadAutoFixSnapshot(null)
   void loadGitHubStar()
   void loadPendingPluginProjectAdds(null)
+  if (!isWeb) void loadPendingPluginJobConsents()
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
   void Promise.allSettled([settingsReady, sessionState]).then(() => {

@@ -15,13 +15,13 @@ import type {
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
   DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
-  HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
+  HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
-  PendingPairingRequest, PendingSessionProvider, PermissionOption,
+  PendingSessionProvider, PermissionOption,
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
@@ -111,7 +111,7 @@ import {
   encodeHostSettingsPatch, encodeNotificationsPatch, encodeReportExtra, encodeReportRange,
   parseCloudflareConnectResult, parseComputerUseStatus, parseDeviceActivityList, parseDeviceReport,
   parseDiagnosticsStopResult, parseHostDetails, parseHostDiagnosticsStatus, parseHostLoad,
-  parseHostNotificationsState, parseHostRemoteOverview, parseHostSettings, parseHostUpdateStatus,
+  parseHostNotificationsState, parseHostSettings, parseHostUpdateStatus,
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
@@ -649,10 +649,7 @@ export interface LiveSessionUpdate {
   shareVisitors?: number | null;
   installedPlugins?: InstalledYuyuPlugin[];
   pluginsChanged?: boolean;
-  remoteOverview?: HostRemoteOverview;
   deviceActivity?: DeviceActivityEntry[];
-  pairingLink?: HostPairingLinkState | null;
-  pairingEvent?: PendingPairingRequest;
   ownRelayCheck?: OwnRelayCheck;
   relayRegionSamples?: RelayRegionSample[];
   notificationsState?: HostNotificationsState;
@@ -3928,44 +3925,16 @@ export class LiveSessions {
     return this.request('plugins.uninstall', { pluginId: identifier(id) });
   }
 
-  // Remote Access, Pairing, Activity & Own Relay
+  // Remote Access, Activity & Own Relay
   remoteStatus(): LiveSessionRequest { return this.request('remote.status', null); }
 
-  remoteRenameHost(name: string): LiveSessionRequest {
-    return this.request('remote.renameHost', { name });
+  remoteActivity(deviceId: string): LiveSessionRequest {
+    return this.request('remote.activity', { id: identifier(deviceId) });
   }
 
-  remotePair(): LiveSessionRequest { return this.request('remote.pair', null); }
-  remoteClosePairing(): LiveSessionRequest { return this.request('remote.closePairing', null); }
-
-  remoteAnswerPairing(requestId: string, approve: boolean): LiveSessionRequest {
-    return this.request('remote.answerPairing', { id: identifier(requestId), approve });
-  }
-
-  remoteActivity(days: number = 30): LiveSessionRequest {
-    return this.request('remote.activity', { days });
-  }
-
-  remoteReset(): LiveSessionRequest { return this.request('remote.reset', null); }
   remoteRetryDirect(): LiveSessionRequest { return this.request('remote.retryDirect', null); }
   remoteRetryRelay(): LiveSessionRequest { return this.request('remote.retryRelay', null); }
   remoteMeasureRelays(): LiveSessionRequest { return this.request('remote.measureRelays', null); }
-
-  remoteCheckOwnRelay(url: string, accessKey?: string, pin?: string, insecure?: boolean): LiveSessionRequest {
-    const params: WireObject = { url };
-    if (accessKey !== undefined && accessKey.length > 0) params.accessKey = accessKey;
-    if (pin !== undefined && pin.length > 0) params.pin = pin;
-    if (insecure === true) params.insecure = true;
-    return this.request('remote.checkOwnRelay', params);
-  }
-
-  remoteUseOwnRelay(url: string | null, accessKey?: string | null, pin?: string | null, insecure?: boolean): LiveSessionRequest {
-    const params: WireObject = { url };
-    if (accessKey !== undefined) params.accessKey = accessKey;
-    if (pin !== undefined) params.pin = pin;
-    if (insecure !== undefined) params.insecure = insecure;
-    return this.request('remote.useOwnRelay', params);
-  }
 
   remoteAddOwnRelay(input: AddOwnRelayInput): LiveSessionRequest {
     const params: WireObject = {
@@ -4391,34 +4360,12 @@ export class LiveSessions {
       if (event.type === 'agentProviders.changed') {
         return { agentProvidersChanged: text(event.agentId) };
       }
-      if (event.type === 'remote.pairing') {
-        const reqObj = optionalObject(event.request ?? event);
-        const rid = text(reqObj?.id);
-        if (rid.length > 0) {
-          return {
-            pairingEvent: {
-              id: rid,
-              deviceName: text(reqObj?.deviceName) || text(reqObj?.name) || rid,
-              deviceModel: text(reqObj?.deviceModel) || text(reqObj?.model),
-              osVersion: text(reqObj?.osVersion),
-              appVersion: text(reqObj?.appVersion),
-              requestedAt: number(reqObj?.requestedAt, Date.now()),
-              code: text(reqObj?.code) || undefined,
-            },
-          };
-        }
-        return {};
-      }
       if (event.type === REMOTE_DISCOVERY_EVENT) {
         const discoveryEvent = parseDiscoveryRequestEvent(event.event);
         return discoveryEvent !== null ? { discoveryEvent } : {};
       }
       if (event.type === 'remote.changed') {
-        const rawRemote = event.status ?? event;
-        return {
-          remoteChanged: rawRemote as Object | null,
-          remoteOverview: parseHostRemoteOverview(rawRemote),
-        };
+        return { remoteChanged: (event.status ?? event) as Object | null };
       }
       if (event.type === 'forwards.changed') {
         const forwardsStatus = parseForwardsChangedEvent(event);
@@ -4866,30 +4813,10 @@ export class LiveSessions {
       const hasList = Array.isArray(result) || Array.isArray(optionalObject(result)?.plugins);
       return hasList ? { installedPlugins: parseInstalledPlugins(result) } : { pluginsChanged: true };
     }
-    if (request.method === 'remote.status' || request.method === 'remote.useOwnRelay' ||
-      request.method === 'remote.retryDirect' || request.method === 'remote.retryRelay' ||
-      request.method === 'remote.renameDevice' || request.method === 'remote.removeDevice' ||
-      request.method === 'remote.reset') {
-      return result !== null && result !== undefined && typeof result === 'object'
-        ? { remoteOverview: parseHostRemoteOverview(result) }
-        : {};
-    }
     if (request.method === 'remote.activity') {
       return { deviceActivity: parseDeviceActivityList(result) };
     }
-    if (request.method === 'remote.pair') {
-      const raw = optionalObject(result);
-      const url = text(raw?.url);
-      return {
-        pairingLink: url.length > 0 ? { url, expiresAt: number(raw?.expiresAt, 0), code: text(raw?.code) || undefined } : null,
-      };
-    }
-    if (request.method === 'remote.closePairing') {
-      return { pairingLink: null };
-    }
-    if (request.method === 'remote.checkOwnRelay' ||
-      request.method === 'remote.addOwnRelay' ||
-      request.method === 'remote.updateOwnRelay') {
+    if (request.method === 'remote.addOwnRelay' || request.method === 'remote.updateOwnRelay') {
       return { ownRelayCheck: parseOwnRelayCheck(result) };
     }
     if (request.method === 'remote.removeOwnRelay' ||

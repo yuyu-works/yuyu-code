@@ -82,6 +82,7 @@ export const YUYU_STRINGS: Strings = {
     host: {
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
+      'detect.cliFailed': '{{agent}} found {{path}}, but it does not work: {{reason}}',
       'marketPublish.failure.storage_full':
         'Your Marketplace storage is full. Every listing counts, so delete one you no longer need.',
     },
@@ -301,6 +302,7 @@ export const YUYU_STRINGS: Strings = {
         },
     host: {
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
+      'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
       'marketPublish.failure.storage_full':
         '你的市场空间满了。发布的每一项都算在里面，可以删掉不再需要的。',
     },

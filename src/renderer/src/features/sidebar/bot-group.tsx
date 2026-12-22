@@ -184,7 +184,7 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   detailed: 44,
 }
 
-/** 调整单主机内 Bot 的拖拽顺序，由该主机保存，各端一致。 */
+/** Moves a Bot among one host's Bots. That host keeps the order, so every device shows it. */
 function moveBot(
   hostId: string | null,
   bots: readonly BotView[],

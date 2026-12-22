@@ -15,16 +15,26 @@ public struct AccountService: Sendable {
   static let timeout: TimeInterval = 15
   /// An access token is treated as expired this long before the service says, for clock drift.
   static let expiryMargin: TimeInterval = 60
+  /// Maximum lifetime for self-hosted OIDC access tokens (15 minutes, no refresh).
+  static let selfHostedMaxLifetime: TimeInterval = 15 * 60
 
   public typealias Fetch = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
   public let base: URL
+  public let instance: ServerInstance
   private let fetch: Fetch
   private let now: @Sendable () -> Date
 
   /// - Parameter fetch: sends a request; URLSession by default, refusing redirects.
-  public init(base: URL = production, fetch: Fetch? = nil, now: @escaping @Sendable () -> Date = Date.init) {
-    self.base = base
+  public init(
+    base: URL = production,
+    instance: ServerInstance? = nil,
+    fetch: Fetch? = nil,
+    now: @escaping @Sendable () -> Date = Date.init
+  ) {
+    let resolvedInstance = instance ?? ServerInstance.official(origin: base.absoluteString)
+    self.instance = resolvedInstance
+    self.base = instance?.originURL ?? base
     self.fetch = fetch ?? AccountService.urlSession
     self.now = now
   }
@@ -68,31 +78,120 @@ public struct AccountService: Sendable {
     return parts.url!
   }
 
+  /// Same-origin self-hosted OIDC start URL (`/api/auth/oidc/start`) per the native instance protocol.
+  /// Returns nil when `startPath` is invalid or escapes the instance origin, or `clientVersion` is not valid `major.minor.patch`.
+  public func oidcSignInURL(
+    startPath: String,
+    challenge: String,
+    state: String,
+    clientVersion: String,
+    allowLoopbackHTTP: Bool = false
+  ) -> URL? {
+    guard let version = SemanticVersion.fromBundleVersion(clientVersion),
+      let startURL = CanonicalOrigin.url(
+        origin: instance.origin, path: startPath, allowLoopbackHTTP: allowLoopbackHTTP),
+      (16...64).contains(state.utf8.count),
+      state.utf8.allSatisfy({
+        (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+      }),
+      var parts = URLComponents(url: startURL, resolvingAgainstBaseURL: false)
+    else { return nil }
+    parts.queryItems = [
+      URLQueryItem(name: "client_id", value: Self.clientId),
+      URLQueryItem(name: "client_version", value: version.description),
+      URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
+      URLQueryItem(name: "code_challenge_method", value: "S256"),
+      URLQueryItem(name: "code_challenge", value: challenge),
+      URLQueryItem(name: "state", value: state),
+    ]
+    parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    guard let finalURL = parts.url,
+      CanonicalOrigin.isSameOrigin(finalURL, as: instance.origin, allowLoopbackHTTP: allowLoopbackHTTP)
+    else { return nil }
+    return finalURL
+  }
+
+  /// Fetches and validates same-origin `GET /api/v1/instance` without credentials or redirects.
+  public func discoverInstance(allowLoopbackHTTP: Bool = false) async throws -> InstanceDiscovery {
+    var request = URLRequest(url: base.appending(path: "api/v1/instance"))
+    request.httpMethod = "GET"
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.timeoutInterval = Self.timeout
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    let data: Data
+    let response: HTTPURLResponse
+    do {
+      (data, response) = try await fetch(request)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let error as InstanceEgressBlockedError {
+      throw error
+    } catch let error as InstanceCertificateChangedError {
+      throw error
+    } catch let error as InstanceCertificateRejectedError {
+      throw error
+    } catch let error as InstanceCertificateNotInstalledError {
+      throw error
+    } catch {
+      throw AccountNetworkError(
+        message: "Could not reach \(base.absoluteString): \(error.localizedDescription)", cause: error)
+    }
+    if (300..<400).contains(response.statusCode) {
+      throw AccountServiceError(
+        code: "redirect_refused", message: "Discovery redirect refused", status: response.statusCode)
+    }
+    guard (200..<300).contains(response.statusCode) else {
+      throw AccountServiceError(
+        code: "discovery_failed",
+        message: "/api/v1/instance answered \(response.statusCode)",
+        status: response.statusCode)
+    }
+    return try InstanceDiscovery.parse(
+      data: data, expectedOrigin: instance.origin, allowLoopbackHTTP: allowLoopbackHTTP)
+  }
+
   public func exchangeCode(_ code: String, verifier: String) async throws -> TokenSet {
-    try await token([
-      "grant_type": "authorization_code", "client_id": Self.clientId, "code": code,
-      "redirect_uri": Self.redirectURI, "code_verifier": verifier,
-    ])
+    try await token(
+      [
+        "grant_type": "authorization_code", "client_id": Self.clientId, "code": code,
+        "redirect_uri": Self.redirectURI, "code_verifier": verifier,
+      ],
+      path: instance.endpoints.token,
+      allowAccessOnly: instance.mode == .selfHosted)
   }
 
   public func refresh(_ refreshToken: String) async throws -> TokenSet {
-    try await token(["grant_type": "refresh_token", "client_id": Self.clientId, "refresh_token": refreshToken])
+    guard instance.mode == .hosted else {
+      throw AccountServiceError(
+        code: "unsupported_grant_type",
+        message: "Self-hosted instances do not support refresh tokens.",
+        status: 400)
+    }
+    return try await token(
+      ["grant_type": "refresh_token", "client_id": Self.clientId, "refresh_token": refreshToken],
+      path: instance.endpoints.token,
+      allowAccessOnly: false)
   }
 
   /// Signs the app out at the service, revoking the token's whole family (RFC 7009).
   public func revoke(_ refreshToken: String) async throws {
-    try await revoke(refreshToken, clientId: Self.clientId)
+    try await revoke(refreshToken, clientId: Self.clientId, hint: "refresh_token")
+  }
+
+  /// Revokes a short-lived self-hosted OIDC access token at `endpoints.revoke`.
+  public func revokeAccessToken(_ accessToken: String) async throws {
+    try await revoke(accessToken, clientId: Self.clientId, hint: "access_token")
   }
 
   /// The issuer silently ignores a token presented with a different OAuth client ID.
   func revokeUnusedDaemon(_ refreshToken: String) async throws {
-    try await revoke(refreshToken, clientId: YuyuBrand.daemonClientId)
+    try await revoke(refreshToken, clientId: YuyuBrand.daemonClientId, hint: "refresh_token")
   }
 
-  private func revoke(_ refreshToken: String, clientId: String) async throws {
+  private func revoke(_ token: String, clientId: String, hint: String) async throws {
     _ = try await request(
-      "/api/oauth/revoke",
-      form: ["token": refreshToken, "token_type_hint": "refresh_token", "client_id": clientId])
+      instance.endpoints.revoke,
+      form: ["token": token, "token_type_hint": hint, "client_id": clientId])
   }
 
   private static let preparePath = "/api/v1/me/clients/daemon/prepare"
@@ -159,13 +258,18 @@ public struct AccountService: Sendable {
   }
 
   /// The account the access token belongs to, its plan and what it uses, the plan's name in
-  /// `language`.
+  /// `language`. On self-hosted instances, verifies that the returned `instanceId` matches.
   public func me(_ accessToken: String, language: String) async throws -> AccountReading {
-    var request = URLRequest(url: base.appending(path: "api/v1/me"))
+    let mePath = instance.endpoints.me
+    let trimmedPath = mePath.hasPrefix("/") ? String(mePath.dropFirst()) : mePath
+    var request = URLRequest(url: base.appending(path: trimmedPath))
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     request.setValue(language, forHTTPHeaderField: "Accept-Language")
-    guard let body = try await send(request, path: "/api/v1/me") else { throw unexpected("/api/v1/me") }
-    guard let reading = AccountReading(json: body, base: base) else { throw unexpected("/api/v1/me") }
+    guard let body = try await send(request, path: mePath) else { throw unexpected(mePath) }
+    let expectedId = instance.mode == .selfHosted ? instance.instanceId : nil
+    guard let reading = AccountReading(json: body, base: base, expectedInstanceId: expectedId) else {
+      throw unexpected(mePath)
+    }
     return reading
   }
 
@@ -268,19 +372,32 @@ public struct AccountService: Sendable {
     return body
   }
 
-  private func token(_ fields: [String: String]) async throws -> TokenSet {
-    let body = try await request("/api/oauth/token", form: fields)
+  private func token(_ fields: [String: String], path: String = "/api/oauth/token", allowAccessOnly: Bool = false)
+    async throws -> TokenSet
+  {
+    let body = try await request(path, form: fields)
     guard let access = body?["access_token"]?.stringValue, !access.isEmpty,
-      let refresh = body?["refresh_token"]?.stringValue, !refresh.isEmpty,
-      let expiresIn = body?["expires_in"]?.numberValue
-    else { throw unexpected("/api/oauth/token") }
+      let expiresIn = body?["expires_in"]?.numberValue, expiresIn > 0
+    else { throw unexpected(path) }
+    let refresh = body?["refresh_token"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    if allowAccessOnly {
+      // Self-hosted instances issue short-lived access tokens (at most 15 minutes) with no refresh token.
+      let clamped = min(expiresIn, Self.selfHostedMaxLifetime)
+      let margin = min(Self.expiryMargin, max(5, clamped * 0.1))
+      return TokenSet(
+        accessToken: access,
+        refreshToken: nil,
+        accessExpiresAt: now().addingTimeInterval(max(0, clamped - margin)))
+    }
+    guard let refresh else { throw unexpected(path) }
     return TokenSet(
       accessToken: access, refreshToken: refresh,
       accessExpiresAt: now().addingTimeInterval(max(0, expiresIn - Self.expiryMargin)))
   }
 
   private func request(_ path: String, form: [String: String]) async throws -> JSONValue? {
-    var request = URLRequest(url: base.appending(path: String(path.dropFirst())))
+    let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
+    var request = URLRequest(url: base.appending(path: trimmed))
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     request.httpBody = Self.formBody(form)
@@ -300,8 +417,17 @@ public struct AccountService: Sendable {
       (data, response) = try await fetch(request)
     } catch is CancellationError {
       throw CancellationError()
+    } catch let error as InstanceEgressBlockedError {
+      throw error
+    } catch let error as InstanceCertificateChangedError {
+      throw error
+    } catch let error as InstanceCertificateRejectedError {
+      throw error
+    } catch let error as InstanceCertificateNotInstalledError {
+      throw error
     } catch {
-      throw AccountNetworkError(message: t("Could not reach \(base.absoluteString): \(error.localizedDescription)"))
+      throw AccountNetworkError(
+        message: t("Could not reach \(base.absoluteString): \(error.localizedDescription)"), cause: error)
     }
     let body: JSONValue? = data.isEmpty ? nil : try? JSONDecoder().decode(JSONValue.self, from: data)
     if (200..<300).contains(response.statusCode) {
@@ -405,12 +531,18 @@ public struct RelayToken: Hashable, Sendable {
   }
 }
 
-/// The tokens of a sign-in: the access token until `accessExpiresAt`, and the refresh token,
-/// which every use replaces.
+/// The tokens of a sign-in: the access token until `accessExpiresAt`, and the refresh token
+/// (present on hosted sign-ins, nil on short-lived self-hosted OIDC sign-ins).
 public struct TokenSet: Hashable, Sendable {
   public var accessToken: String
-  public var refreshToken: String
+  public var refreshToken: String?
   public var accessExpiresAt: Date
+
+  public init(accessToken: String, refreshToken: String?, accessExpiresAt: Date) {
+    self.accessToken = accessToken
+    self.refreshToken = refreshToken
+    self.accessExpiresAt = accessExpiresAt
+  }
 }
 
 /// An answer the service gave, by its stable code.
@@ -442,7 +574,14 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
 /// The service could not be reached, or did not answer in time.
 public struct AccountNetworkError: Error, Hashable, Sendable, LocalizedError {
   public var message: String
+  /// What the system said went wrong, such as no network on this device, when it said so.
+  public var code: URLError.Code?
   public var errorDescription: String? { message }
+
+  init(message: String, cause: (any Error)? = nil) {
+    self.message = message
+    code = (cause as? URLError)?.code
+  }
 }
 
 /// How the account page lists this app, cut to what the service takes.

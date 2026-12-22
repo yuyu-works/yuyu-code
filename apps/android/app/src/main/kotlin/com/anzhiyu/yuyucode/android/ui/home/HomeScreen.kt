@@ -113,6 +113,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.android.ui.bots.PersonalAgentBadgePill
 import com.anzhiyu.yuyucode.android.ui.bots.botMotionEnabled
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
@@ -329,6 +330,7 @@ fun HomeScreen(
             savedOrder = appState.homeBotOrder,
             keyOf = { it.key },
             createdAtOf = { it.bot.createdAt },
+            isPersonalOf = { it.hostState.isPersonalBot(it.bot.id) },
         )
     }
 
@@ -802,6 +804,13 @@ fun HomeScreen(
                     onPeekBot = { item -> peekingBot = item },
                     onNewBot = { host -> onNavigate(AppRoute.NewBot(hostId = host.id)) },
                     onMoveBot = { movingKey, targetKey ->
+                        val movingItem = visibleBots.firstOrNull { it.key == movingKey }
+                        val targetItem = visibleBots.firstOrNull { it.key == targetKey }
+                        if (movingItem?.hostState?.isPersonalBot(movingItem.bot.id) == true ||
+                            targetItem?.hostState?.isPersonalBot(targetItem.bot.id) == true
+                        ) {
+                            return@HomeBotsStrip
+                        }
                         val next = HomeBotOrder.move(
                             movingKey = movingKey,
                             targetKey = targetKey,
@@ -1850,12 +1859,17 @@ private fun HomeBotsStrip(
                             } == true
 
                         val isDragging = draggingBotKey == item.key
-                        val tileLabel = if (several) "${bot.name}, ${hostState.name}" else bot.name
+                        val isPersonalAgent = hostState.isPersonalBot(bot.id)
+                        val tileLabel = buildList {
+                            add(bot.name)
+                            if (isPersonalAgent) add(YuyuStrings.t("Assistant"))
+                            if (several) add(hostState.name)
+                        }.joinToString(", ")
                         val latestItem by rememberUpdatedState(item)
-                        val canDragBot = bots.size > 1
+                        val canDragBot = bots.size > 1 && !isPersonalAgent
                         val a11yActions = if (canDragBot) {
                             buildList {
-                                if (idx > 0) {
+                                if (idx > 0 && !bots[idx - 1].hostState.isPersonalBot(bots[idx - 1].bot.id)) {
                                     add(CustomAccessibilityAction(YuyuStrings.t("Move left")) {
                                         latestOnMoveBot(item.key, bots[idx - 1].key)
                                         true
@@ -1932,7 +1946,7 @@ private fun HomeBotsStrip(
 
                                             // Long-press threshold reached while held stationary.
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (latestBots.size <= 1) {
+                                            if (latestBots.size <= 1 || latestItem.hostState.isPersonalBot(latestItem.bot.id)) {
                                                 latestOnPeekBot(latestItem)
                                                 return@awaitEachGesture
                                             }
@@ -2107,12 +2121,12 @@ private fun HomeBotsStrip(
                                     }
                                 }
 
-                                // Single-line Bot name only (computer name beneath Bot is removed)
+                                // Single-line Bot name + compact Assistant pill when Personal Agent
                                 Text(
                                     text = bot.name,
                                     style = YuyuType.tag.copy(
                                         fontSize = 12.5.sp,
-                                        fontWeight = if (asks) FontWeight.Medium else FontWeight.Normal,
+                                        fontWeight = if (asks || isPersonalAgent) FontWeight.Medium else FontWeight.Normal,
                                     ),
                                     color = if (asks) colors.att else colors.ink2,
                                     maxLines = 1,
@@ -2122,6 +2136,9 @@ private fun HomeBotsStrip(
                                         .widthIn(max = 68.dp)
                                         .padding(horizontal = 2.dp),
                                 )
+                                if (isPersonalAgent) {
+                                    PersonalAgentBadgePill(compact = true)
+                                }
                             }
                         }
                     }

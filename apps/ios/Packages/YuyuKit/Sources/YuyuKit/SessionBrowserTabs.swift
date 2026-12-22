@@ -311,8 +311,8 @@ extension HostClient {
     try await call("settings.update", ["patch": ["computerUse": ["enabled": .bool(enabled)]]])
   }
 
-  /// Optional live browser control RPCs forwarded when supported by a newer host; throws
-  /// `unknown_method` on older hosts so the UI can fall back gracefully.
+  /// Live browser control, for a host that announces `browserControlFeature`. Any other host answers
+  /// `unknown_method`, or refuses a phone the hand back.
   public func browserTakeOver(_ sessionId: String, tabId: String) async throws {
     try await send("browser.takeOver", ["sessionId": .string(sessionId), "tabId": .string(tabId)])
   }

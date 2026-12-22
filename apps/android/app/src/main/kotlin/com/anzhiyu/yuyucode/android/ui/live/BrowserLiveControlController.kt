@@ -101,10 +101,12 @@ internal class HostClientBrowserLiveControlApi(
  * - Non-cancellation RPC errors (`unknown_method`, rejections, timeouts, transport errors) keep
  *   state rolled back to the last confirmed value and surface a user-facing error message.
  * - External cancellations and [dispose] propagate cleanly without spurious error toasts.
+ * - A host that takes no control calls ([canControl]) is sent none.
  */
 internal class BrowserLiveControlController(
     private val scope: CoroutineScope,
     private val api: BrowserLiveControlApi,
+    private val canControl: () -> Boolean = { true },
     private val onTabsRefreshed: (List<SessionBrowserTab>) -> Unit = {},
     private val onError: (String) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
@@ -139,7 +141,7 @@ internal class BrowserLiveControlController(
      * Requests interactive takeover of [tabId].
      * Commits local takeover state only after [BrowserLiveControlApi.takeOver] succeeds.
      */
-    fun takeOver(tabId: String): Boolean = launchRpc(
+    fun takeOver(tabId: String): Boolean = launchControl(
         action = { api.takeOver(tabId) },
         onSuccess = {
             _state.update {
@@ -165,7 +167,7 @@ internal class BrowserLiveControlController(
             targetTabId = tabId,
             nowMs = clockMs(),
         )
-        return launchRpc(
+        return launchControl(
             action = { api.handBack(elapsedMs) },
             onSuccess = {
                 _state.update {
@@ -180,18 +182,21 @@ internal class BrowserLiveControlController(
     }
 
     /** Revokes agent access on [tabId], clearing local takeover on that tab once confirmed. */
-    fun revokeAccess(tabId: String): Boolean = launchRpc(
+    fun revokeAccess(tabId: String): Boolean = launchControl(
         action = { api.revokeAccess(tabId) },
         onSuccess = { clearLocalTakeOverIfMatching(tabId) },
     )
 
     /** Closes [tabId], clearing local takeover on that tab once confirmed. */
-    fun closeTab(tabId: String): Boolean = launchRpc(
+    fun closeTab(tabId: String): Boolean = launchControl(
         action = { api.closeTab(tabId) },
         onSuccess = { clearLocalTakeOverIfMatching(tabId) },
     )
 
     /** Runs any other serialized browser control RPC and refreshes tabs on success. */
+    fun runControl(block: suspend () -> Unit): Boolean = launchControl(action = block)
+
+    /** Runs an RPC every host takes, such as answering the agent's ask, and refreshes tabs on success. */
     fun runRpc(block: suspend () -> Unit): Boolean = launchRpc(action = block)
 
     /**
@@ -249,6 +254,11 @@ internal class BrowserLiveControlController(
             }
         }
     }
+
+    private fun launchControl(
+        action: suspend () -> Unit,
+        onSuccess: () -> Unit = {},
+    ): Boolean = canControl() && launchRpc(action, onSuccess)
 
     private fun launchRpc(
         action: suspend () -> Unit,

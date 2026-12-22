@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.push
 
 import kotlinx.serialization.Serializable
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
 
 /**
  * 写入系统通知附加数据（Intent extras / userInfo）的轻量元数据，
@@ -19,6 +20,10 @@ data class PushNotice(
     val taskId: String? = null,
     val allow: String? = null,
     val deny: String? = null,
+    val botId: String? = null,
+    val botName: String? = null,
+    val deliverableCount: Int? = null,
+    val primaryDeliverable: PushPrimaryDeliverable? = null,
 ) {
     @Serializable
     enum class Kind {
@@ -70,6 +75,11 @@ data class PushNotice(
                 tag = content.tag,
                 kind = Kind.TURN_ENDED,
                 sessionId = k.sessionId,
+                requestId = k.requestId,
+                botId = k.botId,
+                botName = k.botName,
+                deliverableCount = k.deliverableCount,
+                primaryDeliverable = k.primaryDeliverable,
             )
             is PushContent.Kind.Error -> PushNotice(
                 host = content.host,

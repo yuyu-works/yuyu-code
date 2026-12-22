@@ -243,6 +243,16 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     expect(fallback.current().appearance.sidebarStyle).toBe('classic')
   })
 
+  it('keeps the pet on New session in browser storage, and only one there is', async () => {
+    const storage = memoryStorage()
+    await new WebSettings(storage, 10).update({ appearance: { showPet: false, pet: 'daily' } })
+    const reloaded = new WebSettings(storage, 10).current().appearance
+    expect(reloaded).toMatchObject({ showPet: false, pet: 'daily' })
+
+    storage.setItem('kettu.settings', JSON.stringify({ appearance: { pet: 'fox' } }))
+    expect(new WebSettings(storage, 10).current().appearance.pet).toBe('yu')
+  })
+
   it('persists and sanitizes client-local hostWorkspaces in browser storage (#5003)', async () => {
     const storage = memoryStorage()
     const first = new WebSettings(storage, 10)

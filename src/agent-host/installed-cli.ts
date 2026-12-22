@@ -11,7 +11,7 @@ import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
-import { t } from './i18n'
+import { t, tYuyu } from './i18n'
 import { isTransientSpawnBusyFailure } from './spawn-retry'
 import { compareVersions } from './versions'
 import {
@@ -413,7 +413,7 @@ export function shimTarget(text: string, shim: string): string | null {
 async function startable(
   found: string,
   platform: Platform,
-  files: CliFiles,
+  files: Pick<CliFiles, 'isFile' | 'readText'>,
 ): Promise<string | null> {
   if (platform !== 'win32') return found
   let current = found
@@ -725,7 +725,11 @@ export type CliVersion =
        */
       customLauncher?: true
     }
-  | { error: string }
+  | {
+      error: string
+      /** yuyu: It timed out or its file was busy, so it may run all the same. */
+      inconclusive?: true
+    }
 /** Asks `<program> <words> --version`; `words` name the script a runner such as Node.js runs. */
 export type CliProbe = (
   program: string,
@@ -749,6 +753,14 @@ function transientOf(result: ProgramRun): TransientFailure {
   return null
 }
 
+/** yuyu: What was asked, marked when how it failed does not say that the program cannot run. */
+function told(asked: { answer: CliVersion; transient: TransientFailure }): CliVersion {
+  const { answer, transient } = asked
+  return 'error' in answer && (transient === 'timeout' || transient === 'busy')
+    ? { ...answer, inconclusive: true }
+    : answer
+}
+
 export interface CliVersionsOptions {
   platform: Platform
   timeoutMs?: number
@@ -756,6 +768,7 @@ export interface CliVersionsOptions {
   stat?(file: string): Promise<{ size: number; mtimeMs: number } | null>
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
+  files?: Pick<CliFiles, 'isFile' | 'readText'>
 }
 
 /**
@@ -800,28 +813,44 @@ export class CliVersions {
         if (words.length === 0 && (await checkDesktopApp(program))) {
           return { error: t('agent.program.desktopApp', { file: program }) }
         }
-        const askOnce = () =>
-          strategy === 'claude-code'
+        const askOnce = async () => {
+          const once = await (strategy === 'claude-code'
             ? this.askClaude(program, words, env)
-            : this.ask(program, words, env)
+            : this.ask(program, words, env))
+          return { ...once, answer: await this.named(once.answer, program) }
+        }
         const first = await askOnce()
         if (!first.transient) return first.answer
         if (first.transient === 'busy' && !this.options.run) {
           // `runProgram` already retried transient EBUSY/ETXTBSY with backoff; never cache a
           // persistent busy lock permanently for this binary stat.
           if (this.answers.get(key) === asked) this.answers.delete(key)
-          return first.answer
+          return told(first)
         }
         const second = await askOnce()
         const kept =
           !second.transient || (second.transient !== 'busy' && second.transient === first.transient)
         if (!kept && this.answers.get(key) === asked) this.answers.delete(key)
-        return second.answer
+        return told(second)
       })
       answer = asked
       this.answers.set(key, answer)
     }
     return answer
+  }
+
+  /**
+   * yuyu: Windows takes the text that a skipped install script leaves in a program's place for a
+   * program of another Windows, so the file is looked at before its words are passed on.
+   */
+  private async named(answer: CliVersion, program: string): Promise<CliVersion> {
+    if (!('error' in answer) || this.options.platform !== 'win32') return answer
+    const files = this.options.files ?? CLI_FILES
+    const file = await startable(program, 'win32', files)
+    if (!file || path.win32.extname(file).toLowerCase() !== '.exe') return answer
+    const start = await files.readText(file, 2).catch(() => null)
+    if (start === null || start.startsWith('MZ')) return answer
+    return { error: tYuyu('agentInstall.notAProgram', { name: path.win32.basename(file) }) }
   }
 
   /** The answer, and how it failed when asking again might well answer otherwise. */
@@ -1024,7 +1053,8 @@ function answered(
   answer: CliVersion | null,
 ): InstalledCli {
   if (answer && 'error' in answer) {
-    return { ...found, version: null, problem: { kind: 'failed', reason: answer.error } }
+    const { error: reason, ...inconclusive } = answer
+    return { ...found, version: null, problem: { kind: 'failed', reason, ...inconclusive } }
   }
   return { ...found, version: answer?.version ?? null, problem: null }
 }

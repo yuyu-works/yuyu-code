@@ -377,7 +377,7 @@ suspend fun HostClient.setComputerUseEnabled(enabled: Boolean): HostSettings =
         },
     )
 
-/** Optional live browser control RPCs forwarded when supported by a newer host. */
+/** Live browser control, from here on: only a host that announces `browser-control` takes these calls. */
 suspend fun HostClient.browserTakeOver(sessionId: String, tabId: String) {
     send(
         "browser.takeOver",
