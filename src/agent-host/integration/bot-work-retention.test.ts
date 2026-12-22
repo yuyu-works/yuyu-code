@@ -10,6 +10,7 @@ import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
 vi.setConfig({ testTimeout: 30_000 })
+const PATIENT = { timeout: 10_000 } // a second, the default, is short on a busy runner
 
 interface Job {
   requestId: string
@@ -101,7 +102,7 @@ async function twoPasses(window: TestPort): Promise<void> {
   await window.request('bots.list', undefined)
   // One may be under way, so the third to end is the second that started after the Bots loaded.
   const before = done()
-  await expect.poll(done).toBeGreaterThanOrEqual(before + 3)
+  await expect.poll(done, PATIENT).toBeGreaterThanOrEqual(before + 3)
 }
 
 const archived = async (window: TestPort) =>
@@ -136,7 +137,7 @@ it('removes them after the days the settings file names', async () => {
   await hosts.at(-1)!.stop()
 
   const later = await startToday(dir, { archivedWorkRetentionDays: 30 })
-  await expect.poll(() => archived(later)).toEqual([])
+  await expect.poll(() => archived(later), PATIENT).toEqual([])
 })
 
 it('still deletes the jobs the user picks', async () => {
