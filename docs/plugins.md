@@ -93,6 +93,7 @@ my-plugin/
 | `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                                           |
 | `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                                       |
 | `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                                              |
+| `quotaSource`   | Yes               | None              | Read-only plan quota cards supplied by the `quota.read` hook                                                                                               |
 | `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                                       |
 
 ### `extensions["com.anzhiyu.yuyucode"]`
@@ -109,7 +110,8 @@ Platform `1` remains the default for packages with only the original fields. To 
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
-offer `yuyu.profiles@1` for local settings. No release includes this trial yet.
+offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. No release
+includes this trial yet.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -134,15 +136,15 @@ minimum to the first release that provides every required capability.
   access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
   until the plugin is disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
-  `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export` and
-  `yuyu.sessions.attach` describe access in the preview. Each required permission
-  must also name its capability in
+  `yuyu.files.pick`, `yuyu.library`, `yuyu.media.export` and `yuyu.sessions.attach` describe
+  access in the preview. Each required permission must also name its capability in
   `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
   one of those unavailable capabilities blocks installation.
 
 The installer checks the following declarations even when the capability is optional.
 Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
-They do not create runtime tools or network operations in this trial.
+Declared `tools` create no runtime tools in this trial, and only managed jobs send the
+`operations` of a profile.
 
 - `pages` declare an `id`, `title` and optional `icon`. Each `sidebar` entry links its `id` to
   a declared `page` and can specify a `title` and `icon`. Name `yuyu.pages@1` in the capability
@@ -156,7 +158,9 @@ They do not create runtime tools or network operations in this trial.
 - `profiles` declare `id`, `kind` (`endpoint`), `auth`, an inline `secret` or a reference
   (`secretKey`) to a static injected secret, exact `downloadDomains` and `operations`.
   Inline secrets require explicit `inject` access. An operation declares `id`, `method`,
-  relative `path`, `body`, `parameters` and `result`. Name `yuyu.profiles@1`. The limits are
+  relative `path`, `body`, `parameters`, `result` (supporting optional `skipIf` on JSON items),
+  and optional `poll` (`method: "GET"`, relative `{jobId}` path, `idField`, `statusField`,
+  `doneValues`, `failedValues`) for asynchronous providers. Name `yuyu.profiles@1`. The limits are
   eight templates and eight operations per template.
 - `tools` declare `name`, `description`, `input` and optional `intent` and `page`. Name
   `yuyu.tools@1` and request the original `tools` permission. Both tool lists share the
@@ -185,6 +189,47 @@ changed destinations need fresh credentials. Neither secret reader can read inje
 Changing a declaration to `read` invalidates the injected value. Restoring sync eligibility
 requires separate consent and a new value. On Windows and Linux, programs running with full
 access as the same system user may still be able to decrypt local data.
+
+### Managed background jobs (`yuyu.jobs@1`, permission `yuyu.jobs.submit`)
+
+Desktop hosts that provide `yuyu.profiles@1` also provide `yuyu.jobs@1` for billed or
+long-running remote operations backed by a profile's injected credential.
+
+- **Permissions and scope**: calling `yuyu.jobs.submit` requires `yuyu.jobs.submit` and
+  `yuyu.profiles.use`, plus `yuyu.library` whenever `collection` is specified. Submissions are
+  accepted only during a live originating user action (`yuyu.page.action` or a trusted tool
+  invocation); timers, `yuyu.page.data`, and background events are rejected.
+- **Per-request cost confirmation**: `yuyu.jobs.submit` freezes the validated request, pins any
+  referenced media items, reserves storage quota, and enters `awaitingConsent`. The host shows
+  a dedicated local cost confirmation dialog (never shared with session permissions, never
+  supporting Always Allow, and never answerable by plugins, Bots, routines, or paired devices)
+  before decrypting credentials or sending any network traffic. The dialog shows every value the
+  request will send, including those fixed in the manifest, and reads the number of images from
+  the request's own `n` field. A request may ask for at most 4 images and send at most 40 values
+  besides the prompt, the model and `n`; one that exceeds either is rejected. Without an `n` the
+  dialog says that the service decides the number. The prompt and each reference image appear once
+  on their own; any further place they are sent in is listed like the other values.
+- **Direct public HTTPS and isolated workers**: the host injects credentials in a short-lived
+  worker, connects directly to public HTTPS destinations without proxies or redirects, streams
+  responses up to 96 MiB through an isolated zero-secret parser worker, downloads result URLs
+  without credentials only from exact declared `downloadDomains`, and decodes output images
+  sequentially in a sandbox before returning handles.
+- **Lifecycle calls and events**:
+  - `yuyu.jobs.submit` (`{ profile, revision, operation, request, refs?, collection? }`) -> `{ job, state }`
+  - `yuyu.jobs.get` (`{ job }`) -> `PluginJobSnapshot`
+  - `yuyu.jobs.list` (`{ cursor?, limit? }`) -> `{ jobs, next? }`
+  - `yuyu.jobs.cancel` (`{ job }`) -> `{ job, state, mayHaveBeenCharged? }`
+  - `yuyu.jobs.retryDownload` (`{ job, index }`) -> `{ job, state }` (re-downloads only the failed
+    item from its cached URL without re-submitting the upstream POST)
+  - Event `yuyu.job.changed` (`{ job, state, sequence }`) notifies the script whenever one of its
+    jobs advances state.
+- **Restart recovery**: jobs interrupted before receiving a server job ID become `unknown` on
+  restart rather than auto-retrying a potentially billed POST. Pollable operations with a saved
+  `poll` descriptor and server job ID resume polling; pending item downloads resume while their
+  cached URLs remain valid. A status check that fails also leaves a job `unknown`, since the
+  service may still finish it, and the user can check again from its card.
+- **Temporary results**: without a `collection`, results are kept for 15 minutes after the job
+  finishes. Their items then become `missing`.
 
 ### Localized Settings Example
 
@@ -301,6 +346,7 @@ and send no requests. Apply the same checks to official packages.
 | ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | _(none)_                            | —       | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.*`, `yuyu.settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
 | `yuyu.profiles.use`                 | high    | `yuyu.profiles.list` and `yuyu.profiles.manage` for the current plugin (desktop, platform 2)                                                                                                                                           |
+| `yuyu.jobs.submit`                  | high    | `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, and `yuyu.job.changed` (desktop, platform 2; requires per-request local cost confirmation)                                       |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                                       |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                                |
 | `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                                     |
@@ -317,6 +363,7 @@ and send no requests. Apply the same checks to official packages.
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                               |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                                            |
 | `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                                         |
+| `providers.read`                    | normal  | `providers.list` returns read-only provider summaries without API keys, key suffixes or custom headers                                                                                                                                 |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                               |
 
 ### Update Approval Gate
@@ -345,15 +392,18 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 | Script bundle size                    | 8 MiB                                                                                                                                                                                                         |
 | Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                  |
 | Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`, `120,000 ms` for `remote.inbox.send`) |
-| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks carrying 2 MiB ciphertext Base64)                                                                                                                                           |
-| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                           |
-| Console log line length               | 8 KiB (truncated)                                                                                                                                                                                             |
-| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                        |
+| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks and `syncBackend` plugins' `network.fetch` calls carrying 2 MiB ciphertext Base64)                                                                                          |
+| Pending timers & in-flight host calls | 256 each per plugin; one more timer throws, and one more call fails with `busy`                                                                                                                               |
+| Arguments of in-flight host calls     | 4 Mi characters of JSON per plugin, all together; a call past it fails with `busy`                                                                                                                            |
+| Answers waiting for the plugin's turn | 16 Mi characters of JSON per plugin, all together; past it, a host call fails with `busy` and what the script answers is refused                                                                              |
+| Host function name                    | 256 characters; a longer one stops the script                                                                                                                                                                 |
+| Console log lines                     | 8 KiB each (truncated); 600 a minute per plugin                                                                                                                                                               |
+| Crash circuit breaker                 | 3 crashes within 60 seconds disable the script: a passed deadline, memory or function name limit, or a throw while loading. Re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets it      |
 | Plugin storage (`storage.*`)          | 256 KiB total JSON, 1,000 keys, 128 chars/key                                                                                                                                                                 |
 | Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                   |
 | Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                             |
 | Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                               |
-| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body; 1 s..60 s timeout (default 20 s)                                                                                                                          |
+| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body (`2,560 KiB` for `syncBackend` plugins); 1 s..60 s timeout (default 20 s)                                                                                  |
 | `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                          |
 | `network.ws.*`                        | Max 4 open WebSockets per plugin                                                                                                                                                                              |
 | `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                         |
@@ -361,7 +411,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Lifecycle and Lazy Activation
 
-Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, `quotaSource`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 
@@ -518,11 +568,42 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
 
-Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
+Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`, `proactiveSend`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
 
-- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, and `botChannel.test`.
+- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, `botChannel.send` (optional hook returning `{ ok, messageId?, error?, code? }` for host-initiated proactive outbound push to paired targets), and `botChannel.test`.
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
+
+### External Quota Sources (`quotaSource`)
+
+A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota**, the sidebar plan ring, and Model Provider session composer limit notices by declaring `extensions["sh.kettu"].quotaSource` in `plugin.json`:
+
+```json
+{
+  "extensions": {
+    "sh.kettu": {
+      "api": 1,
+      "script": "sh.kettu/main.js",
+      "permissions": ["network.custom", "providers.read"],
+      "settings": [
+        { "key": "baseUrl", "type": "url", "title": { "en": "Gateway URL" } },
+        { "key": "token", "type": "secret", "title": { "en": "Read-only token" } }
+      ],
+      "quotaSource": {
+        "id": "my-gateway",
+        "title": { "en": "My Gateway" },
+        "minRefreshSeconds": 60
+      }
+    }
+  }
+}
+```
+
+- Handle `quota.read` with `kettu.on('quota.read', async ({ reason, force, now }) => ({ version: 1, cards: [] }))`. Return your cards within 10 seconds. The host activates the script on demand and validates each card.
+- Only plugins that declare `quotaSource` can request a refresh with `kettu.call('quota.invalidate')`. The call returns `{ accepted: boolean }`. The host accepts at most one request per plugin every five seconds.
+- With `providers.read`, call `kettu.call('providers.list')` to get provider summaries (`id`, `name`, `kind`, `presetId`, `isLocal`, `endpoints`, `models`). Set `card.route = { providerId, active }` so Yuyu Code can show quota notices for sessions using that provider.
+- For a single account, set `accountIdentityHash` to the lowercase hex SHA-256 digest of `"kettu:quota-account:v1\0" + canonicalBrand + "\0" + email.trim().toLowerCase()` using `kettu.call('crypto.sha256', ...)`. Yuyu Code keeps the newest reading for matching accounts across subscriptions and external sources. Omit the hash for pooled accounts.
+- These cards show plan limits and balances without changing the usage statistics database. For providers that serve the same v1 payload at `GET /v1/kettu/quotas`, configure the source directly in **Settings › Model APIs**.
 
 ## 9. Tier 3 Native Plugins
 
@@ -588,6 +669,7 @@ the limits of this trial. Packing creates a local bundle and inventory and never
 | `yuyu.page.data`              | `pages`         | `yuyu.pages`       | A platform 2 page opened or refreshed; returns its tree | Trial     |
 | `yuyu.page.action`            | `pages`         | `yuyu.pages`       | An enabled action drawn by a platform 2 page ran        | Trial     |
 | `yuyu.page.closed`            | `pages`         | `yuyu.pages`       | A window closed or left a platform 2 page instance      | Trial     |
+| `yuyu.job.changed`            | —               | `yuyu.jobs.submit` | A managed job of this plugin changed state              | Trial     |
 | `action.run`                  | `actions`       | —                  | A Search action ran; may return what to show            | Stable    |
 | `mention.search`              | `mentions`      | `prompt.attach`    | The user typed after `@`; returns the items             | Stable    |
 | `mention.content`             | `mentions`      | `prompt.attach`    | A mentioned item is being sent; returns its text        | Stable    |
@@ -595,12 +677,14 @@ the limits of this trial. Packing creates a local bundle and inventory and never
 | `botChannel.start`            | `botChannels`   | `bots.bridge`      | A Bot channel should connect                            | Stable    |
 | `botChannel.stop`             | `botChannels`   | `bots.bridge`      | A Bot channel should disconnect                         | Stable    |
 | `botChannel.reply`            | `botChannels`   | `bots.bridge`      | A Bot's reply should be delivered                       | Stable    |
+| `botChannel.send`             | `botChannels`   | `bots.bridge`      | The host sends a message to a paired target             | Trial     |
 | `botChannel.test`             | `botChannels`   | `bots.bridge`      | The user checks a connection; returns `{ ok }`          | Stable    |
 | `network.ws.open`             | —               | `network:<host>`   | A WebSocket opened                                      | Stable    |
 | `network.ws.message`          | —               | `network:<host>`   | A WebSocket got a frame                                 | Stable    |
 | `network.ws.close`            | —               | `network:<host>`   | A WebSocket closed                                      | Stable    |
 | `network.ws.error`            | —               | `network:<host>`   | A WebSocket failed                                      | Stable    |
 | `remote.message`              | `remote.stream` | `remote.stream`    | The same plugin on a paired host sent a message         | Trial     |
+| `quota.read`                  | `quotaSource`   | —                  | The host requests plan quota cards                      | Trial     |
 | `sync.getStatus`              | `syncBackend`   | —                  | Returns the vault's state                               | Stable    |
 | `sync.listItems`              | `syncBackend`   | —                  | Returns the items changed since a revision              | Stable    |
 | `sync.getItem`                | `syncBackend`   | —                  | Returns one item                                        | Stable    |
@@ -631,7 +715,7 @@ risk, type or default must stay compatible.
 | Stable    | Within API version 1 it is never removed, and an installed plugin keeps getting the same result from it |
 | Trial     | It may change. A change is announced at least one release ahead                                         |
 
-- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`; the calls `yuyu.api.info`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
+- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `providers.read`, `projects.add`, `yuyu.pages`, `yuyu.profiles.use`, `yuyu.jobs.submit`; the calls `yuyu.api.info`, `yuyu.pages.invalidate`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `providers.list`, `quota.invalidate`, `projects.add`; the manifest fields `memoryBackend`, `quotaSource`, `native` and `app`; and the events marked so above.
 - **Limits** of stable parts may only loosen.
 - **Two exceptions**: a security problem may be closed at once, and a service of someone else's may end.
 - **A new API version** is opened only for what cannot be added under a new name. The version before it keeps working for at least 12 months, and for as long as a maintained plugin of the Marketplace uses it.

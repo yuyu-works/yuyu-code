@@ -40,6 +40,8 @@ function subscribeOsReducedMotion(listener: () => void): () => void {
   if (!reducedMotionListening) {
     reducedMotionListening = true
     reducedMotionQuery.addEventListener('change', () => {
+      // The theme's own switch follows the same query, and may hear of the change only after this.
+      invalidateThemeNoMotion()
       for (const cb of reducedMotionListeners) cb()
     })
   }

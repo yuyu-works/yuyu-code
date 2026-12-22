@@ -1,36 +1,40 @@
 // Individual Agent & Provider management page (1:1 port of AgentPage.swift & ProviderPages.swift):
-// - Enable toggle, Display name, Badge color picker, Custom binary path, Default permission mode/model
+// - Enable toggle, Display name, Badge color picker, Program path
 // - Account sign-out & refresh
 // - API key status & AgentKeySheet
 // - Providers list with API key / provider actions
-// - Claude extended thinking & Auto-compact settings when supported
-// - Install / Update / Reinstall / Uninstall / Task Log sheet / Remove custom agent
+// - Auto-compact, and Claude Code's prompt cache
+// - Install / Update / Reinstall / Uninstall / Task Log sheet / Remove added agent
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { AGENT_DOT_COLORS, COMPACT_PRESETS, isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
+import { AGENT_DOT_COLORS, isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
 import type {
   AgentDotColor,
   AgentProviderInfo,
-  AutoCompactSettings,
   ClaudeSettings,
   HostSignal,
   RichAgentStatus,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { PROMPT_CACHE_TTLS } from '../state/AgentSettingsModel';
+import type { AutoCompactSettings } from '../state/SessionInfoModel';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentKeySheet, HarnessLogSheet } from '../components/AgentKeySheet';
+import { AgentCompactCard, AgentSwitch } from '../components/AgentSettingsControls';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostAgentDetailPage {
@@ -49,8 +53,6 @@ export struct HostAgentDetailPage {
   @State renameError: string = '';
   @State loadingAgent: boolean = false;
   @State binaryDraft: string = '';
-  @State defaultModeDraft: string = '';
-  @State defaultModelDraft: string = '';
   @State showKeySheet: boolean = false;
   @State keyTargetProviderId: string = '';
   @State keyTargetTitle: string = '';
@@ -93,20 +95,17 @@ export struct HostAgentDetailPage {
       this.nameDraft = a.name;
     }
     this.binaryDraft = a.binary ?? '';
-    this.defaultModeDraft = a.defaultMode ?? '';
-    this.defaultModelDraft = a.defaultModel ?? '';
     if (!this.extrasLoaded && this.online()) {
       this.extrasLoaded = true;
-      if (a.supportsClaudeSettings === true || a.id === 'claude' || a.id === 'claude-code') {
-        void this.store.fetchHostClaudeSettings(this.hostId).then((cs?: ClaudeSettings): void => {
+      if (a.supportsClaudeSettings) {
+        void this.store.fetchHostClaudeSettings(this.hostId, this.agentId).then((cs?: ClaudeSettings): void => {
           if (cs !== undefined) this.claudeSettings = cs;
         }).catch((): void => {});
       }
-      if (a.supportsAutoCompact === true || a.id === 'claude' || a.id === 'claude-code') {
-        void this.store.fetchHostAutoCompact(this.hostId).then((ac?: AutoCompactSettings): void => {
-          if (ac !== undefined) this.autoCompact = ac;
-        }).catch((): void => {});
-      }
+      // The host refuses a harness that has no such setting, whose page then shows none.
+      void this.store.fetchHostAutoCompact(this.hostId, this.agentId).then((ac?: AutoCompactSettings): void => {
+        if (ac !== undefined) this.autoCompact = ac;
+      }).catch((): void => {});
     }
   }
 
@@ -213,34 +212,70 @@ export struct HostAgentDetailPage {
     }
   }
 
-  private async saveMeta(): Promise<void> {
-    if (this.busy || !this.online()) return;
+  /** Runs a change and says why when the computer refuses it. */
+  private async change(action: () => Promise<void>): Promise<boolean> {
+    if (this.busy || !this.online()) return false;
     this.busy = true;
     try {
-      const a = this.agent();
-      if (a !== undefined) {
-        const cleanBin = this.binaryDraft.trim();
-        if (cleanBin !== (a.binary ?? '')) {
-          await this.store.setHostAgentBinary(this.hostId, this.agentId, cleanBin.length > 0 ? cleanBin : null);
-        }
-        const cleanMode = this.defaultModeDraft.trim();
-        if (cleanMode !== (a.defaultMode ?? '')) {
-          await this.store.setHostAgentDefaultMode(this.hostId, this.agentId, cleanMode.length > 0 ? cleanMode : null);
-        }
-        const cleanModel = this.defaultModelDraft.trim();
-        if (cleanModel !== (a.defaultModel ?? '')) {
-          await this.store.setHostAgentDefaultModel(this.hostId, this.agentId, cleanModel.length > 0 ? cleanModel : null);
-        }
-      }
-      showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
+      await action();
+      return true;
     } catch (err) {
-      const detail = err instanceof Error && err.message.trim().length > 0
-        ? err.message.trim()
-        : (this.strings.language.startsWith('zh') ? '保存失败。' : "Couldn't save.");
-      showAppToast(detail);
+      showAppToast(rpcFailureWords(err, this.strings.language, yuyuAgentText(this.strings.language).changeFailed));
+      return false;
     } finally {
       this.busy = false;
     }
+  }
+
+  private canSaveBinary(): boolean {
+    const path = this.binaryDraft.trim();
+    return this.online() && !this.busy && path.length > 0 && path !== (this.agent()?.binary ?? '');
+  }
+
+  private async saveBinary(): Promise<void> {
+    const a = this.agent();
+    if (a === undefined || !this.canSaveBinary()) return;
+    const saved = await this.change(async (): Promise<void> => {
+      await this.store.setHostAgentBinary(this.hostId, a.harnessId ?? a.id, this.binaryDraft.trim());
+    });
+    if (saved) showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
+  }
+
+  private async savePromptCache(value?: string): Promise<void> {
+    await this.change(async (): Promise<void> => {
+      const next = await this.store.setHostPromptCacheTtl(this.hostId, this.agentId, value);
+      if (next !== undefined) this.claudeSettings = next;
+    });
+  }
+
+  private async saveCompact(model?: string, value?: number): Promise<void> {
+    const next = await this.store.setHostAutoCompact(this.hostId, this.agentId, model, value);
+    if (next !== undefined) this.autoCompact = next;
+  }
+
+  private confirmRemoveAgent(name: string): void {
+    const copy = yuyuAgentText(this.strings.language);
+    this.getUIContext().showAlertDialog({
+      title: copy.removeTitle.replace('{name}', name),
+      message: copy.removeMessage,
+      primaryButton: { value: hostAdminStrings(this.strings.language).cancel, action: (): void => {} },
+      secondaryButton: {
+        value: hostAdminStrings(this.strings.language).remove,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => {
+          void this.change(async (): Promise<void> => {
+            await this.store.removeHostAgent(this.hostId, this.agentId);
+          }).then((removed: boolean): void => {
+            if (removed) this.onBack();
+          });
+        },
+      },
+    });
+  }
+
+  private promptCacheLabel(value: string): string {
+    const copy = yuyuAgentText(this.strings.language);
+    return value === '5m' ? copy.cacheFiveMinutes : value === '1h' ? copy.cacheOneHour : copy.auto;
   }
 
   @Builder
@@ -357,14 +392,11 @@ export struct HostAgentDetailPage {
               Row() {
                 Text(hostAdminStrings(this.strings.language).agentEnabledLabel)
                   .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.agent()!.enabled })
-                  .selectedColor(this.palette.switchOn)
-                  .enabled(this.online() && !this.busy)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== this.agent()!.enabled) {
-                      void this.store.setHostAgentEnabled(this.hostId, this.agentId, isOn);
-                    }
-                  });
+                AgentSwitch({
+                  store: this.store, hostId: this.hostId, agentId: this.agentId, agentName: this.agent()!.name,
+                  on: this.agent()!.enabled, usable: this.online() && !this.busy,
+                  palette: this.palette, language: this.strings.language,
+                });
               }.width('100%');
 
               Divider().color(this.palette.lineSubtle);
@@ -408,75 +440,50 @@ export struct HostAgentDetailPage {
                 }
               }.alignItems(HorizontalAlign.Start).width('100%');
 
-              Column({ space: 6 }) {
-                Text(hostAdminStrings(this.strings.language).agentColorLabel)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                Row({ space: 8 }) {
-                  ForEach(AGENT_DOT_COLORS, (c: AgentDotColor) => {
-                    Stack() {
-                      Column().width(22).height(22).borderRadius(11).backgroundColor(c.hex);
-                      if (this.agent()?.color === c.hex) {
-                        YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+              // The host colors only the agents added beside a harness's own.
+              if (this.agent()!.custom) {
+                Column({ space: 6 }) {
+                  Text(hostAdminStrings(this.strings.language).agentColorLabel)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  Row({ space: 8 }) {
+                    ForEach(AGENT_DOT_COLORS, (c: AgentDotColor) => {
+                      Stack() {
+                        Column().width(22).height(22).borderRadius(11).backgroundColor(c.hex);
+                        if (this.agent()?.color === c.hex) {
+                          YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                        }
                       }
-                    }
-                    .width(26).height(26).borderRadius(13)
-                    .onClick((): void => {
-                      void this.store.setHostAgentColor(this.hostId, this.agentId, c.hex);
-                    });
-                  }, (c: AgentDotColor): string => c.id);
-                }
-              }.alignItems(HorizontalAlign.Start).width('100%');
-
-              Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).agentBinaryPath)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.binaryDraft, placeholder: '/usr/local/bin/...' })
-                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
-                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.binaryDraft = v; });
-              }.alignItems(HorizontalAlign.Start).width('100%');
-
-              Column({ space: 6 }) {
-                Text(providersThemesStrings(this.strings.language).agentModePickerLabel)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(['default', 'plan', 'auto', 'full'], (modeOpt: string) => {
-                    Button(modeOpt === 'default'
-                      ? (this.strings.language === 'zh-CN' ? '默认' : 'Default')
-                      : modeOpt === 'plan'
-                        ? (this.strings.language === 'zh-CN' ? '计划' : 'Plan')
-                        : modeOpt === 'auto'
-                          ? (this.strings.language === 'zh-CN' ? '自动' : 'Auto')
-                          : (this.strings.language === 'zh-CN' ? '完全权限' : 'Full'))
-                      .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
-                      .margin({ right: 6, bottom: 6 })
-                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontColor((this.defaultModeDraft || 'default') === modeOpt ? '#FFFFFF' : this.palette.ink2)
-                      .backgroundColor((this.defaultModeDraft || 'default') === modeOpt
-                        ? (modeOpt === 'auto' ? this.palette.violet : this.palette.control)
-                        : this.palette.subtle)
+                      .width(26).height(26).borderRadius(13)
                       .onClick((): void => {
-                        this.defaultModeDraft = modeOpt === 'default' ? '' : modeOpt;
+                        void this.change(async (): Promise<void> => {
+                          await this.store.setHostAgentColor(this.hostId, this.agentId, c.id);
+                        });
                       });
-                  }, (modeOpt: string): string => modeOpt);
-                }.width('100%');
-              }.alignItems(HorizontalAlign.Start).width('100%');
+                    }, (c: AgentDotColor): string => c.id);
+                  }
+                }.alignItems(HorizontalAlign.Start).width('100%');
+              }
 
-              Column({ space: 4 }) {
-                Text(hostAdminStrings(this.strings.language).agentDefaultModel)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-                TextInput({ text: this.defaultModelDraft, placeholder: 'auto' })
-                  .height(38).borderRadius(10).backgroundColor(this.palette.subtle)
-                  .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.defaultModelDraft = v; });
-              }.alignItems(HorizontalAlign.Start).width('100%');
-
-              Button(this.busy ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
-                .width('100%').height(40).borderRadius(12)
-                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                .enabled(this.online() && !this.busy)
-                .onClick((): void => { void this.saveMeta(); });
+              if (this.agent()!.takesBinary) {
+                Column({ space: 6 }) {
+                  Text(yuyuAgentText(this.strings.language).binary)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  Row({ space: 8 }) {
+                    TextInput({ text: this.binaryDraft, placeholder: yuyuAgentText(this.strings.language).binaryHint })
+                      .height(40).borderRadius(10).backgroundColor(this.palette.subtle).layoutWeight(1)
+                      .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
+                      .enabled(this.online() && !this.busy)
+                      .onChange((v: string): void => { this.binaryDraft = v; });
+                    Button(hostAdminStrings(this.strings.language).save)
+                      .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
+                      .fontColor(this.canSaveBinary() ? '#FFFFFF' : this.palette.ink3)
+                      .backgroundColor(this.canSaveBinary() ? this.palette.control : this.palette.subtle)
+                      .enabled(this.canSaveBinary())
+                      .onClick((): void => { void this.saveBinary(); });
+                  }.width('100%');
+                }.alignItems(HorizontalAlign.Start).width('100%');
+              }
             }
             .padding(14).borderRadius(14).backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line }).width('100%');
@@ -653,51 +660,40 @@ export struct HostAgentDetailPage {
               .alignItems(HorizontalAlign.Start).width('100%');
             }
 
-            // Claude extended thinking & Auto-compact
-            if (this.claudeSettings !== null && this.claudeSettings.rawKnown) {
-              Column({ space: 10 }) {
-                Row() {
-                  Text(hostAdminStrings(this.strings.language).agentClaudeThinking)
-                    .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.claudeSettings.alwaysThinkingEnabled === true })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      void this.store.setHostClaudeSetting(this.hostId, 'alwaysThinkingEnabled', isOn).then((cs?: ClaudeSettings): void => {
-                        if (cs !== undefined) this.claudeSettings = cs;
-                      });
-                    });
-                }.width('100%');
-
-                if (this.autoCompact !== null) {
-                  Divider().color(this.palette.lineSubtle);
-                  Row() {
-                    Text(hostAdminStrings(this.strings.language).agentAutoCompact)
-                      .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                    Toggle({ type: ToggleType.Switch, isOn: this.autoCompact.enabled })
-                      .selectedColor(this.palette.switchOn)
-                      .onChange((isOn: boolean): void => {
-                        void this.store.setHostAutoCompact(this.hostId, isOn, this.agentId).then((ac?: AutoCompactSettings): void => {
-                          if (ac !== undefined) this.autoCompact = ac;
-                        });
-                      });
-                  }.width('100%');
-
-                  if (this.autoCompact.enabled) {
-                    Row({ space: 6 }) {
-                      ForEach(COMPACT_PRESETS, (pct: number) => {
-                        Button(`${pct}%`)
-                          .height(28).padding({ left: 9, right: 9 }).borderRadius(14)
-                          .fontSize(scaledFont(12, this.store.textSizeIndex))
-                          .fontColor(this.claudeSettings?.autoCompactPercent === pct ? '#FFFFFF' : this.palette.ink2)
-                          .backgroundColor(this.claudeSettings?.autoCompactPercent === pct ? this.palette.control : this.palette.subtle)
-                          .onClick((): void => {
-                            void this.store.setHostAutoCompact(this.hostId, true, this.agentId, pct);
-                          });
-                      }, (pct: number): string => `${pct}`);
-                    }.width('100%');
-                  }
-                }
+            if (this.autoCompact !== null) {
+              Column() {
+                AgentCompactCard({
+                  settings: this.autoCompact,
+                  palette: this.palette,
+                  language: this.strings.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  usable: this.online() && !this.busy,
+                  onSave: (model?: string, value?: number): Promise<void> => this.saveCompact(model, value),
+                });
               }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
+
+            if (this.claudeSettings !== null) {
+              Column({ space: 8 }) {
+                Text(yuyuAgentText(this.strings.language).promptCache)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink3);
+                Row({ space: 6 }) {
+                  ForEach([''].concat(PROMPT_CACHE_TTLS), (ttl: string) => {
+                    Button(this.promptCacheLabel(ttl))
+                      .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? '#FFFFFF' : this.palette.ink2)
+                      .backgroundColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? this.palette.control : this.palette.subtle)
+                      .enabled(this.online() && !this.busy)
+                      .onClick((): void => { void this.savePromptCache(ttl.length > 0 ? ttl : undefined); });
+                  }, (ttl: string): string => ttl);
+                }.width('100%');
+                Text(yuyuAgentText(this.strings.language).nextSession)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+              }
+              .alignItems(HorizontalAlign.Start)
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
             }
@@ -735,34 +731,35 @@ export struct HostAgentDetailPage {
                       .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                      .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId, this.agent()!.latestVersion!); });
+                      .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId); });
                   }
                 }.width('100%');
               }
 
-              if (this.agent()!.custom || this.agent()!.supportsUninstall) {
+              if (this.agent()!.custom) {
+                Button(hostAdminStrings(this.strings.language).remove)
+                  .width('100%').height(40).borderRadius(12)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+                  .enabled(this.online() && !this.busy)
+                  .onClick((): void => this.confirmRemoveAgent(this.agent()!.name));
+              } else if (this.agent()!.supportsUninstall) {
                 if (this.confirmRemove) {
                   Row({ space: 10 }) {
                     Button(hostAdminStrings(this.strings.language).cancel)
                       .height(38).borderRadius(10).layoutWeight(1)
                       .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                       .onClick((): void => { this.confirmRemove = false; });
-                    Button(this.agent()!.custom ? hostAdminStrings(this.strings.language).remove : hostAdminStrings(this.strings.language).agentUninstallAction)
+                    Button(hostAdminStrings(this.strings.language).agentUninstallAction)
                       .height(38).borderRadius(10).layoutWeight(1)
                       .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
                       .onClick((): void => {
-                        if (this.agent()!.custom) {
-                          void this.store.removeHostCustomAgent(this.hostId, this.agentId).then((): void => this.onBack());
-                        } else {
-                          void this.store.uninstallHostAgent(this.hostId, this.agentId);
-                          this.confirmRemove = false;
-                        }
+                        void this.store.uninstallHostAgent(this.hostId, this.agentId);
+                        this.confirmRemove = false;
                       });
                   }.width('100%');
                 } else {
-                  Button(this.agent()!.custom
-                    ? hostAdminStrings(this.strings.language).agentRemoveCustom
-                    : hostAdminStrings(this.strings.language).agentUninstallAction)
+                  Button(hostAdminStrings(this.strings.language).agentUninstallAction)
                     .width('100%').height(40).borderRadius(12)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)

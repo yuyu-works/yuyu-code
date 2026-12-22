@@ -6,6 +6,7 @@ import { isCanvasOverview } from '@shared/canvas-overview'
 import type { ArtifactContent } from '@shared/artifacts'
 import type { HostLink } from '@shared/remote/link'
 import { closeFrame, exportFiles } from './frames'
+import { exportAs } from './exports'
 import { attachRuntimePort } from './runtime-relay'
 
 const WORDS = {
@@ -132,6 +133,82 @@ describe('web exportFiles with canvas index.html page (#6556)', () => {
       'canvas-index.html',
       'page2.html',
     ])
+  })
+
+  it('forwards hostId and sessionId on proxied exportFiles and exportAs RPCs', async () => {
+    const seen: Array<{ method: string; params: Record<string, unknown> }> = []
+    const link = {
+      async request(method: string, params: Record<string, unknown>) {
+        seen.push({ method, params })
+        if (method === 'artifacts.file') return { bytes: encode('<h1>Hi</h1>') }
+        if (method === 'artifacts.export') {
+          return {
+            title: 'Remote Doc',
+            files: [{ path: 'doc.md', bytes: encode('# Remote') }],
+          }
+        }
+        return null
+      },
+    } as unknown as HostLink
+
+    const written = new Map<string, string>()
+    const read: ArtifactContent = {
+      version: 2,
+      title: 'Remote Page',
+      html: '<h1>Hi</h1>',
+      files: [
+        { path: 'index.html', size: 11, type: artifactFileType('index.html') },
+        { path: 'style.css', size: 11, type: artifactFileType('style.css') },
+      ],
+    }
+
+    await exportFiles(link, 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X1', read, {
+      showDirectoryPicker: async () => makeFakeDirectory(written),
+      proxy: { hostId: 'host-peer-7', sessionId: 'sess-main-7' },
+    })
+
+    expect(seen).toEqual([
+      {
+        method: 'artifacts.file',
+        params: {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X1',
+          version: 2,
+          path: 'index.html',
+          hostId: 'host-peer-7',
+          sessionId: 'sess-main-7',
+        },
+      },
+      {
+        method: 'artifacts.file',
+        params: {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X1',
+          version: 2,
+          path: 'style.css',
+          hostId: 'host-peer-7',
+          sessionId: 'sess-main-7',
+        },
+      },
+    ])
+
+    seen.length = 0
+    const saved: string[] = []
+    await exportAs(link, 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X2', 3, 'md', undefined, async () => '', {
+      proxy: { hostId: 'host-peer-7', sessionId: 'sess-main-7' },
+      download: (_blob, name) => saved.push(name),
+    })
+    expect(seen).toEqual([
+      {
+        method: 'artifacts.export',
+        params: {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X2',
+          version: 3,
+          format: 'md',
+          hostId: 'host-peer-7',
+          sessionId: 'sess-main-7',
+        },
+      },
+    ])
+    expect(saved).toEqual(['Remote Doc.md'])
   })
 })
 

@@ -316,7 +316,7 @@ export function boundProvidersFor(
   for (let i = 0; i < config.bindings.length; i++) {
     const binding = config.bindings[i];
     const provider = byId.get(binding.providerId);
-    if (provider === undefined || !provider.enabled) continue;
+    if (provider === undefined) continue;
     const route = resolveProviderRoute(agentId, provider, binding);
     const proto = routeUpstreamProtocol(route);
     if (proto === null) continue;

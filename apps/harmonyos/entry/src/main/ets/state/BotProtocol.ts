@@ -136,9 +136,11 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   cleanBotWebhookAuthHeader,
+  hostMessage,
   isBotAvatarLookId,
   isBotWebhookAuthMode,
   parsePermissionRisk,
+  parsePermissionRuleMeta,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 function isBotAvatarPalette(value: string): value is BotAvatarPalette {
@@ -1344,6 +1346,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     status: str(raw.status, 'queued') as BotRequestStatus,
     summary: optStr(raw.summary),
     error: optStr(raw.error),
+    errorMessage: hostMessage(raw.errorCode, raw.errorParams),
     dedupKey: optStr(raw.dedupKey),
     createdAt: num(raw.createdAt, 0),
     updatedAt: num(raw.updatedAt, 0),
@@ -1508,6 +1511,7 @@ export function parseBotChannelTestResult(value: unknown): BotChannelTestResult 
     ok: bool(raw.ok, false),
     label: optStr(raw.label),
     error: optStr(raw.error),
+    errorMessage: hostMessage(raw.errorCode, raw.errorParams),
     conflict: optBool(raw.conflict),
   };
 }
@@ -1965,6 +1969,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
         preferred: opt.preferred === true ? true : undefined,
         tone: kind.startsWith('reject') ? 'danger' : (kind === 'allow_once' || opt.preferred === true ? 'primary' : 'secondary'),
         takesNote: opt.note === true || opt.takesNote === true,
+        ruleMeta: parsePermissionRuleMeta(opt.ruleMeta),
       });
     }
     permission = {

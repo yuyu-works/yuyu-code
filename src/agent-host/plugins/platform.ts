@@ -76,7 +76,15 @@ export const PLATFORM_FIELDS = {
     'operations',
   ]),
   'yuyu.profiles.secret': SECRET_FIELDS,
-  'yuyu.profiles.operations': new Set(['id', 'method', 'path', 'body', 'parameters', 'result']),
+  'yuyu.profiles.operations': new Set([
+    'id',
+    'method',
+    'path',
+    'body',
+    'parameters',
+    'result',
+    'poll',
+  ]),
   'yuyu.tools': new Set(['name', 'description', 'intent', 'page', 'input']),
 }
 
@@ -192,10 +200,12 @@ function result(value: unknown, at: string): PlatformOperation['result'] {
     object(value, new Set(['kind']), at)
     return { kind }
   }
-  object(value, new Set(['kind', 'each', 'firstOf']), at)
-  const { each } = value
+  object(value, new Set(['kind', 'each', 'skipIf', 'firstOf']), at)
+  const { each, skipIf } = value
   if (typeof each !== 'string' || each.length > MAX_TEXT || !RESULT_PATH.test(each))
     throw badField(`${at}.each`)
+  if (skipIf !== undefined && (typeof skipIf !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(skipIf)))
+    throw badField(`${at}.skipIf`)
   const firstOf = list(
     value.firstOf,
     PLATFORM_LIMITS.resultRules,
@@ -215,7 +225,7 @@ function result(value: unknown, at: string): PlatformOperation['result'] {
     },
   )
   if (!firstOf.length) throw badField(`${at}.firstOf`)
-  return { kind, each, firstOf }
+  return { kind, each, ...(skipIf !== undefined ? { skipIf } : {}), firstOf }
 }
 
 // These descriptors are compared on updates. They are never evaluated by the manifest reader.
@@ -236,6 +246,58 @@ function checkParameters(value: unknown, at: string, depth = 0): void {
     for (const item of value) checkParameters(item, at, depth + 1)
   } else if (typeof value === 'number' && !Number.isFinite(value)) {
     throw badField(at)
+  }
+}
+
+function pollDescriptor(value: unknown, at: string): NonNullable<PlatformOperation['poll']> {
+  const raw = object(
+    value,
+    new Set(['method', 'path', 'idField', 'statusField', 'doneValues', 'failedValues']),
+    at,
+  )
+  if (raw.method !== 'GET') throw badField(`${at}.method`)
+  if (
+    typeof raw.path !== 'string' ||
+    raw.path.length > MAX_TEXT ||
+    raw.path.split('/')[0]!.includes(':') ||
+    !raw.path
+      .split('/')
+      .every((part) =>
+        /^(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*|\{jobId\})(?::[a-zA-Z0-9_-]+)?$/.test(part),
+      ) ||
+    !raw.path.includes('{jobId}')
+  )
+    throw badField(`${at}.path`)
+  if (
+    typeof raw.idField !== 'string' ||
+    raw.idField.length > MAX_TEXT ||
+    !RESULT_PATH.test(raw.idField)
+  )
+    throw badField(`${at}.idField`)
+  if (
+    raw.statusField !== undefined &&
+    (typeof raw.statusField !== 'string' ||
+      raw.statusField.length > MAX_TEXT ||
+      !RESULT_PATH.test(raw.statusField))
+  )
+    throw badField(`${at}.statusField`)
+  const shortList = (val: unknown, field: string) =>
+    list(val, 8, field, (entry, itemAt) => {
+      if (typeof entry !== 'string' || !entry || entry.length > 64 || UNPRINTABLE_LINE.test(entry))
+        throw badField(itemAt)
+      return entry
+    })
+  const doneValues =
+    raw.doneValues === undefined ? undefined : shortList(raw.doneValues, `${at}.doneValues`)
+  const failedValues =
+    raw.failedValues === undefined ? undefined : shortList(raw.failedValues, `${at}.failedValues`)
+  return {
+    method: 'GET',
+    path: raw.path,
+    idField: raw.idField,
+    ...(raw.statusField !== undefined ? { statusField: raw.statusField } : {}),
+    ...(doneValues !== undefined ? { doneValues } : {}),
+    ...(failedValues !== undefined ? { failedValues } : {}),
   }
 }
 
@@ -266,6 +328,7 @@ function operation(value: unknown, at: string): PlatformOperation {
   )
     throw badField(`${at}.parameters`)
   checkParameters(parameters, `${at}.parameters`)
+  const poll = raw.poll === undefined ? undefined : pollDescriptor(raw.poll, `${at}.poll`)
   const descriptor = {
     id: id(raw.id, at),
     method,
@@ -273,6 +336,7 @@ function operation(value: unknown, at: string): PlatformOperation {
     body,
     parameters: parameters as PlatformOperation['parameters'],
     result: result(raw.result, `${at}.result`),
+    ...(poll !== undefined ? { poll } : {}),
   }
   if (Buffer.byteLength(JSON.stringify(descriptor)) > PLATFORM_LIMITS.descriptorBytes)
     throw badField(at)

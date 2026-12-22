@@ -7,7 +7,7 @@ import type { CommentAnchor } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { parseWorkbook } from '@shared/artifact-sheet'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import { host } from '@renderer/lib/host'
+import { artifactProxyCacheKey, callArtifactFile, type ArtifactReadProxy } from './proxy'
 
 export interface WorkbookOutline {
   version: number
@@ -17,11 +17,15 @@ export interface WorkbookOutline {
 const KEPT = 40
 const read = new Map<string, Promise<WorkbookOutline | null>>()
 
-function readWorkbook(id: string, version: number): Promise<WorkbookOutline | null> {
-  const key = `${id}:${version}`
+function readWorkbook(
+  id: string,
+  version: number,
+  proxy?: ArtifactReadProxy | null,
+): Promise<WorkbookOutline | null> {
+  const key = `${artifactProxyCacheKey(proxy)}${id}:${version}`
   let found = read.get(key)
   if (!found) {
-    found = host('artifacts.file', { id, version, path: CONTENT_ENTRIES.sheet }).then(
+    found = callArtifactFile(id, version, CONTENT_ENTRIES.sheet, proxy).then(
       ({ bytes }) => {
         const parsed = parseWorkbook(new TextDecoder().decode(bytes))
         return 'book' in parsed
@@ -46,18 +50,30 @@ function readWorkbook(id: string, version: number): Promise<WorkbookOutline | nu
 export function useWorkbook(
   id: string,
   version: number | null,
+  proxy?: ArtifactReadProxy | null,
 ): WorkbookOutline | null | undefined {
   const [book, setBook] = useState<WorkbookOutline | null | undefined>(undefined)
+  const proxyVia = proxy?.viaHostId ?? null
+  const proxyTarget = proxy?.hostId ?? null
+  const proxySession = proxy?.sessionId ?? null
   useEffect(() => {
     if (version === null) return
     let live = true
-    void readWorkbook(id, version).then((outline) => {
+    const activeProxy: ArtifactReadProxy | null =
+      proxyTarget !== null
+        ? {
+            viaHostId: proxyVia,
+            hostId: proxyTarget,
+            ...(proxySession ? { sessionId: proxySession } : {}),
+          }
+        : null
+    void readWorkbook(id, version, activeProxy).then((outline) => {
       if (live) setBook((was) => outline ?? was ?? null)
     })
     return () => {
       live = false
     }
-  }, [id, version])
+  }, [id, version, proxyVia, proxyTarget, proxySession])
   return book
 }
 

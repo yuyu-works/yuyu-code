@@ -1,4 +1,5 @@
 import type { AgentStatus } from '@shared/agent-host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
 import { awaitsPackage, hasProgram } from '@renderer/stores/agents'
 import { harnessProblem, type HarnessProblem } from './harness-problem'
@@ -33,7 +34,10 @@ export function readiness(status: AgentStatus): AgentReadiness {
     case 'starting':
       return { kind: 'starting' }
     case 'failed':
-      return { kind: 'failed', message: status.detail ?? i18n.t('agents:readiness.couldNotStart') }
+      return {
+        kind: 'failed',
+        message: statusDetail(status) ?? i18n.t('agents:readiness.couldNotStart'),
+      }
     default:
       if (status.uninstalled || awaitsPackage(status)) {
         const problem = harnessProblem(status)!

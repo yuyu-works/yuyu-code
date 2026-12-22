@@ -6,7 +6,13 @@ import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import type { OwnRelayConfig } from '../settings'
 import { normalizeRelayOrder } from '../settings'
 import type { PairedDevice } from './device'
-import type { ClientRelayNodes, ClientRelayOfficialNode, HostRelayRoute, HostStatus } from './hosts'
+import type {
+  ClientRelayNodes,
+  ClientRelayOfficialNode,
+  ClientRelayOwnNode,
+  HostRelayRoute,
+  HostStatus,
+} from './hosts'
 import { isLocalHost } from './address'
 import {
   hostOwnRelays,
@@ -491,12 +497,50 @@ export interface HostRelayChainItem {
   supportsRemoteDesktop: boolean
 }
 
+function normalizeRelayUrlForMatch(url: string): string {
+  const trimmed = url.trim()
+  const httpUrl = trimmed.replace(/^ws(s?):\/\//i, 'http$1://')
+  return relayOrigin(httpUrl) ?? trimmed.replace(/\/+$/, '').toLowerCase()
+}
+
+function normalizedRelayOrigin(url: string): string {
+  const trimmed = url.trim()
+  const httpUrl = trimmed.replace(/^ws(s?):\/\//i, 'http$1://')
+  return relayOrigin(httpUrl) ?? trimmed
+}
+
+function findOfficialRelayNode(
+  relayUrl: string,
+  relayNodes?: ClientRelayNodes | null,
+): ClientRelayOfficialNode | null {
+  if (!relayNodes || relayNodes.official.length === 0) return null
+  const exact = relayNodes.official.find((node) => node.url === relayUrl)
+  if (exact) return exact
+  const normalized = normalizeRelayUrlForMatch(relayUrl)
+  return (
+    relayNodes.official.find((node) => normalizeRelayUrlForMatch(node.url) === normalized) ?? null
+  )
+}
+
+function findOwnRelayNode(
+  origin: string,
+  relayNodes?: ClientRelayNodes | null,
+): ClientRelayOwnNode | null {
+  if (!relayNodes || relayNodes.own.length === 0) return null
+  const exact = relayNodes.own.find((node) => node.origin === origin)
+  if (exact) return exact
+  const normalized = normalizeRelayUrlForMatch(origin)
+  return (
+    relayNodes.own.find((node) => normalizeRelayUrlForMatch(node.origin) === normalized) ?? null
+  )
+}
+
 function resolveCloudRelayTier(
   relayUrl: string,
   relayNodes?: ClientRelayNodes | null,
   hostGroups?: readonly RelayGroup[],
 ): 'official' | 'community' {
-  const matched = relayNodes?.official.find((node) => node.url === relayUrl)
+  const matched = findOfficialRelayNode(relayUrl, relayNodes)
   if (matched) {
     return regionGroupOf(matched) === 'official' ? 'official' : 'community'
   }
@@ -527,7 +571,7 @@ export function buildHostRelayChain(
   const owns = relay ? hostOwnRelays(relay, main) : []
   const ownByOrigin = new Map<string, (typeof owns)[number]>()
   for (const entry of owns) {
-    const origin = relayOrigin(entry.url) ?? entry.url
+    const origin = normalizedRelayOrigin(entry.url)
     ownByOrigin.set(origin, entry)
   }
 
@@ -541,11 +585,11 @@ export function buildHostRelayChain(
   } else if (hasCloudUrls) {
     // Older hosts without explicit `groups` advertised official/community via cloud URLs.
     const anyOfficialNode = officialUrls.some((url) => {
-      const matched = relayNodes?.official.find((node) => node.url === url)
+      const matched = findOfficialRelayNode(url, relayNodes)
       return matched ? regionGroupOf(matched) === 'official' : false
     })
     const anyCommunityNode = officialUrls.some((url) => {
-      const matched = relayNodes?.official.find((node) => node.url === url)
+      const matched = findOfficialRelayNode(url, relayNodes)
       return matched ? regionGroupOf(matched) !== 'official' : true
     })
     hasOfficial = anyOfficialNode
@@ -559,7 +603,7 @@ export function buildHostRelayChain(
 
   // Add active own relay if not present in `host.relay` (e.g. partial older state).
   if (activeRelayUrl && activeIsOwn) {
-    const origin = relayOrigin(activeRelayUrl) ?? activeRelayUrl
+    const origin = normalizedRelayOrigin(activeRelayUrl)
     if (!ownByOrigin.has(origin)) {
       ownByOrigin.set(origin, { url: origin })
     }
@@ -617,8 +661,8 @@ export function buildHostRelayChain(
     }
     const origin = slot.slice('own:'.length)
     const entry = ownByOrigin.get(origin)
-    const matchedOwn = relayNodes?.own.find((node) => node.origin === origin)
-    const activeOrigin = activeRelayUrl ? (relayOrigin(activeRelayUrl) ?? activeRelayUrl) : null
+    const matchedOwn = findOwnRelayNode(origin, relayNodes)
+    const activeOrigin = activeRelayUrl ? normalizedRelayOrigin(activeRelayUrl) : null
     return {
       slot,
       kind: 'own',
@@ -626,7 +670,11 @@ export function buildHostRelayChain(
       ...(entry?.name || matchedOwn?.name ? { name: entry?.name ?? matchedOwn?.name } : {}),
       ...(entry?.pin ? { pinned: true } : {}),
       rtt: matchedOwn?.rtt ?? null,
-      active: Boolean(activeIsOwn && activeOrigin === origin),
+      active: Boolean(
+        activeIsOwn &&
+        activeOrigin !== null &&
+        normalizeRelayUrlForMatch(activeOrigin) === normalizeRelayUrlForMatch(origin),
+      ),
       rank,
       supportsRemoteDesktop: true,
     }
@@ -712,10 +760,10 @@ export function classifyHostActiveRoute(
     (host.relay?.policy?.mode ?? 'priority') === 'priority'
 
   if (connection.own) {
-    const origin = relayOrigin(connection.relay) ?? connection.relay
+    const origin = normalizedRelayOrigin(connection.relay)
     const activeSlot = `own:${origin}`
     const matchedChain = chain.find((item) => item.slot === activeSlot)
-    const matchedNode = relayNodes?.own.find((node) => node.origin === origin)
+    const matchedNode = findOwnRelayNode(origin, relayNodes)
     const primarySlot = chain[0] ?? null
     const isFailover = Boolean(followsPriority && primarySlot && primarySlot.slot !== activeSlot)
     return {
@@ -731,7 +779,7 @@ export function classifyHostActiveRoute(
     }
   }
 
-  const cloudNode = relayNodes?.official.find((node) => node.url === connection.relay) ?? null
+  const cloudNode = findOfficialRelayNode(connection.relay, relayNodes)
   const tier = resolveCloudRelayTier(connection.relay, relayNodes, host.relay?.groups)
   const activeSlot = tier
   const primarySlot = chain[0] ?? null

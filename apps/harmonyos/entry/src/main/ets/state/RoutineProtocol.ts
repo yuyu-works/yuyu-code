@@ -448,7 +448,7 @@ export function parseRoutineRunPage(value: unknown): RoutineRunPage {
 }
 
 export function buildRoutineRunsParams(routineId: string, before?: number): Object {
-  const out: WireObj = { id: routineId };
+  const out: WireObj = { routineId };
   if (before !== undefined && Number.isFinite(before)) {
     out.before = Math.trunc(before);
   }

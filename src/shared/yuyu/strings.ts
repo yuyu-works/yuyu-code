@@ -375,6 +375,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.devices.emptyHint':
         '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
+      'remote.pair.otherComputer':
+        '也可以在手机 App 或另一台电脑的「设置 › 电脑 › 添加电脑」中输入 8 位配对码或粘贴链接。',
       'remote.relay.note.pinned':
         '桌面版、iPhone、iPad、Android 和鸿蒙版（社区预览）都能按指纹验证证书。浏览器需要使用有域名的中继。',
       ...(!CLOUD_SYNC && {

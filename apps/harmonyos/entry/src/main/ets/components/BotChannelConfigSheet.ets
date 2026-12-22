@@ -5,6 +5,7 @@ import {
   botBindingFor,
   botChannelTitle,
   formatBotHowToAsk,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotChannelBinding,
@@ -178,7 +179,7 @@ export struct BotChannelConfigSheet {
           ? res.label : botStrings(this.lang).connectionVerified;
       } else {
         this.testOk = false;
-        this.testMessage = res.error ?? botStrings(this.lang).connectionTestFailed;
+        this.testMessage = wordedText(res.errorMessage, res.error ?? botStrings(this.lang).connectionTestFailed, this.lang);
       }
     } catch (error) {
       this.testOk = false;

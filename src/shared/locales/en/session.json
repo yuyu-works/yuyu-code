@@ -105,7 +105,8 @@
     "copyCommand": "Copy command",
     "showAll": "Show all",
     "showFullDiff": "Show full diff",
-    "mcp": "{{server}}: {{tool}}"
+    "mcp": "{{server}}: {{tool}}",
+    "hookFailed": "Hook failed"
   },
   "kettuTool": {
     "read_kettu_guide": "Read Kettu guide",
@@ -136,6 +137,7 @@
     "start_session": "Start session",
     "read_session_history": "Read session history",
     "send_message": "Send message",
+    "switch_session_agent": "Switch session agent",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
     "post_inbox": "Post to Overview",
@@ -217,6 +219,9 @@
     "install_extension": "Install extension",
     "switch_extension": "Switch extensions",
     "list_workflows": "List workflows",
+    "get_workflow": "Inspect workflow",
+    "list_tasks": "List workflow tasks",
+    "get_task": "Inspect workflow task",
     "suggest_workflow": "Suggest workflow",
     "revoke_workflow_suggestion": "Revoke workflow suggestion",
     "create_workflow": "Create workflow",
@@ -458,6 +463,7 @@
   "projectMcp": {
     "where": "Declared in the project’s .mcp.json. Once used, they run on this computer as you.",
     "whereFiles": "From the project’s {{files}}. Once used, they run on this computer as you; until then this session works without them.",
+    "selfRunSingle": "{{agent}} runs {{names}} itself once used, so Kettu shows no calls or tool changes for it.",
     "selfRun_one": "{{agent}} runs {{names}} itself once used, so Kettu shows no calls or tool changes for it.",
     "selfRun_other": "{{agent}} runs {{names}} itself once used, so Kettu shows no calls or tool changes for them.",
     "everything": "What this project runs or changes",
@@ -805,6 +811,10 @@
       "archiveAll": "Archive all",
       "archived_one": "Archived {{count}} finished session",
       "archived_other": "Archived {{count}} finished sessions",
+      "archivedWithSkipped_one": "Archived {{count}} finished session; skipped {{skipped}} with running or unverified terminals",
+      "archivedWithSkipped_other": "Archived {{count}} finished sessions; skipped {{skipped}} with running or unverified terminals",
+      "skippedOnly_one": "Skipped {{count}} session with running or unverified terminals",
+      "skippedOnly_other": "Skipped {{count}} sessions with running or unverified terminals",
       "undo": "Undo",
       "filterPlaceholder": "Filter finished sessions…",
       "filterLabel": "Filter finished sessions",
@@ -938,6 +948,18 @@
     "stopped": "{{agent}} was stopped",
     "failed": "{{agent}} failed",
     "failedWith": "{{agent}} failed · {{reason}}",
+    "failedRetry": "{{agent}} failed · {{reason}} · Retry after {{time}}",
+    "failureReason": {
+      "usage_limit": "Usage limit reached",
+      "out_of_credit": "Out of credit",
+      "rate_limit": "Rate limited",
+      "auth_required": "Sign-in required",
+      "context_overflow": "Context limit reached",
+      "service_unavailable": "Service temporarily unavailable",
+      "agent_stopped": "Agent stopped unexpectedly",
+      "timeout": "Timed out",
+      "network_error": "Network error"
+    },
     "round": "Round {{round}}",
     "openSession": "Open {{title}}",
     "openRound": "Open Round {{round}} in {{title}}"
@@ -1120,6 +1142,7 @@
     "notGranted": "Not granted",
     "cwdOnlyHint": "{{agent}} can only access the primary working directory (cwd). Additional external folders are not granted to its sandbox.",
     "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support.",
+    "outsideSessionHint": "Running on {{host}} (outside {{workspace}})",
     "openIn": {
       "fileManagerAction": "Open in {{name}}",
       "appAction": "Open in {{name}}",
@@ -1177,8 +1200,8 @@
   },
   "undoTurn": {
     "title": "Undo turn changes",
-    "description": "Review the affected files and the reverse changes to be applied. If any file conflicts with later edits, nothing will be written.",
-    "confirm": "Undo changes",
+    "description": "Review the affected files and reverse changes. If anything conflicts with later edits, no files are changed.",
+    "confirm": "Undo",
     "applying": "Undoing…",
     "recheck": "Re-check",
     "applied_one": "Undid changes in {{count}} file",
@@ -1325,8 +1348,16 @@
     "noProject": "No project",
     "searchProjects": "Search projects…",
     "searchProjectsLabel": "Search projects",
+    "searchProjectsOrBots": "Search projects or Bots…",
+    "searchProjectsOrBotsLabel": "Search projects or Bots",
+    "botsGroup": "Bots",
+    "moreBots": "More Bots…",
+    "botTarget": "Bot: {{name}}",
+    "botOnHost": "Bot: {{name}} on {{host}}",
+    "pinned": "Pinned",
     "recent": "Recent",
     "noMatchingProjects": "No matching projects",
+    "noMatchingTargets": "No matching projects or Bots",
     "greeting": {
       "hello": {
         "morning": "Good morning",
@@ -1345,6 +1376,26 @@
         "monday": ["New week. What’s first?", "Easing into Monday"],
         "friday": ["Friday. Wrap it up", "Good week?"],
         "weekend": ["Busy weekend?", "Something light today?"]
+      }
+    },
+    "pet": {
+      "next": "Next pet",
+      "hide": "Hide pet",
+      "choose": "Choose pet…",
+      "hidden": "Pet hidden",
+      "greetings": {
+        "newyear": "Happy New Year!",
+        "eve": "Happy Lunar New Year’s Eve",
+        "spring": "Happy Lunar New Year",
+        "lantern": "Happy Lantern Festival",
+        "dragon": "Happy Dragon Boat Festival",
+        "qixi": "Happy Qixi Festival",
+        "moon": "Happy Mid-Autumn Festival",
+        "moonNational": "Happy Mid-Autumn Festival and National Day",
+        "national": "Happy National Day",
+        "valentine": "Happy Valentine’s Day",
+        "halloween": "Happy Halloween! Trick or treat?",
+        "xmas": "Merry Christmas!"
       }
     },
     "branchHint": "The session starts on this branch",
@@ -1834,7 +1885,16 @@
     "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
     "off": "Won't continue automatically",
     "cancel": "Cancel auto-continue",
-    "cancelFailed": "Couldn't cancel auto-continue"
+    "cancelFailed": "Couldn't cancel auto-continue",
+    "coldCacheTitle": "Resets at {{time}}, but won’t continue automatically",
+    "coldCacheTitleWithLimit": "Resets at {{time}} · {{limit}} limit, but won’t continue automatically",
+    "coldCacheTitleReset": "Limit reset time has passed — auto-continue was paused",
+    "coldCacheTitleResetWithLimit": "{{limit}} limit reset time has passed — auto-continue was paused",
+    "coldCacheTitleNoTime": "Auto-continue paused (prompt cache will expire)",
+    "coldCacheDetail": "Context is ~{{tokens}} tokens and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
   "protocolConversion": {
     "useAnotherProvider": "Use another provider"
@@ -2182,6 +2242,7 @@
     "keepPlanning": "Keep planning, and tell {{agent}} what to change…",
     "sendNote": "Send note",
     "keepPlanningButton": "Keep planning",
+    "stop": "Stop",
     "startBuilding": "Start building",
     "implement": "Implement",
     "approved": "Plan approved",
@@ -2247,7 +2308,8 @@
       "output": "Output",
       "content": "Content",
       "result": "Result",
-      "changes": "Changes"
+      "changes": "Changes",
+      "details": "Details"
     },
     "exitCode": "Exit code {{code}}",
     "earlierLines_one": "{{count}} earlier line",
@@ -2276,6 +2338,9 @@
     "local": "Local",
     "new": "New worktree",
     "newTrigger": "Worktree · <name>{{branch}}</name>",
+    "existingTrigger": "Worktree · <name>{{branch}}</name>",
+    "existingBadge": "Existing",
+    "existingHint": "This new session shares the selected worktree with its existing sessions. Any agent and model can be chosen.",
     "newMultiTrigger_one": "New worktree · {{count}} repo",
     "newMultiTrigger_other": "New worktree · {{count}} repos",
     "reposHeading": "Worktree repositories",
@@ -2304,6 +2369,8 @@
     "showLog": "Show log",
     "localRunningWarning_one": "1 session is running in this folder. Switching branches changes its files.",
     "localRunningWarning_other": "{{count}} sessions are running in this folder. Switching branches changes their files.",
+    "folderRunningWarning_one": "1 session is running in this folder. Working together edits the same files.",
+    "folderRunningWarning_other": "{{count}} sessions are running in this folder. Working together edits the same files.",
     "basedOn": "Based on",
     "auto": "Auto",
     "autoHint": "named from your message",
@@ -2662,7 +2729,8 @@
       "mcp-server": "MCP server",
       "agent-plugin": "Plugin",
       "workflow": "Workflow",
-      "theme": "Theme"
+      "theme": "Theme",
+      "avatar-pack": "Bot avatar pack"
     },
     "visibility": {
       "public": "Everyone",
@@ -3344,6 +3412,7 @@
       "allow": "Allow access",
       "revoke": "Revoke",
       "revokedToast": "SSH access revoked and connections closed.",
+      "revokeNotFoundToast": "SSH access was not revoked; the lease may have already expired or ended.",
       "settledGranted_one": "Granted {{level}} SSH access to {{count}} server ({{duration}})",
       "settledGranted_other": "Granted {{level}} SSH access to {{count}} servers ({{duration}})",
       "settledRevoked_one": "Revoked SSH access to {{count}} server",

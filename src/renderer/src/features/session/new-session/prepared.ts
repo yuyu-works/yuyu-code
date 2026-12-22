@@ -3,6 +3,7 @@
 // the session model.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -123,7 +124,7 @@ function clearTouchedModeOptions(
   const key = agentKey(hostId, agentId)
   const ids = touchedDraftOptions.get(key)
   if (!ids) return
-  const modeIds = new Set<string>(['mode', '__mode'])
+  const modeIds = new Set<string>(['mode', '__mode', CODEX_COLLABORATION_OPTION_ID])
   for (const option of config ?? []) {
     if (option.category === 'mode') modeIds.add(option.id)
   }
@@ -353,7 +354,9 @@ function keepDraftOptions(current: PreparedState | null, keepMode = true): void 
   const isTouched = (option: ConfigOption): boolean =>
     touched.has(option.id) || peerSpeedOptionIds(option.id).some((peer) => touched.has(peer))
   const kept = config.filter(
-    (option) => (keepMode || option.category !== 'mode') && isTouched(option),
+    (option) =>
+      (keepMode || (option.category !== 'mode' && option.id !== CODEX_COLLABORATION_OPTION_ID)) &&
+      isTouched(option),
   )
   if (kept.length === 0) return
   const existing = useAgentOptionsStore.getState().picks[key]
@@ -427,6 +430,7 @@ export function sessionStarted(
  * changed, or the one that replaced it after the agent's settings changed.
  */
 export function receivePrepared(summary: SessionSummary, hostId: string | null): void {
+  if (summary.origin === 'bot_main' || summary.bot !== null) return
   const current = useAgentOptionsStore.getState().prepared
   if (!current || current.hostId !== hostId || current.agentId !== summary.agentId) return
   if (summary.status !== 'ready') return

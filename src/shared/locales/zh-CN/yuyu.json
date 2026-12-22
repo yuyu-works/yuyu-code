@@ -86,6 +86,12 @@
         "body": "以后会用这条链接里的地址和中继连它，不用重新配对。不是你发起的，就点取消。",
         "agree": "更新"
       },
+      "wsl": {
+        "title": "添加这个 WSL 发行版？",
+        "body": "鱼鱼 Code 会启动本机的这个发行版，并在里面安装或更新后台服务。如果不是你发起的，请点取消。",
+        "distro": "发行版",
+        "agree": "添加"
+      },
       "ssh": {
         "title": "用 SSH 添加这台电脑？",
         "titleMany": "用 SSH 添加这 {{count}} 台电脑？",
@@ -189,7 +195,6 @@
       "body": "这台电脑上的内容之前和另一个账号同步过。要合并到现在这个账号吗？"
     },
     "issues": {
-      "title_one": "{{count}} 项没有同步",
       "title_other": "{{count}} 项没有同步",
       "body": "其余内容照常同步。",
       "open": "查看",
@@ -376,10 +381,21 @@
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
-    "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+    "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
+    "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
+    "hint": {
+      "doubao": "请用 `npm install -g @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
+    }
+  },
+  "doubao": {
+    "auth": {
+      "login": "使用豆包账号登录",
+      "description": "在终端中运行 `doubao login`。账号与凭据由豆包 CLI 自行管理。"
+    }
   },
   "harnesses": {
     "about": {
+      "doubao": "字节跳动官方豆包 Agent 命令行，面向终端与自动化工作流。",
       "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
     }
   },
@@ -672,6 +688,8 @@
       "connectingLine": "正在连接 {{host}}…",
       "slowLine": "{{host}} 还没回应…",
       "companyLabel": "公司",
+      "companyNoteFingerprint": "这个名字是服务器自己写的，指纹一样才算数。",
+      "companyNoteTrusted": "这个名字是服务器自己写的，请认准上面的地址。",
       "signInMethodLabel": "登录方式",
       "signInMethodValue": "公司账号，在浏览器里登录",
       "signInMethodNote": "和鱼鱼 Code 账号是两回事。",
@@ -684,6 +702,7 @@
       "fpMatched": "两边一样",
       "fpMismatched": "不一样",
       "fpMismatchHint": "不一样就别继续，可能连错了服务器。找 IT 确认。",
+      "fpFromPageHint": "这是这个页面上的指纹，要用 IT 给你的那串。",
       "noFpSummary": "没有指纹？",
       "noFpBody": "找公司 IT 要。没核对过的服务器，鱼鱼 Code 不会信任。",
       "certHostValidityLabel": "域名和有效期",
@@ -732,6 +751,7 @@
       "errOriginMismatch": "服务器报的地址和你填的不一样，为了安全停下了。找 IT 核对正式地址。",
       "errBadConfig": "这段配置读不懂。把 IT 发来的整段原样粘贴过来。",
       "errManagedMismatch": "这台电脑由公司管理，不能添加其他服务器。",
+      "errServerLimit": "最多能加 {{limit}} 台公司服务器。先移除一台不用的，再添加。",
       "errTrustFailed": "暂时没法保存这台服务器，再试一次。",
       "webCertUntrustedTitle": "这个浏览器不认识{{server}}的证书",
       "webCertUntrustedBody": "请 IT 在这台电脑上装好公司证书，再刷新。",
@@ -741,6 +761,7 @@
       "title": "在浏览器里登录公司账号",
       "body": "浏览器打开了 {{login}}。登录完会自动回到这里。",
       "openAgain": "重新打开浏览器",
+      "notPrivateNote": "如果浏览器说这个网站不安全，是这台设备还没装公司的证书。别点继续访问，找 IT 装好再来。",
       "troubleSummary": "浏览器里显示出错了？",
       "troubleBody": "常见原因是公司账号还没开通鱼鱼 Code，或者被停用了。找 IT 处理好再试。",
       "timeoutTitle": "登录没完成",
@@ -886,6 +907,122 @@
       "errServiceBody": "过一会儿再试；一直这样就找 IT。"
     }
   },
+  "pluginJobs": {
+    "consent": {
+      "title": "确认这次请求",
+      "titleWithPlugin": "{{plugin}} 要发起一次请求",
+      "loading": "正在加载请求详情…",
+      "empty": "当前没有待确认的请求。",
+      "errorFallback": "没能提交你的选择，请重试。",
+      "fields": {
+        "plugin": "插件",
+        "target": "目标地址",
+        "model": "模型",
+        "requests": "请求数",
+        "maxOutputs": "最多张数",
+        "parameters": "参数",
+        "cost": "预计费用",
+        "prompt": "提示词",
+        "refs": "参考图"
+      },
+      "requestCount_other": "{{count}} 次",
+      "outputCount": "最多 {{count}} 张",
+      "outputCountUnknown": "由服务决定",
+      "outputCountInParameters": "由服务决定，见下方参数",
+      "showAll_other": "展开全部（{{count}} 个字符）",
+      "costUnknown": "可能收费，金额由服务商决定",
+      "noPrompt": "无提示词",
+      "noRefs": "无",
+      "refLabel": "参考图 {{index}}（{{width}}×{{height}}）",
+      "remoteMaskedNotice": "此请求来自另一台设备。提示词和参考图已折叠，请展开核对后再确认。",
+      "revealContent": "展开提示词与参考图",
+      "hideContent": "收起提示词与参考图",
+      "revealRequired": "请先展开核对提示词与参考图后再确认。",
+      "expires": "{{time}} 后失效",
+      "arming": "请先核对内容…",
+      "decline": "拒绝",
+      "confirmOnce": "确认这一次",
+      "submitting": "正在提交…",
+      "footerNote": "仅限这一次请求，不支持始终允许。"
+    },
+    "card": {
+      "loading": "正在加载任务状态…",
+      "empty": "暂无任务详情。",
+      "loadError": "没能读取最新任务状态。",
+      "retryLoad": "重新读取",
+      "sentMayBeCharged": "请求已经发出，可能已计费。",
+      "notSentSafe": "未发出，可重新生成。",
+      "unknownTitle": "结果待确认",
+      "unknownExplain": "等待回应期间应用关闭或断线。重新生成前，请先查原任务或核对服务商账单。",
+      "failure": {
+        "address_restricted": {
+          "title": "地址受限",
+          "body": "首版只支持公网 HTTPS 直连，暂不支持代理和局域网地址。"
+        },
+        "download_domain_blocked": {
+          "title": "下载域名未获准",
+          "body": "服务返回的图片地址不在插件已核准的下载域名列表中，已阻止下载。"
+        },
+        "connection_failed": {
+          "title": "连接失败",
+          "bodyNotSent": "发出请求前无法连接服务，未发出，可重新生成。",
+          "bodySent": "请求发出后连接中断，可能已计费。"
+        },
+        "timeout": {
+          "title": "请求超时",
+          "body": "服务在规定时间内没有回应。"
+        },
+        "too_large": {
+          "title": "返回内容过大",
+          "body": "服务返回的数据超过了允许的上限。"
+        },
+        "service_error": {
+          "title": "服务商返回错误",
+          "body": "服务商拒绝了此次请求或处理失败。"
+        },
+        "parse_failed": {
+          "title": "无法解析服务返回",
+          "body": "返回格式或图片内容未能通过校验。"
+        },
+        "quota_exceeded": {
+          "title": "图库空间已满",
+          "body": "请先清理这个插件图库的空间后再生成。"
+        },
+        "revoked": {
+          "title": "配置已变更",
+          "body": "任务完成前插件或服务配置已变更，已停止执行。"
+        },
+        "unavailable": {
+          "title": "服务暂不可用",
+          "body": "请到设置中检查服务配置与密钥状态。"
+        },
+        "cancelled": {
+          "title": "已停止",
+          "body": "任务已停止。"
+        },
+        "declined": {
+          "title": "已拒绝",
+          "body": "你已拒绝这次请求，未向服务发送数据。"
+        },
+        "expired": {
+          "title": "确认已超时",
+          "body": "超过 90 秒未确认，请求已取消且未发送。"
+        }
+      },
+      "actions": {
+        "openSettings": "去设置改地址",
+        "switchService": "换服务",
+        "cancel": "取消",
+        "stop": "停止",
+        "retryDownload": "重新下载",
+        "retryItemDownload": "重试第 {{index}} 张",
+        "checkStatus": "查原任务",
+        "regenerate": "重新生成",
+        "mayChargeAgain": "可能再次收费",
+        "actionFailed": "操作失败，请重试。"
+      }
+    }
+  },
   "queueReorder": {
     "drag": "拖动排序",
     "moreActions": "调整顺序",
@@ -896,5 +1033,226 @@
     "restoredAt": "未能移动，仍在第 {{position}} 条",
     "restored": "已恢复原顺序",
     "failed": "没能调整顺序：{{reason}}"
+  },
+  "personalAgent": {
+    "badge": "助理",
+    "setAsPersonal": "设为个人助理",
+    "unsetPersonal": "取消个人助理身份",
+    "setDone": "已将「{{name}}」设为个人助理。",
+    "unsetDone": "已取消个人助理设置。",
+    "setup": {
+      "rowTitle": "开启个人助理",
+      "rowDesc": "统一收件，自动派活",
+      "rowAction": "开启",
+      "dismiss": "暂不开启",
+      "dialogTitle": "开启你的个人助理",
+      "dialogDesc": "固定在 Bot 列表第一行：把收到的聊天、截图和文件直接丢给它，由它转给对口的 Bot 或自己开会话做完并带回结果。",
+      "modeCreate": "新建专属助理",
+      "modeCreateDesc": "预填好名称和职责，开箱即可接活、转交常驻 Bot 或独立处理杂活。",
+      "modePick": "选一个已有 Bot",
+      "modePickDesc": "把现有的某个 Bot 置顶在第一行，作为默认总入口。",
+      "nameLabel": "助理名称",
+      "defaultName": "我的助理",
+      "defaultHandle": "me",
+      "defaultDescription": "统一接收转发消息、截图和文件，自动转交给对口 Bot 或独立开会话处理并带回结果。",
+      "defaultRole": "你是我的个人助理。\n\n- 当我转发来聊天记录、截图或文件时，先看有没有对口的常驻 Bot，有把握就直接转交给它。\n- 没有对口的常驻 Bot 时，自己开一个干净的独立会话把活干完，把结果和文件带回来。\n- 每次任务的背景只限当次使用，不要把不同客户或项目的内容混在一起。\n- 只有在去向或目录权限确实不明确时，才用一句话向我确认。",
+      "pickPlaceholder": "选择一个 Bot",
+      "pickUnchangedNote": "仅将它固定到第一行作为默认入口，不会改动它原有的职责、记忆或授权。",
+      "noAgentTitle": "这台电脑上还没有可用的智能体",
+      "noAgentDesc": "先在设置里配置或登录至少一个智能体，再回来一键开启个人助理。",
+      "openAgentSettings": "去配置智能体",
+      "confirm": "立即开启",
+      "creating": "正在开启…",
+      "retry": "重试",
+      "cancel": "取消",
+      "createdToast": "「{{name}}」已就绪，固定在 Bot 列表第一行。"
+    },
+    "empty": {
+      "placeholder": "把要办的事丢给我：转来的聊天、截图、文件都行",
+      "handsToLead": "它会交给",
+      "handsToTail": "，没有对口的就自己开会话做",
+      "noSpecialists": "现在还没有别的 Bot，活都由它自己开会话做。",
+      "starter1": "粘贴一段客户的聊天",
+      "starter2": "拖进来一个文件",
+      "starter3": "今天交出去的活做到哪了？"
+    },
+    "sidebar": {
+      "working": "{{count}} 件在做",
+      "queued": "{{count}} 件排队",
+      "waitingHost": "{{count}} 件等电脑",
+      "needsYou_other": "{{count}} 件等你",
+      "failed": "{{count}} 件没做成",
+      "done": "{{count}} 件交回了"
+    },
+    "ticket": {
+      "selfPrefix": "自己做",
+      "handoffPrefix": "交给",
+      "sep": "：",
+      "reassign": "改派",
+      "more": "更多",
+      "moreNamed": "「{{title}}」的更多操作",
+      "showDetails": "查看详情",
+      "hideDetails": "收起详情",
+      "openTask": "在任务里查看",
+      "openBot": "打开 {{name}}",
+      "cancelJob": "取消",
+      "retryJob": "再试一次",
+      "switchComputer": "换到这台电脑",
+      "switchComputerUnavailable": "这台电脑上没有 {{project}}",
+      "giveToOther": "交给别人",
+      "status": {
+        "running": "在做",
+        "queued": "排队",
+        "waitingHost": "等电脑",
+        "needsYou": "等你",
+        "done": "交回了",
+        "failed": "没做成",
+        "expired": "过期了",
+        "cancelled": "已取消",
+        "stopped": "已停止",
+        "reassignedTo": "已改派给 {{name}}",
+        "reassignedSelf": "已改派给自己做"
+      },
+      "waitingHostNote": "{{host}} 上线后自动开始",
+      "waitingHostExpiry": "约 {{hours}} 小时内有效",
+      "expiredNote": "{{host}} 一直没上线",
+      "expiredNoAnswer": "{{hours}} 小时内没人回应",
+      "details": {
+        "target": "去向",
+        "selfTarget": "{{name}}（新开独立会话）",
+        "where": "在哪做",
+        "workspace": "{{name}} 的工作区",
+        "why": "为什么交给它",
+        "whyReassigned": "由你改派到这里",
+        "whyDefaultProject": "默认负责 {{project}} 的这类工作",
+        "whyMatched": "符合它的擅长范围",
+        "whySelf": "没有专门对口的 Bot，新开独立会话处理",
+        "access": "它能看到",
+        "accessWorkspace": "本次发来的消息和文件",
+        "accessProject": "{{project}}（{{level}}）"
+      }
+    },
+    "reassign": {
+      "title": "改派这件事",
+      "subtitle": "换一个去向来接手「{{title}}」，新任务启动后才会停掉原来的会话。",
+      "subtitleInactive": "换一个去向来重新处理「{{title}}」。",
+      "botsHeading": "常驻 Bot",
+      "currentTag": "现在是它",
+      "pausedTag": "已暂停",
+      "noHandoffTag": "未开启接受交接",
+      "selfOption": "由「{{name}}」自己做",
+      "selfOptionDesc": "开一个独立新会话，干完把结果带回来",
+      "whereLabel": "在哪里运行",
+      "workspaceOption": "助理工作区（不绑定项目）",
+      "rememberLabel": "以后类似的活也这样派",
+      "rememberPlaceholder": "写一句便于记住的规律（可选）",
+      "rememberDefaultBot": "以后遇到「{{title}}」这类活，优先交给 {{name}}",
+      "rememberDefaultSelf": "以后遇到「{{title}}」这类活，由助理自己开会话处理",
+      "noTargets": "这台电脑上还没有其他可改派的 Bot。",
+      "submit": "确认改派",
+      "submitting": "正在改派…",
+      "cancel": "取消",
+      "doneToast": "已改派给 {{name}}。",
+      "doneRememberedToast": "已改派给 {{name}}，并记住以后类似的活也这样派。",
+      "undo": "撤销",
+      "undoneToast": "已撤销改派。",
+      "conflictAlready": "这件事刚在别处改派过了，已为你更新最新状态。",
+      "rejectedKeepRunning": "没能改派，原任务仍在继续运行，可以换一个去向或再试一次。",
+      "rejectedUnchanged": "没能改派，原任务状态保持不变，可以换一个去向或再试一次。",
+      "undoFailed": "没能撤销改派，当前任务仍在继续运行。"
+    },
+    "deliverables": {
+      "open": "打开",
+      "preview": "查看预览",
+      "openFull": "全屏查看",
+      "closeViewer": "关闭预览",
+      "maximizeViewer": "放大预览",
+      "restoreViewer": "还原大小",
+      "askChanges": "让它再改改",
+      "askChangesDraft": "把「{{title}}」再改一下：",
+      "sendBack": "发回去",
+      "sendBackCopyReply": "复制回话",
+      "sendBackExport": "导出…",
+      "copiedAt": "已复制 · {{time}}",
+      "sheetFormulaFallback": "部分公式无法在预览中计算，请导出为 Excel 查看完整数值。",
+      "sheetRowsTruncated": "当前仅显示前 {{shown}} 行（共 {{total}} 行）。",
+      "sheetColsTruncated": "当前仅显示前 {{shown}} 列（共 {{total}} 列）。",
+      "sheetRowsAndColsTruncated": "当前仅显示前 {{shownRows}} 行（共 {{totalRows}} 行）和前 {{shownCols}} 列（共 {{totalCols}} 列）。",
+      "exportExcel": "导出 Excel",
+      "slidesOutlineNotice": "简化文本预览，导出 PowerPoint 可查看完整排版、主题与配图。",
+      "exportPowerPoint": "导出 PowerPoint",
+      "showInFolder": "在{{name}}中显示",
+      "viewCodeChanges": "查看改动",
+      "codeChangeTitle": "代码改动",
+      "offlineHint": "{{host}} 已离线，上线后可预览或导出。",
+      "offlineGeneric": "源电脑离线，上线后可查看。",
+      "loading": "正在整理交付物…",
+      "version": "第 {{version}} 版",
+      "kinds": {
+        "page": "网页",
+        "document": "文档",
+        "sheet": "表格",
+        "slides": "演示文稿",
+        "canvas": "画布"
+      },
+      "drawerTitle": "产物预览",
+      "drawerOfflineTitle": "源电脑不在线",
+      "drawerOfflineDesc": "这份产物存放在「{{host}}」上，电脑重新上线后即可在这里预览和导出。",
+      "drawerRetry": "重试"
+    },
+    "errors": {
+      "hostStillOffline": "{{host}} 仍未上线。",
+      "hostOffline": "{{host}} 已离线。",
+      "botPaused": "「{{name}}」已暂停。",
+      "botPausedReassign": "「{{name}}」已暂停，请先恢复后再改派给它。",
+      "botDailyLimit": "「{{name}}」今天已达到派发上限（{{max}} 次）。",
+      "botMoved": "「{{name}}」已迁移到另一台电脑。",
+      "alreadyAssignedToBot": "这件事已经交给「{{name}}」处理了。",
+      "alreadyRunningTarget": "这件事已经在该位置运行了。",
+      "alreadyReassigned": "这件事已经改派过了。",
+      "previousStillStopping": "上一次会话还在停止中，请稍后再试。",
+      "requestNotWaiting": "这件事已不再等待电脑上线。",
+      "requestStatusChanged": "这件事的状态刚发生了变化，已刷新最新状态。",
+      "computerNotFound": "找不到那台电脑。",
+      "hostUnreachable": "暂时连不上 {{host}}，请检查连接后再试。",
+      "requestNotFound": "找不到这件事，可能已被移除。",
+      "botStartFailed": "「{{name}}」未能启动任务：{{reason}}"
+    },
+    "settings": {
+      "personalSection": "个人助理",
+      "personalToggle": "设为这台电脑的个人助理",
+      "personalToggleHint": "开启后会固定在 Bot 列表第一行，作为统一收件与派活入口。",
+      "personalSwitchHint": "当前由「{{name}}」担任，开启后将切换为这个 Bot。",
+      "personalRelocatedHint": "这个 Bot 已迁移到另一台电脑，不能在这里设为个人助理。",
+      "routingModeLabel": "派活方式",
+      "routingModeHint": "决定有把握时直接开干，还是每次派活前先问你。",
+      "routingModeAuto": "直接派，错可改派",
+      "routingModeConfirm": "派活前先问我",
+      "routingSection": "自动路由范围与标签",
+      "routingAccept": "允许个人助理自动派活给它",
+      "routingAcceptHint": "开启后，个人助理遇到对口的活会优先转交给 {{name}}。",
+      "routingBlockedPrivate": "私密 Bot 不会进入自动派活范围。如果希望个人助理能转交，请先在上方「例外」里添加个人助理。",
+      "routingBlockedHandoff": "请先开启上方的「你在场时，别的 Bot 能交活过来」，再启用自动派活。",
+      "specialtiesLabel": "擅长领域标签",
+      "specialtiesHint": "加上几个短标签，帮助助理快速判断哪些活该交给它（{{count}}/{{max}}）。",
+      "specialtiesPlaceholder": "输入标签后回车，如：周报、客户报价",
+      "specialtiesAdd": "添加",
+      "specialtiesEmpty": "还没有标签。填 2–3 个关键词能让自动派活更准。",
+      "specialtiesDuplicate": "这个标签已经加过了。",
+      "specialtiesRemove": "移除标签 {{tag}}",
+      "examplesLabel": "常见触发说法",
+      "examplesHint": "举几句平时你会丢给 {{name}} 的说法（{{count}}/{{max}}）。",
+      "examplesPlaceholder": "例如：把这周的提交和群消息整理成周报",
+      "examplesRemove": "移除示例",
+      "defaultTargetLabel": "默认工作项目",
+      "defaultTargetHint": "消息里没写项目名时，自动派来的活默认落到这个已授权项目。",
+      "defaultTargetNone": "不指定（按任务判断）",
+      "defaultTargetNoGrants": "还没有已授权的项目。",
+      "defaultTargetAddGrant": "去添加项目授权",
+      "scopeOverviewTitle": "当前可自动派活的常驻 Bot",
+      "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；私密或关闭自动派活的 Bot 会跳过。",
+      "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
+      "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
+    }
   }
 }

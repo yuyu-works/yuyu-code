@@ -34,6 +34,10 @@ describe.each([
   })
 })
 
+it('has the web entry put in the style sheets that its page only preloads', () => {
+  expect(page('src/renderer/src/web/main.tsx')).toMatch(/await [^\n]*\bbootStyles\(\)/)
+})
+
 it('keeps a web style sheet from holding back the first frame, in its place', () => {
   const built = '<head><link rel="stylesheet" crossorigin href="/a.css"></head><!-- yuyu-boot -->'
   expect(withBootScreen(built, 'web')).toContain(

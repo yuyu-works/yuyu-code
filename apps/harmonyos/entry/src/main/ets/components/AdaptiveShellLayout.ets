@@ -965,6 +965,7 @@ export struct KeyboardShortcutsSheet {
  * and tablets (MatePad Pro 13).
  * Integration mounts phone tabs in `compactContent`, tablet sidebar in `sidebarContent`,
  * conversation/detail in `detailContent`, and Workbench/Bot/Overview column in `workbenchContent`.
+ * `fullScreenContent` covers them all. Compact and split layouts share it, so its page outlives a rotation.
  */
 @Component
 export struct AdaptiveShellLayout {
@@ -994,6 +995,7 @@ export struct AdaptiveShellLayout {
   @BuilderParam sidebarContent: () => void = this.emptySlot;
   @BuilderParam detailContent: () => void = this.emptySlot;
   @BuilderParam workbenchContent: () => void = this.emptySlot;
+  @BuilderParam fullScreenContent: () => void = this.emptySlot;
 
   onToggleSidebar: () => void = () => {};
   onDismissDrawerSidebar: () => void = () => {};
@@ -1216,6 +1218,8 @@ export struct AdaptiveShellLayout {
           .height('100%');
         }
       }
+
+      this.fullScreenContent();
 
       if (this.showingShortcuts) {
         KeyboardShortcutsSheet({

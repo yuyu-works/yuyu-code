@@ -10,7 +10,6 @@ import {
   ArrowRight01Icon,
   Brain01Icon,
   BrowserIcon,
-  Cancel01Icon,
   CommandLineIcon,
   ComputerIcon,
   ComputerTerminal01Icon,
@@ -57,7 +56,13 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
-import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -80,9 +85,12 @@ import {
   WorksWithValue,
   type FactItem,
 } from './item-page-parts'
+import { backLabelForTab } from './item-page-model'
+import { MarketRailToggleButton } from './market-rail'
+import { useMarketRailContext } from './market-rail-context'
 import { VerifiedBadge } from './market-card'
 import { builtinSkillItemKey } from './model'
-import { ListingFrame, ListingSkeleton } from './parts'
+import { ListingFrame, ListingSkeleton, MarketAway } from './parts'
 
 const GROUP_ICONS: Record<McpToolGroup, IconSvgElement> = {
   sessions: Message01Icon,
@@ -119,7 +127,15 @@ function toolBytes(tool: McpToolSummary): number {
   return new TextEncoder().encode(`${tool.name} ${tool.description}`).length + 480
 }
 
-export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => void }) {
+export function BuiltinServerPage({
+  tab,
+  back,
+  standalone = false,
+}: {
+  tab: MarketplaceTab
+  back: () => void
+  standalone?: boolean
+}) {
   const { t } = useTranslation('marketplace')
   const tokenUnit = useTokenUnit()
   const scope = useHostScope()
@@ -247,13 +263,26 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     [filterConfig, availableBuiltinGroups],
   )
 
+  const rail = useMarketRailContext()
+  const backLabel = backLabelForTab(tab, t)
+
   if (!server) {
+    if (standalone) {
+      return (
+        <div className="ui-as-integrations k-mkt-listing mx" data-standalone="">
+          {rail.mode === 'hidden' && (
+            <div className="mx-crumb-row">
+              <MarketRailToggleButton />
+            </div>
+          )}
+          <MarketAway>
+            <ListingSkeleton />
+          </MarketAway>
+        </div>
+      )
+    }
     return (
-      <ListingFrame
-        back={back}
-        label={t('v2.spaces.installed')}
-        crumb={t('redesign.installed.builtIntoKettu')}
-      >
+      <ListingFrame back={back} label={backLabel} crumb={t('redesign.installed.builtIntoKettu')}>
         <ListingSkeleton />
       </ListingFrame>
     )
@@ -322,13 +351,8 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     })
   }
 
-  return (
-    <ListingFrame
-      back={back}
-      label={t('v2.spaces.installed')}
-      crumb={t('redesign.installed.builtIntoKettu')}
-      rise
-    >
+  const body = (
+    <>
       <header className="mx-hero">
         <BrandIcon size={64} icon="kettu" className="k-mkt-kettu-tile" />
         <div className="mx-hero__text">
@@ -493,6 +517,25 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
           />
         </aside>
       </div>
+    </>
+  )
+
+  if (standalone) {
+    return (
+      <div className="ui-as-integrations k-mkt-listing mx" data-standalone="">
+        {rail.mode === 'hidden' && (
+          <div className="mx-crumb-row">
+            <MarketRailToggleButton />
+          </div>
+        )}
+        <MarketAway>{body}</MarketAway>
+      </div>
+    )
+  }
+
+  return (
+    <ListingFrame back={back} label={backLabel} crumb={t('redesign.installed.builtIntoKettu')} rise>
+      {body}
     </ListingFrame>
   )
 }
@@ -836,32 +879,12 @@ function OtherAppsRail({
       )}
 
       <Dialog open={dialogOpen} onOpenChange={onDialogOpenChange}>
-        <DialogContent showCloseButton={false} className="mx-sheet">
-          <div className="mx-sheet__head">
-            <div className="mx-sheet__ic" aria-hidden="true">
-              <Icon icon={Share01Icon} size={18} />
-            </div>
-            <div className="mx-sheet__head-text">
-              <h2>{t('marketplace:builtinPage.connectionDetailsTitle')}</h2>
-              <small>{t('marketplace:builtinPage.letOtherAppsDesc')}</small>
-            </div>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="mx-sheet__close"
-              aria-label={t('common:actions.close')}
-              icon={<Icon icon={Cancel01Icon} size={15} />}
-              onClick={() => onDialogOpenChange(false)}
-            />
-          </div>
-          <div className="mx-sheet__body">
-            <ExternalMcpSection status={status} embedded />
-          </div>
-          <div className="mx-sheet__foot">
-            <Button size="sm" variant="secondary" onClick={() => onDialogOpenChange(false)}>
-              {t('common:actions.close')}
-            </Button>
-          </div>
+        <DialogContent showCloseButton>
+          <DialogHeader>
+            <DialogTitle>{t('marketplace:builtinPage.connectionDetailsTitle')}</DialogTitle>
+            <DialogDescription>{t('marketplace:builtinPage.letOtherAppsDesc')}</DialogDescription>
+          </DialogHeader>
+          <ExternalMcpSection status={status} embedded />
         </DialogContent>
       </Dialog>
     </section>

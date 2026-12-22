@@ -8,6 +8,7 @@ import {
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotChannelView,
@@ -284,13 +285,17 @@ export struct BotWorkbenchSheet {
     }
   }
 
+  private errorOf(req: BotRequest): string {
+    return this.rowErrors[req.id] ?? wordedText(req.errorMessage, req.error ?? '', this.strings.language);
+  }
+
   private async retryRequest(req: BotRequest): Promise<void> {
     this.setBusy(req.id, true);
     this.setRowError(req.id, '');
     try {
       const updated = await this.store.retryBotRequest(this.hostId, req.id);
       if (updated.status === 'failed' && updated.error !== undefined && updated.error.length > 0) {
-        this.setRowError(req.id, updated.error);
+        this.setRowError(req.id, wordedText(updated.errorMessage, updated.error, this.strings.language));
       }
     } catch (error) {
       this.setRowError(req.id, (error as Error).message);
@@ -804,8 +809,8 @@ export struct BotWorkbenchSheet {
             .maxLines(1);
         }
       }
-      if ((this.rowErrors[req.id] ?? req.error ?? '').length > 0) {
-        Text(this.rowErrors[req.id] ?? req.error ?? '')
+      if (this.errorOf(req).length > 0) {
+        Text(this.errorOf(req))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.danger)
           .padding({ left: 10, right: 10, top: 7, bottom: 7 })
@@ -921,8 +926,8 @@ export struct BotWorkbenchSheet {
         }
       });
 
-      if ((this.rowErrors[req.id] ?? req.error ?? '').length > 0) {
-        Text(this.rowErrors[req.id] ?? req.error ?? '')
+      if (this.errorOf(req).length > 0) {
+        Text(this.errorOf(req))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.danger)
           .padding({ left: 10, right: 10, top: 7, bottom: 7 })

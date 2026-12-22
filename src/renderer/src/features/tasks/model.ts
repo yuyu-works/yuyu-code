@@ -3,6 +3,7 @@
 import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
+import type { TokenUnit } from '@shared/settings'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -21,14 +22,17 @@ import {
   type TaskSummary,
   type TaskView,
 } from '@shared/workflow'
+import type { ReviewReason } from '@shared/message-templates'
 import type { AgentId } from '@shared/thread'
 import {
   resolveProviderChoiceEffortLabel,
   resolveProviderChoiceLabel,
 } from '@renderer/features/session/new-session/start-options'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
+import { resetTime, tokens } from '@renderer/lib/format'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
+import { hostWords } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -212,6 +216,13 @@ export function pickLine(
     .join(t('separator'))
 }
 
+/** Why an agent was chosen, as the one that chose it says. */
+export function pickReason(
+  pick: (ReviewReason & { reason: string | null }) | null | undefined,
+): string | null {
+  return pick ? hostWords(pick.reason, pick.reasonKind, pick.reasonParams) : null
+}
+
 /** How a round's agent was chosen, in a few words. */
 export function pickedByText(pickedBy: PickedBy, view: TaskView): string {
   switch (pickedBy.kind) {
@@ -288,19 +299,43 @@ export function blockedText(
   hostId: string | null,
   now: number,
   held = false,
+  tokenUnit?: TokenUnit,
 ): string {
   switch (reason.kind) {
-    case 'limit':
+    case 'limit': {
+      const agent = agentName(reason.agentId, hostId)
+      if (reason.continuePaused?.reason === 'cold_cache') {
+        const contextTokens = reason.continuePaused.contextTokens
+        const tokenText =
+          typeof contextTokens === 'number' && contextTokens > 0
+            ? tokens(contextTokens, tokenUnit)
+            : null
+        if (typeof reason.limitResetsAt === 'number' && reason.limitResetsAt > now) {
+          const time = resetTime(reason.limitResetsAt, now)
+          return tokenText
+            ? t('blocked.limitColdCacheAtWithTokens', { agent, time, tokens: tokenText })
+            : t('blocked.limitColdCacheAt', { agent, time })
+        }
+        if (typeof reason.limitResetsAt === 'number') {
+          return tokenText
+            ? t('blocked.limitColdCacheResetWithTokens', { agent, tokens: tokenText })
+            : t('blocked.limitColdCacheReset', { agent })
+        }
+        return tokenText
+          ? t('blocked.limitColdCacheWithTokens', { agent, tokens: tokenText })
+          : t('blocked.limitColdCache', { agent })
+      }
       return reason.resetsAt
         ? t(held ? 'blocked.limitAtHeld' : 'blocked.limitAt', {
-            agent: agentName(reason.agentId, hostId),
+            agent,
             time: new Date(reason.resetsAt).toLocaleTimeString(i18n.language, {
               hour: 'numeric',
               minute: '2-digit',
               ...(reason.resetsAt - now > 20 * 60 * 60 * 1000 ? { weekday: 'short' } : {}),
             }),
           })
-        : t('blocked.limit', { agent: agentName(reason.agentId, hostId) })
+        : t('blocked.limit', { agent })
+    }
     case 'unusable':
       return t(`blocked.${reason.why}`, { agent: agentName(reason.agentId, hostId) })
     case 'tools':
@@ -315,6 +350,8 @@ export function blockedText(
       return t('blocked.hostOffline', { host: reason.host })
     case 'host_unknown':
       return t('blocked.hostUnknown', { host: reason.host })
+    case 'project_unknown':
+      return t('blocked.projectUnknown', { host: reason.host, project: reason.project })
     case 'pool_unavailable': {
       if (reason.empty) return t('blocked.poolEmpty')
       const providers =

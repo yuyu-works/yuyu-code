@@ -14,18 +14,19 @@ import {
   PaintBoardIcon,
   ServerStack01Icon,
   Settings01Icon,
+  SquareLock02Icon,
   Sun03Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useTeamText } from '@renderer/features/team/team-i18n'
-import { RELEASES_URL } from '@shared/updates'
+import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
 import { siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { isHosted, isWeb } from '@renderer/lib/platform'
+import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
@@ -41,6 +42,7 @@ import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings, openTeamServerInfo, showShortcuts } from '@renderer/stores/view'
+import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
 import { useThisComputerName } from './use-account'
@@ -60,6 +62,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   const { t } = useTranslation('sidebar')
   const { t: ty } = useTeamText()
   const status = useAccountStore((s) => s.status)
+  const webLockEnabled = useWebLockStore((s) => s.enabled)
   const activeCompany = useActiveCompanyInstance()
   const companySession = useActiveInstanceSession()
   const policy = useEffectiveInstancePolicy()
@@ -202,6 +205,19 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
         },
       ]
 
+  const lockItems: ProfileMenuItem[] =
+    isWeb && webLockEnabled
+      ? [
+          {
+            id: 'web-lock',
+            label: t('account.lockWeb'),
+            icon: <MenuIcon icon={SquareLock02Icon} />,
+            shortcut: formatShortcut('Mod+Shift+L'),
+            divider: true,
+            onSelect: then(() => triggerWebLock()),
+          },
+        ]
+      : []
   const items: ProfileMenuItem[] = [
     ...addHost,
     {
@@ -224,6 +240,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
       icon: <MenuIcon icon={HelpCircleIcon} />,
       submenu: help,
     },
+    ...lockItems,
     ...account,
   ]
 
@@ -307,29 +324,9 @@ function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuI
       shortcut: latest ?? undefined,
       onSelect: () => {
         close()
-        if (latest) {
-          const isReady = state?.kind === 'ready' && state.version === latest
-          const isPendingOrAvailable =
-            (state?.kind === 'ready' ||
-              state?.kind === 'available' ||
-              state?.kind === 'downloading') &&
-            state.version === latest
-          const fromVersion = isPendingOrAvailable
-            ? status?.current && status.current !== latest
-              ? status.current
-              : null
-            : status?.updatedFrom && status.current === latest
-              ? status.updatedFrom
-              : null
-          openReleaseNotes({
-            version: latest,
-            fromVersion,
-            context: isReady
-              ? 'pending'
-              : fromVersion && !isPendingOrAvailable
-                ? 'updated'
-                : 'about',
-          })
+        const target = resolveUpdateStatusReleaseNotesTarget(status)
+        if (target) {
+          openReleaseNotes(target)
         } else {
           openPage(RELEASES_URL)
         }

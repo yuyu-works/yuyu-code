@@ -31,6 +31,7 @@ import {
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
+  setShownLanguage,
   AccountComputer,
   AccountError,
   AccountHost,
@@ -46,7 +47,6 @@ import {
   ArtifactLinkHostProbeResult,
   ArtifactLinkResolution,
   ArtifactSummary,
-  AutoCompactSettings,
   resolveArtifactLinkOnHosts,
   BoundModelProvider,
   boundProvidersFor,
@@ -164,7 +164,6 @@ import {
   GenUiStateMap,
   GitHubStarState,
   GitPanelStatus,
-  HarnessUninstallPlan,
   HarmonyTransportDialer,
   healPairedHostRelay,
   HOST_LOAD_RENEW_MS,
@@ -566,7 +565,6 @@ import {
   buildAcceptMcpToolsParams,
   buildLegacyMcpFullPatchParams,
   buildMarketplaceSetKeysParams,
-  buildMcpAddParams,
   buildMcpCallsParams,
   buildMcpConnectParams,
   buildMcpEditPutParams,
@@ -577,7 +575,6 @@ import {
   buildMcpOpenConnectParams,
   buildMcpPreviewParams,
   buildMcpServerIdParams,
-  buildMcpStopInstanceParams,
   buildMcpTargetParams,
   buildMcpTerminalOnParams,
   buildMcpTerminalResolveParams,
@@ -654,6 +651,8 @@ import type { RunningSendMode } from '@yuyu/kit';
 import { resolvePlanLimitDisplayMode } from './UsageLimitsModel';
 import type { PlanLimitDisplayMode } from './UsageLimitsModel';
 import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
+import { disabledAgentsWith } from './AgentSettingsModel';
+import type { AutoCompactSettings } from './SessionInfoModel';
 import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
 import type { UsageLimitsFeedState, UsageLimitsSpendCode } from './UsageLimitsFeed';
@@ -1549,6 +1548,7 @@ export class AppStore {
       this.languagePreference = prefs.language;
     }
     this.applyPreferredSystemLanguage(this.languagePreference);
+    setShownLanguage(this.effectiveAppLanguage());
     themeStore.refreshLanguage(this.effectiveAppLanguage());
     const steps = TEXT_SCALE_STEPS.length;
     // Following the system always draws at the neutral step; the fp scale carries the size alone.
@@ -3502,6 +3502,7 @@ export class AppStore {
 
   private syncLanguageDerivedState(): void {
     const effectiveLang = this.effectiveAppLanguage();
+    setShownLanguage(effectiveLang);
     accountSession.setLanguage(effectiveLang);
     if (accountSession.state.status === 'signedIn') {
       void refreshAccount(effectiveLang);
@@ -7538,8 +7539,8 @@ export class AppStore {
     if (returning) {
       this.notifyHostAvailabilityChanged('');
       const toReload: Set<string> = new Set(this.failedListHosts);
-      for (const [id, client] of this.clients.entries()) {
-        if (client.wire.needsSessionsSync === true) toReload.add(id);
+      for (const id of this.clients.keys()) {
+        if (this.clients.get(id)?.wire.needsSessionsSync === true) toReload.add(id);
       }
       for (const id of toReload) {
         const client = this.clients.get(id);
@@ -10505,7 +10506,7 @@ export class AppStore {
     }
   }
 
-  private requireHostClient(hostId: string): HostSessions {
+  requireHostClient(hostId: string): HostSessions {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) {
       throw new Error('offline');
@@ -10769,9 +10770,9 @@ export class AppStore {
     return res.diagnosticsStatus;
   }
 
-  async startDiagnosticsRecording(hostId: string, sessionId?: string): Promise<HostDiagnosticsStatus | undefined> {
+  async startDiagnosticsRecording(hostId: string): Promise<HostDiagnosticsStatus | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.diagnosticsStartRecording(sessionId));
+    const res = await client.call(client.wire.diagnosticsStartRecording());
     return res.diagnosticsStatus;
   }
 
@@ -10834,13 +10835,13 @@ export class AppStore {
     return res.computerUseStatus;
   }
 
-  async computerHandBack(hostId: string, sessionId?: string): Promise<void> {
+  async computerHandBack(hostId: string, sessionId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.computerHandBack(sessionId));
     await this.refreshHostComputerUse(hostId).catch((): void => {});
   }
 
-  async computerStop(hostId: string, sessionId?: string): Promise<void> {
+  async computerStop(hostId: string, sessionId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.computerStop(sessionId));
     await this.refreshHostComputerUse(hostId).catch((): void => {});
@@ -11192,7 +11193,7 @@ export class AppStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  async setHostPluginSetting(hostId: string, pluginId: string, key: string, value: boolean | string | null): Promise<void> {
+  async setHostPluginSetting(hostId: string, pluginId: string, key: string, value: boolean | string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.setPluginSetting(pluginId, key, value));
     await this.refreshHostPlugins(hostId).catch((): void => {});
@@ -11368,7 +11369,10 @@ export class AppStore {
 
   async setHostAgentEnabled(hostId: string, agentId: string, enabled: boolean): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.setAgentEnabled(agentId, enabled));
+    const read = await client.call(client.wire.getHostSettings());
+    await client.call(client.wire.updateHostSettings({
+      disabledAgents: disabledAgentsWith(read.hostSettings, agentId, enabled),
+    }));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
@@ -11379,39 +11383,28 @@ export class AppStore {
     this.usageLimitsFeed?.ensureHostAgents(hostId);
   }
 
-  async setHostAgentBinary(hostId: string, agentId: string, binary: string | null): Promise<void> {
+  async setHostAgentBinary(hostId: string, harnessId: string, path: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.setAgentBinary(agentId, binary));
+    await client.call(client.wire.setAgentBinary(harnessId, path));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async setHostAgentColor(hostId: string, agentId: string, color: string | null): Promise<void> {
+  async setHostAgentColor(hostId: string, agentId: string, color: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.setAgentColor(agentId, color));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async setHostAgentDefaultMode(hostId: string, agentId: string, mode: string | null): Promise<void> {
+  async addHostAgent(hostId: string, harnessId: string, name: string, folder?: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.setAgentDefaultMode(agentId, mode));
-    await client.call(client.wire.getHostSettings()).catch((): void => {});
-  }
-
-  async setHostAgentDefaultModel(hostId: string, agentId: string, model: string | null): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.setAgentDefaultModel(agentId, model));
-    await client.call(client.wire.getHostSettings()).catch((): void => {});
-  }
-
-  async addHostCustomAgent(hostId: string, name: string, command: string, args: string[], color?: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.addCustomAgent(name, command, args, {}, color));
+    await client.call(client.wire.addAgent(harnessId, name, folder ?? null));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async removeHostCustomAgent(hostId: string, agentId: string): Promise<void> {
+  /** The agent's sessions stay, and so do its program and folder. */
+  async removeHostAgent(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.removeCustomAgent(agentId));
+    await client.call(client.wire.removeAgent(agentId, false));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
@@ -11425,12 +11418,6 @@ export class AppStore {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.reinstallAgent(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
-  }
-
-  async fetchAgentUninstallPlan(hostId: string, agentId: string): Promise<HarnessUninstallPlan | undefined> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.uninstallAgentPlan(agentId));
-    return res.harnessUninstallPlan;
   }
 
   async uninstallHostAgent(hostId: string, agentId: string): Promise<void> {
@@ -11463,9 +11450,9 @@ export class AppStore {
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async skipHostAgentUpdate(hostId: string, agentId: string, version: string): Promise<void> {
+  async skipHostAgentUpdate(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.skipAgentUpdate(agentId, version));
+    await client.call(client.wire.skipAgentUpdate(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
@@ -11511,19 +11498,15 @@ export class AppStore {
 
   async setHostAgentApiKey(hostId: string, agentId: string, key: string, providerId?: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.setAgentApiKey(agentId, key, providerId));
+    await client.call(providerId !== undefined
+      ? client.wire.setAgentProviderKey(agentId, providerId, key)
+      : client.wire.setAgentApiKey(agentId, key));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async clearHostAgentApiKey(hostId: string, agentId: string, providerId?: string): Promise<void> {
+  async clearHostAgentApiKey(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.clearAgentApiKey(agentId, providerId));
-    await this.refreshHostAgents(hostId).catch((): void => {});
-  }
-
-  async runHostAgentProviderAction(hostId: string, agentId: string, providerId: string, action: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.agentProviderAction(agentId, providerId, action));
+    await client.call(client.wire.clearAgentApiKey(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
@@ -11533,28 +11516,30 @@ export class AppStore {
     return res.lightAgents ?? [];
   }
 
-  async fetchHostClaudeSettings(hostId: string): Promise<ClaudeSettings | undefined> {
+  async fetchHostClaudeSettings(hostId: string, agentId: string): Promise<ClaudeSettings | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.claudeSettings());
+    const res = await client.call(client.wire.claudeSettings(agentId));
     return res.claudeSettings;
   }
 
-  async setHostClaudeSetting(hostId: string, key: string, value: boolean | number | string | null): Promise<ClaudeSettings | undefined> {
+  /** Undefined for Claude Code's own choice; answers with the settings as they are then. */
+  async setHostPromptCacheTtl(hostId: string, agentId: string, value?: string): Promise<ClaudeSettings | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.setClaudeSetting(key, value));
-    return res.claudeSettings;
+    await client.call(client.wire.setPromptCacheTtl(agentId, value ?? null));
+    return this.fetchHostClaudeSettings(hostId, agentId);
   }
 
-  async fetchHostAutoCompact(hostId: string): Promise<AutoCompactSettings | undefined> {
+  async fetchHostAutoCompact(hostId: string, agentId: string): Promise<AutoCompactSettings | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.autoCompactSettings());
+    const res = await client.call(client.wire.autoCompactSettings(agentId));
     return res.autoCompactSettings;
   }
 
-  async setHostAutoCompact(hostId: string, enabled: boolean, agentId?: string, thresholdPercent?: number | null): Promise<AutoCompactSettings | undefined> {
+  /** Answers with the settings as they are then. */
+  async setHostAutoCompact(hostId: string, agentId: string, model?: string, value?: number): Promise<AutoCompactSettings | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.setAutoCompact(enabled, agentId, thresholdPercent));
-    return res.autoCompactSettings;
+    await client.call(client.wire.setAutoCompact(agentId, model ?? null, value ?? null));
+    return this.fetchHostAutoCompact(hostId, agentId);
   }
 
   // ============================================================================
@@ -12043,10 +12028,6 @@ export class AppStore {
     return parseMcpStatus(raw);
   }
 
-  async retryMcpServer(hostId: string, serverId: string): Promise<void> {
-    await this.requestHost(hostId, 'mcp.retry', buildMcpServerIdParams(serverId));
-  }
-
   async fetchMcpLibraryServers(hostId: string): Promise<McpLibraryServer[]> {
     const raw = await this.requestHost(hostId, 'settings.get', null);
     return parseMcpLibraryServersFromSettings(raw);
@@ -12102,8 +12083,8 @@ export class AppStore {
     return parseMcpPreviewRows(raw);
   }
 
-  async addMcp(hostId: string, text: string, choices: McpImportChoice[]): Promise<void> {
-    await this.requestHost(hostId, 'market.addMcp', buildMcpAddParams(text, choices));
+  async addMcp(hostId: string, choices: McpImportChoice[]): Promise<void> {
+    await this.requestHost(hostId, 'market.addMcp', buildMcpImportChoicesParams(choices));
   }
 
   async checkMcp(hostId: string, serverId: string): Promise<McpCheck | null> {
@@ -12122,9 +12103,8 @@ export class AppStore {
     return parseMcpInsights(raw);
   }
 
-  async fetchMcpInstances(hostId: string, serverId?: string): Promise<McpInstanceInfo[]> {
-    const params = serverId !== undefined && serverId.length > 0 ? buildMcpServerIdParams(serverId) : null;
-    const raw = await this.requestHost(hostId, 'market.mcpInstances', params);
+  async fetchMcpInstances(hostId: string, serverId: string): Promise<McpInstanceInfo[]> {
+    const raw = await this.requestHost(hostId, 'market.mcpInstances', buildMcpServerIdParams(serverId));
     return parseMcpInstances(raw);
   }
 
@@ -12139,14 +12119,9 @@ export class AppStore {
     return parseMcpCallsResponse(raw);
   }
 
-  async fetchMcpLogs(hostId: string, serverId?: string): Promise<McpServerLog[]> {
-    const params = serverId !== undefined && serverId.length > 0 ? buildMcpServerIdParams(serverId) : null;
-    const raw = await this.requestHost(hostId, 'market.mcpLogs', params);
+  async fetchMcpLogs(hostId: string, serverId: string): Promise<McpServerLog[]> {
+    const raw = await this.requestHost(hostId, 'market.mcpLogs', buildMcpServerIdParams(serverId));
     return parseMcpLogs(raw);
-  }
-
-  async stopMcpInstance(hostId: string, instanceId: string): Promise<void> {
-    await this.requestHost(hostId, 'market.mcpStop', buildMcpStopInstanceParams(instanceId));
   }
 
   async fetchMcpToolChanges(hostId: string): Promise<McpToolChangesFull[]> {

@@ -12,6 +12,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { harnessOf, type HarnessId } from '@shared/agents'
+import {
+  botRoutinePermissionAllowed,
+  capBotRoutinePermissionMode,
+  workflowPermissionOfGrantLevel,
+} from '@shared/bot-grants'
+import type { BotGrantLevel } from '@shared/bots'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   BOT_ROUTINE_LEVELS,
@@ -65,6 +71,7 @@ export function PermissionField({
   onAllowSubsessions,
   botBound = false,
   botFullAccess = false,
+  botGrantLevel = null,
 }: {
   scope: PermissionScope
   agentId: AgentId | null
@@ -79,6 +86,7 @@ export function PermissionField({
   onAllowSubsessions?: (allow: boolean) => void
   botBound?: boolean
   botFullAccess?: boolean
+  botGrantLevel?: BotGrantLevel | null
 }) {
   const { t } = useTranslation('routines')
   const name = useId()
@@ -149,10 +157,36 @@ export function PermissionField({
     },
   ]
 
+  const effectivePermissionMode = botBound
+    ? capBotRoutinePermissionMode(permissionMode, botGrantLevel)
+    : permissionMode
+  const maxBotMode =
+    botBound && botGrantLevel !== null ? workflowPermissionOfGrantLevel(botGrantLevel) : null
+  const maxBotModeOption =
+    maxBotMode !== null ? (modeOptions.find((opt) => opt.value === maxBotMode) ?? null) : null
   const activeModeOption = modeOptions.find((opt) => opt.value === permissionMode) ?? null
-  const modeButtonLabel = activeModeOption?.label ?? t('permission.mode.followScope')
+  const effectiveModeOption =
+    modeOptions.find((opt) => opt.value === effectivePermissionMode) ?? null
+  const modeCapped =
+    botBound && permissionMode !== null && effectivePermissionMode !== permissionMode
+  const modeDisabled = botBound && botGrantLevel === null && permissionMode === null
+  const modeButtonLabel =
+    permissionMode === null
+      ? modeDisabled
+        ? t('permission.mode.botNoGrantLabel')
+        : t('permission.mode.followScope')
+      : (effectiveModeOption?.label ??
+        activeModeOption?.label ??
+        t('permission.mode.botNoGrantLabel'))
+  const modeDescription = !botBound
+    ? t('permission.mode.description')
+    : botGrantLevel === 'full'
+      ? t('permission.mode.botFullDescription')
+      : botGrantLevel !== null && maxBotModeOption
+        ? t('permission.mode.botCappedDescription', { max: maxBotModeOption.label })
+        : t('permission.mode.botNoGrantDescription')
   const selected = selectedRoutineLevel(scope, botBound && botFullAccess)
-  const isFullAccess = !botBound && permissionMode === 'full-access'
+  const isFullAccess = effectivePermissionMode === 'full-access' || (botBound && botFullAccess)
 
   return (
     <>
@@ -298,12 +332,14 @@ export function PermissionField({
           )}
           {!botBound && onPermissionMode && (
             <>
-              <Row title={t('permission.mode.name')} note={t('permission.mode.description')}>
+              <Row title={t('permission.mode.name')} note={modeDescription}>
                 <DropdownMenu>
                   <DropdownMenuTrigger
+                    disabled={modeDisabled}
                     render={
                       <button
                         type="button"
+                        disabled={modeDisabled}
                         data-tone={isFullAccess ? 'danger' : undefined}
                         className="k-perm-select"
                         aria-label={t('permission.mode.name')}
@@ -333,34 +369,60 @@ export function PermissionField({
                       )}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    {modeOptions.map((opt) => (
-                      <DropdownMenuItem
-                        key={opt.value}
-                        onClick={() => onPermissionMode(opt.value)}
-                        className="flex items-center justify-between gap-3 py-1.5"
-                      >
-                        <span className="min-w-0">
-                          <span
-                            className={
-                              opt.danger
-                                ? 'block text-[12.5px] font-medium text-(--danger)'
-                                : 'block text-[12.5px] font-medium text-primary'
-                            }
-                          >
-                            {opt.label}
+                    {modeOptions.map((opt) => {
+                      const optionDisabled =
+                        botBound && !botRoutinePermissionAllowed(opt.value, botGrantLevel)
+                      return (
+                        <DropdownMenuItem
+                          key={opt.value}
+                          disabled={optionDisabled}
+                          onClick={() => {
+                            if (!optionDisabled) onPermissionMode(opt.value)
+                          }}
+                          className="flex items-center justify-between gap-3 py-1.5"
+                        >
+                          <span className="min-w-0">
+                            <span
+                              className={
+                                opt.danger && !optionDisabled
+                                  ? 'block text-[12.5px] font-medium text-(--danger)'
+                                  : 'block text-[12.5px] font-medium text-primary'
+                              }
+                            >
+                              {opt.label}
+                            </span>
+                            <span className="block text-[11px] text-tertiary">
+                              {optionDisabled
+                                ? t('permission.mode.botOptionExceedsGrant')
+                                : opt.desc}
+                            </span>
                           </span>
-                          <span className="block text-[11px] text-tertiary">{opt.desc}</span>
-                        </span>
-                        {permissionMode === opt.value && (
-                          <span className="shrink-0 text-(--control-on)">
-                            <Icon icon={Tick02Icon} size={14} />
-                          </span>
-                        )}
-                      </DropdownMenuItem>
-                    ))}
+                          {permissionMode === opt.value && (
+                            <span className="shrink-0 text-(--control-on)">
+                              <Icon icon={Tick02Icon} size={14} />
+                            </span>
+                          )}
+                        </DropdownMenuItem>
+                      )
+                    })}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </Row>
+              {modeCapped && activeModeOption && (
+                <div className="k-perm-notice" role="note">
+                  <Icon icon={Alert02Icon} size={15} />
+                  <span>
+                    {effectiveModeOption
+                      ? t('permission.mode.botCappedNotice', {
+                          configured: activeModeOption.label,
+                          effective: effectiveModeOption.label,
+                        })
+                      : t('permission.mode.botNoGrantNotice', {
+                          configured: activeModeOption.label,
+                        })}
+                  </span>
+                </div>
+              )}
               {isFullAccess && (
                 <div className="k-perm-danger" role="note">
                   <Icon icon={Alert02Icon} size={15} />

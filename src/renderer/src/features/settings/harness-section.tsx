@@ -35,7 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import { DialogLedger, DialogOption } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import {
   cliOutdated,
@@ -53,6 +53,7 @@ import { adapterOnlyUpdate } from '@renderer/features/agents/updates'
 import { PANEL } from '@renderer/features/session/entries/helpers'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { useNow } from '@renderer/lib/use-now'
 import {
   awaitsPackage,
@@ -114,7 +115,10 @@ import { useApply } from './use-apply'
 /** A check the user started counts as just done for this long, then it reads as "checked ago". */
 const JUST_CHECKED_MS = 60_000
 
-const HARNESS_ABOUT: Partial<Record<HarnessId, 'yuyu:harnesses.about.trae'>> = {
+const HARNESS_ABOUT: Partial<
+  Record<HarnessId, 'yuyu:harnesses.about.doubao' | 'yuyu:harnesses.about.trae'>
+> = {
+  doubao: 'yuyu:harnesses.about.doubao',
   trae: 'yuyu:harnesses.about.trae',
 }
 
@@ -580,6 +584,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
   const [act, busy, error] = useAction()
   const r = readiness(status)
   const problem = harnessProblem(status)
+  const detail = statusDetail(status)
   const installed = isHarnessInstalled(status)
   const kind = installKind(status)
   const aboutKey = HARNESS_ABOUT[status.harnessId]
@@ -592,9 +597,9 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
 
       <div>
         {aboutKey && <p className="ui-sg-hint">{t(aboutKey)}</p>}
-        {r.kind !== 'failed' && r.kind !== 'missing' && status.detail && (
+        {r.kind !== 'failed' && r.kind !== 'missing' && detail && (
           <p className="ui-sg-hint" data-selectable="">
-            <WithCode text={status.detail} />
+            <WithCode text={detail} />
           </p>
         )}
         {ownNotice && <ProblemNotice status={status} problem={ownNotice} />}
@@ -605,6 +610,13 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
         )}
 
         {status.movedAccounts && <MovedAccountsNotice status={status} />}
+        {status.harnessNote && (
+          <Notice variant="warning" title={status.harnessNote.title}>
+            <span data-selectable="">
+              <WithCode text={status.harnessNote.body} />
+            </span>
+          </Notice>
+        )}
         {status.failedVersion && <FailedVersionNotice status={status} />}
         {status.versionWarning && <VersionWarningNotice status={status} />}
         <TaskNotice status={status} installed={installed} />
@@ -716,6 +728,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
   const [error, setError] = useState<string | null>(null)
   const uninstall = async (): Promise<void> => {
     if (busy) return
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
@@ -732,7 +745,6 @@ function UninstallRow({ status }: { status: AgentStatus }) {
       await useSettingsStore.getState().update({
         agents: { [status.harnessId]: { uninstalled: true, enabled: false } },
       })
-      setOpen(false)
       openHarnessSettings(null)
       if (result.error) toast(result.error, undefined, { tone: 'warning' })
     } catch (e) {
@@ -750,7 +762,9 @@ function UninstallRow({ status }: { status: AgentStatus }) {
           />
         }
       >
+        <ControlError error={error} />
         <DangerButton
+          busy={busy}
           onClick={() => {
             setError(null)
             setRemoveProgram(false)
@@ -761,7 +775,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
         </DangerButton>
       </RowFrame>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className="sm:max-w-120">
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('harnesses.uninstall.title', { name: status.harnessName })}
@@ -770,32 +784,35 @@ function UninstallRow({ status }: { status: AgentStatus }) {
               {t('harnesses.uninstall.body', { name: status.harnessName })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: [
+                  t('harnesses.uninstall.keepsSessions'),
+                  status.uninstallCommand
+                    ? t('harnesses.uninstall.keepsConfig')
+                    : t('harnesses.uninstall.keepsAll'),
+                ],
+              },
+            ]}
+          />
           {status.uninstallCommand && (
-            <label className="flex items-start gap-2.5 rounded-code bg-subtle px-3 py-2.5 text-left">
-              <Checkbox
-                checked={removeProgram}
-                onCheckedChange={(value) => setRemoveProgram(value === true)}
-                className="mt-0.5"
-              />
-              <span className="flex min-w-0 flex-col gap-px">
-                <span className="text-ui font-medium text-primary">
-                  {t('harnesses.uninstall.program')}
-                </span>
-                <code className="font-mono text-xs break-all text-secondary" data-selectable="">
+            <DialogOption
+              checked={removeProgram}
+              onCheckedChange={setRemoveProgram}
+              label={t('harnesses.uninstall.program')}
+              hint={
+                <code className="font-mono break-all" data-selectable="">
                   {status.uninstallCommand}
                 </code>
-              </span>
-            </label>
+              }
+            />
           )}
-          {error && <p className="text-xs text-danger">{error}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void uninstall()}
-            >
-              {t('harnesses.uninstall.button')}
+            <AlertDialogAction variant="destructive" onClick={() => void uninstall()}>
+              {t('harnesses.uninstall.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1282,7 +1299,7 @@ function ProblemNotice({ status, problem }: { status: AgentStatus; problem: Harn
       }
     >
       <span data-selectable="">
-        <WithCode text={status.detail ?? problem.text} />
+        <WithCode text={statusDetail(status) ?? problem.text} />
       </span>
     </Notice>
   )

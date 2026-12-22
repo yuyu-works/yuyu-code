@@ -7,6 +7,7 @@ import {
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
 } from './remote-desktop'
+import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
@@ -30,10 +31,19 @@ import {
   type RelayRoutingMode,
 } from './remote/relay'
 import type { CustomShortcutOverrides } from './shortcuts'
+import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
+export type { HostWorkspace }
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
+import {
+  DEFAULT_SIDEBAR_STYLE,
+  isSidebarStyle,
+  readSidebarStyle,
+  SIDEBAR_STYLES,
+  type SidebarStyle,
+} from './sidebar-style'
 import type { AgentId, HarnessId } from './thread'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -109,6 +119,13 @@ export {
 export { UPDATE_CHANNELS, type UpdateChannel }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 export { THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart }
+export {
+  DEFAULT_SIDEBAR_STYLE,
+  isSidebarStyle,
+  readSidebarStyle,
+  SIDEBAR_STYLES,
+  type SidebarStyle,
+}
 export {
   DEFAULT_NEW_SESSION_WORKSPACE,
   isNewSessionWorkspace,
@@ -218,6 +235,8 @@ export function isSessionTitleConstraints(value: unknown): value is string {
 export const ISLAND_STYLES = ['auto', 'notch', 'pill'] as const
 export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
+export type ReduceMotion = 'system' | 'always'
+
 /** How the model picker presents adjustable thinking effort levels. */
 export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
 export type EffortStyle = (typeof EFFORT_STYLES)[number]
@@ -270,8 +289,10 @@ export interface SettingsFile {
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
     sessionTitleConstraints: string // optional custom naming constraints appended to session title prompts
     thinkingTranslationModel: ThinkingTranslationModel // replaced whole
-    /** 无项目（Scratch）会话自定义默认根目录；null 表示使用 Kettu 数据目录下的默认 scratch 目录。 */
+    /** Custom default root directory for no-project (scratch) sessions; null uses Kettu's data folder. */
     scratchRoot: string | null
+    /** Whether new no-project sessions under a custom scratch root create isolated `scratch-*` subfolders (default true). */
+    scratchSessionSubdirs: boolean
   }
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
@@ -304,6 +325,8 @@ export interface SettingsFile {
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
     themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
+    /** macOS opt-in: also write custom app icon metadata to the signed .app bundle (off by default). */
+    macSyncAppBundleIcon: boolean
     trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
@@ -313,14 +336,18 @@ export interface SettingsFile {
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
-    reduceMotion: 'system' | 'always'
+    reduceMotion: ReduceMotion
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
+    showPet: boolean // a small pet sits on New session's composer
+    pet: PetChoice // which one, or a different one each day
+    sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
+    sidebarBots: SidebarBotsMode // where Bots appear in the all-computers sidebar
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
@@ -371,6 +398,7 @@ export interface SettingsFile {
   >
   addedAgents: AddedAgent[] // in the order they were added
   disabledAgents: AgentId[] // turned off: never started, kept with everything they have
+  agentOrder: AgentId[] // user-defined display order; absent agents follow in default catalog order
   proxy: ProxySettings
   // Per-agent proxy overrides; absent or 'follow' inherits the global proxy setting.
   agentProxies: Partial<Record<AgentId, AgentProxySettings>>
@@ -399,6 +427,8 @@ export interface SettingsFile {
       disabledTools?: string[]
     }
   }
+  /** Local CLI opt-in settings (independent of external MCP; off by default). */
+  cli: CliSettings
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
   // disabledBuiltinSkills 记录用户主动关闭的内置 kettu-* 技能名，关闭后不注入 Agent。
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
@@ -435,6 +465,8 @@ export interface SettingsFile {
   diagnostics: { verboseUntil: number | null }
   usage: {
     fromComputer: boolean // read the agents' own logs
+    disabledLogAgents?: AgentId[] // agents whose local log scanning is turned off
+    customLogPaths?: Partial<Record<AgentId, string[]>> // extra local log folders/files per agent
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
@@ -496,9 +528,12 @@ export interface SettingsFile {
   remoteDesktop: RemoteDesktopSettings
   // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
   shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
+  // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
+  hostWorkspaces: HostWorkspace[]
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
-  // the self-hosted mode, in which no process of this computer reaches them.
-  cloud: { enabled: boolean }
+  // the self-hosted mode, in which no process of this computer reaches them unless
+  // `marketplaceCatalog` opts in to anonymous read-only reads of the public Marketplace catalog.
+  cloud: { enabled: boolean; marketplaceCatalog: boolean }
   onboarding: OnboardingState
 }
 
@@ -766,6 +801,15 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   trae: 'TRAE_HOME',
 }
 
+/** The pets for New session's composer, in the order they are picked from and take turns in. */
+export const PETS = ['yu', 'axo', 'seal', 'bird', 'duck', 'jelly', 'horse', 'pearl'] as const
+export type Pet = (typeof PETS)[number]
+/** `daily` is a different one each day, by the computer's own date. */
+export const PET_CHOICES = [...PETS, 'daily'] as const
+export type PetChoice = (typeof PET_CHOICES)[number]
+export const isPetChoice = (value: unknown): value is PetChoice =>
+  PET_CHOICES.includes(value as PetChoice)
+
 /** The six classic selectable desktop app icons, in picker order. */
 export const CLASSIC_APP_ICONS = [
   'kettu',
@@ -815,6 +859,10 @@ export function isCodeSize(value: unknown): value is CodeSize {
 /** Where pinned projects and sessions appear when the sidebar shows multiple computers. */
 export const SIDEBAR_PINS_MODES = ['byHost', 'global'] as const
 export type SidebarPinsMode = (typeof SIDEBAR_PINS_MODES)[number]
+
+/** Where Bots appear when the sidebar shows multiple computers. */
+export const SIDEBAR_BOTS_MODES = ['byHost', 'global'] as const
+export type SidebarBotsMode = (typeof SIDEBAR_BOTS_MODES)[number]
 
 /** How this computer is labeled when it has no custom name. */
 export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
@@ -1110,6 +1158,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitleConstraints: '',
     thinkingTranslationModel: { mode: 'follow' },
     scratchRoot: null,
+    scratchSessionSubdirs: true,
   },
   thread: {
     outlineSummaries: true,
@@ -1140,6 +1189,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     colorTheme: BUILTIN_THEME_ID,
     themeMix: {},
     appIcon: 'kettu',
+    macSyncAppBundleIcon: false,
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
@@ -1153,11 +1203,15 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
+    showPet: true,
+    pet: 'yu',
+    sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
     sidebarPins: 'byHost',
+    sidebarBots: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
@@ -1186,6 +1240,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agents: {},
   addedAgents: [],
   disabledAgents: [],
+  agentOrder: [],
   proxy: { mode: 'environment' },
   agentProxies: {},
   terminal: { fontSize: 13, ctrlCopyPaste: false },
@@ -1196,6 +1251,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoFixMaxFailures: AUTOFIX_MAX_FAILURES,
   },
   mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
+  cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
@@ -1257,7 +1313,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
   shortcuts: { overrides: {}, toggleWindow: '' },
-  cloud: { enabled: true },
+  hostWorkspaces: [],
+  cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },
 }
 
@@ -1336,6 +1393,9 @@ export interface SettingsPatch {
       disabledTools?: string[]
     }
   } // off / disabledGroups / disabledTools 按需替换，external 按字段合并，未传入的字段保留现有值
+  cli?: {
+    agents?: Partial<CliAgentsSettings>
+  }
   // Each list is replaced whole, then its edit is applied; an edit is for a client that must not
   // overwrite what another changed meanwhile.
   marketplace?: {
@@ -1346,6 +1406,7 @@ export interface SettingsPatch {
     disabledBuiltinSkills?: string[]
   }
   disabledAgents?: AgentId[] // replaced whole
+  agentOrder?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one
   idleSessions?: Partial<SettingsFile['idleSessions']>
   workflow?: Partial<SettingsFile['workflow']>
@@ -1357,6 +1418,7 @@ export interface SettingsPatch {
   computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
   remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
+  hostWorkspaces?: HostWorkspace[] // replaced whole; kept local to this client
   cloud?: Partial<SettingsFile['cloud']>
   onboarding?: Partial<OnboardingState>
   usage?: Partial<SettingsFile['usage']>
@@ -1415,6 +1477,7 @@ export interface HostSettings {
   agentInstall?: SettingsFile['agentInstall']
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
+  agentOrder?: AgentId[]
   proxy: ProxySettings
   /** Active primary self-hosted relay URL when enabled, kept for compatibility. */
   ownRelayUrl?: string | null
@@ -1424,13 +1487,19 @@ export interface HostSettings {
   agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
+  cli?: CliSettings
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   bots?: BotGlobalSettings
-  usage: { fromComputer: boolean; limits?: SettingsFile['usage']['limits'] }
+  usage: {
+    fromComputer: boolean
+    limits?: SettingsFile['usage']['limits']
+    disabledLogAgents?: AgentId[]
+    customLogPaths?: Partial<Record<AgentId, string[]>>
+  }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
@@ -1453,8 +1522,10 @@ export interface HostSettings {
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI
   sessionTitleConstraints?: string // optional custom naming constraints appended to session title prompts
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
-  /** 无项目（Scratch）会话自定义默认根目录；缺省或 null 表示使用默认 scratch 目录。 */
+  /** Custom default root directory for no-project (scratch) sessions; omitted/null uses the default scratch root. */
   scratchRoot?: string | null
+  /** Whether new no-project sessions under a custom scratch root create isolated `scratch-*` subfolders; omitted/true means enabled. */
+  scratchSessionSubdirs?: boolean
   /** Configured side-panel terminal shell path (`terminal.shellPath`), or null for default. */
   terminalShellPath?: string | null
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
@@ -1462,8 +1533,24 @@ export interface HostSettings {
   // Kettu's download service may be asked, as for the harness compatibility manifest: off in
   // Local mode and with GitHub only as the download source.
   downloadService: boolean
+  /**
+   * Whether the public read-only Kettu Marketplace catalog may be queried from this host
+   * (`cloud.enabled || cloud.marketplaceCatalog`). Defaults to true when omitted.
+   */
+  marketplaceCatalog?: boolean
   /** Automatically apply low-risk Marketplace extension updates; defaults to true when omitted. */
   autoUpdateSafeExtensions?: boolean
+}
+
+/**
+ * Whether this computer may read the public Kettu Marketplace catalog: always when Kettu cloud
+ * is on, or in Local mode when the user turned on the anonymous read-only catalog switch.
+ */
+export function marketplaceCatalogEnabled(
+  cloud: Partial<SettingsFile['cloud']> | undefined,
+): boolean {
+  if (!cloud) return true
+  return cloud.enabled !== false || cloud.marketplaceCatalog === true
 }
 
 /** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */

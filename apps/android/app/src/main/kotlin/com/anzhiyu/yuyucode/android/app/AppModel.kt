@@ -183,6 +183,7 @@ import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.File
 import java.util.Locale
@@ -566,6 +567,7 @@ class AppModel(val context: Context) {
 
     init {
         YuyuStrings.currentLocale = _state.value.language
+        HostMessage.showsChinese = YuyuStrings::isChinese
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
@@ -757,6 +759,7 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
                         allowOnce = effectiveAllowOnce,
                         summary = cleanBody,
+                        summaryTemplate = attention.bodyTemplate,
                         isDestructive = isDestructive,
                         denyRequestId = denyRequestId,
                     )
@@ -3066,6 +3069,7 @@ class AppModel(val context: Context) {
                         LivePendingApproval(
                             allowOnce = null,
                             summary = base?.summary,
+                            summaryTemplate = base?.summaryTemplate,
                             isDestructive = true,
                             denyRequestId = base?.denyRequestId ?: cachedDestructive.permission.requestId,
                         )

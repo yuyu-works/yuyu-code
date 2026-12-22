@@ -30,6 +30,7 @@ export interface ViewClient {
     name: string,
     payload: unknown,
     deadline?: PluginDeadline,
+    invocation?: string,
   ): Promise<PluginHookReply>
 }
 

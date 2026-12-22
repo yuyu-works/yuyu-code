@@ -443,6 +443,45 @@ describe('NoticeEntry persisted host notice language switching', () => {
     expect(findElement(tree, (el) => el.type === AlertDescription)).not.toBeNull()
   })
 
+  it("words another computer's notice by its templates and keeps the text it cannot word", () => {
+    const limited: NoticeData = {
+      kind: 'notice',
+      id: 'e:limited',
+      severity: 'error',
+      cause: 'turn_failed',
+      title: 'Too many concurrent requests',
+      description:
+        'Codex hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry.\nHTTP 429',
+      after: null,
+      titleTemplate: { key: 'notice.concurrencyLimit.title' },
+      descriptionTemplate: {
+        key: 'notice.concurrencyLimit.description',
+        params: { agent: 'Codex', detail: 'HTTP 429' },
+      },
+    }
+    const shown = (entry: NoticeData) =>
+      findElement(renderNotice(entry), (el) => el.type === FailedTurnActions)?.props.error
+
+    applyLanguage('zh-CN')
+    expect(shown(limited)).toBe(
+      '并发请求超限\nCodex 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。\nHTTP 429',
+    )
+    applyLanguage('en')
+    expect(shown(limited)).toBe(`${limited.title}\n${limited.description}`)
+
+    // A computer newer than this window, and one from before the templates.
+    applyLanguage('zh-CN')
+    const { titleTemplate, descriptionTemplate, ...older } = limited
+    const newer: NoticeData = {
+      ...limited,
+      titleTemplate: { ...titleTemplate, key: 'notice.melted.title' as never },
+      descriptionTemplate: { ...descriptionTemplate!, params: { agent: 'Codex' } },
+    }
+    for (const entry of [older, newer]) {
+      expect(shown(entry)).toBe(`${limited.title}\n${limited.description}`)
+    }
+  })
+
   it('re-localizes legacy static persisted notices without noticeCopy and leaves unknown text verbatim', () => {
     const legacyDiskFull: NoticeData = {
       kind: 'notice',
