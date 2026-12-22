@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.absolutePadding
@@ -50,7 +51,6 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -72,25 +72,38 @@ private val KeyRowBackground = Color(0xFF1C1E23)
 private val KeyFill = Color(0xFF34373F)
 private val KeyShape = RoundedCornerShape(9.dp)
 
-/** Shows its [name], or the [icon] a Mac has for it, since fonts draw those four at very different sizes. */
-private class ModifierFace(val modifier: RemoteDesktopModifier, val name: String, val icon: YuyuIcon? = null)
+/** A key's name for a screen reader, and its [word] or [icon]. Fonts draw signs at very different sizes. */
+private class KeyFace(val name: String, val word: String = name, val icon: YuyuIcon? = null)
 
 /** The modifier keys as the computer's own keyboard shows them. */
-private fun modifierKeys(mac: Boolean): List<ModifierFace> = if (mac) {
+private fun modifierKeys(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
     listOf(
-        ModifierFace(RemoteDesktopModifier.META, YuyuStrings.t("Command"), YuyuIcon.KeyCommand),
-        ModifierFace(RemoteDesktopModifier.ALT, YuyuStrings.t("Option"), YuyuIcon.KeyOption),
-        ModifierFace(RemoteDesktopModifier.CTRL, YuyuStrings.t("Control"), YuyuIcon.KeyControl),
-        ModifierFace(RemoteDesktopModifier.SHIFT, YuyuStrings.t("Shift"), YuyuIcon.KeyShift),
+        RemoteDesktopModifier.META to KeyFace(YuyuStrings.t("Command"), icon = YuyuIcon.KeyCommand),
+        RemoteDesktopModifier.ALT to KeyFace(YuyuStrings.t("Option"), icon = YuyuIcon.KeyOption),
+        RemoteDesktopModifier.CTRL to KeyFace(YuyuStrings.t("Control"), icon = YuyuIcon.KeyControl),
+        RemoteDesktopModifier.SHIFT to KeyFace(YuyuStrings.t("Shift"), icon = YuyuIcon.KeyShift),
     )
 } else {
     listOf(
-        ModifierFace(RemoteDesktopModifier.CTRL, "Ctrl"),
-        ModifierFace(RemoteDesktopModifier.ALT, "Alt"),
-        ModifierFace(RemoteDesktopModifier.META, "Win"),
-        ModifierFace(RemoteDesktopModifier.SHIFT, "Shift"),
+        RemoteDesktopModifier.CTRL to KeyFace("Ctrl"),
+        RemoteDesktopModifier.ALT to KeyFace("Alt"),
+        RemoteDesktopModifier.SHIFT to KeyFace("Shift"),
+        RemoteDesktopModifier.META to KeyFace("Win"),
     )
 }
+
+private class PlainKey(val code: String, val face: KeyFace, val repeats: Boolean = false)
+
+private fun plainKeys(): List<PlainKey> = listOf(
+    PlainKey("Escape", KeyFace(YuyuStrings.t("Escape"), word = "Esc")),
+    PlainKey("Tab", KeyFace(YuyuStrings.t("Tab"), word = "Tab")),
+    PlainKey("Enter", KeyFace(YuyuStrings.t("Return"), icon = YuyuIcon.KeyReturn)),
+    PlainKey("Backspace", KeyFace(YuyuStrings.t("Backspace"), icon = YuyuIcon.KeyBackspace), repeats = true),
+    PlainKey("ArrowLeft", KeyFace(YuyuStrings.t("Left arrow"), icon = YuyuIcon.ArrowLeft), repeats = true),
+    PlainKey("ArrowUp", KeyFace(YuyuStrings.t("Up arrow"), icon = YuyuIcon.ArrowUp), repeats = true),
+    PlainKey("ArrowDown", KeyFace(YuyuStrings.t("Down arrow"), icon = YuyuIcon.ArrowDown), repeats = true),
+    PlainKey("ArrowRight", KeyFace(YuyuStrings.t("Right arrow"), icon = YuyuIcon.ArrowRight), repeats = true),
+)
 
 /**
  * Types on the computer through this device's keyboard. Its text goes straight over, and the keys it
@@ -177,31 +190,27 @@ internal fun RemoteDesktopKeyboard(
             .absolutePadding(left = insetLeft.dp, right = insetRight.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.KEY_GAP.dp),
-        ) {
-            for (face in modifierKeys(mac)) {
-                val modifier = face.modifier
-                ModifierKey(face, mode = modifiers.modeOf(modifier)) {
-                    val now = SystemClock.uptimeMillis()
-                    val (next, locked) = modifiers.onTimedTap(modifier, now, lastTapMs[modifier])
-                    lastTapMs[modifier] = if (locked) 0L else now
-                    haptics.toggle(next.isActive(modifier))
-                    onModifiersChange(next)
+        val modifierKeys = modifierKeys(mac)
+        val plainKeys = plainKeys()
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val keyWidth = keyWidth(maxWidth.value, modifierKeys.size + plainKeys.size)
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = RemoteDesktopMetrics.KEY_ROW_PADDING.dp),
+                horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.KEY_GAP.dp),
+            ) {
+                for ((modifier, face) in modifierKeys) {
+                    ModifierKey(face, keyWidth, mode = modifiers.modeOf(modifier)) {
+                        val now = SystemClock.uptimeMillis()
+                        val (next, locked) = modifiers.onTimedTap(modifier, now, lastTapMs[modifier])
+                        lastTapMs[modifier] = if (locked) 0L else now
+                        haptics.toggle(next.isActive(modifier))
+                        onModifiersChange(next)
+                    }
                 }
+                for (key in plainKeys) Key(key.face, keyWidth, key.repeats) { send(key.code, again = it) }
             }
-            Key("esc", YuyuStrings.t("Escape")) { send("Escape") }
-            Key("tab", YuyuStrings.t("Tab")) { send("Tab") }
-            Key("⏎", YuyuStrings.t("Return")) { send("Enter") }
-            Key("⌫", YuyuStrings.t("Backspace"), repeats = true) { send("Backspace", again = it) }
-            Key("←", YuyuStrings.t("Left arrow"), repeats = true) { send("ArrowLeft", again = it) }
-            Key("↑", YuyuStrings.t("Up arrow"), repeats = true) { send("ArrowUp", again = it) }
-            Key("↓", YuyuStrings.t("Down arrow"), repeats = true) { send("ArrowDown", again = it) }
-            Key("→", YuyuStrings.t("Right arrow"), repeats = true) { send("ArrowRight", again = it) }
         }
         val hide = YuyuStrings.t("Hide keyboard")
         Box(
@@ -225,7 +234,8 @@ internal fun RemoteDesktopKeyboard(
 
 @Composable
 private fun ModifierKey(
-    face: ModifierFace,
+    face: KeyFace,
+    width: Float,
     mode: StickyModifierMode,
     onTap: () -> Unit,
 ) {
@@ -236,8 +246,8 @@ private fun ModifierKey(
         StickyModifierMode.LOCKED -> YuyuStrings.t("Locked")
     }
     KeyCap(
-        label = face.name,
-        icon = face.icon,
+        face = face,
+        width = width,
         fill = if (active) DarkYuyuColors.switchOn else KeyFill,
         locked = mode == StickyModifierMode.LOCKED,
         modifier = Modifier
@@ -251,22 +261,23 @@ private fun ModifierKey(
 
 @Composable
 private fun Key(
-    label: String,
-    name: String,
-    repeats: Boolean = false,
+    face: KeyFace,
+    width: Float,
+    repeats: Boolean,
     onPress: (again: Boolean) -> Unit,
 ) {
     val currentPress by rememberUpdatedState(onPress)
     var held by remember { mutableStateOf(false) }
     KeyCap(
-        label = label,
+        face = face,
+        width = width,
         fill = if (held) DarkYuyuColors.switchOn else KeyFill,
         locked = false,
         modifier = if (repeats) {
             Modifier
                 .semantics {
                     role = Role.Button
-                    contentDescription = name
+                    contentDescription = face.name
                     onClick {
                         currentPress(false)
                         true
@@ -278,7 +289,7 @@ private fun Key(
         } else {
             Modifier
                 .clickable(role = Role.Button) { currentPress(false) }
-                .semantics { contentDescription = name }
+                .semantics { contentDescription = face.name }
         },
     )
 }
@@ -327,9 +338,9 @@ private suspend fun AwaitPointerEventScope.repeatWhileHeld(
 
 /** Drawn 44 dp high, and reacts to a finger over the whole 48. */
 @Composable
-private fun KeyCap(label: String, fill: Color, locked: Boolean, modifier: Modifier, icon: YuyuIcon? = null) {
+private fun KeyCap(face: KeyFace, width: Float, fill: Color, locked: Boolean, modifier: Modifier) {
     Box(
-        modifier = modifier.size(RemoteDesktopMetrics.KEY_WIDTH.dp, RemoteDesktopMetrics.MIN_TARGET.dp),
+        modifier = modifier.size(width.dp, RemoteDesktopMetrics.MIN_TARGET.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -340,17 +351,10 @@ private fun KeyCap(label: String, fill: Color, locked: Boolean, modifier: Modifi
                 .background(fill),
             contentAlignment = Alignment.Center,
         ) {
-            if (icon != null) {
-                YuyuIconView(icon = icon, size = 21.dp, tint = HudInk)
+            if (face.icon != null) {
+                YuyuIconView(icon = face.icon, size = 21.dp, tint = HudInk)
             } else {
-                Text(
-                    text = label,
-                    style = if (label.length > 1) YuyuType.buttonSmall else YuyuType.rowTitle,
-                    fontWeight = FontWeight.Medium,
-                    color = HudInk,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                Text(text = face.word, style = YuyuType.buttonSmall, color = HudInk, maxLines = 1, softWrap = false)
             }
             if (locked) {
                 Box(
