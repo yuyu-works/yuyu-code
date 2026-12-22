@@ -5,6 +5,7 @@ import {
   botChannelBadgeLabel,
   botChannelTitle,
   botTargetDisplayName,
+  isBotRequestInterrupted,
   isBotRequestWorking,
   standardBotLimits,
   wordedText,
@@ -31,6 +32,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 export interface BotToneStyle {
   ink: string;
@@ -163,7 +165,8 @@ export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: A
   const waiting = sorted.find((r: BotRequest): boolean => r.status === 'waiting_user');
   if (waiting !== undefined) {
     const detail = waiting.projectName.length === 0 ? waiting.title : `${waiting.projectName} · ${waiting.title}`;
-    return { prefix: s.needsApproval, text: detail, attention: true };
+    const prefix = isBotRequestInterrupted(waiting) ? personalAgentCopy(lang).statusInterrupted : s.needsApproval;
+    return { prefix, text: detail, attention: true };
   }
   const running = sorted.find((r: BotRequest): boolean => isBotRequestWorking(r.status));
   if (running !== undefined) {
@@ -467,6 +470,8 @@ export struct BotPluginIconTile {
 @Component
 export struct BotRequestStatusPill {
   @Prop status: BotRequestStatus;
+  /** A restart interrupted the work, so there is nothing to approve. */
+  @Prop interrupted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -498,7 +503,7 @@ export struct BotRequestStatusPill {
   }
 
   build() {
-    Text(botRequestStatusLabel(this.status, this.lang))
+    Text(this.interrupted ? personalAgentCopy(this.lang).statusInterrupted : botRequestStatusLabel(this.status, this.lang))
       .fontSize(scaledFont(11, this.textSizeIndex))
       .fontWeight(FontWeight.Medium)
       .fontColor(this.fg())

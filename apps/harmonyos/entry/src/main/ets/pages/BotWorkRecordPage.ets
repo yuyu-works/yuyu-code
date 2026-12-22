@@ -23,7 +23,6 @@ import {
   doneDayTitleText,
   relativeTimeText,
   requestEndTs,
-  requestStatusBadge,
   resolveDoneChatOrigin,
 } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
@@ -32,6 +31,7 @@ import { BotTaskDetailSheet } from '../components/BotTasksView';
 import { BotDetailEmptyStage } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 
 type RecordSourceFilter = 'all' | 'you' | 'channel' | 'webhook' | 'routine' | 'handoff';
 type RecordResultFilter = 'all' | 'delivered' | 'not_done' | 'active';
@@ -171,12 +171,12 @@ export struct BotWorkRecordPage {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
 
-      Text(requestStatusBadge(req.status, this.palette, this.lang()).text)
+      Text(botWorkStatusBadge(req.status, this.palette, this.lang(), req).text)
         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(requestStatusBadge(req.status, this.palette, this.lang()).ink)
+        .fontColor(botWorkStatusBadge(req.status, this.palette, this.lang(), req).ink)
         .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-        .backgroundColor(requestStatusBadge(req.status, this.palette, this.lang()).tint)
+        .backgroundColor(botWorkStatusBadge(req.status, this.palette, this.lang(), req).tint)
         .borderRadius(999);
     }
     .width('100%')

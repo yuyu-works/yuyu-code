@@ -19,6 +19,7 @@ import {
   containsArtifactLink,
   groupDoneBotRequestsByChat,
   groupDoneBotRequestsByDay,
+  isBotRequestInterrupted,
   parseMarkdown,
 } from '@yuyu/kit';
 import type {
@@ -35,7 +36,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { botHandoffAskedIn } from '../state/BotHelpers';
+import { botHandoffAskedIn, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -49,7 +50,6 @@ import {
   notDoneSingleSubtitleText,
   relativeTimeText,
   requestEndTs,
-  requestStatusBadge,
   resolveDoneChatOrigin,
 } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -67,6 +67,8 @@ import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 
 // MARK: Task Detail Modal Sheet
 
@@ -247,7 +249,7 @@ export struct BotTaskDetailSheet {
     // 0: Received, 1: Worktree, 2: Work, 3: Self-check, 4: Deliver
     if (req.status === 'delivered') return 4;
     if (req.delivery !== undefined) return 4;
-    if (req.status === 'waiting_user') return 3;
+    if (req.status === 'waiting_user') return isBotRequestInterrupted(req) ? 2 : 3;
     if (req.status === 'running') return 2;
     if (req.branch !== undefined && req.branch.length > 0) return 1;
     return 0;
@@ -352,12 +354,12 @@ export struct BotTaskDetailSheet {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
             .layoutWeight(1);
-          Text(requestStatusBadge(this.liveReq().status, this.palette, this.lang).text)
+          Text(botWorkStatusBadge(this.liveReq().status, this.palette, this.lang, this.liveReq()).text)
             .fontSize(scaledFont(11, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(requestStatusBadge(this.liveReq().status, this.palette, this.lang).ink)
+            .fontColor(botWorkStatusBadge(this.liveReq().status, this.palette, this.lang, this.liveReq()).ink)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor(requestStatusBadge(this.liveReq().status, this.palette, this.lang).tint)
+            .backgroundColor(botWorkStatusBadge(this.liveReq().status, this.palette, this.lang, this.liveReq()).tint)
             .borderRadius(999);
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
@@ -387,6 +389,13 @@ export struct BotTaskDetailSheet {
                 .padding(11)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(12);
+            }
+
+            if (isBotRequestInterrupted(this.liveReq())) {
+              Text(personalAgentCopy(this.lang).interruptedNote)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .width('100%');
             }
 
             this.ProgressTimeline(this.liveReq());
@@ -490,9 +499,9 @@ export struct BotTaskDetailSheet {
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontFamily(MONO_FONT_FAMILY)
                       .fontColor(this.palette.ink3);
-                    Text(requestStatusBadge(att.status, this.palette, this.lang).text)
+                    Text(botWorkStatusBadge(att.status, this.palette, this.lang, att).text)
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                      .fontColor(requestStatusBadge(att.status, this.palette, this.lang).ink);
+                      .fontColor(botWorkStatusBadge(att.status, this.palette, this.lang, att).ink);
                     Text(botRequestOneLineError(att) ?? relativeTimeText(requestEndTs(att), this.lang))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
@@ -526,8 +535,8 @@ export struct BotTaskDetailSheet {
                     .height(42)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk)
-                    .backgroundColor(this.palette.primaryBg)
+                    .fontColor(isBotRequestInterrupted(this.liveReq()) ? this.palette.ink : this.palette.primaryInk)
+                    .backgroundColor(isBotRequestInterrupted(this.liveReq()) ? this.palette.subtle : this.palette.primaryBg)
                     .borderRadius(12)
                     .onClick((): void => {
                       const fid = this.fullWorkSessionId();
@@ -557,6 +566,28 @@ export struct BotTaskDetailSheet {
               }
 
               Row({ space: 8 }) {
+                if (isBotRequestInterrupted(this.liveReq())) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isSpinning('retry')) {
+                        TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      } else {
+                        YuyuIcon({ icon: 'play', iconSize: 13, tint: this.palette.primaryInk });
+                      }
+                      Text(personalAgentCopy(this.lang).resumeAction)
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryInk);
+                    }
+                  }
+                    .layoutWeight(1)
+                    .height(40)
+                    .backgroundColor(this.palette.primaryBg)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.isBusy())
+                    .onClick((): void => { void this.runRetry(); });
+                }
+
                 if (this.liveReq().status === 'waiting_host' || this.liveReq().status === 'failed' ||
                   this.liveReq().status === 'expired' || this.liveReq().status === 'approval_timeout') {
                   Button({ type: ButtonType.Normal }) {
@@ -599,7 +630,8 @@ export struct BotTaskDetailSheet {
                       if (this.isSpinning('cancel')) {
                         TurnDots({ phase: 'chase', color: this.palette.dangerStrong, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                       }
-                      Text(botV2Strings(this.lang).stopAction)
+                      Text(isBotRequestInterrupted(this.liveReq())
+                        ? personalAgentCopy(this.lang).cancelTaskAction : botV2Strings(this.lang).stopAction)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.dangerStrong);
                     }
@@ -1223,12 +1255,12 @@ struct BotDoneIssuesSheet {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
 
-      Text(requestStatusBadge(req.status, this.palette, this.lang).text)
+      Text(botWorkStatusBadge(req.status, this.palette, this.lang, req).text)
         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(requestStatusBadge(req.status, this.palette, this.lang).ink)
+        .fontColor(botWorkStatusBadge(req.status, this.palette, this.lang, req).ink)
         .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-        .backgroundColor(requestStatusBadge(req.status, this.palette, this.lang).tint)
+        .backgroundColor(botWorkStatusBadge(req.status, this.palette, this.lang, req).tint)
         .borderRadius(999);
     }
     .width('100%')
@@ -1385,6 +1417,22 @@ export struct BotTasksView {
     );
   }
 
+  private async cancelSingle(req: BotRequest): Promise<void> {
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `cancel:${req.id}`,
+      async (): Promise<void> => {
+        await this.store.cancelBotRequest(this.hostId, req.id);
+      },
+      {
+        groupKey: `req:${req.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+        },
+      },
+    );
+  }
+
   private openSessionForRequest(req: BotRequest): void {
     if (req.sessionId !== undefined && req.sessionId.length > 0) {
       const th = (req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0)
@@ -1465,6 +1513,47 @@ export struct BotTasksView {
     .width('100%');
   }
 
+  /** What a job a restart interrupted reads as, and what can be done with it. */
+  @Builder
+  private InterruptedActions(req: BotRequest) {
+    Column({ space: 8 }) {
+      Text(`${personalAgentCopy(this.lang).statusInterrupted} · ${personalAgentCopy(this.lang).interruptedNote}`)
+        .fontSize(scaledFont(12, this.store.textSizeIndex))
+        .fontColor(this.palette.att);
+      Row({ space: 8 }) {
+        Row({ space: 4 }) {
+          if (this.isTaskSpinning(`retry:${req.id}`)) {
+            TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+          } else {
+            YuyuIcon({ icon: 'play', iconSize: 12, tint: this.palette.primaryInk });
+          }
+          Text(personalAgentCopy(this.lang).resumeAction)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk);
+        }
+        .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+        .backgroundColor(this.palette.primaryBg)
+        .borderRadius(9)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick((): void => { if (!this.isTaskBusy(`req:${req.id}`)) void this.retrySingle(req); });
+
+        Text(personalAgentCopy(this.lang).cancelTaskAction)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink2)
+          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(9)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => { if (!this.isTaskBusy(`req:${req.id}`)) void this.cancelSingle(req); });
+      }
+      .opacity(this.hostOnline() && !this.isTaskBusy(`req:${req.id}`) ? 1 : 0.45);
+    }
+    .padding({ top: 3 })
+    .alignItems(HorizontalAlign.Start);
+  }
+
   @Builder
   private RequestCard(req: BotRequest, trailingMode: 'none' | 'queue' | 'waiting_host' | 'done') {
     Row({ space: 10 }) {
@@ -1513,6 +1602,10 @@ export struct BotTasksView {
           .fontColor(this.palette.ink3)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
+
+        if (isBotRequestInterrupted(req)) {
+          this.InterruptedActions(req);
+        }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
@@ -1600,7 +1693,9 @@ export struct BotTasksView {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .maxLines(1);
-        Text(relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
+        Text(group === 'needsYou' && isBotHandoffCutOff(this.hostId, ho, this.store.botRequests)
+          ? `${personalAgentCopy(this.lang).statusInterrupted} · ${relativeTimeText(ho.createdAt, this.lang)}`
+          : relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.ink3);
       }

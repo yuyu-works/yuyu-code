@@ -1054,6 +1054,7 @@ export class AppStore {
   private sessionOutputsInFlight: Set<string> = new Set();
   private botAvatarPending: Set<string> = new Set();
   private botAskPending: Set<string> = new Set();
+  private botRetryPending: Map<string, Promise<BotRequest>> = new Map();
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
@@ -5421,7 +5422,22 @@ export class AppStore {
     return ok;
   }
 
-  async retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+  /**
+   * Runs a job again, or resumes one a restart interrupted. A second tap while the first is on its
+   * way waits for the same answer: the computer would refuse it.
+   */
+  retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+    const key = `${hostId}/${requestId}`;
+    const underWay = this.botRetryPending.get(key);
+    if (underWay !== undefined) return underWay;
+    const retry = this.sendBotRetry(hostId, requestId).finally((): void => {
+      this.botRetryPending.delete(key);
+    });
+    this.botRetryPending.set(key, retry);
+    return retry;
+  }
+
+  private async sendBotRetry(hostId: string, requestId: string): Promise<BotRequest> {
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.retryPendingBotRequest(requestId));
     if (res.botRequest === undefined) throw new Error('Missing request in response');
