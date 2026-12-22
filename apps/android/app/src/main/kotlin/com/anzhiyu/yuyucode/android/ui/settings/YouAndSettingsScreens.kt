@@ -925,11 +925,13 @@ internal fun AccountAvatarView(
     name: String,
     avatarUrl: String?,
     size: Dp,
+    accountId: String? = null,
 ) {
     AccountAvatar(
         name = name,
         avatarUrl = avatarUrl,
         size = size,
+        accountId = accountId,
     )
 }
 
@@ -1072,7 +1074,10 @@ fun YouScreen(
 
     // Refresh account profile and cache totals on launch.
     LaunchedEffect(Unit) {
-        launch { app.account.check() }
+        launch {
+            app.account.check()
+            app.refreshAccountAvatar(force = false, resetRetry = true)
+        }
         launch {
             totalStorageBytes = withContext(Dispatchers.IO) {
                 app.cacheSizeBytes("sessions") + app.cacheSizeBytes("artifacts") + app.cacheSizeBytes("favicons")
@@ -1744,6 +1749,7 @@ private fun YouSignedInAccountCard(
                 name = account.profile.displayName,
                 avatarUrl = account.profile.avatarUrl,
                 size = 54.dp,
+                accountId = account.profile.id,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
@@ -2306,6 +2312,7 @@ private fun AccountSettingsSubScreen(
         scope.launch {
             runCatching {
                 app.account.check()
+                scope.launch { app.refreshAccountAvatar(force = true, resetRetry = true, cancelInFlight = true) }
                 app.account.clients()
             }.onSuccess { list ->
                 clients = list
@@ -2388,6 +2395,7 @@ private fun AccountSettingsSubScreen(
                             name = signedIn.profile.displayName,
                             avatarUrl = signedIn.profile.avatarUrl,
                             size = 76.dp,
+                            accountId = signedIn.profile.id,
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(

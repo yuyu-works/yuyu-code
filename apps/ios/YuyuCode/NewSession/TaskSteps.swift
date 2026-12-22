@@ -98,22 +98,6 @@ struct WorkflowChipLabel: View {
   }
 }
 
-/// The workflow chosen for each project, kept on this device as the desktop keeps it, so New
-/// session in a project starts as it was left; a project not listed starts as Chat.
-struct WorkflowChoice {
-  private static let key = "workflowChoice"
-  private var chosen: [String: String] = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: String] ?? [:]
-
-  private static func key(host: String, project: String) -> String { "\(host)\n\(project)" }
-
-  func chosen(host: String, project: String) -> String? { chosen[Self.key(host: host, project: project)] }
-
-  mutating func choose(_ workflowId: String?, host: String, project: String) {
-    chosen[Self.key(host: host, project: project)] = workflowId
-    UserDefaults.standard.set(chosen, forKey: Self.key)
-  }
-}
-
 extension AppModel {
   /// Opens the task New session started, in place of New session itself.
   func openStarted(_ task: TaskRef) {

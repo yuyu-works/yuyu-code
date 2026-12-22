@@ -62,6 +62,7 @@ import {
   type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
+  type PermissionRequest,
   type PromptBlock,
   ForkSubagentUnsupportedError,
   RewindPointMissingError,
@@ -234,6 +235,7 @@ import {
   withGrokMode,
   type GrokMode,
 } from './grok-access'
+import { isTraeEdit, requestTraeEdit } from './trae-access'
 import {
   AGY_PROCESS_LOST_KEY,
   AUTO_MODE,
@@ -1225,19 +1227,22 @@ export class AcpConnection implements AgentConnection {
           ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ?? null
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
         let agyGrants: AgySessionGrants | undefined
+        let pluginChecked = false
 
         if (this.agy) {
           const rootId = this.agyRootOf(ctx.params.sessionId)
+          const isRequestedFullAccess = (current: AgyAccess | undefined): boolean =>
+            current?.switching === FULL_ACCESS ||
+            current?.pending === FULL_ACCESS ||
+            (current?.full === true && current.pending === null && current.switching === null)
+          const hasLiveAgyFullAccess = (): boolean =>
+            isRequestedFullAccess(this.agyAccess.get(rootId)) &&
+            (isOwnerDirectTarget(target) || target.isOwnerDelegatedFullAccess?.() === true)
           const access = this.agyAccess.get(rootId)
           const cwd = this.agyOpened.get(rootId)?.cwd ?? null
           // A root's pending or active mode cannot authorize a different target.
-          const requestedFullAccess =
-            access?.full === true ||
-            access?.pending === FULL_ACCESS ||
-            access?.switching === FULL_ACCESS
-          const fullAccess =
-            requestedFullAccess &&
-            (isOwnerDirectTarget(target) || target.isOwnerDelegatedFullAccess?.() === true)
+          const requestedFullAccess = isRequestedFullAccess(access)
+          const fullAccess = hasLiveAgyFullAccess()
           const autoMode = !requestedFullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
@@ -1301,8 +1306,11 @@ export class AcpConnection implements AgentConnection {
             }
           }
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
-            // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
+            // Respect PLUG-7: run permission plugin preflight before auto-allowing, then recheck
+            // target attachment, live mode, and authorization after async preflight returns.
+            let stillAllowed = true
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const { scope } = target.context()
               const shaped = fromAgy(asked)
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(shaped, this.naming, context)
@@ -1322,21 +1330,44 @@ export class AcpConnection implements AgentConnection {
                   ? { outcome: { outcome: 'cancelled' } }
                   : { outcome: { outcome: 'selected', optionId: picked.optionId } }
               }
+              if (
+                ctx.signal.aborted ||
+                this.targets.get(ctx.params.sessionId) !== target ||
+                target.context().scope !== scope
+              ) {
+                return { outcome: { outcome: 'cancelled' } }
+              }
+              pluginChecked = true
+              if (
+                (fullAccess && !hasLiveAgyFullAccess()) ||
+                (!fullAccess && autoMode && this.agyMode(ctx.params.sessionId) !== AUTO_MODE)
+              ) {
+                stillAllowed = false
+                agyDecision = null
+              }
             }
-            return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+            if (stillAllowed) {
+              return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+            }
           }
         }
 
-        // Grok 完全访问模式兜底：主路径已通过 `_x.ai/yolo_mode_changed` 在服务端关闭确认弹窗；
-        // 若旧版 Grok CLI 忽略扩展通知或出现切换竞态仍发来权限请求，遵守 PLUG-7 插件预检后自动放行。
         if (this.grok && allowOnceId !== null) {
-          const access = this.grokAccess.get(ctx.params.sessionId)
-          const grokFullAccess =
-            access !== undefined &&
-            !access.nativeMode &&
-            (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
-          if (grokFullAccess && isOwnerDirectTarget(target)) {
+          // Older Grok versions may still ask while switching modes.
+          const hasLiveGrokFullAccess = (): boolean => {
+            const current = this.grokAccess.get(ctx.params.sessionId)
+            return (
+              current !== undefined &&
+              !current.nativeMode &&
+              (current.mode === GROK_FULL_ACCESS_MODE ||
+                current.switchingTo === GROK_FULL_ACCESS_MODE) &&
+              isOwnerDirectTarget(target)
+            )
+          }
+          if (hasLiveGrokFullAccess()) {
+            let stillAllowed = true
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const { scope } = target.context()
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
               const { entryId, output } = mapPermissionToolCall(toolCall, context)
@@ -1355,8 +1386,19 @@ export class AcpConnection implements AgentConnection {
                   ? { outcome: { outcome: 'cancelled' } }
                   : { outcome: { outcome: 'selected', optionId: picked.optionId } }
               }
+              if (
+                ctx.signal.aborted ||
+                this.targets.get(ctx.params.sessionId) !== target ||
+                target.context().scope !== scope
+              ) {
+                return { outcome: { outcome: 'cancelled' } }
+              }
+              pluginChecked = true
+              stillAllowed = hasLiveGrokFullAccess()
             }
-            return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+            if (stillAllowed) {
+              return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+            }
           }
         }
 
@@ -1379,7 +1421,9 @@ export class AcpConnection implements AgentConnection {
             })
             if (ompDecision.action === 'allow' && allowOnceId !== null) {
               // Respect PLUG-7: even auto-allowed calls run installed permission plugin preflight.
+              let stillAllowed = true
               if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+                const { scope } = target.context()
                 const context = this.withPlatform(target.context())
                 const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
                 const { entryId, output } = mapPermissionToolCall(toolCall, context)
@@ -1398,8 +1442,29 @@ export class AcpConnection implements AgentConnection {
                     ? { outcome: { outcome: 'cancelled' } }
                     : { outcome: { outcome: 'selected', optionId: picked.optionId } }
                 }
+                if (
+                  ctx.signal.aborted ||
+                  this.targets.get(ctx.params.sessionId) !== target ||
+                  target.context().scope !== scope
+                ) {
+                  return { outcome: { outcome: 'cancelled' } }
+                }
+                pluginChecked = true
+                const currentOmp = this.ompAccess.get(ctx.params.sessionId)
+                const currentMode = currentOmp ? (currentOmp.switchingTo ?? currentOmp.mode) : null
+                if (
+                  !currentOmp ||
+                  currentOmp.nativeMode ||
+                  currentMode !== mode ||
+                  (mode === OMP_FULL_ACCESS_MODE && !isOwnerDirectTarget(target))
+                ) {
+                  stillAllowed = false
+                  ompDecision = null
+                }
               }
-              return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+              if (stillAllowed) {
+                return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+              }
             }
           }
         }
@@ -1487,23 +1552,29 @@ export class AcpConnection implements AgentConnection {
               : ompDecision?.action === 'ask'
                 ? ompDecision
                 : null
-          answer = await target.requestPermission(
-            {
-              toolCallId: ctx.params.toolCall.toolCallId,
-              toolEntryId: entryId,
-              output,
-              options,
-              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
-              ...(riskDecision
-                ? {
-                    risk: riskDecision.risk,
-                    ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
-                  }
-                : {}),
-              ...(autoReview ? { autoReview } : {}),
-            },
-            ctx.signal,
-          )
+          const request: PermissionRequest = {
+            toolCallId: ctx.params.toolCall.toolCallId,
+            toolEntryId: entryId,
+            output,
+            options,
+            ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+            ...(riskDecision
+              ? {
+                  risk: riskDecision.risk,
+                  ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
+                }
+              : {}),
+            ...(autoReview ? { autoReview } : {}),
+            ...(pluginChecked ? { pluginChecked: true as const } : {}),
+          }
+          answer = isTraeEdit(this.hooks.agentId, ctx.params.toolCall.kind)
+            ? await requestTraeEdit(
+                target,
+                request,
+                ctx.signal,
+                () => this.targets.get(ctx.params.sessionId) === target,
+              )
+            : await target.requestPermission(request, ctx.signal)
         } finally {
           this.agyWait?.onCardEnd(ctx.params.sessionId)
           this.ompWait?.onCardEnd(ctx.params.sessionId)
@@ -6969,6 +7040,7 @@ export class AcpConnection implements AgentConnection {
           ),
           description: message,
           after: agentEntryBefore(ctx.thread),
+          noticeCopy: { kind: 'antigravity_full_access_failed', full },
         })
         target.apply(out)
       }

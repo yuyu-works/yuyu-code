@@ -79,7 +79,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -101,7 +100,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1107,9 +1105,10 @@ private val AccountAvatarGradientTop = Color(0xFF3B4552)
 private val AccountAvatarGradientBottom = Color(0xFF1A212A)
 
 /**
- * Unified circular account avatar: renders a crisp photo when [avatarUrl] is present, backed by
- * Kettu's signature vertical slate gradient with uppercase initial or person glyph and a subtle
- * `0.5.dp` white rim.
+ * Unified circular account avatar: renders cached photos synchronously on frame 1, shows a
+ * neutral same-size placeholder on cold loads, retains the same account's current photo while a
+ * replacement loads, and falls back to the slate gradient initial or person glyph when absent or
+ * unavailable.
  */
 @Composable
 fun AccountAvatar(
@@ -1117,44 +1116,59 @@ fun AccountAvatar(
     avatarUrl: String?,
     size: Dp,
     modifier: Modifier = Modifier,
+    accountId: String? = null,
 ) {
+    val colors = Palette.colors
     val initial = name?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
-    val rimColor = Color.White.copy(alpha = 0.18f)
+    val attached = AccountAvatarRegistry.isAttached()
+    val state = AccountAvatarRegistry.resolve(rawUrl = avatarUrl, accountId = accountId)
+    val showNeutral = attached && (state is AccountAvatarDisplayState.Ready || state is AccountAvatarDisplayState.Loading)
+    val rimColor = if (attached && state is AccountAvatarDisplayState.Loading) {
+        colors.lineSubtle
+    } else {
+        Color.White.copy(alpha = 0.18f)
+    }
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(AccountAvatarGradientTop, AccountAvatarGradientBottom),
-                ),
+            .then(
+                if (showNeutral) {
+                    Modifier.background(colors.subtle)
+                } else {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(AccountAvatarGradientTop, AccountAvatarGradientBottom),
+                        ),
+                    )
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (initial != null) {
-            Text(
-                text = initial,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-            )
-        } else {
-            YuyuIconView(
-                icon = YuyuIcon.User,
-                size = size * 0.46f,
-                tint = Color.White,
-            )
+        if (!showNeutral) {
+            if (initial != null) {
+                Text(
+                    text = initial,
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            } else {
+                YuyuIconView(
+                    icon = YuyuIcon.User,
+                    size = size * 0.46f,
+                    tint = Color.White,
+                )
+            }
         }
-        if (!avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUrl,
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-            )
-        }
+        AccountAvatarPhoto(
+            avatarUrl = avatarUrl,
+            contentDescription = name,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
+            accountId = accountId,
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()

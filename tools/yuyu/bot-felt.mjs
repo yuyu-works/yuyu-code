@@ -21,6 +21,7 @@ const CHROME = process.argv[2] ?? '/Applications/Google Chrome.app/Contents/MacO
 const yuyu = `${ROOT}src/renderer/src/features/bots/yuyu/`
 const IOS = `${ROOT}apps/ios/YuyuCode/Resources/Assets.xcassets/BotFelt`
 const ANDROID = `${ROOT}apps/android/app/src/main/assets/bot-felt`
+const HARMONYOS = `${ROOT}apps/harmonyos/entry/src/main/resources/rawfile/bot-felt`
 
 const transpile = (file) =>
   ts.transpileModule(readFileSync(`${yuyu}${file}`, 'utf8'), {
@@ -154,8 +155,10 @@ const info = { author: 'xcode', version: 1 }
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`
 rmSync(IOS, { recursive: true, force: true })
 rmSync(ANDROID, { recursive: true, force: true })
+rmSync(HARMONYOS, { recursive: true, force: true })
 mkdirSync(IOS, { recursive: true })
 mkdirSync(ANDROID, { recursive: true })
+mkdirSync(HARMONYOS, { recursive: true })
 writeFileSync(`${IOS}/Contents.json`, json({ info }))
 let bytes = 0
 for (const [preset, felt] of Object.entries(felts)) {
@@ -170,6 +173,7 @@ for (const [preset, felt] of Object.entries(felts)) {
       json({ images: [{ filename: name, idiom: 'universal' }], info }),
     )
     writeFileSync(`${ANDROID}/${name}`, png)
+    writeFileSync(`${HARMONYOS}/${name}`, png)
     bytes += png.length
   }
 }

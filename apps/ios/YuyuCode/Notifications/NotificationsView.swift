@@ -348,7 +348,7 @@ enum NotificationKind: CaseIterable, Identifiable {
 
   var id: Self { self }
 
-  var title: String { String(localized: name) }
+  var title: String { String(shown: name) }
 
   var name: LocalizedStringResource {
     switch self {

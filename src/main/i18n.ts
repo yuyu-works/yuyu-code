@@ -70,6 +70,10 @@ void i18n.init({
 export const t = i18n.getFixedT(null, 'main')
 /** The same words in English, for logs. */
 export const tEnglish = i18n.getFixedT('en', 'main')
+/** Translates `main` strings in a specific locale without switching the global main locale. */
+export function tForLocale(lng: Locale): typeof t {
+  return i18n.getFixedT(lng, 'main')
+}
 export const islandT = i18n.getFixedT(null, 'island')
 /** Kettu's own MCP tools by what they do, as the thread names them. */
 export const kettuToolT = i18n.getFixedT(null, 'session', 'kettuTool')

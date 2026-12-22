@@ -62,6 +62,15 @@ class YuyuNotificationManager(
 
         private const val LIVE_NOTIFICATION_ID = 90001
 
+        /** Returns the localized (name, description) pair for themed variants of known channels. */
+        internal fun localizedThemedChannelCopy(channelId: String): Pair<String, String>? = when {
+            channelId.startsWith("${CHANNEL_ATTENTION}_") ->
+                YuyuStrings.t("Needs your answer") to YuyuStrings.t("Permission approvals, questions, and plan reviews")
+            channelId.startsWith("${CHANNEL_UPDATES}_") ->
+                YuyuStrings.t("Session updates") to YuyuStrings.t("Finished turns and errors")
+            else -> null
+        }
+
         /** 计算指定会话独立通知的稳定 ID，便于快捷操作后精准撤回。 */
         fun sessionNotificationId(hostId: String, sessionId: String): Int =
             "$hostId:$sessionId".hashCode()
@@ -120,6 +129,10 @@ class YuyuNotificationManager(
     @Volatile
     var onCancelLiveUpdates: (() -> Unit)? = null
 
+    /** Optional hook invoked when background keep-alive preference changes. */
+    @Volatile
+    var onKeepAlivePreferenceChanged: (() -> Unit)? = null
+
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
     var enabled: Boolean
         get() = prefs.getBoolean("notificationsEnabled", true)
@@ -155,6 +168,7 @@ class YuyuNotificationManager(
             if (!value) {
                 YuyuKeepAliveService.stop(context)
             }
+            onKeepAlivePreferenceChanged?.invoke()
         }
 
     /** Registers notification channels, isolating the API 36+ promoted channel from the legacy channel. */
@@ -192,6 +206,17 @@ class YuyuNotificationManager(
             }
         }
         nm.createNotificationChannels(channels)
+        // Re-localize any already-created themed sound channels in place without touching custom audio.
+        runCatching {
+            nm.notificationChannels.forEach { existing ->
+                val copy = localizedThemedChannelCopy(existing.id) ?: return@forEach
+                if (existing.name?.toString() != copy.first || existing.description != copy.second) {
+                    existing.name = copy.first
+                    existing.description = copy.second
+                    nm.createNotificationChannel(existing)
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             LiveUpdatesController.ensureChannel(context)
         }
@@ -214,7 +239,8 @@ class YuyuNotificationManager(
         val (soundUri, tag) = soundInfo
         val nm = context.getSystemService(NotificationManager::class.java) ?: return defaultChannelId
         val themedChannelId = "${defaultChannelId}_$tag"
-        if (nm.getNotificationChannel(themedChannelId) == null) {
+        val existing = nm.getNotificationChannel(themedChannelId)
+        if (existing == null) {
             // Prune outdated themed channels for this base channel + scenario without disturbing sibling scenarios.
             val prefix = "${defaultChannelId}_kettu-theme-${scenario.wireValue}-"
             runCatching {
@@ -236,6 +262,10 @@ class YuyuNotificationManager(
             runCatching { nm.createNotificationChannel(channel) }.onFailure {
                 return defaultChannelId
             }
+        } else if (existing.name?.toString() != channelTitle || existing.description != channelDescription) {
+            existing.name = channelTitle
+            existing.description = channelDescription
+            runCatching { nm.createNotificationChannel(existing) }
         }
         return themedChannelId
     }
@@ -889,6 +919,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onRetryUpdateDownload: (() -> Unit)? = null
+
+        @Volatile
+        var onKeepAliveStoppedByUser: (() -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -904,6 +937,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (intent.action == YuyuKeepAliveService.ACTION_STOP_BROADCAST) {
             YuyuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(YuyuKeepAliveService.NOTIFICATION_ID) }
+            val hook = onKeepAliveStoppedByUser
+            if (hook != null) {
+                hook.invoke()
+            } else {
+                (context.applicationContext as? YuyuApplication)?.appModel?.onKeepAliveStoppedByUser()
+            }
             return
         }
         if (intent.action == AppUpdateDownloadService.ACTION_CANCEL_BROADCAST) {

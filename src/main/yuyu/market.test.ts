@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MarketCall } from '@shared/market-publish'
+import { setLocale } from '../i18n'
 import type { Fetch } from '../market-api'
 import { guardedMarketCall } from './market'
 
@@ -21,6 +22,10 @@ const disabled = { ...enabled, publishing: false }
 const base = 'https://example.test'
 
 describe('the Marketplace publishing gate', () => {
+  afterEach(() => {
+    setLocale('en')
+  })
+
   it.each(PUBLISHING)('allows $kind with an explicit grant', async (call) => {
     const listing = {
       id: 'abcdefgh23',
@@ -147,5 +152,38 @@ describe('the Marketplace publishing gate', () => {
     )
     expect('result' in answer).toBe(true)
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('localizes publishing refusal messages in en and zh-CN', async () => {
+    const runRefused = () =>
+      guardedMarketCall(
+        { kind: 'delete', id: 'abcdefgh23' },
+        {
+          base,
+          revokePublishing: vi.fn(),
+          account: () => disabled,
+          fetch: vi.fn<Fetch>(),
+          withToken: vi.fn(),
+          signedOut: () => false,
+        },
+      )
+
+    setLocale('en')
+    expect(await runRefused()).toEqual({
+      error: {
+        code: 'refused',
+        status: null,
+        message: 'Publishing is off for this account.',
+      },
+    })
+
+    setLocale('zh-CN')
+    expect(await runRefused()).toEqual({
+      error: {
+        code: 'refused',
+        status: null,
+        message: '此账号未开启发布功能。',
+      },
+    })
   })
 })

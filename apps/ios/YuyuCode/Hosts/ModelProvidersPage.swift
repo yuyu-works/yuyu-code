@@ -284,8 +284,7 @@ struct ModelProviderDetailPage: View {
   @State private var testing = false
   @State private var lastTest: ProviderTestResult?
   @State private var refreshingBalance = false
-  @State private var syncingModels = false
-  @State private var syncPreview: ProviderSyncModelsResult?
+  @State private var modelSync = ProviderModelSyncState()
   @State private var showKeySheet = false
   @State private var showEditSheet = false
   @State private var showAddModelSheet = false
@@ -347,13 +346,8 @@ struct ModelProviderDetailPage: View {
         Task { await updateModelContext(modelId: model.id, contextWindow: newWindow) }
       }
     }
-    .sheet(
-      item: Binding(
-        get: { syncPreview.map { SyncPreviewBox(result: $0) } },
-        set: { if $0 == nil { syncPreview = nil } }
-      )
-    ) { box in
-      ProviderModelSyncSheet(host: host, provider: provider, syncResult: box.result) { updated in
+    .sheet(item: $modelSync.preview) { preview in
+      ProviderModelSyncSheet(host: host, provider: provider, syncResult: preview.result) { updated in
         apply(updated)
       }
     }
@@ -549,7 +543,7 @@ struct ModelProviderDetailPage: View {
           Task { await syncModels() }
         } label: {
           HStack(spacing: 4) {
-            if syncingModels {
+            if modelSync.isSyncing {
               ProgressView().controlSize(.mini)
             } else {
               Image(icon: .refresh).font(Typography.icon(13))
@@ -560,7 +554,7 @@ struct ModelProviderDetailPage: View {
           .foregroundStyle(Palette.primaryInk)
         }
         .buttonStyle(.plain)
-        .disabled(syncingModels)
+        .disabled(!modelSync.canStartSync)
 
         Button {
           showAddModelSheet = true
@@ -791,11 +785,14 @@ struct ModelProviderDetailPage: View {
   }
 
   private func syncModels() async {
-    syncingModels = true
-    defer { syncingModels = false }
+    guard modelSync.beginSync() else { return }
     do {
-      syncPreview = try await host.client.syncProviderModels(provider.id)
+      let result = try await host.client.syncProviderModels(provider.id)
+      modelSync.finishSync(with: result)
+    } catch is CancellationError {
+      modelSync.failSync()
     } catch {
+      modelSync.failSync()
       failure = error.localizedDescription
     }
   }
@@ -846,11 +843,6 @@ struct ModelProviderDetailPage: View {
       }
     }
   }
-}
-
-private struct SyncPreviewBox: Identifiable {
-  let id = UUID()
-  let result: ProviderSyncModelsResult
 }
 
 // MARK: 3-Step Add Model Provider Sheet
@@ -1174,7 +1166,7 @@ private struct AddModelProviderSheet: View {
                   }
                 }
                 if let ctx = model.contextWindow, ctx > 0 {
-                  Text(verbatim: "\(ProviderFormat.contextTokens(ctx)) context")
+                  Text("\(ProviderFormat.contextTokens(ctx)) context", tableName: "Yuyu")
                     .font(Typography.facts)
                     .foregroundStyle(Palette.ink3)
                 }
@@ -1679,6 +1671,7 @@ private struct ProviderModelSyncSheet: View {
   }
 
   private func applySync() async {
+    guard !applying else { return }
     applying = true
     defer { applying = false }
     do {

@@ -14,7 +14,22 @@ import {
 } from '@shared/remote/push'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { DeviceStore } from './devices'
-import { DeviceNotifications } from './notifications'
+import { DeviceNotifications, parseAttention } from './notifications'
+
+it('keeps a valid template but ignores malformed parameters without losing the legacy body', () => {
+  const attention = { kind: 'permission', sessionId: 's1', title: 'Chat', body: 'Asks: Ready?' }
+  const bodyTemplate = { key: 'attention.asks', params: { question: 'Ready?' } }
+  expect(parseAttention({ ...attention, bodyTemplate })).toMatchObject({
+    ...attention,
+    bodyTemplate,
+  })
+  const parsed = parseAttention({
+    ...attention,
+    bodyTemplate: { ...bodyTemplate, params: { question: ['Ready?'] } },
+  })
+  expect(parsed?.bodyTemplate).toBeUndefined()
+  expect(parsed?.body).toBe(attention.body)
+})
 
 const APNS_TOKEN = 'a1'.repeat(32)
 const START_TOKEN = 'b2'.repeat(32)

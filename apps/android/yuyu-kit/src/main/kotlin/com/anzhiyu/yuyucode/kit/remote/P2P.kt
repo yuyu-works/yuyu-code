@@ -84,10 +84,14 @@ enum class P2pChannelLabel(val rawValue: String) {
     }
 }
 
-/** Structured failure reason surfaced when a P2P punch fails or is rejected. */
+/**
+ * Structured failure reason surfaced when a P2P punch fails or is rejected. [NO_STUN] is this
+ * device's own finding that it had no STUN servers, so only devices on one network can meet.
+ */
 enum class P2pFailureReason(val rawValue: String) {
     SYMMETRIC_NAT("symmetric_nat"),
     UDP_BLOCKED("udp_blocked"),
+    NO_STUN("no_stun"),
     TIMEOUT("timeout"),
     ICE_FAILED("ice_failed"),
     RATE_LIMITED("rate_limited"),
@@ -432,7 +436,8 @@ object P2PValidation {
      * - Multiple distinct external `(ip, port)` mappings for the same local `(raddr, rport)` base
      *   indicate Endpoint-Dependent Mapping ([P2pFailureReason.SYMMETRIC_NAT]).
      * - Zero `srflx` candidates when STUN servers were configured indicates UDP egress is blocked
-     *   ([P2pFailureReason.UDP_BLOCKED]).
+     *   ([P2pFailureReason.UDP_BLOCKED]); with none configured, no device off this network can be
+     *   reached ([P2pFailureReason.NO_STUN]), which is no timeout or ICE failure of the network's making.
      * - Otherwise returns [fallback] ([P2pFailureReason.TIMEOUT] or [P2pFailureReason.ICE_FAILED]).
      */
     fun diagnoseNatFromCandidates(
@@ -442,7 +447,7 @@ object P2PValidation {
     ): P2pFailureReason {
         val srflx = localCandidates.mapNotNull(::parseSrflxCandidate)
         if (srflx.isEmpty()) {
-            return if (hadStunServers) P2pFailureReason.UDP_BLOCKED else fallback
+            return if (hadStunServers) P2pFailureReason.UDP_BLOCKED else P2pFailureReason.NO_STUN
         }
         val mappedByBase = HashMap<String, MutableSet<String>>()
         for (cand in srflx) {
@@ -994,7 +999,7 @@ class PeerOffer(
                     }
                 }
             }
-            is P2pMessage.Close -> fail(message.reason ?: P2pFailureReason.CLOSED, notifyPeer = false)
+            is P2pMessage.Close -> fail(peerReason(message.reason ?: P2pFailureReason.CLOSED), notifyPeer = false)
             is P2pMessage.Offer -> Unit
         }
     }
@@ -1350,6 +1355,19 @@ class PeerOffer(
             fallback = P2pFailureReason.ICE_FAILED,
         )
         fail(reason, notifyPeer = true)
+    }
+
+    /**
+     * The host's reason for ending an attempt as this device tells it. Without STUN servers here, a
+     * timeout or ICE failure there most likely means the devices are on different networks, which P2P
+     * cannot cross without them.
+     */
+    private fun peerReason(reason: P2pFailureReason): P2pFailureReason {
+        if (synchronized(lock) { hadStunServers }) return reason
+        return when (reason) {
+            P2pFailureReason.TIMEOUT, P2pFailureReason.ICE_FAILED -> P2pFailureReason.NO_STUN
+            else -> reason
+        }
     }
 
     private fun fail(reason: P2pFailureReason, notifyPeer: Boolean) {

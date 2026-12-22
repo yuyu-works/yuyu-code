@@ -26,6 +26,13 @@
       "stability": "trial",
       "platform": 2,
       "type": "YuyuPagesCapability"
+    },
+    "yuyu.profiles@1": {
+      "since": "unreleased",
+      "stability": "trial",
+      "platform": 2,
+      "type": "PlatformProfile",
+      "host": "desktop"
     }
   },
   "components": {
@@ -196,6 +203,25 @@
     }
   },
   "policies": {
+    "marketplace.review": {
+      "since": "unreleased",
+      "stability": "trial",
+      "activation": "builtInPublicKey",
+      "withoutKey": "platform1Only",
+      "domain": "yuyu.market.plugin.v1",
+      "status": "approved",
+      "scope": "version",
+      "officialExempt": false,
+      "algorithm": "Ed25519",
+      "digests": ["packageSha256", "manifestSha256"],
+      "rollback": "reject"
+    },
+    "development.reload": {
+      "since": "unreleased",
+      "stability": "trial",
+      "addedAccess": "reinstall",
+      "optionalGrants": "reset"
+    },
     "optionalPermissions": {
       "since": "unreleased",
       "stability": "trial",
@@ -224,6 +250,25 @@
       "stability": "trial",
       "scope": "window",
       "maxInvalidatesPerSecond": 2
+    },
+    "yuyu.profiles.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "scope": "installation",
+      "limit": "platform.profileInstances"
+    },
+    "yuyu.profiles.manage": {
+      "since": "unreleased",
+      "stability": "trial",
+      "scope": "installation",
+      "confirmation": "localProtectedWindow"
+    },
+    "yuyu.settings.secret": {
+      "since": "unreleased",
+      "stability": "trial",
+      "scope": "installation",
+      "require": { "access": "read" },
+      "limit": "settings.secretBytes"
     }
   },
   "permissions": {
@@ -572,6 +617,27 @@
       "since": "unreleased",
       "stability": "trial",
       "permission": "yuyu.pages"
+    },
+    "yuyu.profiles.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.profiles.use",
+      "args": "ProfileListInput",
+      "result": "ProfileRow[]"
+    },
+    "yuyu.profiles.manage": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.profiles.use",
+      "args": "ProfileManageInput",
+      "result": "ProfilePending"
+    },
+    "yuyu.settings.secret": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null,
+      "args": "ProfileSecretInput",
+      "result": "string | null"
     }
   },
   "events": {
@@ -1605,6 +1671,7 @@
         "pages": 8,
         "sidebar": 1,
         "profiles": 8,
+        "profileInstances": 32,
         "operations": 8,
         "idChars": 32,
         "mediaItems": 14,

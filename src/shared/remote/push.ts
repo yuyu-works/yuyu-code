@@ -20,6 +20,7 @@
 // of the host's Ed25519 public key in base32. A device checks S against the key the host gave it
 // over the channel, which hashes to that id.
 
+import type { NotificationTemplates } from '../message-templates'
 import { currentPrimitives, type KeyPair } from './primitives'
 import { decodeRelayBytes, encodeRelayBytes, relayOrigin, type RelayKey } from './relay'
 import {
@@ -445,7 +446,7 @@ export type PushEvent =
   | { kind: 'activity' }
 
 /** The content of an envelope, as UTF-8 JSON. */
-export type PushContent = {
+export type PushContent = NotificationTemplates & {
   v: 1
   /** The host's id. */
   host: string

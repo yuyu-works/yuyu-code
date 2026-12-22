@@ -136,6 +136,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -626,6 +627,15 @@ fun ArtifactViewerScreen(
         }
     }
 
+    val exportKind: ArtifactKind? = when (payload) {
+        is ViewerPayload.Document -> ArtifactKind.DOCUMENT
+        is ViewerPayload.Slides -> ArtifactKind.SLIDES
+        is ViewerPayload.Sheet -> ArtifactKind.SHEET
+        is ViewerPayload.Board -> ArtifactKind.CANVAS
+        is ViewerPayload.Page -> if (summary?.kind == ArtifactKind.CANVAS) ArtifactKind.CANVAS else ArtifactKind.WEB
+        is ViewerPayload.Unreadable, null -> summary?.kind
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -640,6 +650,7 @@ fun ArtifactViewerScreen(
             viewingEarlier = viewingEarlier,
             payload = payload,
             summary = summary,
+            exportKind = exportKind,
             desktopView = desktopView,
             showDocumentSource = showDocumentSource,
             activeSheet = activeSheet,
@@ -674,7 +685,8 @@ fun ArtifactViewerScreen(
                 app.showToast(YuyuStrings.t("Copied link"))
             },
             onExportFormat = { fmt ->
-                if (!exporting) {
+                val targetKind = exportKind
+                if (!exporting && targetKind != null) {
                     exporting = true
                     scope.launch {
                         exportAndShareArtifact(
@@ -683,7 +695,11 @@ fun ArtifactViewerScreen(
                             artifactId = artifactId,
                             title = titleText,
                             version = shownVersion,
+                            kind = targetKind,
                             format = fmt,
+                            entryPath = (payload as? ViewerPayload.Page)?.entryPath ?: ArtifactPaths.ENTRY,
+                            runtimeScript = runtimeScript,
+                            fileCache = fileCache,
                         ).onFailure { err ->
                             app.showToast(err.message ?: YuyuStrings.t("Failed"))
                         }
@@ -991,6 +1007,7 @@ private fun ArtifactViewerTopBar(
     viewingEarlier: Boolean,
     payload: ViewerPayload?,
     summary: ArtifactSummary?,
+    exportKind: ArtifactKind?,
     desktopView: Boolean,
     showDocumentSource: Boolean,
     activeSheet: ViewerSheetKind?,
@@ -1022,13 +1039,6 @@ private fun ArtifactViewerTopBar(
     val isDeleted = summary?.deletedAt != null
     val isPublished = publishedRecord != null
     val publishedAccess = publishedRecord?.openTo
-    val exportKind = summary?.kind ?: when (payload) {
-        is ViewerPayload.Document -> ArtifactKind.DOCUMENT
-        is ViewerPayload.Slides -> ArtifactKind.SLIDES
-        is ViewerPayload.Sheet -> ArtifactKind.SHEET
-        is ViewerPayload.Board -> ArtifactKind.CANVAS
-        else -> ArtifactKind.WEB
-    }
     val copyPathValue = summary?.copyablePath()
 
     Column(
@@ -1258,7 +1268,7 @@ private fun ArtifactViewerTopBar(
                             onOpenVersions()
                         },
                     )
-                    if (!isDeleted) {
+                    if (!isDeleted && exportKind != null) {
                         exportFormatsForKind(exportKind).forEach { fmt ->
                             DropdownMenuItem(
                                 text = {
@@ -3841,7 +3851,7 @@ private fun VersionsBottomSheet(
                     .heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(versions, key = { it.version }) { ver ->
+                items(LazyListKeyUtils.deduplicateByKey(versions) { it.version }, key = { it.version }) { ver ->
                     val selected = ver.version == shownVersion
                     val authorSummary = ver.author?.let { host.sessionSummary(it) }
                     Row(
@@ -4047,7 +4057,8 @@ private fun CommentsBottomSheet(
                         )
                     }
                 }
-                itemsIndexed(openThreads, key = { _, t -> t.id }) { idx, thread ->
+                val uniqueOpenThreads = LazyListKeyUtils.deduplicateByKey(openThreads) { it.id }
+                itemsIndexed(uniqueOpenThreads, key = { _, t -> "open:${t.id}" }) { idx, thread ->
                     CommentThreadRow(
                         host = host,
                         thread = thread,
@@ -4081,11 +4092,12 @@ private fun CommentsBottomSheet(
                     )
                 }
                 if (showResolved) {
-                    itemsIndexed(resolvedThreads, key = { _, t -> "res_${t.id}" }) { idx, thread ->
+                    val uniqueResolvedThreads = LazyListKeyUtils.deduplicateByKey(resolvedThreads) { it.id }
+                    itemsIndexed(uniqueResolvedThreads, key = { _, t -> "res:${t.id}" }) { idx, thread ->
                         CommentThreadRow(
                             host = host,
                             thread = thread,
-                            number = openThreads.size + idx + 1,
+                            number = uniqueOpenThreads.size + idx + 1,
                             replying = false,
                             replyDraft = "",
                             onReplyDraftChange = {},
@@ -4291,7 +4303,8 @@ private fun CommentThreadRow(
     ) {
         CommentPinBadge(number = number, resolved = thread.isResolved)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val anchorText = remember(thread.anchor) {
+            val langVersion = LocalLanguageVersion.current
+            val anchorText = remember(thread.anchor, langVersion) {
                 val p = thread.anchor.page?.let { it.name ?: YuyuStrings.tf("Page %lld", it.number) }
                 val snippet = thread.anchor.text.takeIf { it.isNotBlank() }?.let { ArtifactComments.snippet(it) }
                 listOfNotNull(p, snippet).joinToString(" › ")
@@ -4845,14 +4858,27 @@ fun sharingFailureText(error: Throwable): String {
         return error.message ?: YuyuStrings.t("Something went wrong. Try again.")
     }
     val text = when (error.reason) {
+        "network" -> "The sharing service could not be reached. Check your connection and try again."
+        "signed_out" -> "Sign in to Kettu to publish."
+        "other_account" -> "This page was published with another account."
         "storage_full" -> "Your Kettu cloud storage is full. Unpublish a page to free space, then try again."
+        "page_too_large" -> "This page is too large to publish to Kettu."
         "taken_down" -> "Kettu took this page down, so it can no longer be updated. Unpublish it to free its space."
         "sharing_suspended" ->
             "Sharing was stopped for this account, so it cannot publish and its pages cannot be opened. If this is a mistake, write to yu@anzhiyu.com."
         "sharing_disabled" -> "Page sharing is closed for now. Try again later."
         "unsupported_file" ->
             "This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again."
-        else -> return error.detailMessage ?: error.reason
+        "rate_limited" -> "Too many publishes in a short time. Try again in a few minutes."
+        "not_found" -> "The page is no longer online. Publish it again."
+        "invalid_token" -> "Cloudflare refused the API token. Check it in Settings › Sharing."
+        "no_subdomain" -> "The account has no workers.dev subdomain. Choose one in Cloudflare's dashboard."
+        "worker_limit" -> "The account already has 100 Workers, the most its plan allows. Unpublish one first."
+        "no_account" -> "Connect a Cloudflare account in Settings › Sharing."
+        "encryption" -> "The system cannot encrypt the API token, so it was not saved."
+        "unavailable" -> "The host did not answer. Try again in a moment."
+        else -> return error.detailMessage?.takeIf { it.isNotBlank() }
+            ?: error.reason.ifBlank { YuyuStrings.t("Something went wrong. Try again.") }
     }
     return YuyuStrings.t(text)
 }

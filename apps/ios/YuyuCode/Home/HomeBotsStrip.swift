@@ -1,5 +1,6 @@
 import YuyuKit
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Local persistence key for the collapsed state of the Home Bots strip.
@@ -20,10 +21,10 @@ struct HomeBotsStrip: View {
   /// Optional override for selecting a Bot (e.g. iPad sidebar opening a Bot beside the sidebar).
   var onOpenBot: ((BotRef) -> Void)?
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @AppStorage(HomeBotOrder.key) private var saved = ""
   @AppStorage(HomeBotsStripStorage.collapsedKey) private var collapsed = false
   @State private var idleCleanupOpen = false
-  @State private var drag = BotDragSession()
 
   var body: some View {
     let bots = HomeBotOrder.ordered(
@@ -33,6 +34,8 @@ struct HomeBotsStrip: View {
     let onlineHosts = hosts.filter { $0.state.isConnected }
     let creator = onlineHosts.first
     let idleBots = computeIdleBots(from: bots)
+    let themeGeneration = ThemeStore.shared.generation
+    let localeIdentifier = ShownLanguage.locale.identifier
     let waitingTotal = bots.reduce(0) { sum, item in
       let count = max(item.bot.needsYouCount, item.host.waitingBotWorkCount(for: item.bot.id))
       if count > 0 { return sum + count }
@@ -44,33 +47,49 @@ struct HomeBotsStrip: View {
         header(count: bots.count, waiting: waitingTotal, onlineHosts: onlineHosts)
 
         if !collapsed {
-          ScrollView(.horizontal) {
+          if !bots.isEmpty {
+            HomeBotsCollectionStrip(
+              bots: bots,
+              several: several,
+              savedOrder: saved,
+              themeGeneration: themeGeneration,
+              localeIdentifier: localeIdentifier,
+              dynamicTypeSize: dynamicTypeSize,
+              app: app,
+              onOpenBot: { item in
+                openBot(item)
+              },
+              onStartNewChat: { item in
+                startNewChat(for: item)
+              },
+              onOpenTasks: { item in
+                app.open(.botPanel(BotPanelRoute(hostId: item.host.id, botId: item.bot.id, tab: .tasks)))
+              },
+              onTogglePause: { item in
+                item.host.setBotPaused(item.bot.id, paused: !item.bot.paused)
+              },
+              onOpenSettings: { item in
+                app.open(.botSettings(BotSettingsRoute(hostId: item.host.id, botId: item.bot.id, tab: .brain)))
+              },
+              onPersistOrder: { next in
+                saved = next
+              }
+            )
+          } else if !onlineHosts.isEmpty {
             HStack(alignment: .top, spacing: 6) {
-              ForEach(bots) { item in
-                tile(item, shown: bots)
-              }
-              if bots.isEmpty, !onlineHosts.isEmpty {
-                newBotTile(onlineHosts: onlineHosts)
-              }
+              newBotTile(onlineHosts: onlineHosts)
+              Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 2)
-            .onDrop(
-              of: [UTType.plainText],
-              delegate: BotStripContainerDropDelegate(session: drag)
-            )
           }
-          .scrollIndicators(.hidden)
 
           if !idleBots.isEmpty {
             idleBanner(idleBots)
           }
         }
       }
-      .onChange(of: collapsed) { drag.end() }
-      .onChange(of: hosts.map(\.id)) { drag.end() }
-      .onDisappear { drag.end() }
       .sheet(isPresented: $idleCleanupOpen) {
         HomeBotsStripIdleSheet(items: idleBots)
       }
@@ -194,97 +213,12 @@ struct HomeBotsStrip: View {
     }
   }
 
-  @ViewBuilder private func tile(_ item: HostBot, shown: [HostBot]) -> some View {
-    let isDragging = drag.draggingId == item.id
-    let isDropTarget = drag.dropTargetId == item.id && drag.draggingId != item.id
-    let base = Button {
-      drag.end()
-      let ref = BotRef(hostId: item.host.id, botId: item.bot.id)
-      if let onOpenBot {
-        onOpenBot(ref)
-      } else {
-        app.open(ref)
-      }
-    } label: {
-      HomeBotsStripTile(
-        item: item,
-        showCornerOS: several,
-        isDragging: isDragging,
-        isDropTarget: isDropTarget
-      )
-    }
-    .buttonStyle(.plain)
-
-    if shown.count > 1 {
-      // Attach `.onDrag` before `.contextMenu` so UIKit's context menu lift hands off cleanly
-      // into dragging when the finger moves, while holding still opens the preview peek + menu.
-      base
-        .onDrag {
-          drag.begin(item.id)
-        } preview: {
-          HomeBotsStripTile(item: item, showCornerOS: several)
-            .padding(6)
-        }
-        .contextMenu {
-          menu(item)
-        } preview: {
-          HomeBotsStripPeek(item: item)
-            .environment(app)
-        }
-        .onDrop(
-          of: [UTType.plainText],
-          delegate: BotStripDropDelegate(
-            targetId: item.id,
-            allBots: shown,
-            session: drag,
-            saved: $saved
-          )
-        )
+  private func openBot(_ item: HostBot) {
+    let ref = BotRef(hostId: item.host.id, botId: item.bot.id)
+    if let onOpenBot {
+      onOpenBot(ref)
     } else {
-      base
-        .contextMenu {
-          menu(item)
-        } preview: {
-          HomeBotsStripPeek(item: item)
-            .environment(app)
-        }
-    }
-  }
-
-  @ViewBuilder private func menu(_ item: HostBot) -> some View {
-    let live = item.host.state.isConnected
-    Section {
-      Button {
-        let ref = BotRef(hostId: item.host.id, botId: item.bot.id)
-        if let onOpenBot { onOpenBot(ref) } else { app.open(ref) }
-      } label: {
-        Label("Open Bot", image: .chat)
-      }
-      Button {
-        startNewChat(for: item)
-      } label: {
-        Label("New chat", image: .newSession)
-      }
-      .disabled(!live)
-      Button {
-        app.open(.botPanel(BotPanelRoute(hostId: item.host.id, botId: item.bot.id, tab: .tasks)))
-      } label: {
-        Label("Tasks", image: .taskDaily)
-      }
-    }
-    Section {
-      Button {
-        item.host.setBotPaused(item.bot.id, paused: !item.bot.paused)
-      } label: {
-        Label(item.bot.paused ? "Resume" : "Pause", image: item.bot.paused ? .play : .pause)
-      }
-      .disabled(!live)
-      Button {
-        app.open(.botSettings(BotSettingsRoute(hostId: item.host.id, botId: item.bot.id, tab: .brain)))
-      } label: {
-        Label("Bot settings", image: .settings)
-      }
-      .disabled(!live)
+      app.open(ref)
     }
   }
 
@@ -293,7 +227,7 @@ struct HomeBotsStrip: View {
       if let result = try? await item.host.newBotChat(item.bot.id) {
         app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: result.chatId)))
       } else {
-        app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
+        openBot(item)
       }
     }
   }
@@ -358,52 +292,211 @@ struct HomeBotsStrip: View {
   }
 }
 
-/// Shared drag-and-drop session state for horizontal Bot strips so active slot, drop target,
-/// anti-jitter swap cooldown, and cancel/drop-outside cleanup stay synchronized.
+/// Shared drag-and-drop session controller for horizontal Bot strips so active slot, drop target,
+/// anti-jitter swap cooldown, and drag end/cancel/scene-lifecycle cleanup stay synchronized without
+/// relying solely on `NSItemProvider.deinit`.
 @Observable
 final class BotDragSession {
-  var draggingId: String?
-  var dropTargetId: String?
-  private var lastSwapTargetId: String?
-  private var lastSwapTime: TimeInterval = 0
+  /// Bot ID currently rendering the translucent dashed drag placeholder (`nil` until an actual
+  /// drag session activates, so long-press context menus never leave stuck placeholders).
+  private(set) var draggingId: String?
+  /// Currently highlighted target Bot ID during an active drag.
+  private(set) var dropTargetId: String?
+  @ObservationIgnored private var state = BotDragState()
+  @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+
+  isolated deinit {
+    cleanupTask?.cancel()
+    cleanupTask = nil
+  }
+
+  /// Whether a local Bot drag (prepared or active) can be accepted by strip drop targets.
+  var canAcceptDrop: Bool { state.canAcceptDrop }
 
   func begin(_ botId: String) -> NSItemProvider {
-    draggingId = botId
-    dropTargetId = nil
-    lastSwapTargetId = nil
-    lastSwapTime = 0
-    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    let (token, transition) = state.begin(botId: botId)
+    apply(transition)
     return BotDragItemProvider(botId: botId) { [weak self] in
       Task { @MainActor [weak self] in
-        self?.endIfActive(botId)
+        self?.providerDidDeallocate(token: token)
       }
     }
   }
 
-  func recordSwap(to targetId: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-    if lastSwapTargetId == targetId, now - lastSwapTime < 0.16 {
-      return false
-    }
-    lastSwapTargetId = targetId
-    lastSwapTime = now
-    return true
+  func dragSessionDidActivate() {
+    apply(state.markSessionActive())
   }
 
-  func endIfActive(_ botId: String) {
-    guard draggingId == botId else { return }
-    end()
+  func dropEnteredTile(_ targetId: String) -> String? {
+    let (movingBotId, transition) = state.dropEnteredTile(targetId)
+    apply(transition)
+    return movingBotId
+  }
+
+  func dropUpdatedTile(_ targetId: String) -> Bool {
+    let (accepted, transition) = state.dropUpdatedTile(targetId)
+    apply(transition)
+    return accepted
+  }
+
+  func dropExitedTile(_ targetId: String) {
+    apply(state.dropExitedTile(targetId))
+  }
+
+  func dropEnteredContainer() {
+    apply(state.dropEnteredContainer())
+  }
+
+  func dropUpdatedContainer() -> Bool {
+    let (accepted, transition) = state.dropUpdatedContainer()
+    apply(transition)
+    return accepted
+  }
+
+  func dropExitedContainer() {
+    apply(state.dropExitedContainer())
+  }
+
+  func performDrop() -> Bool {
+    let (handled, transition) = state.performDrop()
+    apply(transition)
+    return handled
+  }
+
+  func recordSwap(to targetId: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    state.recordSwap(to: targetId, now: now)
+  }
+
+  func contextMenuDidAppear() {
+    apply(state.contextMenuDidAppear())
+  }
+
+  func contextMenuDidDisappear() {
+    apply(state.contextMenuDidDisappear())
+  }
+
+  func scrollDidBegin() {
+    apply(state.scrollDidBegin())
+  }
+
+  func scenePhaseChanged(isActive: Bool) {
+    apply(state.scenePhaseChanged(isActive: isActive))
+  }
+
+  func reconcileVisibleBots(_ visibleBotIds: [String]) {
+    apply(state.reconcileVisibleBots(visibleBotIds))
   }
 
   func end() {
-    draggingId = nil
-    dropTargetId = nil
-    lastSwapTargetId = nil
-    lastSwapTime = 0
+    apply(state.end())
+  }
+
+  private func providerDidDeallocate(token: BotDragState.Token) {
+    apply(state.providerDidDeallocate(token: token))
+  }
+
+  private func expire(token: BotDragState.Token) {
+    if state.activeToken == token {
+      cleanupTask = nil
+    }
+    apply(state.expire(token: token))
+  }
+
+  private func apply(_ transition: BotDragState.Transition) {
+    if transition.didActivateDrag {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    let nextDragging = state.visibleDraggingId
+    if draggingId != nextDragging {
+      draggingId = nextDragging
+    }
+    let nextTarget = state.dropTargetId
+    if dropTargetId != nextTarget {
+      dropTargetId = nextTarget
+    }
+    switch transition.cleanup {
+    case .unchanged:
+      break
+    case .cancel:
+      cleanupTask?.cancel()
+      cleanupTask = nil
+    case .schedule(let token, let delay):
+      cleanupTask?.cancel()
+      cleanupTask = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled else { return }
+        self?.expire(token: token)
+      }
+    }
   }
 }
 
-/// Process-local drag item provider whose deallocation clears active drag state even when the
-/// user cancels the drag or drops outside the Bot strip.
+/// Observes SwiftUI drag session phase transitions on iOS 27+ so drag end/cancel clears state
+/// immediately even when a drag is cancelled or dropped outside the Bot strip.
+struct BotDragLifecycleObserver: ViewModifier {
+  let session: BotDragSession
+
+  #if compiler(>=6.4)
+    @ViewBuilder
+    func body(content: Content) -> some View {
+      if #available(iOS 27.0, *) {
+        content.onDragSessionUpdated { dragSession in
+          switch dragSession.phase {
+          case .initial:
+            break
+          case .active:
+            session.dragSessionDidActivate()
+          case .ending, .ended, .dataTransferCompleted:
+            session.end()
+          @unknown default:
+            break
+          }
+        }
+      } else {
+        content
+      }
+    }
+  #else
+    func body(content: Content) -> some View {
+      content
+    }
+  #endif
+}
+
+/// Observes SwiftUI drop session lifecycle on iOS 27+ so exiting or ending a drop clears strip
+/// drag visuals promptly.
+struct BotDropLifecycleObserver: ViewModifier {
+  let session: BotDragSession
+
+  #if compiler(>=6.4)
+    @ViewBuilder
+    func body(content: Content) -> some View {
+      if #available(iOS 27.0, *) {
+        content.onDropSessionUpdated { dropSession in
+          switch dropSession.phase {
+          case .entering, .active:
+            break
+          case .exiting:
+            session.dropExitedContainer()
+          case .ended, .dataTransferCompleted:
+            session.end()
+          @unknown default:
+            break
+          }
+        }
+      } else {
+        content
+      }
+    }
+  #else
+    func body(content: Content) -> some View {
+      content
+    }
+  #endif
+}
+
+/// Process-local drag item provider whose token-guarded deallocation acts as a secondary fallback
+/// cleanup if a drag ends outside the Bot strip.
 private nonisolated final class BotDragItemProvider: NSItemProvider, @unchecked Sendable {
   private let onEnd: @Sendable () -> Void
 
@@ -426,12 +519,11 @@ struct BotStripDropDelegate: DropDelegate {
   @Binding var saved: String
 
   func validateDrop(info: DropInfo) -> Bool {
-    session.draggingId != nil
+    session.canAcceptDrop
   }
 
   func dropEntered(info: DropInfo) {
-    guard let moving = session.draggingId, moving != targetId else { return }
-    session.dropTargetId = targetId
+    guard let moving = session.dropEnteredTile(targetId), moving != targetId else { return }
     guard session.recordSwap(to: targetId) else { return }
     // Re-evaluate against the latest saved order so rapid multi-tile drags never use a stale snapshot.
     let current = HomeBotOrder.ordered(allBots, saved: saved)
@@ -443,19 +535,15 @@ struct BotStripDropDelegate: DropDelegate {
   }
 
   func dropUpdated(info: DropInfo) -> DropProposal? {
-    DropProposal(operation: session.draggingId != nil ? .move : .cancel)
+    DropProposal(operation: session.dropUpdatedTile(targetId) ? .move : .cancel)
   }
 
   func dropExited(info: DropInfo) {
-    if session.dropTargetId == targetId {
-      session.dropTargetId = nil
-    }
+    session.dropExitedTile(targetId)
   }
 
   func performDrop(info: DropInfo) -> Bool {
-    guard session.draggingId != nil else { return false }
-    session.end()
-    return true
+    session.performDrop()
   }
 }
 
@@ -465,17 +553,23 @@ struct BotStripContainerDropDelegate: DropDelegate {
   let session: BotDragSession
 
   func validateDrop(info: DropInfo) -> Bool {
-    session.draggingId != nil
+    session.canAcceptDrop
+  }
+
+  func dropEntered(info: DropInfo) {
+    session.dropEnteredContainer()
   }
 
   func dropUpdated(info: DropInfo) -> DropProposal? {
-    DropProposal(operation: session.draggingId != nil ? .move : .cancel)
+    DropProposal(operation: session.dropUpdatedContainer() ? .move : .cancel)
+  }
+
+  func dropExited(info: DropInfo) {
+    session.dropExitedContainer()
   }
 
   func performDrop(info: DropInfo) -> Bool {
-    guard session.draggingId != nil else { return false }
-    session.end()
-    return true
+    session.performDrop()
   }
 }
 
@@ -486,8 +580,6 @@ struct BotStripContainerDropDelegate: DropDelegate {
 private struct HomeBotsStripTile: View {
   let item: HostBot
   let showCornerOS: Bool
-  var isDragging = false
-  var isDropTarget = false
 
   private var bot: BotView { item.bot }
   private var host: HostModel { item.host }
@@ -522,16 +614,7 @@ private struct HomeBotsStripTile: View {
         showStatusDot: false
       )
       .grayscale(bot.paused ? 1 : 0)
-      .opacity(isDragging ? 0.35 : (faded ? 0.5 : 1))
-      .overlay {
-        if isDragging {
-          RoundedRectangle(cornerRadius: 15, style: .continuous)
-            .strokeBorder(Palette.control.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-        } else if isDropTarget {
-          RoundedRectangle(cornerRadius: 15, style: .continuous)
-            .strokeBorder(Palette.control, lineWidth: 2)
-        }
-      }
+      .opacity(faded ? 0.5 : 1)
       .overlay(alignment: .topTrailing) {
         topRightStatus(asks: asks, runs: runs, waitsOfflineHost: waitsOfflineHost)
       }
@@ -548,20 +631,16 @@ private struct HomeBotsStripTile: View {
       Text(verbatim: bot.name)
         .font(Typography.scaled(12.5, asks ? .medium : .regular, relativeTo: .caption))
         .foregroundStyle(asks ? Palette.att : Palette.ink2)
-        .opacity(isDragging ? 0.45 : 1)
         .lineLimit(1)
         .frame(maxWidth: 66)
     }
     .frame(width: 68)
-    .scaleEffect(isDragging ? 0.94 : (isDropTarget ? 1.04 : 1))
-    .animation(.snappy(duration: 0.18), value: isDragging)
-    .animation(.snappy(duration: 0.18), value: isDropTarget)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
       showCornerOS ? Text(verbatim: "\(bot.name), \(host.displayName)") : Text(verbatim: bot.name)
     )
-    .accessibilityValue(stateLabel(asks: asks, runs: runs, waitsOfflineHost: waitsOfflineHost))
+    .accessibilityValue(Self.accessibilityStateText(for: item).map { Text(verbatim: $0) } ?? Text(verbatim: ""))
   }
 
   @ViewBuilder private func topRightStatus(asks: Bool, runs: Bool, waitsOfflineHost: Bool) -> some View {
@@ -586,13 +665,770 @@ private struct HomeBotsStripTile: View {
     }
   }
 
-  private func stateLabel(asks: Bool, runs: Bool, waitsOfflineHost: Bool) -> Text {
-    if asks { return Text("Needs you") }
-    if runs { return Text("Running") }
-    if bot.paused { return Text("Paused") }
-    if bot.unread { return Text("Done") }
-    if waitsOfflineHost { return Text("Waiting for a computer") }
-    return Text(verbatim: "")
+  static func accessibilityStateText(for item: HostBot) -> String? {
+    let bot = item.bot
+    let host = item.host
+    let asks = bot.needsYouCount > 0 || bot.status == .needsYou || host.waitingBotWorkCount(for: bot.id) > 0
+    let runs = bot.activeCount > 0 || bot.status == .running
+    let waitsOfflineHost = bot.pendingHostCount > 0
+    if asks { return String(localized: "Needs you") }
+    if runs { return String(localized: "Running") }
+    if bot.paused { return String(localized: "Paused") }
+    if bot.unread { return String(localized: "Done") }
+    if waitsOfflineHost { return String(localized: "Waiting for a computer") }
+    return nil
+  }
+}
+
+/// Layout metrics for the UIKit-bridged horizontal Bots strip.
+private enum HomeBotsCollectionMetrics {
+  static let tileWidth: CGFloat = 68
+  static let itemSpacing: CGFloat = 6
+  static let horizontalInset: CGFloat = 14
+  static let topPadding: CGFloat = 8
+  static let bottomPadding: CGFloat = 2
+  static let avatarSize: CGFloat = 54
+  static let avatarNameSpacing: CGFloat = 5
+
+  static func itemHeight() -> CGFloat {
+    let font = Typography.system(12.5, .medium, like: .caption1)
+    let sampleHeight = ceil(("Ag中" as NSString).size(withAttributes: [.font: font]).height)
+    let labelHeight = max(ceil(font.lineHeight), sampleHeight)
+    return topPadding + avatarSize + avatarNameSpacing + labelHeight + bottomPadding
+  }
+}
+
+/// Horizontal flow layout that flips item order automatically in RTL locales.
+private final class HomeBotsFlowLayout: UICollectionViewFlowLayout {
+  override var flipsHorizontallyInOppositeLayoutDirection: Bool { true }
+}
+
+/// Custom cell for a single Bot tile inside `HomeBotsCollectionStrip`, overriding
+/// `accessibilityActivate()` so VoiceOver double-tap always opens the Bot cleanly.
+private final class HomeBotTileCell: UICollectionViewCell {
+  var onAccessibilityActivate: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundConfiguration = .clear()
+    clipsToBounds = false
+    contentView.clipsToBounds = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func accessibilityActivate() -> Bool {
+    guard let onAccessibilityActivate else {
+      return super.accessibilityActivate()
+    }
+    onAccessibilityActivate()
+    return true
+  }
+}
+
+/// Strip-scoped local drag payload so `UICollectionViewDropDelegate` only accepts drags started
+/// within the same Bots strip instance.
+private final class BotStripDragToken {
+  let stripId: UUID
+  let botId: String
+
+  init(stripId: UUID, botId: String) {
+    self.stripId = stripId
+    self.botId = botId
+  }
+}
+
+/// UIKit-bridged horizontal `UICollectionView` for `HomeBotsStrip`.
+///
+/// Hosting each Bot tile in an independent `UICollectionView` keeps per-tile context menus and
+/// drag-and-drop isolated from the enclosing SwiftUI `List` row (which otherwise hoists SwiftUI
+/// `.contextMenu` and `.onDrag` to the row cell and binds them to `bots[0]`).
+private struct HomeBotsCollectionStrip: UIViewRepresentable {
+  let bots: [HostBot]
+  let several: Bool
+  let savedOrder: String
+  let themeGeneration: Int
+  let localeIdentifier: String
+  let dynamicTypeSize: DynamicTypeSize
+  let app: AppModel
+  let onOpenBot: (HostBot) -> Void
+  let onStartNewChat: (HostBot) -> Void
+  let onOpenTasks: (HostBot) -> Void
+  let onTogglePause: (HostBot) -> Void
+  let onOpenSettings: (HostBot) -> Void
+  let onPersistOrder: (String) -> Void
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(parent: self)
+  }
+
+  func makeUIView(context: Context) -> UICollectionView {
+    let height = HomeBotsCollectionMetrics.itemHeight()
+    let layout = HomeBotsFlowLayout()
+    layout.scrollDirection = .horizontal
+    layout.minimumLineSpacing = HomeBotsCollectionMetrics.itemSpacing
+    layout.minimumInteritemSpacing = 0
+    layout.sectionInset = UIEdgeInsets(
+      top: 0,
+      left: HomeBotsCollectionMetrics.horizontalInset,
+      bottom: 0,
+      right: HomeBotsCollectionMetrics.horizontalInset
+    )
+    layout.itemSize = CGSize(width: HomeBotsCollectionMetrics.tileWidth, height: height)
+
+    let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+    collectionView.backgroundColor = .clear
+    collectionView.showsHorizontalScrollIndicator = false
+    collectionView.showsVerticalScrollIndicator = false
+    collectionView.alwaysBounceHorizontal = true
+    collectionView.alwaysBounceVertical = false
+    collectionView.isDirectionalLockEnabled = true
+    collectionView.contentInsetAdjustmentBehavior = .never
+    collectionView.allowsSelection = true
+    collectionView.allowsMultipleSelection = false
+    collectionView.clipsToBounds = true
+    collectionView.dragInteractionEnabled = bots.count > 1
+    collectionView.reorderingCadence = .immediate
+    collectionView.delegate = context.coordinator
+    collectionView.dragDelegate = context.coordinator
+    collectionView.dropDelegate = context.coordinator
+
+    context.coordinator.configureDataSource(for: collectionView)
+    context.coordinator.sync(from: self, into: collectionView, itemHeight: height)
+    return collectionView
+  }
+
+  func updateUIView(_ collectionView: UICollectionView, context: Context) {
+    let height = HomeBotsCollectionMetrics.itemHeight()
+    context.coordinator.sync(from: self, into: collectionView, itemHeight: height)
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UICollectionView, context: Context) -> CGSize? {
+    let height = HomeBotsCollectionMetrics.itemHeight()
+    let idealWidth =
+      CGFloat(bots.count) * HomeBotsCollectionMetrics.tileWidth
+      + CGFloat(max(0, bots.count - 1)) * HomeBotsCollectionMetrics.itemSpacing
+      + HomeBotsCollectionMetrics.horizontalInset * 2
+    return CGSize(width: proposal.width ?? idealWidth, height: height)
+  }
+
+  final class Coordinator: NSObject, UICollectionViewDelegateFlowLayout, UICollectionViewDragDelegate,
+    UICollectionViewDropDelegate
+  {
+    private struct TileRenderState: Equatable {
+      let bot: BotView
+      let hostDisplayName: String
+      let hostInfo: HostInfo
+      let hostConnected: Bool
+      let hostOffline: Bool
+      let waitingBotWorkCount: Int
+      let showCornerOS: Bool
+      let themeGeneration: Int
+      let localeIdentifier: String
+      let dynamicTypeSize: DynamicTypeSize
+      let index: Int
+      let totalCount: Int
+    }
+
+    private let stripId = UUID()
+    private var parent: HomeBotsCollectionStrip
+    private var bots: [HostBot] = []
+    private var botsById: [String: HostBot] = [:]
+    private var savedOrder: String = ""
+    private var renderStates: [String: TileRenderState] = [:]
+    private var itemHeight: CGFloat = HomeBotsCollectionMetrics.itemHeight()
+    private var hasAppliedInitialSnapshot = false
+    private var isDragging = false
+    private var pendingSyncAfterDrag = false
+    private var lastDropDestinationItem: Int?
+    private weak var collectionView: UICollectionView?
+    private var dataSource: UICollectionViewDiffableDataSource<Int, String>?
+
+    init(parent: HomeBotsCollectionStrip) {
+      self.parent = parent
+    }
+
+    func configureDataSource(for collectionView: UICollectionView) {
+      self.collectionView = collectionView
+      let registration = UICollectionView.CellRegistration<HomeBotTileCell, String> {
+        [weak self, weak collectionView] cell, indexPath, botId in
+        guard let self, let collectionView, let item = self.botsById[botId] else { return }
+        self.configureCell(cell, for: item, at: indexPath, in: collectionView)
+      }
+      dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) {
+        collectionView, indexPath, botId in
+        collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: botId)
+      }
+    }
+
+    func sync(from parent: HomeBotsCollectionStrip, into collectionView: UICollectionView, itemHeight: CGFloat) {
+      self.parent = parent
+      self.collectionView = collectionView
+      self.savedOrder = parent.savedOrder
+
+      if self.itemHeight != itemHeight {
+        self.itemHeight = itemHeight
+        if let layout = collectionView.collectionViewLayout as? UICollectionViewFlowLayout {
+          layout.itemSize = CGSize(width: HomeBotsCollectionMetrics.tileWidth, height: itemHeight)
+          layout.invalidateLayout()
+        }
+      }
+
+      let dragAllowed = parent.bots.count > 1
+      if collectionView.dragInteractionEnabled != dragAllowed {
+        collectionView.dragInteractionEnabled = dragAllowed
+      }
+
+      if isDragging {
+        let incomingIds = Set(parent.bots.map(\.id))
+        let currentIds = Set(dataSource?.snapshot().itemIdentifiers ?? [])
+        for item in parent.bots {
+          botsById[item.id] = item
+        }
+        if incomingIds == currentIds {
+          pendingSyncAfterDrag = true
+          return
+        }
+      }
+
+      applyIncomingBots(parent.bots, to: collectionView, animatingDifferences: hasAppliedInitialSnapshot)
+    }
+
+    private func applyIncomingBots(
+      _ incomingBots: [HostBot],
+      to collectionView: UICollectionView,
+      animatingDifferences: Bool
+    ) {
+      guard let dataSource else { return }
+      let nextIds = incomingBots.map(\.id)
+      let nextById = Dictionary(incomingBots.map { ($0.id, $0) }) { first, _ in first }
+      let nextStates = buildRenderStates(for: incomingBots)
+      let previousSnapshot = dataSource.snapshot()
+      let previousIds = previousSnapshot.itemIdentifiers
+      let previousStates = renderStates
+
+      bots = incomingBots
+      botsById = nextById
+      renderStates = nextStates
+
+      let changedIds = nextIds.filter { id in
+        previousStates[id] != nextStates[id]
+      }
+
+      if !hasAppliedInitialSnapshot {
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(nextIds, toSection: 0)
+        dataSource.apply(snapshot, animatingDifferences: false)
+        hasAppliedInitialSnapshot = true
+        return
+      }
+
+      if nextIds != previousIds {
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(nextIds, toSection: 0)
+        let previousSet = Set(previousIds)
+        let toReconfigure = changedIds.filter { previousSet.contains($0) }
+        if !toReconfigure.isEmpty {
+          snapshot.reconfigureItems(toReconfigure)
+        }
+        dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+      } else if !changedIds.isEmpty {
+        var snapshot = previousSnapshot
+        snapshot.reconfigureItems(changedIds)
+        dataSource.apply(snapshot, animatingDifferences: false)
+      }
+    }
+
+    private func buildRenderStates(for items: [HostBot]) -> [String: TileRenderState] {
+      let total = items.count
+      var states: [String: TileRenderState] = [:]
+      states.reserveCapacity(total)
+      for (index, item) in items.enumerated() {
+        states[item.id] = TileRenderState(
+          bot: item.bot,
+          hostDisplayName: item.host.displayName,
+          hostInfo: item.host.info,
+          hostConnected: item.host.state.isConnected,
+          hostOffline: item.host.isOffline,
+          waitingBotWorkCount: item.host.waitingBotWorkCount(for: item.bot.id),
+          showCornerOS: parent.several,
+          themeGeneration: parent.themeGeneration,
+          localeIdentifier: parent.localeIdentifier,
+          dynamicTypeSize: parent.dynamicTypeSize,
+          index: index,
+          totalCount: total
+        )
+      }
+      return states
+    }
+
+    private func configureCell(
+      _ cell: HomeBotTileCell,
+      for item: HostBot,
+      at indexPath: IndexPath,
+      in collectionView: UICollectionView
+    ) {
+      let app = parent.app
+      let showCornerOS = parent.several
+      cell.backgroundConfiguration = .clear()
+      cell.contentConfiguration = UIHostingConfiguration {
+        HomeBotsStripTile(item: item, showCornerOS: showCornerOS)
+          .padding(.top, HomeBotsCollectionMetrics.topPadding)
+          .padding(.bottom, HomeBotsCollectionMetrics.bottomPadding)
+          .environment(app)
+          .environment(\.locale, ShownLanguage.locale)
+      }
+      .margins(.all, 0)
+      .background(.clear)
+
+      let botId = item.id
+      cell.onAccessibilityActivate = { [weak self] in
+        guard let self, let liveItem = self.botsById[botId] else { return }
+        self.parent.onOpenBot(liveItem)
+      }
+      configureAccessibility(
+        for: cell,
+        item: item,
+        index: indexPath.item,
+        totalCount: bots.count,
+        in: collectionView
+      )
+    }
+
+    private func configureAccessibility(
+      for cell: HomeBotTileCell,
+      item: HostBot,
+      index: Int,
+      totalCount: Int,
+      in collectionView: UICollectionView
+    ) {
+      cell.isAccessibilityElement = true
+      cell.accessibilityTraits = [.button]
+      cell.accessibilityLabel =
+        parent.several ? "\(item.bot.name), \(item.host.displayName)" : item.bot.name
+      cell.accessibilityValue = HomeBotsStripTile.accessibilityStateText(for: item)
+
+      guard totalCount > 1 else {
+        cell.accessibilityCustomActions = nil
+        return
+      }
+
+      let isRTL = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      let leftDelta = isRTL ? 1 : -1
+      let rightDelta = isRTL ? -1 : 1
+      let botId = item.id
+      var actions: [UIAccessibilityCustomAction] = []
+
+      let leftTarget = index + leftDelta
+      if leftTarget >= 0 && leftTarget < totalCount {
+        actions.append(
+          UIAccessibilityCustomAction(name: String(localized: "Move left")) { [weak self] _ in
+            self?.performAccessibilityShift(botId: botId, delta: leftDelta) ?? false
+          }
+        )
+      }
+
+      let rightTarget = index + rightDelta
+      if rightTarget >= 0 && rightTarget < totalCount {
+        actions.append(
+          UIAccessibilityCustomAction(name: String(localized: "Move right")) { [weak self] _ in
+            self?.performAccessibilityShift(botId: botId, delta: rightDelta) ?? false
+          }
+        )
+      }
+
+      cell.accessibilityCustomActions = actions.isEmpty ? nil : actions
+    }
+
+    private func refreshVisibleCellAccessibility(in collectionView: UICollectionView) {
+      guard let dataSource else { return }
+      let total = dataSource.snapshot().itemIdentifiers.count
+      for indexPath in collectionView.indexPathsForVisibleItems {
+        guard let cell = collectionView.cellForItem(at: indexPath) as? HomeBotTileCell,
+          let botId = dataSource.itemIdentifier(for: indexPath),
+          let item = botsById[botId]
+        else { continue }
+        configureAccessibility(for: cell, item: item, index: indexPath.item, totalCount: total, in: collectionView)
+      }
+    }
+
+    private func performAccessibilityShift(botId: String, delta: Int) -> Bool {
+      guard let collectionView, let dataSource else { return false }
+      let currentIds = dataSource.snapshot().itemIdentifiers
+      guard let fromIndex = currentIds.firstIndex(of: botId) else { return false }
+      let toIndex = fromIndex + delta
+      guard currentIds.indices.contains(toIndex) else { return false }
+
+      guard let nextSaved = BotOrder.shift(botId, by: delta, shownIds: currentIds, saved: savedOrder) else {
+        return false
+      }
+
+      var snapshot = dataSource.snapshot()
+      let anchorId = currentIds[toIndex]
+      if toIndex > fromIndex {
+        snapshot.moveItem(botId, afterItem: anchorId)
+      } else {
+        snapshot.moveItem(botId, beforeItem: anchorId)
+      }
+
+      var reorderedIds = currentIds
+      let moved = reorderedIds.remove(at: fromIndex)
+      reorderedIds.insert(moved, at: toIndex)
+      bots = reorderedIds.compactMap { botsById[$0] }
+      savedOrder = nextSaved
+      renderStates = buildRenderStates(for: bots)
+
+      dataSource.apply(snapshot, animatingDifferences: true)
+      refreshVisibleCellAccessibility(in: collectionView)
+      parent.onPersistOrder(nextSaved)
+
+      let movedIndexPath = IndexPath(item: toIndex, section: 0)
+      collectionView.scrollToItem(at: movedIndexPath, at: .centeredHorizontally, animated: true)
+      if let movedCell = collectionView.cellForItem(at: movedIndexPath) {
+        UIAccessibility.post(notification: .layoutChanged, argument: movedCell)
+      }
+      return true
+    }
+
+    // MARK: - UICollectionViewDelegateFlowLayout
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      layout collectionViewLayout: UICollectionViewLayout,
+      sizeForItemAt indexPath: IndexPath
+    ) -> CGSize {
+      let availableHeight = collectionView.bounds.height
+      let height = availableHeight > 0 ? min(itemHeight, floor(availableHeight)) : itemHeight
+      return CGSize(width: HomeBotsCollectionMetrics.tileWidth, height: max(1, height))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+      collectionView.deselectItem(at: indexPath, animated: false)
+      guard let botId = dataSource?.itemIdentifier(for: indexPath),
+        let item = botsById[botId]
+      else { return }
+      parent.onOpenBot(item)
+    }
+
+    // MARK: - Context Menu
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+      point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+      guard let indexPath = indexPaths.first,
+        let botId = dataSource?.itemIdentifier(for: indexPath),
+        let item = botsById[botId]
+      else { return nil }
+
+      return UIContextMenuConfiguration(
+        identifier: botId as NSString,
+        previewProvider: { [weak self, weak collectionView] in
+          guard let self, let collectionView else { return nil }
+          let liveItem = self.botsById[botId] ?? item
+          return self.makePeekPreviewController(for: liveItem, in: collectionView)
+        },
+        actionProvider: { [weak self] _ in
+          guard let self else { return nil }
+          let liveItem = self.botsById[botId] ?? item
+          return self.makeContextMenu(for: liveItem)
+        }
+      )
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      contextMenuConfiguration configuration: UIContextMenuConfiguration,
+      highlightPreviewForItemAt indexPath: IndexPath
+    ) -> UITargetedPreview? {
+      makeTargetedPreview(in: collectionView, at: indexPath)
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      contextMenuConfiguration configuration: UIContextMenuConfiguration,
+      dismissalPreviewForItemAt indexPath: IndexPath
+    ) -> UITargetedPreview? {
+      makeTargetedPreview(in: collectionView, at: indexPath)
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+      animator: any UIContextMenuInteractionCommitAnimating
+    ) {
+      guard let botId = configuration.identifier as? String,
+        let item = botsById[botId]
+      else { return }
+      animator.preferredCommitStyle = .dismiss
+      animator.addCompletion { [weak self] in
+        guard let self else { return }
+        self.parent.onOpenBot(self.botsById[botId] ?? item)
+      }
+    }
+
+    private func makeTargetedPreview(
+      in collectionView: UICollectionView,
+      at indexPath: IndexPath
+    ) -> UITargetedPreview? {
+      guard let cell = collectionView.cellForItem(at: indexPath), cell.window != nil else {
+        return nil
+      }
+      let parameters = UIPreviewParameters()
+      parameters.backgroundColor = .clear
+      return UITargetedPreview(view: cell, parameters: parameters)
+    }
+
+    private func makePeekPreviewController(for item: HostBot, in collectionView: UICollectionView) -> UIViewController {
+      let windowWidth = collectionView.window?.bounds.width ?? collectionView.bounds.width
+      let previewWidth = min(340, max(260, (windowWidth > 0 ? windowWidth : 375) - 32))
+      let rootView = HomeBotsStripPeek(item: item, width: previewWidth)
+        .environment(parent.app)
+        .environment(\.locale, ShownLanguage.locale)
+      let controller = UIHostingController(rootView: rootView)
+      controller.sizingOptions = .preferredContentSize
+      controller.view.backgroundColor = .clear
+      let fitted = controller.sizeThatFits(
+        in: CGSize(width: previewWidth, height: UIView.layoutFittingCompressedSize.height)
+      )
+      controller.preferredContentSize = CGSize(width: previewWidth, height: max(1, ceil(fitted.height)))
+      return controller
+    }
+
+    private func makeContextMenu(for item: HostBot) -> UIMenu {
+      let botId = item.id
+      let live = item.host.state.isConnected
+      let disabled: UIMenuElement.Attributes = live ? [] : [.disabled]
+
+      let openAction = UIAction(title: String(localized: "Open Bot"), image: UIImage(resource: .chat)) {
+        [weak self] _ in
+        guard let self else { return }
+        self.parent.onOpenBot(self.botsById[botId] ?? item)
+      }
+      let newChatAction = UIAction(
+        title: String(localized: "New chat"),
+        image: UIImage(resource: .newSession),
+        attributes: disabled
+      ) { [weak self] _ in
+        guard let self else { return }
+        self.parent.onStartNewChat(self.botsById[botId] ?? item)
+      }
+      let tasksAction = UIAction(title: String(localized: "Tasks"), image: UIImage(resource: .taskDaily)) {
+        [weak self] _ in
+        guard let self else { return }
+        self.parent.onOpenTasks(self.botsById[botId] ?? item)
+      }
+      let primarySection = UIMenu(
+        title: "", options: .displayInline, children: [openAction, newChatAction, tasksAction])
+
+      let pauseTitle = item.bot.paused ? String(localized: "Resume") : String(localized: "Pause")
+      let pauseIcon: ImageResource = item.bot.paused ? .play : .pause
+      let pauseAction = UIAction(
+        title: pauseTitle,
+        image: UIImage(resource: pauseIcon),
+        attributes: disabled
+      ) { [weak self] _ in
+        guard let self else { return }
+        self.parent.onTogglePause(self.botsById[botId] ?? item)
+      }
+      let settingsAction = UIAction(
+        title: String(localized: "Bot settings"),
+        image: UIImage(resource: .settings),
+        attributes: disabled
+      ) { [weak self] _ in
+        guard let self else { return }
+        self.parent.onOpenSettings(self.botsById[botId] ?? item)
+      }
+      let manageSection = UIMenu(title: "", options: .displayInline, children: [pauseAction, settingsAction])
+
+      return UIMenu(title: "", children: [primarySection, manageSection])
+    }
+
+    // MARK: - UICollectionViewDragDelegate
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      itemsForBeginning session: any UIDragSession,
+      at indexPath: IndexPath
+    ) -> [UIDragItem] {
+      guard bots.count > 1,
+        let botId = dataSource?.itemIdentifier(for: indexPath)
+      else { return [] }
+
+      let provider = NSItemProvider()
+      provider.registerObject(botId as NSString, visibility: .ownProcess)
+      let dragItem = UIDragItem(itemProvider: provider)
+      dragItem.localObject = BotStripDragToken(stripId: stripId, botId: botId)
+      return [dragItem]
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      dragPreviewParametersForItemAt indexPath: IndexPath
+    ) -> UIDragPreviewParameters? {
+      let parameters = UIDragPreviewParameters()
+      parameters.backgroundColor = .clear
+      return parameters
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: any UIDragSession) {
+      isDragging = true
+      lastDropDestinationItem = nil
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: any UIDragSession) {
+      isDragging = false
+      lastDropDestinationItem = nil
+      if pendingSyncAfterDrag {
+        pendingSyncAfterDrag = false
+        applyIncomingBots(parent.bots, to: collectionView, animatingDifferences: true)
+      }
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      dragSessionIsRestrictedToDraggingApplication session: any UIDragSession
+    ) -> Bool {
+      true
+    }
+
+    // MARK: - UICollectionViewDropDelegate
+
+    func collectionView(_ collectionView: UICollectionView, canHandle session: any UIDropSession) -> Bool {
+      isLocalStripDrag(session)
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      dropSessionDidUpdate session: any UIDropSession,
+      withDestinationIndexPath destinationIndexPath: IndexPath?
+    ) -> UICollectionViewDropProposal {
+      guard isLocalStripDrag(session) else {
+        return UICollectionViewDropProposal(operation: .cancel)
+      }
+      if let destItem = destinationIndexPath?.item, destItem != lastDropDestinationItem {
+        if lastDropDestinationItem != nil {
+          UISelectionFeedbackGenerator().selectionChanged()
+        }
+        lastDropDestinationItem = destItem
+      }
+      return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: any UIDropSession) {
+      lastDropDestinationItem = nil
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      dropPreviewParametersForItemAt indexPath: IndexPath
+    ) -> UIDragPreviewParameters? {
+      let parameters = UIDragPreviewParameters()
+      parameters.backgroundColor = .clear
+      return parameters
+    }
+
+    func collectionView(
+      _ collectionView: UICollectionView,
+      performDropWith coordinator: any UICollectionViewDropCoordinator
+    ) {
+      guard coordinator.proposal.operation == .move,
+        let dropItem = coordinator.items.first,
+        let dataSource
+      else { return }
+
+      let currentIds = dataSource.snapshot().itemIdentifiers
+      guard currentIds.count > 1 else { return }
+
+      let movingId: String? =
+        if let token = dropItem.dragItem.localObject as? BotStripDragToken, token.stripId == stripId {
+          token.botId
+        } else if let sourcePath = dropItem.sourceIndexPath {
+          dataSource.itemIdentifier(for: sourcePath)
+        } else {
+          nil
+        }
+      guard let movingId, let sourceIndex = currentIds.firstIndex(of: movingId) else { return }
+
+      let destinationIndex =
+        resolvedDropDestinationIndex(
+          proposed: coordinator.destinationIndexPath,
+          location: coordinator.session.location(in: collectionView),
+          count: currentIds.count,
+          in: collectionView
+        ) ?? sourceIndex
+      let targetIndexPath = IndexPath(item: destinationIndex, section: 0)
+
+      guard sourceIndex != destinationIndex else {
+        coordinator.drop(dropItem.dragItem, toItemAt: targetIndexPath)
+        return
+      }
+
+      guard
+        let nextSaved = BotOrder.move(
+          from: sourceIndex,
+          to: destinationIndex,
+          shownIds: currentIds,
+          saved: savedOrder
+        )
+      else {
+        coordinator.drop(dropItem.dragItem, toItemAt: IndexPath(item: sourceIndex, section: 0))
+        return
+      }
+
+      var snapshot = dataSource.snapshot()
+      let anchorId = currentIds[destinationIndex]
+      if destinationIndex > sourceIndex {
+        snapshot.moveItem(movingId, afterItem: anchorId)
+      } else {
+        snapshot.moveItem(movingId, beforeItem: anchorId)
+      }
+
+      var reorderedIds = currentIds
+      let moved = reorderedIds.remove(at: sourceIndex)
+      reorderedIds.insert(moved, at: destinationIndex)
+      bots = reorderedIds.compactMap { botsById[$0] }
+      savedOrder = nextSaved
+      renderStates = buildRenderStates(for: bots)
+
+      dataSource.apply(snapshot, animatingDifferences: true)
+      coordinator.drop(dropItem.dragItem, toItemAt: targetIndexPath)
+      refreshVisibleCellAccessibility(in: collectionView)
+      parent.onPersistOrder(nextSaved)
+    }
+
+    private func isLocalStripDrag(_ session: any UIDropSession) -> Bool {
+      guard session.localDragSession != nil,
+        let token = session.items.first?.localObject as? BotStripDragToken,
+        token.stripId == stripId
+      else { return false }
+      return true
+    }
+
+    private func resolvedDropDestinationIndex(
+      proposed: IndexPath?,
+      location: CGPoint,
+      count: Int,
+      in collectionView: UICollectionView
+    ) -> Int? {
+      guard count > 0 else { return nil }
+      if let proposed {
+        return min(max(0, proposed.item), count - 1)
+      }
+      guard let firstFrame = collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame,
+        let lastFrame = collectionView.layoutAttributesForItem(at: IndexPath(item: count - 1, section: 0))?.frame
+      else {
+        return nil
+      }
+      return abs(location.x - firstFrame.midX) < abs(location.x - lastFrame.midX) ? 0 : (count - 1)
+    }
   }
 }
 
@@ -616,6 +1452,7 @@ private struct HomeBotsStripNewTile: View {
 /// Preview peek shown above a Bot's long-press context menu.
 private struct HomeBotsStripPeek: View {
   let item: HostBot
+  var width: CGFloat = 340
 
   var body: some View {
     let requests = item.host.requests(forBot: item.bot.id)
@@ -664,7 +1501,7 @@ private struct HomeBotsStripPeek: View {
       }
     }
     .padding(16)
-    .frame(width: 340, alignment: .leading)
+    .frame(width: width, alignment: .leading)
     .background(Palette.card)
   }
 

@@ -9,10 +9,13 @@ import {
   ipcMain,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
+  net,
+  session,
   shell,
   type WebContents,
 } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -86,6 +89,7 @@ import {
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
+import { testProxyConnection } from './proxy'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
   AppInfo,
@@ -111,6 +115,7 @@ import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
+import type { InstanceManager } from './instances'
 import {
   beginDaemonPairing,
   maskedAccount,
@@ -119,6 +124,8 @@ import {
 } from './daemon-retry'
 import { isDecision, pairingPage } from './pairing-approvals'
 import type { AgentFolders } from './agent-folders'
+import { HARNESSES_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
+import { prepareInstallLocation } from './agent-install-location'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
@@ -181,6 +188,7 @@ import type {
   SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
+import type { PluginProfiles } from './plugin-profiles'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
@@ -224,6 +232,7 @@ const actionLog = createLogger('action')
 export interface IpcDeps {
   settings: SettingsStore
   account: Account
+  instances?: InstanceManager
   accountBase: string
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
@@ -247,6 +256,7 @@ export interface IpcDeps {
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
   sharing: Sharing
+  pluginProfiles: PluginProfiles
   marketKeys: MarketKeys
   sshVault: SshVault
   sshAudit: SshAuditLog
@@ -835,6 +845,9 @@ export async function appInfo(): Promise<AppInfo> {
     version: app.getVersion(),
     system: await systemNameForRun(),
     userDataPath: app.getPath('userData'),
+    defaultAgentInstallLocation: app.isPackaged
+      ? join(homedir(), YUYU_HOME_FOLDER, HARNESSES_FOLDER)
+      : join(app.getPath('userData'), HARNESSES_FOLDER),
     logsPath: app.getPath('logs'),
     isPackaged: app.isPackaged,
   }
@@ -923,6 +936,7 @@ export async function openSshConfigFile(
 export function registerIpcHandlers({
   settings,
   account,
+  instances,
   accountBase,
   accountFetch,
   agentFolders,
@@ -946,6 +960,7 @@ export function registerIpcHandlers({
   siteIcons,
   mediaGrants,
   sharing,
+  pluginProfiles,
   marketKeys,
   sshVault,
   sshAudit,
@@ -1004,6 +1019,11 @@ export function registerIpcHandlers({
   })
 
   handle('settings:get', 0, () => settings.get())
+  handle('settings:test-proxy', 1, (_, url) =>
+    testProxyConnection(url, session.fromPartition('proxy-test', { cache: false }), (options) =>
+      net.request(options),
+    ),
+  )
   handle('settings:update', 1, async (_, patch) => {
     const scratchRoot =
       typeof patch === 'object' &&
@@ -1174,6 +1194,26 @@ export function registerIpcHandlers({
     return path
   })
 
+  handle('dialog:agent-install-location', 1, async ({ window }, action) => {
+    if (action === 'reset') {
+      settings.setAgentInstallLocation(null)
+      return null
+    }
+    if (action !== 'choose') throw new Error('Unknown install location action')
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseAgentInstall'),
+      properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    const [folder] = result.filePaths
+    if (result.canceled || !folder) return null
+    const location = await prepareInstallLocation(folder)
+    settings.setAgentInstallLocation(location)
+    return location
+  })
+
   handle('dialog:choose-agent-folder', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseAgentFolder'),
@@ -1190,7 +1230,7 @@ export function registerIpcHandlers({
   handle('dialog:choose-mcpb-file', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseMcpbFile'),
-      filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
+      filters: [{ name: t('dialogs.mcpbFilter'), extensions: ['mcpb'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
     const result = window
@@ -1204,7 +1244,7 @@ export function registerIpcHandlers({
       title: t('dialogs.chooseExtensionFile'),
       filters: [
         {
-          name: 'Extensions (.zip, .json, .yaml, .mcpb)',
+          name: t('dialogs.extensionFilter'),
           extensions: ['zip', 'json', 'yaml', 'yml', 'mcpb'],
         },
       ],
@@ -1219,7 +1259,7 @@ export function registerIpcHandlers({
   handle('dialog:choose-publish-zip', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.choosePublishZip'),
-      filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
+      filters: [{ name: t('dialogs.publishZipFilter'), extensions: ['zip'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
     const result = window
@@ -1379,6 +1419,31 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  const profileOwner = ({ event, window, deferred }: Caller) => {
+    const active = () =>
+      !deferred &&
+      !!window &&
+      !window.isDestroyed() &&
+      window.isFocused() &&
+      !hasPendingFrame(event.sender) &&
+      isTrusted(event) &&
+      canReloadWindow(event)
+    if (!active()) throw new Error('Profiles unavailable')
+    return active
+  }
+  handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
+    if (typeof id !== 'string' || typeof opened !== 'boolean') throw new Error('Invalid response')
+    profileOwner(caller)
+    pluginProfiles.acknowledge(id, opened)
+  })
+  handle('plugin-profiles:read', 1, (caller, id) => {
+    if (typeof id !== 'string') throw new Error('Invalid plugin')
+    return pluginProfiles.read(id, profileOwner(caller))
+  })
+  handle('plugin-profiles:save', 3, (caller, id, version, change) => {
+    if (typeof id !== 'string' || typeof version !== 'string') throw new Error('Invalid plugin')
+    return pluginProfiles.save(id, version, change, profileOwner(caller))
+  })
   registerNativePluginIpc(handle, nativePlugins)
 
   handle('update:get-status', 0, () => updater.getStatus())
@@ -1463,6 +1528,89 @@ export function registerIpcHandlers({
     return account.status()
   })
   handle('account:sign-out', 0, () => account.signOut())
+
+  const requireInstances = (): InstanceManager => {
+    if (!TEAM_INSTANCES || !instances) throw new Error('Instance manager is not available')
+    return instances
+  }
+  const parseInstanceIdArg = (value: unknown): string => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
+      throw new TypeError('Instance id must be a non-empty string')
+    }
+    return value
+  }
+  const parseBoundedStringArg = (value: unknown, label: string, max = 4096): string => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > max) {
+      throw new TypeError(`${label} must be a non-empty string`)
+    }
+    return value
+  }
+  handle('instances:snapshot', 0, () => requireInstances().snapshot())
+  handle('instances:probe', 1, (_, rawInput) =>
+    requireInstances().probeServer(parseBoundedStringArg(rawInput, 'Server input', 8192)),
+  )
+  handle('instances:trust-and-add', 1, (_, rawInput) => {
+    if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+      throw new TypeError('Trust server input must be an object')
+    }
+    const obj = rawInput as Record<string, unknown>
+    const origin = parseBoundedStringArg(obj.origin, 'origin', 2048)
+    const instanceId = parseInstanceIdArg(obj.instanceId)
+    const expectedSha256 =
+      obj.expectedSha256 === undefined
+        ? undefined
+        : parseBoundedStringArg(obj.expectedSha256, 'expectedSha256', 256)
+    const confirmedCertificateChange =
+      obj.confirmedCertificateChange === undefined
+        ? undefined
+        : typeof obj.confirmedCertificateChange === 'boolean'
+          ? obj.confirmedCertificateChange
+          : (() => {
+              throw new TypeError('confirmedCertificateChange must be a boolean')
+            })()
+    const activate =
+      obj.activate === undefined
+        ? undefined
+        : typeof obj.activate === 'boolean'
+          ? obj.activate
+          : (() => {
+              throw new TypeError('activate must be a boolean')
+            })()
+    return requireInstances().trustAndAddServer({
+      origin,
+      instanceId,
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+      ...(confirmedCertificateChange !== undefined ? { confirmedCertificateChange } : {}),
+      ...(activate !== undefined ? { activate } : {}),
+    })
+  })
+  handle('instances:switch', 1, (_, targetId) =>
+    requireInstances().switchInstance(parseInstanceIdArg(targetId)),
+  )
+  handle('instances:remove', 1, (_, instanceId) =>
+    requireInstances().removeInstance(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:sign-in', 1, (_, instanceId) =>
+    requireInstances().signIn(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:cancel-sign-in', 1, (_, instanceId) =>
+    requireInstances().cancelSignIn(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:sign-out', 1, (_, instanceId) =>
+    requireInstances().signOut(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:check-session', 1, (_, instanceId) =>
+    requireInstances().checkSession(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:invite-preview', 1, (_, rawLink) =>
+    requireInstances().previewInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
+  handle('instances:invite-claim', 1, (_, rawLink) =>
+    requireInstances().claimInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
+  handle('instances:invite-decline', 1, (_, rawLink) =>
+    requireInstances().declineInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
 
   handle('sharing:status', 0, () => sharing.status())
   handle('sharing:refresh', 0, () => sharing.refresh())
@@ -1787,7 +1935,7 @@ export function registerIpcHandlers({
     const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
     const saveOpts: Electron.SaveDialogOptions = {
       defaultPath: join(app.getPath('downloads'), defaultName),
-      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+      filters: [{ name: t('dialogs.zipArchiveFilter'), extensions: ['zip'] }],
     }
     const picked = window
       ? await dialog.showSaveDialog(window, saveOpts)
@@ -2192,7 +2340,14 @@ export function registerIpcHandlers({
   // Opening a link from the thread selects a matching tab or opens a tab without disturbing the agent's.
   handle('browser:open-link', 2, async (_, id, url) => {
     const page = sessionId(id)
-    const outcome = await openSessionBrowserLink(page, url, { browserViews, externalBrowser })
+    const outcome = await openSessionBrowserLink(page, url, {
+      browserViews,
+      externalBrowser,
+      openExternal: async (targetUrl) => {
+        if (instances && !instances.isExternalLinkAllowed(targetUrl)) return
+        await shell.openExternal(targetUrl)
+      },
+    })
     // Following a thread link does not choose a new browser host for a remote session.
     if ((outcome === 'external' || outcome === 'builtin') && browserSessionHostOf(page) === null) {
       onLocalBrowserBound?.(page)

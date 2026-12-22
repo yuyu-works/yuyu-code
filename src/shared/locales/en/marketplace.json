@@ -515,6 +515,14 @@
         "name": "Ask to add projects",
         "description": "Ask you in a confirmation card to add a local folder as a Kettu project. Nothing is added without your confirmation."
       },
+      "profilesUse": {
+        "name": "Use service profiles",
+        "description": "See this plugin's profiles and ask you to manage them in a protected window. This permission does not reveal keys."
+      },
+      "filesPick": {
+        "name": "Use selected images",
+        "description": "Use only the images you select for this plugin. Other files and folders stay private."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."
@@ -787,6 +795,44 @@
       "save": "Save",
       "cancel": "Cancel",
       "placeholder": "Paste the secret"
+    },
+    "profiles": {
+      "title": "Profiles and keys",
+      "manage": "Manage…",
+      "endpoint": "Endpoint · {{template}}",
+      "add": "Add profile",
+      "empty": "No profiles yet",
+      "default": "Default",
+      "disabled": "Disabled",
+      "edit": "Edit profile",
+      "copy": "Copy profile",
+      "setDefault": "Set as default",
+      "disable": "Disable profile",
+      "delete": "Delete profile",
+      "keepArtwork": "Deleting this profile also removes its key. Your images will be kept.",
+      "readable": "Keys the plugin can read",
+      "secret": "Set a readable key",
+      "consent": "Allow this key to sync when credential sync is on. Enter it again below.",
+      "name": "Profile name",
+      "model": "Model",
+      "invalidModel": "Use letters, numbers, hyphens, underscores and dots. Start with a character other than a dot.",
+      "address": "Service address",
+      "targets": "Request URLs · {{auth}}",
+      "restricted": "Address restricted. Use a direct public HTTPS address. Proxies and local networks are not supported.",
+      "enabled": "Enabled",
+      "key": "API key",
+      "keep": "Leave blank to keep the saved key",
+      "tooLong": "Enter a non-empty key of up to 8,192 bytes.",
+      "reenter": "Enter the key again for this destination.",
+      "set": "Key set",
+      "missing": "Key missing",
+      "locked": "Key locked",
+      "windowsStorage": "Windows secure storage is unavailable. Check your Windows sign-in and try again.",
+      "linuxStorage": "Secure storage is unavailable. Set up or unlock your desktop keyring and try again.",
+      "unlock": "Secure storage is unavailable. Unlock your system keychain and try again.",
+      "incomplete": "Complete the required fields before saving.",
+      "readError": "Couldn’t read these settings. Check that the plugin is enabled and secure storage is available.",
+      "saveError": "Couldn’t confirm this change. Check the current settings and try again."
     },
     "diagnostics": {
       "heading": "Runtime logs & diagnostics",
@@ -2786,7 +2832,12 @@
         "sessionThree": "Release checklist",
         "userMsg": "Run the unit tests for theme validation.",
         "assistantMsg": "All package checks passed with zero errors.",
-        "askPlaceholder": "Ask anything..."
+        "askPlaceholder": "Ask anything...",
+        "syntaxComment": "// Live syntax tokens",
+        "reset": "Reset",
+        "statusDone": "Done",
+        "statusStopped": "Stopped",
+        "statusFailed": "Failed"
       }
     },
     "mix": {

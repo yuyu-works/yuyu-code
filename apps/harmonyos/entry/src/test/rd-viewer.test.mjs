@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
@@ -6,15 +7,17 @@ import {
   encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import { RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { rdApprovalRetryText, rdApprovalTimeoutText } from '../main/ets/yuyu/YuyuDesktopText.ts';
 
 const ready = { supported: true, installed: true, enabled: true, permissionsReady: true };
 const viewerId = 'test-viewer';
 const displays = [{ index: 0 }, { index: 1 }];
 const opened = { viewerId, mode: 'control', activeDisplayIndex: 0, displays };
 const move = { kind: 'mouseMove', x: 0.4, y: 0.2 };
-const frame = (seq, displayIndex = 0) => ({
-  kind: 'jpeg', displayIndex, seq, timestampUs: seq * 1000, width: 640, height: 480,
-  cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
+const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
+const frame = (seq, displayIndex = 0, kind = 'jpeg') => ({
+  kind, displayIndex, seq, timestampUs: seq * 1000, width: 640, height: 480,
+  cursorIncluded: false, hardwareEncoded: false, payload: kind === 'config' ? avcConfig : Uint8Array.of(seq),
 });
 
 function fixture(t, route = 'direct', version = '1.1.1') {
@@ -96,6 +99,7 @@ test('early legacy events replay in order for the accepted viewer only, with bou
     return opened;
   };
   await f.start();
+  f.presented();
   assert.equal(f.state.phase, 'live');
   assert.equal(f.state.route, 'ownRelay');
   assert.deepEqual(f.cursors, [[0.25, 0.75, false]]);
@@ -131,6 +135,7 @@ test('legacy input requires live control and ignores stale takeover replies afte
   f.viewer.input(move);
   assert.deepEqual(f.sent('input'), []);
   f.frame(1);
+  f.presented();
   f.viewer.input(move);
   f.emit('modeChanged', { mode: 'view', activeController: { viewerId: 'other', deviceName: 'Tablet' } });
   assert.equal(f.state.owner, 'Tablet');
@@ -161,6 +166,7 @@ test('older plugins receive key ups in reverse order before display selection an
   const f = fixture(t, 'direct', '1.1.0');
   await f.start();
   f.frame(1);
+  f.presented();
   for (const code of ['ShiftLeft', 'KeyF']) f.viewer.input({ kind: 'key', code, action: 'down' });
   f.viewer.selectDisplay(8);
   f.viewer.selectDisplay(1);
@@ -180,6 +186,7 @@ test('a display-list update takes priority over an older selection reply', async
   const f = fixture(t);
   await f.start();
   f.frame(1);
+  f.presented();
   const gate = Promise.withResolvers();
   f.answers.selectDisplay = () => gate.promise;
   f.viewer.selectDisplay(1);
@@ -195,6 +202,7 @@ test('permission loss and disconnect release the binding exactly once and drop f
     const f = fixture(t);
     await f.start();
     f.frame(1);
+    f.presented();
     if (reason === 'permission') f.emit('notice', { code: 'permission_lost' });
     else f.emit('closed');
     const sent = f.calls.length;
@@ -221,11 +229,31 @@ test('a missing first frame times out and a retry uses a fresh binding and JPEG 
   const next = fixture(t);
   await next.viewer.start(next.binding, 'smooth', true, true);
   next.frame(1);
+  next.presented();
   assert.equal(next.state.phase, 'live');
   assert.equal(next.sent('open')[0].codec, 'jpeg');
   assert.equal(next.sent('open')[0].quality, 'smooth');
   assert.equal(next.binding.options.bypassPeerBackoff, true);
   assert.equal(f.disposed, 1);
+});
+
+test('frames that never reach the screen time out rather than leave it blank', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.frame(2);
+  f.viewer.input(move);
+  assert.equal(f.state.phase, 'opening');
+  assert.deepEqual(f.sent('input'), []);
+  const shown = fixture(t);
+  await shown.start();
+  shown.frame(1);
+  shown.presented();
+  t.mock.timers.tick(15001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.disposed, 1);
+  assert.equal(shown.state.phase, 'live');
 });
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
@@ -265,10 +293,150 @@ async function binary(t) {
   assert.equal(f.state.route, 'p2p');
   f.control = (type, data = {}) => streams.get('rd/control')(
     encodeRemoteDesktopControlMessage({ type, viewerId: f.id, ...data }));
-  f.video = (seq, index = 0) => streams.get('rd/video')(encodeRemoteDesktopVideoFrame(frame(seq, index)));
+  f.video = (seq, index = 0, kind = 'jpeg') =>
+    streams.get('rd/video')(encodeRemoteDesktopVideoFrame(frame(seq, index, kind)));
   f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
   return f;
 }
+
+test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
+});
+
+test('a keyframe or JPEG for the selected display cancels startup retry while presentation is pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // H.264: config + keyframe entering the decoder cancels startup retry even if presentation lags > 2s.
+  const h264 = await binary(t);
+  h264.ready();
+  h264.video(1, 0, 'config');
+  h264.video(2, 0, 'key');
+  assert.deepEqual(h264.packets.map(p => p.kind), ['config', 'key']);
+  t.mock.timers.tick(2000);
+  assert.equal(h264.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(h264.state.phase, 'opening');
+  t.mock.timers.tick(13001);
+  assert.equal(h264.state.issue, 'timeout');
+
+  // JPEG entering the decoder cancels startup retry even if presentation lags > 2s.
+  const jpeg = await binary(t);
+  jpeg.ready();
+  jpeg.video(1, 0, 'jpeg');
+  assert.deepEqual(jpeg.packets.map(p => p.kind), ['jpeg']);
+  t.mock.timers.tick(2000);
+  assert.equal(jpeg.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(jpeg.state.phase, 'opening');
+  t.mock.timers.tick(13001);
+  assert.equal(jpeg.state.issue, 'timeout');
+});
+
+test('a config-only packet still allows startup recovery retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1, 0, 'config');
+  assert.deepEqual(f.packets.map(p => p.kind), ['config']);
+  t.mock.timers.tick(2000);
+  assert.equal(f.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+});
+
+test('switching displays re-evaluates startup recovery for the newly selected display', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // 1. After display 0 goes live, switching to display 1 retries if only stale display-0 frames or config arrive.
+  const stalled = await binary(t);
+  stalled.ready();
+  stalled.video(1, 0, 'config');
+  stalled.video(2, 0, 'key');
+  stalled.presented();
+  assert.equal(stalled.state.phase, 'live');
+  stalled.viewer.selectDisplay(1);
+  stalled.control('displays.changed', { activeDisplayIndex: 1, displays });
+  stalled.video(3, 0, 'key');
+  stalled.video(4, 1, 'config');
+  t.mock.timers.tick(2000);
+  assert.equal(stalled.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
+
+  // 2. Switching to display 1 suppresses recovery once a keyframe or JPEG for display 1 enters the decoder.
+  const h264Switch = await binary(t);
+  h264Switch.ready();
+  h264Switch.video(1, 0, 'jpeg');
+  h264Switch.presented();
+  h264Switch.viewer.selectDisplay(1);
+  h264Switch.control('displays.changed', { activeDisplayIndex: 1, displays });
+  h264Switch.video(2, 1, 'config');
+  h264Switch.video(3, 1, 'key');
+  t.mock.timers.tick(2000);
+  assert.equal(h264Switch.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(h264Switch.state.phase, 'opening');
+
+  const jpegSwitch = await binary(t);
+  jpegSwitch.ready();
+  jpegSwitch.video(1, 0, 'config');
+  jpegSwitch.video(2, 0, 'key');
+  jpegSwitch.presented();
+  jpegSwitch.viewer.selectDisplay(1);
+  jpegSwitch.control('displays.changed', { activeDisplayIndex: 1, displays });
+  jpegSwitch.video(3, 1, 'jpeg');
+  t.mock.timers.tick(2000);
+  assert.equal(jpegSwitch.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(jpegSwitch.state.phase, 'opening');
+
+  // 3. A host display change mid-startup resets display 0's pending timer and re-evaluates for display 1.
+  const midStartup = await binary(t);
+  midStartup.ready();
+  midStartup.video(1, 0, 'config');
+  midStartup.video(2, 0, 'key');
+  midStartup.control('displays.changed', { activeDisplayIndex: 1, displays });
+  midStartup.video(3, 1, 'config');
+  t.mock.timers.tick(2000);
+  assert.equal(midStartup.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
+
+  // 4. A host display change while waiting clears display 0's old timer so display 1 gets a full 2s window.
+  const resetTimer = await binary(t);
+  resetTimer.ready();
+  t.mock.timers.tick(1500);
+  resetTimer.control('displays.changed', { activeDisplayIndex: 1, displays });
+  t.mock.timers.tick(500);
+  assert.equal(resetTimer.messages.some(m => m.type === 'video.pause'), false);
+  t.mock.timers.tick(1500);
+  assert.equal(resetTimer.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
+});
+
+test('a same-display displays.changed event during startup does not cancel the 2s recovery retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  t.mock.timers.tick(500);
+  f.control('displays.changed', { activeDisplayIndex: 0, displays: [{ index: 0 }, { index: 1 }, { index: 2 }] });
+  t.mock.timers.tick(1500);
+  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
+});
+
+test('a presented picture or closed viewer cancels startup recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const closed = await binary(t);
+  closed.viewer.close('paused');
+  t.mock.timers.tick(2000);
+  assert.equal(f.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(closed.messages.some(m => m.type === 'video.pause'), false);
+});
 
 test('an early binary frame for another display cannot mark the active screen live or enable input', async t => {
   const f = await binary(t);
@@ -279,6 +447,7 @@ test('an early binary frame for another display cannot mark the active screen li
   assert.equal(f.packets.length, 0);
   assert.equal(f.messages.some(m => m.type === 'input'), false);
   f.video(2);
+  f.presented();
   assert.equal(f.state.phase, 'live');
   assert.deepEqual(f.packets.map(p => p.seq), [2]);
 });
@@ -287,6 +456,7 @@ test('binary view lock releases once and holds during a late control event', asy
   const f = await binary(t);
   f.ready();
   f.video(1);
+  f.presented();
   f.viewer.input(move);
   f.viewer.setMode('view');
   await setImmediate();
@@ -302,6 +472,7 @@ test('binary stats, ping, quality and display controls stay on the lane and stop
   const f = await binary(t);
   f.ready();
   f.video(1);
+  f.presented();
   f.viewer.setQuality('smooth');
   f.viewer.selectDisplay(1);
   await setImmediate();
@@ -329,6 +500,40 @@ test('binary stats, ping, quality and display controls stay on the lane and stop
   assert.equal(f.laneClosed, 1);
   assert.equal(f.disposed, 1);
   assert.deepEqual(f.calls.map(c => c.name), ['status']);
+});
+
+test('a relay approval timeout dismisses the prompt and Retry asks again', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const node = 'Test node';
+  const answers = [];
+  const bypasses = [];
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    bypasses.push(options.bypassPeerBackoff);
+    answers.push(request.consent(node));
+    await new Promise(resolve => setTimeout(resolve, 120_000));
+    throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'approval-timeout', node);
+  });
+
+  for (const retry of [false, true]) {
+    const f = fixture(t, 'cloud');
+    f.binding.link.features = [DATA_LANE_FEATURE];
+    const opening = f.start(retry);
+    await setImmediate();
+    assert.equal(bypasses.at(-1), retry);
+    t.mock.timers.tick(119_999);
+    assert.equal(f.state.phase, 'opening');
+    assert.equal(f.state.approval, node);
+    assert.equal(f.state.failure, undefined);
+    t.mock.timers.tick(1);
+    await opening;
+    assert.equal(f.state.phase, 'stopped');
+    assert.equal(f.state.approval, '');
+    assert.equal(f.state.issue, 'restricted');
+    assert.equal(f.state.failure.relay, 'approval-timeout');
+    assert.equal(await answers.at(-1), false);
+    assert.equal(f.disposed, 1);
+  }
+  assert.deepEqual(bypasses, [false, true]);
 });
 
 test('a failed binary route keeps its diagnostics and never falls back to legacy', async t => {
@@ -381,6 +586,7 @@ test('the selected display replays early binary frames in order only after sessi
   f.video(3);
   assert.deepEqual(f.packets, []);
   f.ready();
+  f.presented();
   assert.equal(f.state.phase, 'live');
   assert.deepEqual(f.packets.map(packet => packet.seq), [1, 3]);
 });
@@ -402,6 +608,7 @@ test('legacy selection blocks input before acknowledgement and until the new dis
   f.answers.selectDisplay = () => reply.promise;
   await f.start();
   f.frame(1);
+  f.presented();
   f.viewer.selectDisplay(1);
   f.viewer.input(move);
   f.frame(2);
@@ -425,6 +632,7 @@ test('binary selection and host display changes require a fresh presentation on 
   const f = await binary(t);
   f.ready();
   f.video(1);
+  f.presented();
   f.viewer.selectDisplay(1);
   f.viewer.input(move);
   f.video(2);
@@ -449,4 +657,23 @@ test('binary selection and host display changes require a fresh presentation on 
   await setImmediate();
   assert.equal(f.messages.filter(m => m.type === 'input').length, 1);
   assert.equal(f.state.phase, 'live');
+});
+
+test('approval timeout copy stays outside upstream string tables and covers both languages', () => {
+  assert.equal(rdApprovalTimeoutText('en'), 'Approval timed out.');
+  assert.equal(rdApprovalTimeoutText('zh-CN'), '批准已超时。');
+  assert.match(rdApprovalRetryText('en'), /Retry/);
+  assert.match(rdApprovalRetryText('zh-CN'), /重试/);
+  const page = readFileSync(new URL('../main/ets/pages/RemoteDesktopPage.ets', import.meta.url), 'utf8');
+  assert.match(page, /case 'approval-timeout':\s*return rdApprovalTimeoutText\(this\.language\);/);
+  assert.match(page, /relay === 'approval-timeout'[\s\S]*rdApprovalRetryText\(this\.language\)/);
+  assert.equal(
+    existsSync(new URL('../main/ets/theme/RemoteDesktopStrings.ets', import.meta.url)),
+    false,
+  );
+  const yuyuTable = readFileSync(
+    new URL('../main/ets/yuyu/RemoteDesktopStrings.ets', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(yuyuTable, /\brdApprovalTimeout\b|\brdApprovalRetry\b/);
 });

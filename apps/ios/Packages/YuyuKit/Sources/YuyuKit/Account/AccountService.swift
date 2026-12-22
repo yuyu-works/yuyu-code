@@ -222,15 +222,22 @@ public struct AccountService: Sendable {
       nodeTokens: RelayToken.nodeTokens(body?["nodeTokens"]))
   }
 
+  /// The active app language as an `Accept-Language` tag (`zh-CN` or `en`).
+  public static var defaultLanguage: String {
+    (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
+  }
+
   /// Sends a problem report of this device: the zip it packed, what the user wrote and the app's
   /// version and platform. The report's id, as `KR-` and six characters.
   public func submitReport(
-    _ accessToken: String, bundle: Data, description: String, version: String, platform: String
+    _ accessToken: String, bundle: Data, description: String, version: String, platform: String,
+    language: String? = nil
   ) async throws -> String {
     let boundary = "kettu-\(UUID().uuidString)"
     var request = URLRequest(url: base.appending(path: "api/v1/reports"))
     request.httpMethod = "POST"
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue(language ?? Self.defaultLanguage, forHTTPHeaderField: "Accept-Language")
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
     request.httpBody = Self.multipart(
       boundary: boundary, fields: [("description", description), ("version", version), ("platform", platform)],
@@ -294,7 +301,7 @@ public struct AccountService: Sendable {
     } catch is CancellationError {
       throw CancellationError()
     } catch {
-      throw AccountNetworkError(message: "Could not reach \(base.absoluteString): \(error.localizedDescription)")
+      throw AccountNetworkError(message: t("Could not reach \(base.absoluteString): \(error.localizedDescription)"))
     }
     let body: JSONValue? = data.isEmpty ? nil : try? JSONDecoder().decode(JSONValue.self, from: data)
     if (200..<300).contains(response.statusCode) {
@@ -304,7 +311,7 @@ public struct AccountService: Sendable {
     }
     guard let code = body?["error"]?.stringValue, !code.isEmpty else {
       throw AccountServiceError(
-        code: "server_error", message: "\(path) answered \(response.statusCode)", status: response.statusCode)
+        code: "server_error", message: t("\(path) answered \(response.statusCode)"), status: response.statusCode)
     }
     // The report quota's error_description only spells out the code. Only message is localized.
     let description = code == "report_quota_exceeded" ? nil : body?["error_description"]?.stringValue
@@ -318,7 +325,7 @@ public struct AccountService: Sendable {
 
   private func unexpected(_ path: String) -> AccountServiceError {
     AccountServiceError(
-      code: "server_error", message: "\(path) gave an answer \(YuyuBrand.name) cannot read", status: 200)
+      code: "server_error", message: t("\(path) gave an answer \(YuyuBrand.shownName) cannot read"), status: 200)
   }
 
   /// `application/x-www-form-urlencoded`, as URLSearchParams writes it.

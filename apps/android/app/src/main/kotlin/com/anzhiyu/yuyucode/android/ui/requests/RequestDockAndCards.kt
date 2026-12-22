@@ -3664,13 +3664,64 @@ internal fun distinctPermissionOptionsByLabel(
 ): List<OrderedPermissionOption> =
     options.distinctBy { localizedPermissionOptionLabel(it.option) to it.option.kind.allows }
 
+private fun localizedPermissionFallback(key: String, zhFallback: String): String {
+    val translated = YuyuStrings.t(key)
+    return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
+}
+
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+    val trimmed = option.name.trim()
+    val lowered = trimmed.lowercase(java.util.Locale.US)
     when (option.id) {
         KETTU_ALLOW_BOT_MCP_OPTION_ID -> return YuyuStrings.t("Always allow for this Bot")
         KETTU_ALLOW_SESSION_OPTION_ID -> return YuyuStrings.t("Always allow in this session")
+        // Fixed Codex approval option IDs (src/agent-host/codex/approvals.ts)
+        "allow_for_session", "allow_permissions_session" -> return YuyuStrings.t("Allow for this session")
+        "allow_permissions_turn" -> return localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
+        "reject_permissions" -> return YuyuStrings.t("Deny")
+        "decline" -> return localizedPermissionFallback("Deny, and keep going", "拒绝，并继续")
+        "cancel" -> return localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
+        // Fixed Claude approval and ExitPlanMode option IDs (src/agent-host/claude/permissions.ts)
+        "exit-plan-auto" -> return YuyuStrings.t("Auto")
+        "exit-plan-accept-edits" -> return YuyuStrings.t("Accept edits")
+        "exit-plan-default" -> return YuyuStrings.t("Ask before edits")
+        "allow-once", "allow_once" -> {
+            if (lowered == "allow this edit" || lowered == "allow edit" || trimmed == "允许这次修改") {
+                return localizedPermissionFallback("Allow this edit", "允许这次修改")
+            }
+            return YuyuStrings.t("Allow once")
+        }
+        "reject" -> {
+            return when {
+                lowered == "keep planning" || lowered == "no, keep planning" ||
+                    trimmed == "继续规划" || trimmed == "否，继续规划" ->
+                    localizedPermissionFallback("Keep planning", "继续规划")
+                lowered == "deny, and say what to do instead" ||
+                    lowered == "stop and tell it what to do instead" ||
+                    trimmed == "拒绝，并说明该怎么做" ->
+                    localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
+                lowered in setOf("", "deny", "reject", "decline", "no", "reject once", "deny once") ||
+                    trimmed == "拒绝" ->
+                    YuyuStrings.t("Deny")
+                else -> trimmed
+            }
+        }
+        "other" -> return YuyuStrings.t("Something else")
     }
-    val trimmed = option.name.trim()
-    val canonical = when (trimmed.lowercase()) {
+    when (lowered) {
+        "allow this edit", "allow edit" -> return localizedPermissionFallback("Allow this edit", "允许这次修改")
+        "allow all edits in this session" ->
+            return localizedPermissionFallback("Allow all edits in this session", "允许本会话中的所有修改")
+        "allow for this session" -> return YuyuStrings.t("Allow for this session")
+        "allow for this turn" -> return localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
+        "always allow in this session" -> return YuyuStrings.t("Always allow in this session")
+        "keep planning", "no, keep planning" -> return localizedPermissionFallback("Keep planning", "继续规划")
+        "deny, and keep going" -> return localizedPermissionFallback("Deny, and keep going", "拒绝，并继续")
+        "deny, and say what to do instead", "stop and tell it what to do instead" ->
+            return localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
+        "something else" -> return YuyuStrings.t("Something else")
+    }
+    val canonical = when (lowered) {
         "" -> when (option.kind) {
             PermissionKind.ALLOW_ONCE -> "Allow once"
             PermissionKind.ALLOW_ALWAYS -> "Always allow"

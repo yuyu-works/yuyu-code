@@ -35,6 +35,7 @@ import type {
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { mcpStrings } from '../theme/McpStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -45,6 +46,10 @@ import {
   RequestDoneLine,
   RequestWaitingFooter,
 } from './RequestCardParts';
+import { showAppToast } from './ToastOverlay';
+import { TurnDots } from './TurnDots';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 // MARK: Project MCP & Project Settings
 
@@ -58,13 +63,42 @@ export struct ProjectMcpCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (entryId: string, decision: ProjectMcpChoice) => Promise<void> = async () => {};
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('project_mcp');
+  }
+
+  private isSpinning(choice: ProjectMcpChoice): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`pmcp:${choice}`);
+  }
+
   private async submit(choice: ProjectMcpChoice): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onAnswer(this.entry.id, choice); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `pmcp:${choice}`,
+      async (): Promise<void> => {
+        await this.onAnswer(this.entry.id, choice);
+      },
+      {
+        groupKey: 'project_mcp',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private noticeSummary(): string {
@@ -115,7 +149,7 @@ export struct ProjectMcpCard {
             isDark: this.isDark,
           });
           Text(projectMcpIsWhole(this.entry)
-            ? requestStrings(this.lang).projectSettingsBody.replace('{agent}', this.agentName || 'Agent')
+            ? requestStrings(this.lang).projectSettingsBody.replace('{agent}', this.agentName || yuyuUiCopy(this.lang).agentFallback)
             : requestStrings(this.lang).projectMcpBody)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2)
@@ -196,33 +230,54 @@ export struct ProjectMcpCard {
         if (!this.answersInDock) {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 8 }) {
-            Button(requestStrings(this.lang).dontUseAction)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('skip')) {
+                  TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).dontUseAction)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('skip'); });
-            Button(requestStrings(this.lang).useAllAction)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('all')) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).useAllAction)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('all'); });
-            Button(requestStrings(this.lang).useAction)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('use')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).useAction)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('use'); });
           }
           .width('100%')
@@ -251,13 +306,42 @@ export struct ProjectHooksCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (entryId: string, decision: ProjectHooksChoice) => Promise<void> = async () => {};
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('project_hooks');
+  }
+
+  private isSpinning(choice: ProjectHooksChoice): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`phooks:${choice}`);
+  }
+
   private async submit(choice: ProjectHooksChoice): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onAnswer(this.entry.id, choice); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `phooks:${choice}`,
+      async (): Promise<void> => {
+        await this.onAnswer(this.entry.id, choice);
+      },
+      {
+        groupKey: 'project_hooks',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private settledText(): string {
@@ -324,33 +408,54 @@ export struct ProjectHooksCard {
         if (!this.answersInDock) {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 8 }) {
-            Button(requestStrings(this.lang).dontRunHooks)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('skip')) {
+                  TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).dontRunHooks)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('skip'); });
-            Button(requestStrings(this.lang).alwaysRunHooks)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('all')) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).alwaysRunHooks)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('all'); });
-            Button(requestStrings(this.lang).runHooks)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('use')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).runHooks)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('use'); });
           }
           .width('100%')
@@ -380,22 +485,61 @@ export struct McpChangeCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State expandedSettled: boolean = false;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (entryId: string, decision: McpChangeDecision) => Promise<void> = async () => {};
   onUndo: (entryId: string) => Promise<void> = async () => {};
   onOpenMcpServer?: (serverId: string) => void;
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('mcp_change');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`mcp:${action}`);
+  }
+
   private async submit(decision: McpChangeDecision): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onAnswer(this.entry.id, decision); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `mcp:${decision}`,
+      async (): Promise<void> => {
+        await this.onAnswer(this.entry.id, decision);
+      },
+      {
+        groupKey: 'mcp_change',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async undo(): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onUndo(this.entry.id); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      'mcp:undo',
+      async (): Promise<void> => {
+        await this.onUndo(this.entry.id);
+      },
+      {
+        groupKey: 'mcp_change',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private titleText(): string {
@@ -461,7 +605,8 @@ export struct McpChangeCard {
               this.onOpenMcpServer !== undefined
               ? mcpStrings(this.lang).openAction
               : ''),
-          trailingDisabled: this.busy,
+          trailingDisabled: this.isBusy(),
+          trailingBusy: this.isSpinning('undo'),
           expandable: this.entry.items.length > 1,
           expanded: this.expandedSettled,
           palette: this.palette,
@@ -611,28 +756,42 @@ export struct McpChangeCard {
         if (!this.answersInDock) {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 8 }) {
-            Button(requestStrings(this.lang).dontAction)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).dontAction)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('decline'); });
-            Button(this.entry.action === 'add'
-              ? requestStrings(this.lang).mcpAddAction
-              : (mcpChangeTurnsOn(this.entry)
-                ? requestStrings(this.lang).mcpTurnOnAction
-                : requestStrings(this.lang).mcpTurnOffAction))
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('confirm')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(this.entry.action === 'add'
+                  ? requestStrings(this.lang).mcpAddAction
+                  : (mcpChangeTurnsOn(this.entry)
+                    ? requestStrings(this.lang).mcpTurnOnAction
+                    : requestStrings(this.lang).mcpTurnOffAction))
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('confirm'); });
           }
           .width('100%')
@@ -668,21 +827,60 @@ export struct SettingsChangeCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State expandedSettled: boolean = false;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (entryId: string, decision: SettingsChangeDecision) => Promise<void> = async () => {};
   onUndo: (entryId: string) => Promise<void> = async () => {};
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('settings_change');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`settings:${action}`);
+  }
+
   private async submit(decision: SettingsChangeDecision): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onAnswer(this.entry.id, decision); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `settings:${decision}`,
+      async (): Promise<void> => {
+        await this.onAnswer(this.entry.id, decision);
+      },
+      {
+        groupKey: 'settings_change',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async undo(): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onUndo(this.entry.id); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      'settings:undo',
+      async (): Promise<void> => {
+        await this.onUndo(this.entry.id);
+      },
+      {
+        groupKey: 'settings_change',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private settledText(): string {
@@ -713,7 +911,8 @@ export struct SettingsChangeCard {
           text: this.settledText(),
           deviceName: this.entry.device?.name ?? '',
           trailingLabel: canUndoSettingsChange(this.entry) && this.online ? requestStrings(this.lang).undo : '',
-          trailingDisabled: this.busy,
+          trailingDisabled: this.isBusy(),
+          trailingBusy: this.isSpinning('undo'),
           expandable: this.entry.items.length > 1,
           expanded: this.expandedSettled,
           palette: this.palette,
@@ -818,24 +1017,38 @@ export struct SettingsChangeCard {
         if (!this.answersInDock) {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 8 }) {
-            Button(requestStrings(this.lang).settingsKeepAction)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('keep')) {
+                  TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).settingsKeepAction)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('keep'); });
-            Button(requestStrings(this.lang).settingsChangeAction)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('change')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).settingsChangeAction)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit('change'); });
           }
           .width('100%')
@@ -870,13 +1083,42 @@ export struct MemoryProposalCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (entryId: string, remember: boolean) => Promise<void> = async () => {};
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('memory');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`memory:${action}`);
+  }
+
   private async submit(remember: boolean): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onAnswer(this.entry.id, remember); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      remember ? 'memory:allow' : 'memory:deny',
+      async (): Promise<void> => {
+        await this.onAnswer(this.entry.id, remember);
+      },
+      {
+        groupKey: 'memory',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private displayTitle(): string {
@@ -984,24 +1226,38 @@ export struct MemoryProposalCard {
         if (!this.answersInDock) {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 8 }) {
-            Button(this.denyLabel())
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('deny')) {
+                  TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                }
+                Text(this.denyLabel())
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit(false); });
-            Button(this.allowLabel())
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('allow')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(this.allowLabel())
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.submit(true); });
           }
           .width('100%')

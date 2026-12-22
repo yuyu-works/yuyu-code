@@ -1,6 +1,7 @@
 // A permission request of Claude Code's as the options Kettu shows, and the answer as Claude
 // Code takes it. The option ids are the ACP adapter's, so answers stored with a thread still read.
 
+import { template } from '@shared/message-templates'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { PendingPermission, PendingQuestion, QuestionAnswer } from '@shared/thread'
 import { unsafeCommand, unsafeCommandPrefix } from '../command-safety'
@@ -96,17 +97,17 @@ function ruleText(rule: PermissionRule): string | null {
   return code(rule.ruleContent ? `${name}(${rule.ruleContent})` : name)
 }
 
-function place(destination: RuleDestination): string {
+function place(destination: RuleDestination) {
   switch (destination) {
     case 'userSettings':
-      return t('permission.place.user')
+      return 'permission.place.user' as const
     // The settings file committed with the project, which everyone working on it shares.
     case 'projectSettings':
-      return t('permission.place.shared')
+      return 'permission.place.shared' as const
     case 'localSettings':
-      return t('permission.place.project')
+      return 'permission.place.project' as const
     default:
-      return t('permission.place.session')
+      return 'permission.place.session' as const
   }
 }
 
@@ -114,10 +115,14 @@ function place(destination: RuleDestination): string {
  * What "always allow" would change, as the option says it: the rules it adds and where, or the
  * folders it opens. Null when the suggestions hold nothing an option can name truthfully.
  */
-export function alwaysAllowName(suggestions: readonly PermissionUpdate[]): string | null {
+function alwaysAllow(suggestions: readonly PermissionUpdate[]) {
+  const changes: NonNullable<NonNullable<Options[number]['ruleMeta']>['changes']> = []
   const only = suggestions.length === 1 ? suggestions[0] : undefined
   if (only?.type === 'setMode' && only.mode === 'acceptEdits' && only.destination === 'session') {
-    return t('permission.acceptEdits')
+    return {
+      name: t('permission.acceptEdits'),
+      ruleMeta: { label: template('permission.acceptEdits') },
+    }
   }
   const parts: string[] = []
   const separator = t('permission.listSeparator')
@@ -125,30 +130,48 @@ export function alwaysAllowName(suggestions: readonly PermissionUpdate[]): strin
     if (update.type === 'addRules' && update.behavior === 'allow' && update.rules.length > 0) {
       const rules = update.rules.map(ruleText)
       if (!rules.every((rule) => rule !== null)) return null
+      changes.push({
+        label: template('permission.addRules'),
+        place: template(place(update.destination)),
+        items: rules,
+      })
       parts.push(
         t('permission.addRules', {
           rules: rules.join(separator),
-          place: place(update.destination),
+          place: t(place(update.destination)),
         }),
       )
     } else if (update.type === 'addDirectories' && update.directories.length > 0) {
       const directories = update.directories.map(code)
       if (!directories.every((directory) => directory !== null)) return null
+      changes.push({
+        label: template('permission.addDirectories'),
+        place: template(place(update.destination)),
+        items: directories,
+      })
       parts.push(
         t('permission.addDirectories', {
           directories: directories.join(separator),
-          place: place(update.destination),
+          place: t(place(update.destination)),
         }),
       )
     } else if (update.type === 'setMode') {
+      changes.push({ label: template('permission.setMode', { mode: update.mode }) })
       parts.push(t('permission.setMode', { mode: modeName(update.mode) }))
     } else {
       return null
     }
   }
   return parts.length > 0
-    ? t('permission.allowAlways', { changes: parts.join(t('permission.changeSeparator')) })
+    ? {
+        name: t('permission.allowAlways', { changes: parts.join(t('permission.changeSeparator')) }),
+        ruleMeta: { label: template('permission.allowAlways'), changes },
+      }
     : null
+}
+
+export function alwaysAllowName(suggestions: readonly PermissionUpdate[]): string | null {
+  return alwaysAllow(suggestions)?.name ?? null
 }
 
 /**
@@ -198,8 +221,8 @@ export function permissionOptions(
   const always =
     context.suppressAlwaysAllowRule === true || suggestions.length === 0
       ? null
-      : alwaysAllowName(suggestions)
-  if (always) options.push({ id: OPTION.allowAlways, name: always, kind: 'allow_always' })
+      : alwaysAllow(suggestions)
+  if (always) options.push({ id: OPTION.allowAlways, ...always, kind: 'allow_always' })
   options.push({ id: OPTION.reject, name: t('permission.reject'), kind: 'reject_once' })
   return options
 }

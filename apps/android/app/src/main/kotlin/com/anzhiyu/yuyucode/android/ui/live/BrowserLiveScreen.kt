@@ -37,10 +37,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,7 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -80,23 +79,17 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconBadge
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
-import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BrowserPageSizePreset
 import com.anzhiyu.yuyucode.kit.model.BrowserViewportFit
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
 import com.anzhiyu.yuyucode.kit.model.answerSurfaceAsk
 import com.anzhiyu.yuyucode.kit.model.browserBack
-import com.anzhiyu.yuyucode.kit.model.browserCloseTab
 import com.anzhiyu.yuyucode.kit.model.browserForward
-import com.anzhiyu.yuyucode.kit.model.browserHandBack
 import com.anzhiyu.yuyucode.kit.model.browserNavigate
 import com.anzhiyu.yuyucode.kit.model.browserNewTab
 import com.anzhiyu.yuyucode.kit.model.browserReload
-import com.anzhiyu.yuyucode.kit.model.browserRevokeAccess
 import com.anzhiyu.yuyucode.kit.model.browserSelectTab
 import com.anzhiyu.yuyucode.kit.model.browserSetPageSize
-import com.anzhiyu.yuyucode.kit.model.browserTabs
-import com.anzhiyu.yuyucode.kit.model.browserTakeOver
 
 // ============================================================================
 // Dedicated Live Browser Page (D4 / `g6-live` & iOS PR #222 BrowserLiveView)
@@ -138,7 +131,7 @@ fun BrowserLiveScreen(
         summary?.folder?.let { hostUi.projectName(it) }?.takeIf { it.isNotBlank() } ?: hostUi.name
     }
 
-    var localTabs by remember(host.id, sessionRef.sessionId) {
+    var localTabs by remember(host, sessionRef.sessionId) {
         mutableStateOf(hostUi.browserTabsBySession[sessionRef.sessionId].orEmpty())
     }
     val liveTabs = hostUi.browserTabsBySession[sessionRef.sessionId]
@@ -146,15 +139,27 @@ fun BrowserLiveScreen(
         if (!liveTabs.isNullOrEmpty()) liveTabs else localTabs
     }
 
-    var selectedTabId by remember(host.id, sessionRef.sessionId) { mutableStateOf<String?>(null) }
+    var selectedTabId by remember(host, sessionRef.sessionId) { mutableStateOf<String?>(null) }
     val activeTab = remember(tabs, selectedTabId) {
         tabs.firstOrNull { it.id == selectedTabId }
             ?: tabs.firstOrNull { it.active }
             ?: tabs.firstOrNull()
     }
 
-    var localTakeOverTabId by remember(host.id, sessionRef.sessionId) { mutableStateOf<String?>(null) }
-    var takeOverStartedAt by remember(host.id, sessionRef.sessionId) { mutableLongStateOf(0L) }
+    val controlController = remember(host, sessionRef.sessionId) {
+        BrowserLiveControlController(
+            scope = scope,
+            api = HostClientBrowserLiveControlApi(host.client, sessionRef.sessionId),
+            onTabsRefreshed = { localTabs = it },
+            onError = { app.showToast(it) },
+        )
+    }
+    DisposableEffect(controlController) {
+        onDispose { controlController.dispose() }
+    }
+    val controlState by controlController.state.collectAsState()
+    val busy = controlState.busy
+
     var addressDraft by remember(activeTab?.id, activeTab?.url) {
         mutableStateOf(activeTab?.shortAddress ?: activeTab?.url.orEmpty())
     }
@@ -164,15 +169,13 @@ fun BrowserLiveScreen(
     var showTapGuard by remember { mutableStateOf(false) }
     var showAllTabsSheet by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
 
-    suspend fun refreshTabs() {
-        runCatching { host.client.browserTabs(sessionRef.sessionId) }
-            .onSuccess { localTabs = it }
+    LaunchedEffect(controlController) {
+        controlController.refreshTabs()
     }
 
-    LaunchedEffect(host.id, sessionRef.sessionId) {
-        refreshTabs()
+    LaunchedEffect(controlController, tabs) {
+        controlController.reconcileTabs(tabs)
     }
 
     LaunchedEffect(showTapGuard) {
@@ -182,38 +185,11 @@ fun BrowserLiveScreen(
         }
     }
 
-    fun resolveControl(tab: SessionBrowserTab): SurfaceControlState {
-        if (tab.id == localTakeOverTabId) return SurfaceControlState.YOU
-        return when (tab.control) {
-            SessionBrowserTab.Control.AGENT -> SurfaceControlState.AGENT
-            SessionBrowserTab.Control.ASKS -> SurfaceControlState.ASKS
-            SessionBrowserTab.Control.YOU -> SurfaceControlState.YOU
-            else -> if (tab.asks != null) SurfaceControlState.ASKS else SurfaceControlState.IDLE
-        }
-    }
-
-    val activeControl = activeTab?.let(::resolveControl) ?: SurfaceControlState.IDLE
+    val activeControl = activeTab?.let(controlState::resolveControl) ?: SurfaceControlState.IDLE
     val agentOperating = activeControl == SurfaceControlState.AGENT
 
     fun runBrowserRpc(block: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            try {
-                block()
-                refreshTabs()
-            } catch (e: HostRpcException) {
-                if (e.code == "unknown_method") {
-                    app.showToast(YuyuStrings.t("Update Kettu on your computer to control the browser from here."))
-                } else {
-                    app.showToast(e.message ?: YuyuStrings.t("Action failed"))
-                }
-            } catch (e: Throwable) {
-                app.showToast(e.message ?: YuyuStrings.t("Action failed"))
-            } finally {
-                busy = false
-            }
-        }
+        controlController.runRpc(block)
     }
 
     fun normalizeUrl(raw: String): String {
@@ -310,10 +286,10 @@ fun BrowserLiveScreen(
                                         }
                                     },
                                     onRevoke = {
-                                        runBrowserRpc { host.client.browserRevokeAccess(sessionRef.sessionId, activeTab.id) }
+                                        controlController.revokeAccess(activeTab.id)
                                     },
                                     onCloseTab = {
-                                        runBrowserRpc { host.client.browserCloseTab(sessionRef.sessionId, activeTab.id) }
+                                        controlController.closeTab(activeTab.id)
                                     },
                                 )
                             }
@@ -382,7 +358,7 @@ fun BrowserLiveScreen(
                     SurfaceTabPill(
                         label = tab.displayName,
                         selected = isSel,
-                        control = resolveControl(tab),
+                        control = controlState.resolveControl(tab),
                         kindIcon = YuyuIcon.Globe,
                         faviconUrl = tab.webUrl,
                         onClick = {
@@ -390,7 +366,7 @@ fun BrowserLiveScreen(
                             runBrowserRpc { host.client.browserSelectTab(sessionRef.sessionId, tab.id) }
                         },
                         onClose = if (tabs.size > 1) {
-                            { runBrowserRpc { host.client.browserCloseTab(sessionRef.sessionId, tab.id) } }
+                            { controlController.closeTab(tab.id) }
                         } else {
                             null
                         },
@@ -661,17 +637,13 @@ fun BrowserLiveScreen(
                 busy = busy,
                 onStop = {
                     session.stopTurn()
-                    runBrowserRpc { host.client.browserRevokeAccess(sessionRef.sessionId, tab.id) }
+                    controlController.revokeAccess(tab.id)
                 },
                 onTakeOver = {
-                    localTakeOverTabId = tab.id
-                    takeOverStartedAt = System.currentTimeMillis()
-                    runBrowserRpc { host.client.browserTakeOver(sessionRef.sessionId, tab.id) }
+                    controlController.takeOver(tab.id)
                 },
                 onHandBack = {
-                    val elapsed = (System.currentTimeMillis() - takeOverStartedAt).toInt().coerceAtLeast(0)
-                    localTakeOverTabId = null
-                    runBrowserRpc { host.client.browserHandBack(sessionRef.sessionId, durationMs = elapsed) }
+                    controlController.handBack(tab.id)
                 },
                 onSkip = tab.asks?.entryId?.let { entryId ->
                     { runBrowserRpc { host.client.answerSurfaceAsk(sessionRef.sessionId, entryId, done = false) } }
@@ -692,14 +664,14 @@ fun BrowserLiveScreen(
             BrowserAllTabsSheet(
                 tabs = tabs,
                 selectedTabId = activeTab?.id,
-                resolveControl = ::resolveControl,
+                resolveControl = controlState::resolveControl,
                 onSelect = { tab ->
                     selectedTabId = tab.id
                     showAllTabsSheet = false
                     runBrowserRpc { host.client.browserSelectTab(sessionRef.sessionId, tab.id) }
                 },
                 onCloseTab = { tab ->
-                    runBrowserRpc { host.client.browserCloseTab(sessionRef.sessionId, tab.id) }
+                    controlController.closeTab(tab.id)
                 },
                 onNewTab = {
                     showAllTabsSheet = false

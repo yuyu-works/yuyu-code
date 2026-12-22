@@ -84,7 +84,7 @@ struct WorkflowPage: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let entry, entry.awaitsApproval, entry.workflow != nil {
         approvalBar(entry)
-      } else if let entry, !entry.awaitsApproval, entry.workflow != nil, entry.problems.isEmpty {
+      } else if let entry, entry.usable {
         startTaskBar(entry)
       }
     }
@@ -342,7 +342,7 @@ struct WorkflowPage: View {
               .foregroundStyle(Palette.warning)
           }
           if pin != nil {
-            Text(LocalizedStringResource("Pinned step", defaultValue: "Pinned"))
+            Text(LocalizedStringResource("Pinned step", defaultValue: "Pinned").shown)
               .font(Typography.scaled(12, .medium, relativeTo: .caption)).foregroundStyle(Palette.ink3)
           }
         }

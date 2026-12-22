@@ -212,6 +212,9 @@ struct ConversationItemView: View, Equatable {
 extension EnvironmentValues {
   /// Leading inset for right-aligned user bubbles, adapting smoothly on narrow outer displays.
   @Entry var sessionUserBubbleLeadingInset: CGFloat = CGFloat(SessionViewportLayout.standardUserBubbleLeadingInset)
+  /// Available width for right-aligned user bubbles and sent-attachment grids inside the active
+  /// session thread row, or `0` when the enclosing container has not measured it yet.
+  @Entry var sessionUserBubbleAvailableWidth: CGFloat = 0
 }
 
 /// The user's message: a bubble on the right, its Markdown drawn with each line break kept, any
@@ -245,6 +248,7 @@ struct UserMessage: View {
         }
         if !attachments.isEmpty {
           SentAttachments(attachments: attachments, model: model, contextMenu: optionalMenu)
+            .padding(.leading, bubbleLeadingInset)
         }
         if let botPrompt {
           QuotedMessage(entry: entry, model: model, botPrompt: botPrompt)
@@ -261,6 +265,7 @@ struct UserMessage: View {
       if isRoutinePrompt, let routine = model.session?.routine { RoutineSentLine(routine: routine, host: model.host) }
       if entry.steered == true { note(icon: .subsession, Text("Steered")) }
     }
+    .frame(maxWidth: .infinity, alignment: .trailing)
     .sheet(isPresented: $full) { FullMessage(text: text, projectPath: model.folder) }
   }
 
@@ -792,9 +797,12 @@ struct NoticeCard: View {
   @State private var copied = false
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
-  /// to the usage page.
+  /// to the usage page. Not once the worktree's record is unreadable: the host never runs the
+  /// session again then.
   private var endsLastTurn: Bool {
-    guard entry.cause != nil || entry.severity == .error, model.entries.last?.id == entry.id else {
+    guard entry.cause != nil || entry.severity == .error, model.entries.last?.id == entry.id,
+      model.summary?.worktree?.isUnreadable != true
+    else {
       return false
     }
     return model.status?.isRunning == false && model.host.state.isConnected
@@ -810,7 +818,7 @@ struct NoticeCard: View {
   /// The agent's exit can be picked up while it ends the latest turn and the session is free.
   private var resumable: Bool {
     guard agentStopped, model.origin == .user, model.status == .ready || model.status == .closed,
-      model.host.state.isConnected,
+      model.host.state.isConnected, model.summary?.worktree?.isUnreadable != true,
       let at = model.entries.firstIndex(where: { $0.id == entry.id })
     else { return false }
     return !model.entries[(at + 1)...].contains { if case .user = $0 { true } else { false } }
@@ -844,6 +852,21 @@ struct NoticeCard: View {
   /// not send this cause get the info icon.
   private var paused: Bool { entry.cause == "reports_paused" }
 
+  /// Known built-in generic turn failure headings that should follow this device's shown language.
+  private static let genericTurnFailedTitles: Set<String> = ["The turn failed", "本轮对话失败"]
+
+  private var localizedTitle: String {
+    if entry.severity == .error,
+      entry.cause == "turn_failed" || entry.cause == nil,
+      Self.genericTurnFailedTitles.contains(entry.title)
+    {
+      return String(
+        localized: "The turn failed", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+    }
+    return entry.title
+  }
+
   /// A failure, drawn on the red card; a warning or information is a quiet box.
   private var failure: Bool { entry.severity == .error || entry.cause != nil }
 
@@ -854,7 +877,7 @@ struct NoticeCard: View {
           .padding(.top, 1)
           .accessibilityHidden(true)
       } content: {
-        Text(entry.title)
+        Text(localizedTitle)
           .threadFont(15.5, .medium, relativeTo: .callout)
           .foregroundStyle(Palette.threadInk)
           .fixedSize(horizontal: false, vertical: true)
@@ -882,7 +905,7 @@ struct NoticeCard: View {
           .padding(.top, 1)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
-          Text(entry.title)
+          Text(localizedTitle)
             .threadFont(15.5, .medium, relativeTo: .callout)
             .foregroundStyle(Palette.threadInk)
             .fixedSize(horizontal: false, vertical: true)
@@ -1930,20 +1953,10 @@ extension ToolEntry {
     }
   }
 
-  /// What the step acted on: a file's name alone, a command as typed, or the tool's own title.
+  /// What the step acted on: a file's name alone, a command as typed, a parsed search/fetch target,
+  /// or the tool's own title.
   var target: String {
-    switch toolKind {
-    case .read, .edit, .delete, .move:
-      if let path { return (path as NSString).lastPathComponent }
-      // A title such as "Read File" says no more than the verb.
-      return title.lowercased().hasPrefix(verb.lowercased()) ? "" : title
-    case .execute:
-      // Without the input, the title is the agent's own label and may already say "Run".
-      return (rawInput ?? title.replacingOccurrences(of: "^[Rr]un\\s+", with: "", options: .regularExpression))
-        .replacingOccurrences(of: "\n", with: " ")
-    case .switchMode, .other: return ""
-    default: return rawInput ?? title
-    }
+    stepTarget(verb: verb)
   }
 }
 

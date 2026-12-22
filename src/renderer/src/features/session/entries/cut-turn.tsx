@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isWorktreeUnreadable } from '@shared/git'
 import { latestErrorNotice } from '@shared/thread'
 import { retrySession } from '@renderer/app/actions'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
@@ -31,9 +32,14 @@ export function CutTurnEnd({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  // The host takes no message once the worktree's record is unreadable, so Resume could only fail.
+  const unreadableWorktree = useSessionsStore((s) => {
+    const worktree = s.byId[sessionId]?.worktree
+    return worktree?.state === 'gone' && isWorktreeUnreadable(worktree)
+  })
   const resumable = useThreadsStore((s) => {
     const state = s.replicas[sessionId]?.state
-    if (!state || state.session.origin !== 'user') return false
+    if (!state || state.session.origin !== 'user' || unreadableWorktree) return false
     const { status } = state.session
     return (status === 'ready' || status === 'closed') && inLatestTurn(state, entryId)
   })

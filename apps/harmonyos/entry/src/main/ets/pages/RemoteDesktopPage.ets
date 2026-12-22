@@ -14,7 +14,12 @@ import type { AppStore } from '../state/AppStore';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
-import { desktopStrings, DesktopStrings } from '../theme/RemoteDesktopStrings';
+import { desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
+import {
+  p2pAcrossNetworksText,
+  rdApprovalRetryText,
+  rdApprovalTimeoutText,
+} from '../yuyu/YuyuDesktopText';
 
 @Component
 export struct RemoteDesktopPage {
@@ -63,7 +68,7 @@ struct DesktopMetric {
 struct DesktopStage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
-  @Prop language: string;
+  @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean;
   retry: boolean = false;
@@ -91,10 +96,17 @@ struct DesktopStage {
   @State private cursorVisible: boolean = true;
   private sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
+  private desktopOutput?: DesktopOutput;
   private viewer?: RemoteDesktopViewer;
   private visible: boolean = false;
 
   private copy(): DesktopStrings { return desktopStrings(this.language); }
+
+  private onLanguageChanged(): void {
+    if (this.desktopOutput !== undefined) {
+      this.desktopOutput.language = this.language;
+    }
+  }
 
   aboutToAppear(): void {
     this.visible = true;
@@ -124,6 +136,7 @@ struct DesktopStage {
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
+    this.desktopOutput = output;
     const plugin = this.store.hostPlugins(this.hostId).find((p: InstalledYuyuPlugin): boolean =>
       p.id === REMOTE_DESKTOP_PLUGIN_ID);
     const viewer = new RemoteDesktopViewer(output, plugin?.contents.version);
@@ -221,7 +234,11 @@ struct DesktopStage {
     if (issue === 'timeout') return copy.timeout;
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
-    if (issue === 'restricted') return copy.help;
+    if (issue === 'restricted') {
+      return this.info.failure?.relay === 'approval-timeout'
+        ? rdApprovalRetryText(this.language)
+        : copy.help;
+    }
     return copy.disconnected;
   }
 
@@ -256,6 +273,7 @@ struct DesktopStage {
       const reason = peer.localDiagnosis ?? peer.reason;
       if (reason === 'symmetric_nat') return copy.nat;
       if (reason === 'udp_blocked') return copy.blocked;
+      if (reason === 'no_stun') return p2pAcrossNetworksText(this.language);
       if (reason === 'rate_limited') return copy.retryLater;
       if (reason === 'timeout') return copy.timedOut;
       if (reason === 'unsupported') return copy.peerUnsupported;
@@ -278,6 +296,7 @@ struct DesktopStage {
       case 'host-policy': return copy.rdHostPolicy;
       case 'unsupported': return copy.rdUpdate;
       case 'declined': return copy.rdDeclined;
+      case 'approval-timeout': return rdApprovalTimeoutText(this.language);
       case 'no-node': return copy.rdUnavailable;
       case 'node-failed': return copy.rdFailed.replace('%s', () => node);
       case 'failed': return copy.relayFailed;

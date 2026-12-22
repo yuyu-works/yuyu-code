@@ -82,6 +82,7 @@ import { TurnDots } from '../components/TurnDots';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
 
@@ -852,7 +853,7 @@ export struct HomeSessionsTab {
     }
     if (line.kind === 'stopped' && line.stoppedSummary !== undefined) {
       if (line.stoppedKind === 'limit') {
-        const label = line.stoppedSummary.lastTurn?.limit?.label ?? 'Plan';
+        const label = line.stoppedSummary.lastTurn?.limit?.label ?? yuyuUiCopy(this.lang()).planFallback;
         return ps.limitRow.replace('{label}', label);
       }
       return ps.failedRow.replace('{title}', line.stoppedSummary.title);

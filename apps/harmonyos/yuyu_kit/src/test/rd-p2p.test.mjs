@@ -47,7 +47,8 @@ test('P2P selects at most three distinct STUN hosts and ranks by RTT while retai
 
 test('NAT diagnostics compare distinct UDP mappings on the same local socket', () => {
   assert.equal(diagnoseNatFromCandidates([candidate], true, 'timeout'), 'udp_blocked');
-  assert.equal(diagnoseNatFromCandidates([candidate], false, 'timeout'), 'timeout');
+  assert.equal(diagnoseNatFromCandidates([candidate], false, 'timeout'), 'no_stun');
+  assert.equal(diagnoseNatFromCandidates([candidate], false, 'ice_failed'), 'no_stun');
   assert.equal(diagnoseNatFromCandidates(['a=' + mapped, shifted], true, 'timeout'), 'symmetric_nat');
   for (const other of [mapped, shifted.replace('12001', '12002'), shifted.replace('udp', 'tcp')]) {
     assert.equal(diagnoseNatFromCandidates([mapped, other], true, 'ice_failed'), 'ice_failed');
@@ -312,6 +313,24 @@ test('P2P uses local candidates from the offer when gathering has already finish
   const { id } = sent[0];
   offer.receive({ type: 'p2p.close', id, reason: 'ice_failed' });
   await assert.rejects(first, e => e.reason === 'ice_failed' && e.localDiagnosis === 'symmetric_nat');
+});
+
+test('P2P blames missing STUN servers rather than the network for a timeout or ICE failure', async t => {
+  const stunless = options => fixture(t, {
+    ...options, system: { stunServers: () => [], createPeerConnection: () => new FakePeer() },
+  });
+  const reasons = [['timeout', 'no_stun'], ['ice_failed', 'no_stun'], ['rate_limited', 'rate_limited']];
+  for (const [reason, expected] of reasons) {
+    const { offer, sent } = stunless();
+    const opening = offer.openData();
+    offer.receive({ type: 'p2p.close', id: sent[0].id, reason });
+    await assert.rejects(opening, e => failed(expected)(e) && !e.localDiagnosis);
+  }
+  await assert.rejects(stunless({ timeoutMs: 12 }).offer.openData(), failed('no_stun'));
+  const { offer, sent } = fixture(t);
+  const opening = offer.openData();
+  offer.receive({ type: 'p2p.close', id: sent[0].id, reason: 'timeout' });
+  await assert.rejects(opening, failed('timeout'));
 });
 
 test('P2P fails closed when signaling or a native adapter is unavailable', async t => {

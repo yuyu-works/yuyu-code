@@ -52,6 +52,7 @@ internal class RdTestCatalog(
     var includeSponsors = true
     var wrongContext = false
     var official = JsonArray(emptyList())
+    @Volatile
     var beforeReply: suspend () -> Unit = {}
     var exchangeFailure: (() -> AccountHttpResponse)? = null
     val exchanges = AtomicInteger()

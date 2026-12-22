@@ -19,8 +19,10 @@ import {
 import type { BlockProps } from './code-frame'
 import { downloadText } from './download'
 import {
+  formatMermaidRenderError,
   getCachedMermaidPicture,
   getMermaidThemeSnapshot,
+  isMermaidRenderError,
   mermaidCacheKey,
   refreshMermaidThemeSnapshot,
   requestMermaidPicture,
@@ -122,7 +124,8 @@ export default function MermaidBlock(props: BlockProps) {
     )
   }
 
-  const failed = 'error' in drawn
+  const failed = isMermaidRenderError(drawn)
+  const errorDetail = failed ? formatMermaidRenderError(drawn, t) : ''
   const download = !failed && (
     <BlockAction
       label={t('block.download')}
@@ -167,7 +170,7 @@ export default function MermaidBlock(props: BlockProps) {
     return (
       <div data-block-frame="" className="block-diagram-error">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} aria-hidden />
-        <span className="block-diagram-error-text" title={drawn.error || undefined}>
+        <span className="block-diagram-error-text" title={errorDetail || undefined}>
           {t('block.diagramFailed')}
         </span>
         <button type="button" className="block-drawing-toggle" onClick={() => setPeekSource(true)}>
@@ -214,7 +217,7 @@ export default function MermaidBlock(props: BlockProps) {
       {failed && (
         <p className="block-frame-error">
           {t('block.diagramFailed')}
-          {drawn.error && ` ${drawn.error}`}
+          {errorDetail && ` ${errorDetail}`}
         </p>
       )}
     </BlockFrame>

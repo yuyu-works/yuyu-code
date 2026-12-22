@@ -197,6 +197,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
@@ -208,14 +209,21 @@ import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.composer.AttachmentPickMode
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentCardsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerImagePreviewSelection
 import com.anzhiyu.yuyucode.android.ui.composer.HorizontalFitOrCompact
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.YuyuGlassComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.ModelComposerPill
 import com.anzhiyu.yuyucode.android.ui.composer.ModelPickerSheet
 import com.anzhiyu.yuyucode.android.ui.composer.PlusSheetActionRow
 import com.anzhiyu.yuyucode.android.ui.composer.QueuedPromptsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.UnsentMessagesStrip
-import com.anzhiyu.yuyucode.android.ui.composer.readUriAttachment
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerViewerState
+import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerState
+import com.anzhiyu.yuyucode.android.ui.composer.buildPickedUriUploadRequests
+import com.anzhiyu.yuyucode.android.ui.composer.loadHostComposerAttachmentBytes
+import com.anzhiyu.yuyucode.android.ui.composer.readUriPreviewBytes
+import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
@@ -247,16 +255,24 @@ import com.anzhiyu.yuyucode.android.ui.session.ReaderScroll
 import com.anzhiyu.yuyucode.android.ui.session.RemoteDelegationRow
 import com.anzhiyu.yuyucode.android.ui.session.RemoteMediaPlayerDialog
 import com.anzhiyu.yuyucode.android.ui.session.SessionJumpButton
+import com.anzhiyu.yuyucode.android.ui.session.ThreadJumpControl
 import com.anzhiyu.yuyucode.android.ui.session.VisibleTranscriptRow
+import com.anzhiyu.yuyucode.android.ui.session.WAITING_CARD_HIGHLIGHT_DURATION_MS
+import com.anzhiyu.yuyucode.android.ui.session.WaitingBelowChip
+import com.anzhiyu.yuyucode.android.ui.session.WaitingCardHighlightFrame
 import com.anzhiyu.yuyucode.android.ui.session.distanceToEnd
+import com.anzhiyu.yuyucode.android.ui.session.findFirstWaitingCardTarget
 import com.anzhiyu.yuyucode.android.ui.session.findTranscriptIndexForEntry
 import com.anzhiyu.yuyucode.android.ui.session.resolveHistoryScrollAnchor
-import com.anzhiyu.yuyucode.android.ui.session.resolveJumpButtonState
 import com.anzhiyu.yuyucode.android.ui.session.resolveNoticeCardActionsMap
+import com.anzhiyu.yuyucode.android.ui.session.resolveThreadJumpControl
 import com.anzhiyu.yuyucode.android.ui.session.resolveTranscriptFollowAction
 import com.anzhiyu.yuyucode.android.ui.session.scrollToEnd
+import com.anzhiyu.yuyucode.android.ui.session.scrollToWaitingCard
 import com.anzhiyu.yuyucode.android.ui.session.settleToBottom
 import com.anzhiyu.yuyucode.android.ui.session.shouldAutoLoadOlder
+import com.anzhiyu.yuyucode.android.ui.session.timelineItemMatchesEntryId
+import com.anzhiyu.yuyucode.android.ui.session.waitingCardViewportPosition
 import com.anzhiyu.yuyucode.android.ui.session.SessionTimelineItem
 import com.anzhiyu.yuyucode.android.ui.session.SshAccessTimelineItem
 import com.anzhiyu.yuyucode.android.ui.session.SshAlertCard
@@ -400,7 +416,7 @@ fun BotChatScreen(
     val sessionState = sessionModel?.state?.collectAsState()?.value
 
     // Resolve all paired hosts so cross-computer dispatches and approvals can target remote hosts.
-    val allHostPairs = appState.hosts.map { it to it.state.collectAsState().value }
+    val allHostPairs = collectKeyedHostStates(appState.hosts)
     fun resolveTargetHost(targetHostId: String?): HostModel? =
         if (targetHostId.isNullOrBlank()) host else app.hostById(targetHostId)
 
@@ -423,7 +439,7 @@ fun BotChatScreen(
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
 
-    val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id) {
+    val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id, langVersion) {
         val out = mutableListOf<BotWorkApprovalItem>()
         val seenSessions = mutableSetOf<String>()
         for (req in botRequests) {
@@ -564,7 +580,8 @@ fun BotChatScreen(
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingImages by remember(bot.id, activeChatId) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingComposerImages by remember(bot.id, activeChatId) { mutableStateOf<ComposerViewerState?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
     var appliedQuote by remember(host.id, bot.id, activeChatId, draftQuote) { mutableStateOf(false) }
 
@@ -672,6 +689,42 @@ fun BotChatScreen(
     val activeDraft = if (hasMainSession) sessionState!!.draft else preSessionState.draft
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
     val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
+    val activeUploadingAttachments = if (hasMainSession) {
+        sessionState!!.uploadingAttachments + preSessionState.uploadingAttachments
+    } else {
+        preSessionState.uploadingAttachments
+    }
+    val activeLocalPreviewUris = if (hasMainSession) {
+        preSessionState.attachmentPreviewUris + sessionState!!.attachmentPreviewUris
+    } else {
+        preSessionState.attachmentPreviewUris
+    }
+    val liveViewerAttachments = if (hasMainSession) {
+        (sessionState!!.attachments + preSessionState.attachments).distinctBy { it.id }
+    } else {
+        preSessionState.attachments
+    }
+    LaunchedEffect(
+        liveViewerAttachments,
+        activeUploadingAttachments,
+        activeLocalPreviewUris,
+        viewingComposerImages,
+    ) {
+        val open = viewingComposerImages ?: return@LaunchedEffect
+        val next = reconcileComposerViewerState(
+            current = open,
+            attachments = liveViewerAttachments,
+            uploading = activeUploadingAttachments,
+            localPreviewUris = activeLocalPreviewUris,
+            resolveCompletedAttachment = { localId ->
+                sessionModel?.completedAttachmentForUpload(localId)
+                    ?: botComposer.completedAttachmentForUpload(localId)
+            },
+        )
+        if (next != open) {
+            viewingComposerImages = next
+        }
+    }
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
     val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
@@ -802,6 +855,7 @@ fun BotChatScreen(
         composerAgentId,
         activeBotProviderModelName,
         hideOfficialBotModelLabel,
+        langVersion,
     ) {
         activeBotProviderModelName
             ?: if (hideOfficialBotModelLabel) {
@@ -895,16 +949,12 @@ fun BotChatScreen(
     fun uploadPickedUris(uris: List<Uri>, mode: AttachmentPickMode) {
         if (uris.isEmpty()) return
         val appContext = context.applicationContext
-        val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
-            suspend {
-                withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
-            }
-        }
+        val requests = buildPickedUriUploadRequests(appContext, uris, mode)
         val onAdded = { haptics.contextClick() }
         if (sessionModel != null) {
-            sessionModel.attachBatch(loads = loads, onAdded = onAdded)
+            sessionModel.attachPicked(requests = requests, onAdded = onAdded)
         } else {
-            botComposer.attachBatch(loads = loads, onAdded = onAdded)
+            botComposer.attachPicked(requests = requests, onAdded = onAdded)
         }
     }
 
@@ -937,8 +987,18 @@ fun BotChatScreen(
     var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
     var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
     var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
+    var highlightedWaitingEntryId by remember(scrollStateKey) { mutableStateOf<String?>(null) }
+    var highlightedWaitingNonce by remember(scrollStateKey) { mutableIntStateOf(0) }
+
+    LaunchedEffect(highlightedWaitingEntryId, highlightedWaitingNonce) {
+        if (highlightedWaitingEntryId != null) {
+            delay(WAITING_CARD_HIGHLIGHT_DURATION_MS)
+            highlightedWaitingEntryId = null
+        }
+    }
 
     val followSlop = with(density) { 24.dp.toPx() }
+    val waitingEdgeTolerancePx = with(density) { 24.dp.roundToPx() }
     val readerScroll = remember(scrollStateKey) { ReaderScroll() }
 
     val isNearBottom by remember(listState, followSlop) {
@@ -966,6 +1026,20 @@ fun BotChatScreen(
             } else {
                 listState.scrollToItem(index)
             }
+        }
+    }
+
+    fun jumpToWaitingCard(lazyIndex: Int, entryId: String, animated: Boolean = true) {
+        if (lazyIndex < 0) return
+        detachFromBottom()
+        highlightedWaitingEntryId = entryId
+        highlightedWaitingNonce += 1
+        scrollJob = scope.launch {
+            listState.scrollToWaitingCard(
+                targetIndex = lazyIndex,
+                readerScroll = readerScroll,
+                animated = animated,
+            )
         }
     }
 
@@ -1518,6 +1592,9 @@ fun BotChatScreen(
                             key = { it.stableKey },
                             contentType = { it.contentType },
                         ) { item ->
+                            val isWaitingHighlighted = highlightedWaitingEntryId != null &&
+                                timelineItemMatchesEntryId(item, highlightedWaitingEntryId!!)
+                            WaitingCardHighlightFrame(highlighted = isWaitingHighlighted) {
                             when (item) {
                                 is SessionTimelineItem.WorkGroup -> WorkGroupRow(
                                     group = item,
@@ -2087,6 +2164,7 @@ fun BotChatScreen(
                                     }
                                 }
                             }
+                            }
                         }
 
                         if (isMainRunning && mainPendingRequests.isEmpty()) {
@@ -2112,7 +2190,48 @@ fun BotChatScreen(
                 }
             }
 
-            // Floating bottom overlay: JumpButton + measured work approval dock & composer tray
+            // Floating bottom overlay: JumpButton / WaitingBelowChip + measured work approval dock & composer tray
+            val firstWaitingTarget = remember(timelineItems, mainPendingRequests, botHeaderCount) {
+                findFirstWaitingCardTarget(
+                    items = timelineItems,
+                    pendingRequests = mainPendingRequests,
+                    headerCount = botHeaderCount,
+                )
+            }
+            val waitingTargetPosition by remember(
+                listState,
+                firstWaitingTarget?.lazyListIndex,
+                waitingEdgeTolerancePx,
+            ) {
+                derivedStateOf {
+                    val targetIdx = firstWaitingTarget?.lazyListIndex ?: return@derivedStateOf null
+                    listState.layoutInfo.waitingCardViewportPosition(
+                        targetLazyIndex = targetIdx,
+                        edgeTolerancePx = waitingEdgeTolerancePx,
+                    )
+                }
+            }
+            val isFirstWaitingDockedAtBottom = firstWaitingTarget?.request?.let { req ->
+                req in dockMainPendingRequests
+            } ?: false
+            val botJumpControl = resolveThreadJumpControl(
+                hasTimelineItems = timelineItems.isNotEmpty(),
+                isNearBottom = isNearBottom,
+                replyInsteadMode = sessionState?.replyInsteadMode == true,
+                hasPendingRequests = mainPendingRequests.isNotEmpty(),
+                firstWaitingTarget = firstWaitingTarget,
+                targetViewportPosition = waitingTargetPosition,
+                isFirstWaitingDockedAtBottom = isFirstWaitingDockedAtBottom,
+                lastTurnFailed = false,
+                isRunning = isMainRunning,
+                hasNewBelow = hasNewBelow,
+            )
+            var lastVisibleBotJumpControl by remember(scrollStateKey) {
+                mutableStateOf<ThreadJumpControl>(ThreadJumpControl.Hidden)
+            }
+            if (botJumpControl !is ThreadJumpControl.Hidden) {
+                lastVisibleBotJumpControl = botJumpControl
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2120,23 +2239,42 @@ fun BotChatScreen(
                     .imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val jumpVisible = !isNearBottom && timelineItems.isNotEmpty()
-                val botJumpState = resolveJumpButtonState(
-                    hasPendingRequests = mainPendingRequests.isNotEmpty(),
-                    lastTurnFailed = false,
-                    isRunning = isMainRunning,
-                    hasNewBelow = hasNewBelow,
-                )
                 AnimatedVisibility(
-                    visible = jumpVisible,
+                    visible = botJumpControl !is ThreadJumpControl.Hidden,
                     enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)),
                     exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)),
                     modifier = Modifier.padding(bottom = 12.dp),
                 ) {
-                    SessionJumpButton(
-                        state = botJumpState,
-                        onClick = { jumpToBottom(animated = true) },
-                    )
+                    when (val active = if (botJumpControl !is ThreadJumpControl.Hidden) botJumpControl else lastVisibleBotJumpControl) {
+                        is ThreadJumpControl.WaitingPill -> {
+                            WaitingBelowChip(
+                                direction = active.direction,
+                                onClick = {
+                                    val target = active.target
+                                    if (target != null) {
+                                        val dockIdx = dockMainPendingRequests.indexOfFirst { it.id == target.entryId }
+                                        if (dockIdx >= 0) {
+                                            sessionModel?.setActiveRequestIndex(dockIdx)
+                                        }
+                                        jumpToWaitingCard(
+                                            lazyIndex = target.lazyListIndex,
+                                            entryId = target.entryId,
+                                            animated = true,
+                                        )
+                                    } else {
+                                        jumpToBottom(animated = true)
+                                    }
+                                },
+                            )
+                        }
+                        is ThreadJumpControl.ScrollToLatest -> {
+                            SessionJumpButton(
+                                state = active.state,
+                                onClick = { jumpToBottom(animated = true) },
+                            )
+                        }
+                        ThreadJumpControl.Hidden -> Unit
+                    }
                 }
 
                 Column(
@@ -2243,7 +2381,7 @@ fun BotChatScreen(
                             onJumpToEntry = { entryId ->
                                 val target = findTimelineIndexForEntry(entryId)
                                 if (target >= 0) {
-                                    jumpToTimelineIndex(target)
+                                    jumpToWaitingCard(target, entryId)
                                 } else if (sessionState.hasOlder) {
                                     loadOlder()
                                     app.showToast(YuyuStrings.t("Loading earlier messages\u2026"))
@@ -2337,7 +2475,29 @@ fun BotChatScreen(
                         handingOver = sessionState?.handingOver == true,
                         attachments = activeAttachments,
                         uploadingCount = activeUploading,
+                        uploadingAttachments = activeUploadingAttachments,
+                        localPreviewUris = activeLocalPreviewUris,
                         attachmentErrors = activeAttachmentErrors,
+                        onOpenAttachmentImage = { selection ->
+                            val appContext = context.applicationContext
+                            viewingComposerImages = buildComposerViewerState(
+                                selection = selection,
+                                readUriBytes = { uri ->
+                                    withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) }
+                                },
+                                readAttachmentBytes = { att ->
+                                    loadHostComposerAttachmentBytes(
+                                        host = host,
+                                        attachment = att,
+                                        sessionId = mainSessionId,
+                                    )
+                                },
+                                resolveCompletedAttachment = { localId ->
+                                    sessionModel?.completedAttachmentForUpload(localId)
+                                        ?: botComposer.completedAttachmentForUpload(localId)
+                                },
+                            )
+                        },
                         onRemoveAttachment = { attId ->
                             if (sessionModel != null) {
                                 sessionModel.removeAttachment(attId)
@@ -2367,8 +2527,6 @@ fun BotChatScreen(
                                 sessionModel.flushOfflineOutbox()
                             } else {
                                 botComposer.retryNextUnsent(
-                                    bot = bot,
-                                    agentOptions = hostState.agentOptions,
                                     onSuccess = { haptics.confirm() },
                                     onFailure = { msg ->
                                         haptics.reject()
@@ -2383,8 +2541,6 @@ fun BotChatScreen(
                             } else {
                                 botComposer.retryUnsent(
                                     id = unsentId,
-                                    bot = bot,
-                                    agentOptions = hostState.agentOptions,
                                     onSuccess = { haptics.confirm() },
                                     onFailure = { msg ->
                                         haptics.reject()
@@ -2845,6 +3001,23 @@ fun BotChatScreen(
                 scope.launch { shareImage(context, bytes, mimeType) }
             },
             onDismiss = { viewingImages = null },
+        )
+    }
+
+    viewingComposerImages?.let { viewer ->
+        ImageViewerDialog(
+            images = viewer.images,
+            startIndex = viewer.startIndex,
+            title = YuyuStrings.t("Image"),
+            onShare = { bytes, mimeType ->
+                scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onCurrentImageChange = { imageId ->
+                if (imageId != null && viewingComposerImages?.activeImageId != imageId) {
+                    viewingComposerImages = viewingComposerImages?.copy(activeImageId = imageId)
+                }
+            },
+            onDismiss = { viewingComposerImages = null },
         )
     }
 
@@ -3445,7 +3618,10 @@ private fun BotComposerBar(
     handingOver: Boolean,
     attachments: List<Attachment>,
     uploadingCount: Int,
+    uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    localPreviewUris: Map<String, String> = emptyMap(),
     attachmentErrors: List<String>,
+    onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
     hasMainSession: Boolean,
@@ -3703,6 +3879,9 @@ private fun BotComposerBar(
                 errors = attachmentErrors,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissErrors = onDismissAttachmentErrors,
+                uploadingAttachments = uploadingAttachments,
+                localPreviewUris = localPreviewUris,
+                onOpenImage = onOpenAttachmentImage,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 

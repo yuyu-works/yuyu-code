@@ -29,7 +29,10 @@ import { FailedActions } from '../session-states'
 import { splitLinks } from './text-links'
 
 function useFailedTurnRetry(sessionId: string, entryId: string) {
-  const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
+  const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
+  const content = useThreadsStore((s) =>
+    failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
+  )
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {

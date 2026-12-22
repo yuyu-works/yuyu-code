@@ -7,6 +7,18 @@ import Testing
 @testable import YuyuP2P
 
 @Suite struct P2PValidationAndStatsTests {
+  private final class ControlLog: Sendable {
+    private let messages = Mutex<[JSONValue]>([])
+
+    func append(_ message: JSONValue) {
+      messages.withLock { $0.append(message) }
+    }
+
+    func types() -> [String] {
+      messages.withLock { $0.compactMap { $0["type"]?.stringValue } }
+    }
+  }
+
   @Test func validatesSdpDataChannelOnlyAndAntiAbuseLimits() {
     let validSdp = """
       v=0\r
@@ -79,14 +91,16 @@ import Testing
   }
 
   @Test func classifiesNatFromMultiStunCandidates() {
-    // 1. No srflx when STUN servers were configured -> udp_blocked
+    // 1. No srflx when STUN servers were configured -> udp_blocked; with none configured -> no_stun
     let hostOnly = [
       "candidate:1 1 UDP 2122252543 192.168.1.10 50001 typ host"
     ]
     #expect(
       P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: true, fallback: .timeout) == .udpBlocked)
     #expect(
-      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .timeout) == .timeout)
+      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .timeout) == .noStun)
+    #expect(
+      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .iceFailed) == .noStun)
 
     // 2. Two srflx candidates from same host raddr/rport mapping to DIFFERENT external ports -> symmetric_nat
     let symmetric = [
@@ -108,6 +122,18 @@ import Testing
     ]
     #expect(
       P2PValidation.diagnoseNatFromCandidates(cone, hadStunServers: true, fallback: .iceFailed) == .iceFailed)
+  }
+
+  @Test func blamesMissingStunServersNotTheNetworkForAPeerTimeoutOrIceFailure() {
+    let hostOnly = ["candidate:1 1 UDP 2122252543 192.168.1.10 50001 typ host"]
+    for reason in [P2pFailureReason.timeout, .iceFailed] {
+      let peer = P2pPunchError.fromPeer(reason, candidates: hostOnly, hadStun: false)
+      #expect(peer.reason == .noStun)
+      #expect(peer.localDiagnosis == nil)
+    }
+    #expect(P2pPunchError.fromPeer(.timeout, candidates: hostOnly, hadStun: true).reason == .timeout)
+    #expect(P2pPunchError.fromPeer(.rateLimited, candidates: hostOnly, hadStun: false).reason == .rateLimited)
+    #expect(P2pPunchError.fromPeer(.closed, candidates: hostOnly, hadStun: false).reason == .closed)
   }
 
   @Test func p2pBackoffProgresses15s30s60s120sAndResets() {
@@ -190,11 +216,12 @@ import Testing
     stats.punched(opened: false, reason: .symmetricNat, at: day1)
     stats.punched(opened: false, reason: .udpBlocked, at: day1)
     stats.punched(opened: false, reason: .iceFailed, at: day1)
+    stats.punched(opened: false, reason: .noStun, at: day1)
 
     let dueReport = stats.due(at: day2)
     let report = try #require(dueReport)
     let p2pJson = try #require(report["p2p"])
-    #expect(p2pJson["attempts"]?.intValue == 5)
+    #expect(p2pJson["attempts"]?.intValue == 6)
     #expect(p2pJson["opened"]?.intValue == 1)
     #expect(p2pJson["failedTimeout"]?.intValue == 1)
     #expect(p2pJson["failedSymmetricNat"]?.intValue == 1)
@@ -280,7 +307,7 @@ import Testing
     let (clientTransport, hostTransport) = try await (clientDcTask, hostDcTask)
 
     // 2. Run Noise_IK (`hello.role = "data"`) + StreamMux responder on the host side
-    let hostControlReceived = Mutex<[JSONValue]>([])
+    let hostControlReceived = ControlLog()
     let hostServerTask = Task<Void, any Error> {
       var hs = try NoiseHandshake(pattern: .ik, role: .responder(accept: { _ in true }), staticKey: hostKey)
       let msg1 = try await hostTransport.receive()
@@ -348,7 +375,7 @@ import Testing
                   stream.consume(chunk.count)
                   if let msgs = try? ctrlDecoder.push(chunk) {
                     for m in msgs {
-                      hostControlReceived.withLock { $0.append(m) }
+                      hostControlReceived.append(m)
                       if m["type"]?.stringValue == "session.ping", let id = m["id"]?.intValue,
                         let sent = m["sentAtMs"]?.intValue
                       {
@@ -468,7 +495,7 @@ import Testing
 
     // Give host a brief moment to ingest final `video.ack`
     try await Task.sleep(for: .milliseconds(80))
-    let receivedTypes = hostControlReceived.withLock { $0.compactMap { $0["type"]?.stringValue } }
+    let receivedTypes = hostControlReceived.types()
     #expect(receivedTypes.contains("session.ping"))
     #expect(receivedTypes.contains("input"))
     #expect(receivedTypes.contains("video.ack"))

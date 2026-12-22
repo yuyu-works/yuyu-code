@@ -1,3 +1,4 @@
+import type { MessageTemplate } from './message-templates'
 import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
@@ -23,6 +24,7 @@ import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
+import type { ProfileOwner, ProfileRequest } from './plugin-profiles'
 import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
@@ -360,6 +362,7 @@ export type MainToHost =
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
   // Tells the agent host whether live activity snapshots (`host:live-activity`) are consumed.
   | { type: 'host:live-activity-enabled'; enabled: boolean }
+  | { type: 'profile-result'; id: string; value: unknown }
   | { type: 'plugin-media-result'; id: string; image: ProcessedImage | null }
   // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
   | {
@@ -636,6 +639,8 @@ export type HostToMain =
   | { type: 'host:auth-commands'; commands: string[] } // terminal sign-in commands it built
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       sessionId: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       /** 触发通知的智能体标识，供移动端通知副标题展示。 */
@@ -654,6 +659,8 @@ export type HostToMain =
   // An agent's routines paused at a plan limit; it has no session and opens the Routines page.
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       kind: 'routine-paused'
       agentId: AgentId
       title: string
@@ -662,6 +669,8 @@ export type HostToMain =
   // A plan limit window of an agent's account reached 90%, was used up, or reset after that.
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       kind: 'plan-limit'
       agentId: AgentId
       level: PlanLimitNoticeLevel
@@ -676,6 +685,8 @@ export type HostToMain =
   // A workflow task starts to need the user, or it ended or was cancelled; it opens the task.
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       kind: 'task-needs-you' | 'task-ended'
       taskId: string
       title: string
@@ -776,6 +787,7 @@ export type HostToMain =
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
       type: 'host:plugin-secret'
+      source: 'user' | 'cleanup'
       callId: number
       pluginId: string
       key: string | null
@@ -821,6 +833,8 @@ export type HostToMain =
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.
   | { type: 'host:ssh-probe-results'; results: SshTestResult[] }
+  | { type: 'host:profile-owners'; owners: ProfileOwner[] }
+  | { type: 'host:profile-request'; id: string; pluginId: string; query: ProfileRequest }
   | { type: 'host:plugin-media-parse'; id: string; bytes: Uint8Array }
   | { type: 'host:plugin-media-cancel'; id: string }
   // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.

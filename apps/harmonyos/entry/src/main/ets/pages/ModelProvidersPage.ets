@@ -27,10 +27,12 @@ import {
   clearModelProviderKey,
   createModelProvider,
   discoverConfigProviders,
+  filterPresetsByCategory,
   importDiscoveredProviders,
   listAgentProviderBindings,
   listModelProviders,
   listProviderPresets,
+  PRESET_PICKER_CATEGORIES,
   ProvidersRpcCaller,
   refreshModelProviderBalance,
   removeModelProvider,
@@ -47,8 +49,7 @@ import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
-
-const WIZARD_CATEGORIES: ProviderCategory[] = ['builtin', 'aggregator', 'local'];
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct ModelProvidersPage {
@@ -482,11 +483,7 @@ export struct ModelProvidersPage {
   }
 
   private presetsInCategory(cat: ProviderCategory): ProviderPreset[] {
-    const out: ProviderPreset[] = [];
-    for (let i = 0; i < this.presets.length; i++) {
-      if (this.presets[i].category === cat) out.push(this.presets[i]);
-    }
-    return out;
+    return filterPresetsByCategory(this.presets, cat);
   }
 
   @Builder
@@ -1172,7 +1169,7 @@ export struct ModelProvidersPage {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
 
-              Button(formatProviderContextTokens(m.contextWindow) || 'Ctx')
+              Button(formatProviderContextTokens(m.contextWindow) || yuyuUiCopy(this.lang).providerContextShort)
                 .fontSize(scaledFont(11.5, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
@@ -1295,7 +1292,7 @@ export struct ModelProvidersPage {
         .width('100%')
 
         if (this.wizardStep === 1) {
-          ForEach(WIZARD_CATEGORIES, (cat: ProviderCategory) => {
+          ForEach(PRESET_PICKER_CATEGORIES, (cat: ProviderCategory) => {
             if (this.presetsInCategory(cat).length > 0) {
               Column({ space: 6 }) {
                 Text(cat === 'builtin'

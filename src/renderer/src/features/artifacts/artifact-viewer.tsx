@@ -137,7 +137,7 @@ import {
 } from './use-artifact'
 import { useComments } from './use-comments'
 import { useDeck, slideName } from './use-deck'
-import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
+import { legacyCanvasSplitOps, staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
 import {
   noteAuthor,
@@ -1048,8 +1048,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         actions={[
           {
             label: t('board.legacySplit'),
-            run: () =>
-              liveCanvas.start([{ op: 'set', id: 'canvas-1', key: 'name', value: 'Canvas 1' }]),
+            run: () => liveCanvas.start(legacyCanvasSplitOps(t)),
           },
         ]}
       />

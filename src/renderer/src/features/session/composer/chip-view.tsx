@@ -129,7 +129,7 @@ function ReferenceBody({ reference }: { reference: GitHubReference }) {
         <RepositoryReferenceIcon item={summary} size={14} />
       )}
       <span className="min-w-0 truncate">
-        <span className="font-medium">{shortReference(reference, repo)}</span>
+        <span className="font-medium">{shortReference(reference, repo, t)}</span>
         {title && <span className="ml-1.5 text-tertiary">{title}</span>}
       </span>
     </>

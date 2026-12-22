@@ -17,7 +17,24 @@ export interface MermaidPicture {
   viewXml?: string
 }
 
-export type MermaidRenderResult = MermaidPicture | { error: string }
+export type MermaidRenderErrorCode = 'no_svg' | 'no_view_box'
+
+export type MermaidRenderError = { error: string; errorCode?: MermaidRenderErrorCode }
+
+export type MermaidRenderResult = MermaidPicture | MermaidRenderError
+
+export function isMermaidRenderError(result: MermaidRenderResult): result is MermaidRenderError {
+  return 'error' in result
+}
+
+export function formatMermaidRenderError(
+  result: MermaidRenderError,
+  t: (key: 'block.diagramNoSvg' | 'block.diagramNoViewBox') => string,
+): string {
+  if (result.errorCode === 'no_svg') return t('block.diagramNoSvg')
+  if (result.errorCode === 'no_view_box') return t('block.diagramNoViewBox')
+  return result.error
+}
 
 /** Prefix for Mermaid render IDs so globals.css isolates their temporary `d${id}` host div. */
 export const MERMAID_RENDER_ID_PREFIX = 'kettu-mermaid-'
@@ -233,12 +250,12 @@ export function pictureOf(svg: string, background: string): MermaidRenderResult 
   // Labels with a line break are HTML inside the SVG, with a bare `<br>` that XML parsing rejects,
   // so it is read as HTML and written back as XML.
   const root = new DOMParser().parseFromString(svg, 'text/html').body.querySelector('svg')
-  if (!root) return { error: 'The output holds no SVG.' }
+  if (!root) return { error: '', errorCode: 'no_svg' }
   const [x = 0, y = 0, width, height] = (root.getAttribute('viewBox') ?? '')
     .trim()
     .split(/[\s,]+/)
     .map(Number)
-  if (!width || !height) return { error: 'The SVG has no usable view box.' }
+  if (!width || !height) return { error: '', errorCode: 'no_view_box' }
   // Prevent subpixel glyph rounding or fractional DPI scaling from slicing off label edges inside
   // tightly sized Mermaid `<foreignObject>` containers.
   for (const foreignObject of root.querySelectorAll('foreignObject')) {
@@ -481,7 +498,7 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
       const rawBackground = job.variables.background ?? ''
       const background = rawBackground ? (normalizeCssColor(rawBackground) ?? rawBackground) : ''
       result = toPicture(rendered.svg, background)
-      if (!('error' in result)) {
+      if (!isMermaidRenderError(result)) {
         cache.set(job.key, result)
       }
     } catch (error: unknown) {

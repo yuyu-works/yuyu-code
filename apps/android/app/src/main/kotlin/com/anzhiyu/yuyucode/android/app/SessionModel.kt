@@ -7,16 +7,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import com.anzhiyu.yuyucode.android.system.Traces
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.session.ComposeSessionDisclosures
@@ -48,6 +55,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.ContentDraftPayload
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.DraftPageRef
@@ -160,11 +168,118 @@ data class SendingMessage(
     val late: Boolean = false,
 )
 
+/**
+ * Snapshot of composer draft fields at the start of `sessions.putBack` so concurrent edits made
+ * while waiting for the host response are preserved rather than overwritten.
+ */
+internal data class PutBackDraftBaseline(
+    val draft: String,
+    val pastedIds: Set<String>,
+    val annotationIds: Set<String>,
+    val attachmentIds: Set<String>,
+    val pendingFiles: Set<String>,
+    val pendingPluginMentionKeys: Set<Triple<String, String, String>>,
+    val pendingPageIds: Set<String>,
+    val sendGeneration: Long,
+) {
+    companion object {
+        fun capture(state: SessionUiState, sendGeneration: Long): PutBackDraftBaseline = PutBackDraftBaseline(
+            draft = state.draft,
+            pastedIds = state.pasted.mapTo(HashSet()) { it.id },
+            annotationIds = state.annotations.mapTo(HashSet()) { it.id },
+            attachmentIds = state.attachments.mapTo(HashSet()) { it.id },
+            pendingFiles = state.pendingFiles.toHashSet(),
+            pendingPluginMentionKeys = state.pendingPluginMentions.mapTo(HashSet()) {
+                Triple(it.pluginId, it.source, it.item)
+            },
+            pendingPageIds = state.pendingPages.mapTo(HashSet()) { it.tabId },
+            sendGeneration = sendGeneration,
+        )
+    }
+}
+
+/**
+ * Reconciles the host-returned Put back draft [payload] against the [latest] composer state using
+ * the [baseline] captured when `sessions.putBack` started:
+ * - If a send cleared the composer while `putBack` was in flight, leaves [latest] untouched so
+ *   stale pre-rewind content is never injected into a fresh composer.
+ * - If the draft text changed while waiting, preserves [latest.draft] along with its
+ *   [SessionUiState.pasted] and [SessionUiState.annotations] blocks instead of overwriting them
+ *   with [payload.text].
+ * - Otherwise restores [payload.text] while keeping any pasted blocks or annotations added after
+ *   [baseline].
+ * - For attachments, files, plugin mentions, and browser pages, restores [payload] items not
+ *   explicitly removed while waiting and appends any new items added after [baseline].
+ */
+internal fun reconcilePutBackDraft(
+    latest: SessionUiState,
+    baseline: PutBackDraftBaseline,
+    payload: ContentDraftPayload,
+    currentSendGeneration: Long,
+): SessionUiState {
+    if (currentSendGeneration != baseline.sendGeneration) {
+        return latest
+    }
+    val draftEdited = latest.draft != baseline.draft
+    val nextDraft = if (draftEdited) latest.draft else payload.text
+    val nextPasted = if (draftEdited) {
+        latest.pasted
+    } else {
+        latest.pasted.filterNot { it.id in baseline.pastedIds }
+    }
+    val nextAnnotations = if (draftEdited) {
+        latest.annotations
+    } else {
+        latest.annotations.filterNot { it.id in baseline.annotationIds }
+    }
+
+    val latestAttachmentIds = latest.attachments.mapTo(HashSet()) { it.id }
+    val addedAttachments = latest.attachments.filterNot { it.id in baseline.attachmentIds }
+    val removedAttachmentIds = baseline.attachmentIds - latestAttachmentIds
+    val nextAttachments = (
+        payload.attachments.filterNot { it.id in removedAttachmentIds } + addedAttachments
+    ).distinctBy { it.id }
+
+    val latestFiles = latest.pendingFiles.toHashSet()
+    val addedFiles = latest.pendingFiles.filterNot { it in baseline.pendingFiles }
+    val removedFiles = baseline.pendingFiles - latestFiles
+    val nextFiles = (
+        payload.links.filterNot { it in removedFiles } + addedFiles
+    ).distinct()
+
+    fun PluginMentionRef.mentionKey(): Triple<String, String, String> = Triple(pluginId, source, item)
+    val latestPluginKeys = latest.pendingPluginMentions.mapTo(HashSet()) { it.mentionKey() }
+    val addedPlugins = latest.pendingPluginMentions.filterNot { it.mentionKey() in baseline.pendingPluginMentionKeys }
+    val removedPluginKeys = baseline.pendingPluginMentionKeys - latestPluginKeys
+    val nextPlugins = (
+        payload.pluginMentions.filterNot { it.mentionKey() in removedPluginKeys } + addedPlugins
+    ).distinctBy { it.mentionKey() }
+
+    val latestPageIds = latest.pendingPages.mapTo(HashSet()) { it.tabId }
+    val addedPages = latest.pendingPages.filterNot { it.tabId in baseline.pendingPageIds }
+    val removedPageIds = baseline.pendingPageIds - latestPageIds
+    val nextPages = (
+        payload.pages.filterNot { it.tabId in removedPageIds } + addedPages
+    ).distinctBy { it.tabId }
+
+    return latest.copy(
+        draft = nextDraft,
+        pasted = nextPasted,
+        annotations = nextAnnotations,
+        attachments = nextAttachments,
+        pendingFiles = nextFiles,
+        pendingPluginMentions = nextPlugins,
+        pendingPages = nextPages,
+    )
+}
+
 /** 单个会话页完整可观察状态快照。 */
 data class SessionUiState(
     val ref: SessionRef,
     val summary: SessionSummary? = null,
     val thread: ThreadState? = null,
+    /** True while [thread] is backed by a live watched host snapshot (false after close or cache-only load). */
+    val isThreadLive: Boolean = false,
     /** 每次对话线程状态发生变化递增的修订号，用于原地更新补丁时驱动状态流发射。 */
     val threadRevision: Long = thread?.revision ?: 0L,
     /** 当前帧凝固的不可变对话条目快照。 */
@@ -178,13 +293,17 @@ data class SessionUiState(
     val suggestions: List<WorkflowSuggestion> = emptyList(),
     val loading: Boolean = false,
     val loadingOlder: Boolean = false,
-    /** Why the session could not be opened, as its page says it. */
+    /** Why the session could not be opened or its displayed thread might be stale. */
     val error: String? = null,
     val draft: String = "",
     val pasted: List<PastedText> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
     /** Pictures and files being read and added on the host for the draft. */
     val uploading: Int = 0,
+    /** Lightweight metadata for in-flight uploads so images can open before upload finishes. */
+    val uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    /** Optional local content URIs for uploaded draft images (never retains raw image bytes). */
+    val attachmentPreviewUris: Map<String, String> = emptyMap(),
     /** Validation or upload errors from the latest attachment batch. */
     val attachmentErrors: List<String> = emptyList(),
     val pendingFiles: List<String> = emptyList(),
@@ -246,15 +365,15 @@ data class SessionUiState(
         get() = retryingTurn || resumingTurn
     /** The message that hands the session to the staged agent is on its way; nothing else can go before it. */
     val handingOver: Boolean
-        get() = sending.any { it.message.switchAgentId != null }
+        get() = sending.any { !it.message.switchAgentId.isNullOrBlank() }
 
     /** A message took the staged switch along, which cannot change until the computer answers it. */
     val switchTaken: Boolean
-        get() = handingOver || unsent.any { it.switchAgentId != null && it.failure == null }
+        get() = handingOver || unsent.any { !it.switchAgentId.isNullOrBlank() && it.failure == null }
 
     /** The staged switch waits for a message to take it along. */
     val switchWaits: Boolean
-        get() = pendingSwitchAgentId != null && !switchTaken && !switched
+        get() = !pendingSwitchAgentId.isNullOrBlank() && !switchTaken && !switched
 
     /** Messages on their way to say over the box: the others show in the thread, or only just went. */
     val slowSends: List<UnsentMessage>
@@ -289,7 +408,7 @@ data class SessionUiState(
     /** Effective provider shown in the composer model chip and model picker. */
     val effectiveProvider: SessionProviderView?
         get() {
-            if (pendingSwitchAgentId != null) {
+            if (!pendingSwitchAgentId.isNullOrBlank()) {
                 return pendingSwitchProvider?.viewOrNull
             }
             return AgentProviderRouting.resolveEffectiveProvider(
@@ -470,6 +589,7 @@ class SessionModel(
     /** 流式补丁按帧合批窗口（毫秒），默认为 16 ms（约 60 fps 一帧）。 */
     private val patchCoalesceMs: Long = DEFAULT_PATCH_COALESCE_MS,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val createThumbnail: (ByteArray, String) -> String? = ::createImageThumbnailDataUrl,
 ) {
     companion object {
         internal const val DEFAULT_PATCH_COALESCE_MS = 16L
@@ -477,11 +597,13 @@ class SessionModel(
         internal const val ATTACH_EARLY_THROTTLE_MS = 60_000L
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
+        private const val SNAPSHOT_TIMEOUT_MS = 60_000L
+        private const val OPEN_TIMEOUT_MS = 120_000L
         /** How long a message may be on its way before the composer says so. */
         private const val LATE_MS = 400L
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + host.dispatcher)
+    private val scope = CoroutineScope(SupervisorJob(host.scopeJob) + host.dispatcher)
 
     private val saved: SessionDraft? = host.readDraft(ref.sessionId)
 
@@ -498,18 +620,25 @@ class SessionModel(
         private set
 
     /** A watch went to the host and no unwatch since, so leaving unwatches even while it opens. */
+    private val watchToken = UUID.randomUUID()
     private var watchSent = false
     private var watching = false
     private var openOnScreen = false
     /** True once the current thread state came from a live host snapshot (not stale disk cache). */
     private var hasLiveThread = false
-    /** True once the held thread originated from a live host snapshot, even across close/reopen. */
-    private var threadFromHost = false
+    /** A skipped patch can change earlier rows or their positions without changing the overlap. */
+    private var canKeepHistory = false
+    private var reusedHistory = false
+    private var olderPageJob: Job? = null
     /** True while a snapshot load (`watchAndOpen` or `snapshot`) is in flight; incoming patches buffer in [earlyPatches]. */
     private var awaitingSnapshot = false
     /** Monotonic generation counter to discard superseded snapshot, cache, or older-page completions. */
     private var snapshotGeneration = 0L
     private var snapshotJob: Job? = null
+    /** Highest missing sequence, or zero for a global resync with no sequence. */
+    private var resyncThrough: Int? = null
+    private var retryJob: Job? = null
+    private var retryDelayMs = 1_000L
     private var cacheJob: Job? = null
     /** Raw host workflow suggestions before active-state filtering against entries and tasks. */
     private var rawSuggestions: List<WorkflowSuggestion> = emptyList()
@@ -526,6 +655,8 @@ class SessionModel(
     private var earlyPatchesOverflowed = false
     /** A hand-off to a Bot is on its way. */
     private var handingOff = 0
+    /** Monotonic counter incremented each time a send clears the composer draft. */
+    private val composerSendGeneration = AtomicLong(0L)
     private var flushing = false
     /** Attachments restored with the draft are checked with the host once, as it keeps them. */
     private var attachmentsChecked = saved?.attachments.isNullOrEmpty()
@@ -643,6 +774,37 @@ class SessionModel(
         get() = _state.value.run { sending.isNotEmpty() || unsent.isNotEmpty() || uploading > 0 } ||
             handingOff > 0 || flushing || optimistic.hasPending
 
+    /** Exposed for unit tests to verify structured scope cancellation on host stop or session removal. */
+    internal val isScopeActive: Boolean
+        get() = scope.isActive
+
+    /** Cancels all in-flight coroutines and clears pending buffers when this session model is retired. */
+    fun dispose() {
+        snapshotGeneration += 1L
+        snapshotJob?.cancel()
+        snapshotJob = null
+        cacheJob?.cancel()
+        cacheJob = null
+        suggestionsFetchGeneration += 1L
+        suggestionsJob?.cancel()
+        suggestionsJob = null
+        patchFlushJob?.cancel()
+        patchFlushJob = null
+        clearEarlyPatches()
+        pendingPatches.clear()
+        val hadWatch = watchSent
+        openOnScreen = false
+        watching = false
+        watchSent = false
+        hasLiveThread = false
+        awaitingSnapshot = false
+        if (hadWatch) {
+            host.sessionWatches.releaseExternalWatch(watchToken, ref.sessionId)
+        }
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
+        scope.cancel()
+    }
+
     /** 在非 Unconfined 调度器下把耗时 I/O 或 JSON 解析切离主线程，单元测试保持同步确定性。 */
     private suspend fun <T> runOffMain(dispatcher: CoroutineDispatcher, block: () -> T): T =
         if (host.dispatcher == Dispatchers.Unconfined) {
@@ -656,7 +818,7 @@ class SessionModel(
         if (openOnScreen || watchSent || watching || awaitingSnapshot || holdsUnsentWork || _state.value.thread == null) {
             return false
         }
-        snapshotGeneration += 1L
+        advanceSnapshotGeneration()
         snapshotJob?.cancel()
         snapshotJob = null
         cacheJob?.cancel()
@@ -668,10 +830,16 @@ class SessionModel(
         mutatedSuggestionRevisionById.clear()
         removedTaskIds.clear()
         hasLiveThread = false
-        threadFromHost = false
+        canKeepHistory = false
         clearEarlyPatches()
         discardPendingPatches()
-        _state.update { it.withThread(null).copy(contextBreakdown = null, suggestions = emptyList()) }
+        _state.update {
+            it.withThread(null).copy(
+                isThreadLive = false,
+                contextBreakdown = null,
+                suggestions = emptyList(),
+            )
+        }
         return true
     }
 
@@ -711,7 +879,11 @@ class SessionModel(
         watching = false
         hasLiveThread = false
         awaitingSnapshot = false
-        snapshotGeneration += 1L
+        retryJob?.cancel()
+        retryJob = null
+        retryDelayMs = 1_000L
+        resyncThrough = null
+        advanceSnapshotGeneration()
         snapshotJob?.cancel()
         snapshotJob = null
         cacheJob?.cancel()
@@ -720,10 +892,11 @@ class SessionModel(
         suggestionsJob?.cancel()
         suggestionsJob = null
         clearEarlyPatches()
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         host.onSessionHidden(ref.sessionId)
         if (watchSent) {
             watchSent = false
-            scope.launch { runCatching { host.client.unwatch(ref.sessionId) } }
+            host.sessionWatches.releaseExternalWatch(watchToken, ref.sessionId)
         }
     }
 
@@ -734,8 +907,11 @@ class SessionModel(
      */
     fun onHostReconnected() {
         val wasActive = openOnScreen || watching
+        // A restarted host may count patches from zero again.
+        if (resyncThrough != null) resyncThrough = 0
         watching = false
         hasLiveThread = false
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         if (wasActive) {
             open()
         } else {
@@ -763,22 +939,42 @@ class SessionModel(
         }
     }
 
-    /**
-     * Called when the host emits `resync` (for example after the remote outbox dropped queued
-     * patches on a busy session): invalidates the live sequence and reloads the latest snapshot.
-     */
-    fun resync() {
+    /** A snapshot already in flight may cover this gap. Check after replaying its buffered patches. */
+    fun resync(seq: Int? = null) {
         if (!openOnScreen && !watching) return
+        // The last page may already cover the target while a retained prefix still predates it.
+        if (seq != null && hasLiveThread && !awaitingSnapshot && !reusedHistory &&
+            (_state.value.thread?.seq ?: -1) >= seq
+        ) return
+        canKeepHistory = false
+        resyncThrough = maxOf(resyncThrough ?: 0, seq ?: 0)
         hasLiveThread = false
-        startSnapshotLoad(
-            watchAndOpen = !watching && openOnScreen,
-            loadCacheIfMissing = false,
-            clearError = false,
-            runPostOpenTasks = false,
-            refreshSuggestions = openOnScreen,
-            invalidateLiveOnFailure = true,
-            traceOpen = false,
-        )
+        _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
+        if (seq != null && awaitingSnapshot) return
+        if (retryJob?.isActive == true || !host.canResync(this)) return
+        reloadSnapshot(invalidateLiveOnFailure = true)
+    }
+
+    private fun retrySnapshot() {
+        val message = if (YuyuStrings.isChinese()) "会话内容可能已过期，正在重试…" else "This session may be out of date. Retrying…"
+        _state.update { it.copy(loading = false, error = message) }
+        if (!openOnScreen || !host.canResync(this)) return
+        val wait = retryDelayMs
+        retryDelayMs = (wait * 2).coerceAtMost(30_000L)
+        retryJob = scope.launch {
+            delay(wait)
+            retryJob = null
+            if (openOnScreen && host.canResync(this@SessionModel)) {
+                reloadSnapshot(invalidateLiveOnFailure = true)
+            }
+        }
+    }
+
+    private fun advanceSnapshotGeneration() {
+        snapshotGeneration += 1L
+        olderPageJob?.cancel()
+        olderPageJob = null
+        if (_state.value.loadingOlder) _state.update { it.copy(loadingOlder = false) }
     }
 
     /** Reads the page before the first entry: the job ends once it landed or failed; null when none is asked for. */
@@ -791,30 +987,24 @@ class SessionModel(
         // Set before the job starts, so a second ask right after this one finds it loading.
         _state.update { it.copy(loadingOlder = true) }
         return scope.launch {
-            runCatching {
+            try {
                 val page = host.client.page(ref.sessionId, before = before)
-                if (generation != snapshotGeneration || !hasLiveThread) {
-                    _state.update { it.copy(loadingOlder = false) }
-                    return@runCatching
-                }
+                if (generation != snapshotGeneration || !hasLiveThread) return@launch
                 flushPendingPatches()
-                if (generation != snapshotGeneration || !hasLiveThread) {
-                    _state.update { it.copy(loadingOlder = false) }
-                    return@runCatching
-                }
-                val cur = _state.value.thread
-                if (cur == null || cur.older != before) {
-                    _state.update { it.copy(loadingOlder = false) }
-                    return@runCatching
-                }
+                if (generation != snapshotGeneration || !hasLiveThread) return@launch
+                val cur = _state.value.thread ?: return@launch
+                if (cur.older != before) return@launch
                 cur.applyPage(page)
                 _state.update { syncWorkflowSuggestions(it.withThread(cur).copy(loadingOlder = false)) }
                 host.cacheThread(cur)
-            }.onFailure { err ->
-                _state.update { it.copy(loadingOlder = false) }
-                if (err is CancellationException) throw err
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // Keep the cursor available for a manual retry.
+            } finally {
+                if (generation == snapshotGeneration) _state.update { it.copy(loadingOlder = false) }
             }
-        }
+        }.also { olderPageJob = it }
     }
 
     /** 处理来自主机的会话级增量事件。 */
@@ -875,7 +1065,7 @@ class SessionModel(
         if (!hasLiveThread || _state.value.thread == null) {
             // Never apply live patches onto a stale cached or closed thread; reload a live snapshot instead.
             if (openOnScreen || watching) {
-                if (snapshotJob?.isActive != true) {
+                if (snapshotJob?.isActive != true && retryJob?.isActive != true && host.canResync(this)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
                 }
                 if (awaitingSnapshot) {
@@ -940,7 +1130,9 @@ class SessionModel(
                 host.cacheThread(cur)
             }.onFailure {
                 // Sequence gap or patch mismatch: invalidate live state and fetch a fresh snapshot.
+                canKeepHistory = false
                 hasLiveThread = false
+                _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
                 if (triggerReloadOnFailure && (openOnScreen || watching)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
                 }
@@ -985,8 +1177,15 @@ class SessionModel(
         preserveHistory: Boolean = true,
         refreshSuggestions: Boolean = runPostOpenTasks,
     ) {
-        snapshotGeneration += 1L
+        advanceSnapshotGeneration()
         val generation = snapshotGeneration
+        if (invalidateLiveOnFailure) {
+            canKeepHistory = false
+            if (resyncThrough == null) resyncThrough = 0
+        }
+        val requestedSeq = resyncThrough
+        retryJob?.cancel()
+        retryJob = null
         snapshotJob?.cancel()
         cacheJob?.cancel()
         cacheJob = null
@@ -1008,12 +1207,15 @@ class SessionModel(
                 }
             }
         }
-        if (watchAndOpen) {
+        val previousWatchJob = if (watchAndOpen) {
             watchSent = true
+            host.sessionWatches.claimExternalWatch(watchToken, ref.sessionId)
+        } else {
+            null
         }
 
         snapshotJob = scope.launch {
-            if (clearError) {
+            if (clearError && resyncThrough == null) {
                 _state.update { it.copy(loading = it.thread == null, error = null) }
             }
             if (loadCacheIfMissing && !unconfined && _state.value.thread == null) {
@@ -1042,18 +1244,23 @@ class SessionModel(
                 }
             }
             try {
+                val startSummaryVersion = host.sessionSummaryVersion(ref.sessionId)
                 val trace = if (traceOpen) Traces.begin(Traces.OPEN_SESSION) else null
                 val snapshot = try {
-                    if (watchAndOpen) {
-                        val s = host.client.watchAndOpen(ref.sessionId)
-                        watching = watchSent
-                        s
-                    } else {
-                        host.client.snapshot(ref.sessionId)
+                    // A targeted resync can arrive while a regular open is already waiting.
+                    withTimeout(if (watchAndOpen) OPEN_TIMEOUT_MS else SNAPSHOT_TIMEOUT_MS) {
+                        if (watchAndOpen) {
+                            previousWatchJob?.join()
+                            host.client.watchAndOpen(ref.sessionId)
+                        } else {
+                            host.client.snapshot(ref.sessionId)
+                        }
                     }
                 } finally {
                     if (trace != null) Traces.end(Traces.OPEN_SESSION, trace)
                 }
+                if (generation != snapshotGeneration) return@launch
+                if (watchAndOpen) watching = watchSent
                 val thread = runOffMain(Dispatchers.Default) { ThreadState.fromSnapshot(snapshot) }
                 if (generation != snapshotGeneration) return@launch
 
@@ -1062,9 +1269,8 @@ class SessionModel(
                 discardPendingPatches()
 
                 val previousThread = _state.value.thread
-                if (preserveHistory && threadFromHost && previousThread != null) {
+                reusedHistory = preserveHistory && canKeepHistory && previousThread != null &&
                     thread.preserveOlderPrefixFrom(previousThread)
-                }
 
                 // Replay any live patches buffered while the snapshot was transferring or decoding.
                 var needsResync = earlyPatchesOverflowed
@@ -1083,18 +1289,30 @@ class SessionModel(
                 }
                 clearEarlyPatches()
                 awaitingSnapshot = false
-                hasLiveThread = true
-                threadFromHost = true
+                val behind = thread.seq < (resyncThrough ?: 0)
+                hasLiveThread = !behind && !needsResync
+                if (hasLiveThread) {
+                    resyncThrough = null
+                    retryDelayMs = 1_000L
+                }
+                canKeepHistory = hasLiveThread
 
+                if (hasLiveThread) {
+                    host.reconcileSessionSummaryFromSnapshot(
+                        view = thread.session,
+                        expectedSummaryVersion = startSummaryVersion,
+                    )
+                }
                 val settled = optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
                 _state.update { cur ->
                     syncWorkflowSuggestions(
                         syncSuggestion(
                             cur.withThread(thread).copy(
+                                isThreadLive = hasLiveThread,
                                 summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                 loading = false,
-                                error = null,
+                                error = if (hasLiveThread) null else cur.error,
                             ),
                         ),
                     )
@@ -1108,19 +1326,25 @@ class SessionModel(
                 } else if (refreshSuggestions) {
                     refreshWorkflowSuggestions()
                 }
-                if (needsResync && (openOnScreen || watching)) {
+                if (behind && requestedSeq == resyncThrough) {
+                    // Even a read started after the notice fell short. Avoid a tight loop.
+                    retrySnapshot()
+                } else if ((behind || needsResync) && openOnScreen && host.canResync(this@SessionModel)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
                 }
-            } catch (e: CancellationException) {
-                throw e
             } catch (err: Throwable) {
+                if (err is CancellationException && !isActive) throw err
                 if (generation != snapshotGeneration) return@launch
+                if (watchAndOpen) {
+                    host.sessionWatches.onExternalWatchFailed(watchToken, ref.sessionId)
+                }
                 awaitingSnapshot = false
                 clearEarlyPatches()
-                if (invalidateLiveOnFailure) {
+                if (resyncThrough != null) {
                     hasLiveThread = false
-                }
-                if (clearError) {
+                    _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
+                    retrySnapshot()
+                } else if (clearError) {
                     _state.update { it.copy(loading = false, error = failureWords(err, host.state.value.name)) }
                 }
             }
@@ -1157,8 +1381,27 @@ class SessionModel(
 
     /** Changes what the composer holds and saves it on the device. */
     private fun editDraft(change: (SessionUiState) -> SessionUiState) {
-        _state.update(change)
-        val now = _state.value
+        _state.update { cur ->
+            val next = change(cur)
+            if (next.attachmentPreviewUris.isEmpty()) {
+                next
+            } else {
+                val keptIds = next.attachments.mapTo(HashSet()) { it.id }
+                val pruned = next.attachmentPreviewUris.filterKeys { it in keptIds }
+                if (pruned.size == next.attachmentPreviewUris.size) next else next.copy(attachmentPreviewUris = pruned)
+            }
+        }
+        persistDraft(_state.value)
+    }
+
+    private fun persistDraft(now: SessionUiState) {
+        val switchAgentId = now.pendingSwitchAgentId?.takeIf { it.isNotBlank() && !now.switched }
+        val switchProvider = if (switchAgentId != null) {
+            (now.pendingSwitchProvider as? SessionProviderArg.Provider)?.view
+        } else {
+            null
+        }
+        val switchProviderOfficial = switchAgentId != null && now.pendingSwitchProvider is SessionProviderArg.Official
         host.saveDraft(
             ref.sessionId,
             SessionDraft(
@@ -1167,10 +1410,13 @@ class SessionModel(
                 annotations = now.annotations,
                 attachments = now.attachments,
                 files = now.pendingFiles,
+                pluginMentions = now.pendingPluginMentions,
                 pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
                 unsent = now.sending.map { it.message } + now.unsent,
-                switchAgentId = now.pendingSwitchAgentId,
-                switchOptions = now.pendingSwitchOptions,
+                switchAgentId = switchAgentId,
+                switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
+                switchProvider = switchProvider,
+                switchProviderOfficial = switchProviderOfficial,
                 summarize = now.summarizeBeforeSwitch,
             ),
         )
@@ -1206,6 +1452,7 @@ class SessionModel(
         attachments: List<Attachment>,
         unsent: List<UnsentMessage> = emptyList(),
         prepend: Boolean = true,
+        previewUris: Map<String, String> = emptyMap(),
     ) {
         if (text.isEmpty() && attachments.isEmpty() && unsent.isEmpty()) return
         editDraft { cur ->
@@ -1226,9 +1473,15 @@ class SessionModel(
                 val incomingIds = unsent.mapTo(HashSet()) { it.id }
                 (cur.unsent.filterNot { it.id in incomingIds } + unsent).sortedBy { it.createdAt }
             }
+            val nextPreviewUris = if (previewUris.isEmpty()) {
+                cur.attachmentPreviewUris
+            } else {
+                cur.attachmentPreviewUris + previewUris
+            }
             cur.copy(
                 draft = nextDraft,
                 attachments = nextAttachments,
+                attachmentPreviewUris = nextPreviewUris,
                 unsent = nextUnsent,
             )
         }
@@ -1328,6 +1581,13 @@ class SessionModel(
         attachBatch(listOf(load), onAdded = onAdded)
     }
 
+    private val completedUploadsLock = Any()
+    private val completedUploads = LinkedHashMap<String, Attachment>()
+
+    /** Returns the uploaded [Attachment] for an in-flight upload that finished while the viewer was open. */
+    fun completedAttachmentForUpload(localId: String): Attachment? =
+        synchronized(completedUploadsLock) { completedUploads[localId] }
+
     /**
      * Reads and uploads a batch of multi-selected pictures or files sequentially, enforcing the
      * per-message attachment limit and preserving valid items when part of the batch fails.
@@ -1336,8 +1596,23 @@ class SessionModel(
         loads: List<suspend () -> Triple<ByteArray, String, String>>,
         onAdded: () -> Unit = {},
     ) {
-        if (loads.isEmpty()) return
+        attachPicked(
+            requests = loads.map { load -> ComposerAttachmentUploadRequest(load = load) },
+            onAdded = onAdded,
+        )
+    }
+
+    /**
+     * Reads and uploads picked attachment requests sequentially while exposing lightweight preview
+     * metadata so images can be opened in the full-screen viewer before upload completes.
+     */
+    fun attachPicked(
+        requests: List<ComposerAttachmentUploadRequest>,
+        onAdded: () -> Unit = {},
+    ) {
+        if (requests.isEmpty()) return
         if (!host.isOnline) {
+            requests.forEach { runCatching { it.onFinished() } }
             val offlineMsg = YuyuStrings.t("Host is offline")
             _state.update { it.copy(attachmentErrors = listOf(offlineMsg)) }
             host.reportActionError(offlineMsg)
@@ -1345,10 +1620,11 @@ class SessionModel(
         }
         val cur = _state.value
         val plan = planAttachmentBatch(
-            picked = loads,
+            picked = requests,
             existingCount = cur.attachments.size,
             uploadingCount = cur.uploading,
         )
+        requests.drop(plan.accepted.size).forEach { runCatching { it.onFinished() } }
         val initialErrors = listOfNotNull(plan.limitMessage)
         if (plan.accepted.isEmpty()) {
             if (initialErrors.isNotEmpty()) {
@@ -1357,9 +1633,14 @@ class SessionModel(
             }
             return
         }
+        val trackedPending = plan.accepted.mapNotNull { req ->
+            if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
+        }
+        val batchLocalIds = plan.accepted.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
                 uploading = it.uploading + plan.accepted.size,
+                uploadingAttachments = it.uploadingAttachments + trackedPending,
                 attachmentErrors = initialErrors,
             )
         }
@@ -1368,19 +1649,29 @@ class SessionModel(
             var addedCount = 0
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = uploadReturningError(load)
+                for (request in plan.accepted) {
+                    val failure = uploadReturningError(request)
                     if (failure == null) {
                         addedCount += 1
                     } else {
                         errors += failure
                     }
                     left -= 1
-                    _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - 1).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                        )
+                    }
                 }
             } finally {
                 if (left > 0) {
-                    _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - left).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId in batchLocalIds },
+                        )
+                    }
                 }
             }
             if (addedCount > 0) {
@@ -1411,24 +1702,38 @@ class SessionModel(
             }
             return
         }
+        val requests = plan.accepted.map { load -> ComposerAttachmentUploadRequest(load = load) }
+        val batchLocalIds = requests.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
-                uploading = it.uploading + plan.accepted.size,
+                uploading = it.uploading + requests.size,
                 attachmentErrors = initialErrors,
             )
         }
         scope.launch {
-            var left = plan.accepted.size
+            var left = requests.size
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = uploadReturningError(load)
+                for (request in requests) {
+                    val failure = uploadReturningError(request)
                     if (failure != null) errors += failure
                     left -= 1
-                    _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - 1).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                        )
+                    }
                 }
             } finally {
-                if (left > 0) _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                if (left > 0) {
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - left).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId in batchLocalIds },
+                        )
+                    }
+                }
             }
             if (errors.isNotEmpty()) {
                 val distinctErrors = errors.distinct()
@@ -1439,21 +1744,65 @@ class SessionModel(
     }
 
     /** Uploads one attachment on the host; returns null on success or a user-facing error message. */
-    private suspend fun uploadReturningError(load: suspend () -> Triple<ByteArray, String, String>): String? =
+    private suspend fun uploadReturningError(request: ComposerAttachmentUploadRequest): String? =
         try {
-            val (bytes, mimeType, name) = load()
+            val (bytes, mimeType, name) = request.load()
             val thumb = if (host.dispatcher == Dispatchers.Unconfined) {
-                createImageThumbnailDataUrl(bytes, mimeType)
+                createThumbnail(bytes, mimeType)
             } else {
-                withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
+                withContext(Dispatchers.Default) { createThumbnail(bytes, mimeType) }
+            }
+            if (mimeType.startsWith("image/", ignoreCase = true) && (thumb != null || !request.previewUri.isNullOrBlank())) {
+                _state.update { state ->
+                    val existing = state.uploadingAttachments.indexOfFirst { it.localId == request.localId }
+                    val updatedEntry = PendingComposerUpload(
+                        localId = request.localId,
+                        name = name,
+                        mimeType = mimeType,
+                        isImage = true,
+                        previewUri = request.previewUri,
+                        thumb = thumb,
+                    )
+                    val nextList = if (existing >= 0) {
+                        state.uploadingAttachments.toMutableList().apply { set(existing, updatedEntry) }
+                    } else {
+                        state.uploadingAttachments + updatedEntry
+                    }
+                    state.copy(uploadingAttachments = nextList)
+                }
             }
             val record = host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
-            editDraft { it.copy(attachments = it.attachments + record) }
+            synchronized(completedUploadsLock) {
+                completedUploads[request.localId] = record
+                while (completedUploads.size > 32) {
+                    val eldest = completedUploads.entries.iterator().next().key
+                    completedUploads.remove(eldest)
+                }
+            }
+            val savedUri = request.previewUri?.takeIf { request.persistPreviewUri && it.isNotBlank() }
+            editDraft { state ->
+                val nextUris = if (savedUri != null) {
+                    state.attachmentPreviewUris + (record.id to savedUri)
+                } else {
+                    state.attachmentPreviewUris
+                }
+                state.copy(
+                    attachments = state.attachments + record,
+                    attachmentPreviewUris = nextUris,
+                )
+            }
             null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
+        } finally {
+            _state.update { state ->
+                state.copy(
+                    uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                )
+            }
+            runCatching { request.onFinished() }
         }
 
     fun removeAttachment(id: String) {
@@ -1533,13 +1882,14 @@ class SessionModel(
     }
 
     /** A message from this device, which takes the staged switch along when it starts a turn. */
-    private fun messageOf(cur: SessionUiState, text: String, content: List<UserContent>): UnsentMessage {
+    internal fun messageOf(cur: SessionUiState, text: String, content: List<UserContent>): UnsentMessage {
         val message = UnsentMessage(text = text, content = content, createdAt = nowMs())
-        if (cur.pendingSwitchAgentId == null || cur.switchTaken || cur.switched || cur.shouldQueueDelivery) {
+        val switchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+        if (switchAgentId == null || cur.switchTaken || cur.switched || cur.shouldQueueDelivery) {
             return message
         }
         return message.copy(
-            switchAgentId = cur.pendingSwitchAgentId,
+            switchAgentId = switchAgentId,
             switchOptions = cur.pendingSwitchOptions,
             switchProvider = (cur.pendingSwitchProvider as? SessionProviderArg.Provider)?.view,
             switchProviderOfficial = cur.pendingSwitchProvider is SessionProviderArg.Official,
@@ -1578,6 +1928,7 @@ class SessionModel(
 
         val text = buildPromptText(composedBody(cur), cur.annotations)
         val message = messageOf(cur, text, buildDraftContent(cur))
+        composerSendGeneration.incrementAndGet()
         editDraft {
             it.copy(
                 draft = "",
@@ -1720,7 +2071,7 @@ class SessionModel(
             if (bot != null) host.app?.showToast(YuyuStrings.tf("Handed off to %@ (@%@)", bot.name, bot.handle))
             return false
         }
-        val switchTo = message.switchAgentId
+        val switchTo = message.switchAgentId?.takeIf { it.isNotBlank() }
         if (switchTo != null && !_state.value.hasAgent(switchTo, message.resolveSwitchProviderArg())) {
             host.client.switchAgent(
                 sessionId = ref.sessionId,
@@ -1754,7 +2105,7 @@ class SessionModel(
             it.copy(
                 sending = it.sending.filterNot { m -> m.message.id in ids },
                 unsent = it.unsent.filterNot { m -> m.id in ids },
-                switched = it.switched || messages.any { m -> m.switchAgentId != null },
+                switched = it.switched || messages.any { m -> !m.switchAgentId.isNullOrBlank() },
             )
         }
         settleSwitch()
@@ -1782,10 +2133,14 @@ class SessionModel(
      */
     private fun settleSwitch() {
         val cur = _state.value
-        val agentId = cur.pendingSwitchAgentId ?: return
         if (cur.switchTaken) return
         val isLive = hasLiveThread && !awaitingSnapshot
-        if ((cur.switched && isLive) || cur.hasAgent(agentId, cur.pendingSwitchProvider)) clearSwitch()
+        if (cur.switched && isLive) {
+            clearSwitch()
+            return
+        }
+        val agentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return
+        if (cur.hasAgent(agentId, cur.pendingSwitchProvider)) clearSwitch()
     }
 
     /**
@@ -1847,6 +2202,7 @@ class SessionModel(
         )
         val suggestionHold = promptSuggestion.beginSend()
 
+        composerSendGeneration.incrementAndGet()
         editDraft {
             syncSuggestion(
                 it.copy(
@@ -1920,7 +2276,7 @@ class SessionModel(
      * the connection is looked for in the thread first, and goes only when it is not there.
      */
     fun flushOfflineOutbox() {
-        if (!host.isOnline || flushing || _state.value.unsent.none { it.failure == null }) return
+        if (!host.isOnline || flushing || !scope.isActive || _state.value.unsent.none { it.failure == null }) return
         flushing = true
         scope.launch {
             try {
@@ -1954,7 +2310,7 @@ class SessionModel(
                     val waiting = _state.value.unsent.filter { it.failure == null }
                     if (waiting.any { it.id == next.id }) break
                     // What waits behind a switch that failed was written for the agent it was to.
-                    if (next.switchAgentId != null) fail(waiting, YuyuStrings.t("Not sent yet"))
+                    if (!next.switchAgentId.isNullOrBlank()) fail(waiting, YuyuStrings.t("Not sent yet"))
                 }
             } finally {
                 flushing = false
@@ -1993,7 +2349,13 @@ class SessionModel(
         val plugins = refs.mapNotNull { (it as? ContentRef.Plugin)?.mention }
         val pages = refs.mapNotNull { it as? ContentRef.Page }
         editDraft { cur ->
-            val restoresSwitch = cur.pendingSwitchAgentId == null && message.switchAgentId != null
+            val currentSwitchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+            val messageSwitchAgentId = message.switchAgentId?.takeIf { it.isNotBlank() }
+            val otherSwitchTaken = cur.handingOver || cur.unsent.any {
+                it.id != id && !it.switchAgentId.isNullOrBlank() && it.failure == null
+            }
+            val restoresSwitch = !cur.switched && !otherSwitchTaken &&
+                currentSwitchAgentId == null && messageSwitchAgentId != null
             cur.copy(
                 unsent = cur.unsent.filterNot { it.id == id },
                 draft = when {
@@ -2007,9 +2369,10 @@ class SessionModel(
                     Triple(it.pluginId, it.source, it.item)
                 },
                 pendingPages = (pages + cur.pendingPages).distinctBy { it.tabId },
-                pendingSwitchAgentId = if (restoresSwitch) message.switchAgentId else cur.pendingSwitchAgentId,
+                pendingSwitchAgentId = if (restoresSwitch) messageSwitchAgentId else currentSwitchAgentId,
                 pendingSwitchOptions = if (restoresSwitch) message.switchOptions else cur.pendingSwitchOptions,
                 pendingSwitchProvider = if (restoresSwitch) message.resolveSwitchProviderArg() else cur.pendingSwitchProvider,
+                providerSwitchNotice = if (restoresSwitch) null else cur.providerSwitchNotice,
                 summarizeBeforeSwitch = if (restoresSwitch) message.summarize else cur.summarizeBeforeSwitch,
             )
         }
@@ -2153,23 +2516,30 @@ class SessionModel(
             host.reportActionError(YuyuStrings.t("Host is offline"))
             return
         }
-        val cur = _state.value
-        if (cur.puttingBack || cur.rewinding) return
-        _state.update { it.copy(puttingBack = true) }
+        var baseline: PutBackDraftBaseline? = null
+        _state.update { cur ->
+            if (cur.puttingBack || cur.rewinding) {
+                baseline = null
+                cur
+            } else {
+                baseline = PutBackDraftBaseline.capture(cur, sendGeneration = composerSendGeneration.get())
+                cur.copy(puttingBack = true)
+            }
+        }
+        val capturedBaseline = baseline ?: return
         scope.launch {
             try {
                 val draft = host.client.putBack(ref.sessionId)
                 val payload = extractContentDraftPayload(draft)
-                editDraft { latest ->
-                    latest.copy(
-                        draft = payload.text,
-                        pasted = emptyList(),
-                        annotations = emptyList(),
-                        attachments = payload.attachments,
-                        pendingFiles = payload.links,
-                        pendingPluginMentions = payload.pluginMentions,
-                        pendingPages = payload.pages,
-                    )
+                if (composerSendGeneration.get() == capturedBaseline.sendGeneration) {
+                    editDraft { latest ->
+                        reconcilePutBackDraft(
+                            latest = latest,
+                            baseline = capturedBaseline,
+                            payload = payload,
+                            currentSendGeneration = composerSendGeneration.get(),
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2230,14 +2600,12 @@ class SessionModel(
                         }
 
                     val curThread = _state.value.thread
-                    val canAdoptSnapshot = !awaitingSnapshot &&
+                    val canAdoptSnapshot = !awaitingSnapshot && resyncThrough == null &&
                         (!hasLiveThread || curThread == null || next.seq >= curThread.seq)
                     if (!canAdoptSnapshot) {
                         _state.update { cur -> cur.copy(pendingConfigPicks = prunePending(cur.pendingConfigPicks)) }
                     } else {
-                        if (threadFromHost && curThread != null) {
-                            next.preserveOlderPrefixFrom(curThread)
-                        }
+                        reusedHistory = canKeepHistory && curThread != null && next.preserveOlderPrefixFrom(curThread)
                         val queued = pendingPatches.toList()
                         discardPendingPatches()
                         var needsResync = false
@@ -2253,14 +2621,15 @@ class SessionModel(
                                 needsResync = true
                             }
                         }
-                        snapshotGeneration += 1L
+                        advanceSnapshotGeneration()
                         hasLiveThread = true
-                        threadFromHost = true
+                        canKeepHistory = true
                         optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                         toolTimes.observe(next, nowMs())
                         _state.update { cur ->
                             syncSuggestion(
                                 cur.withThread(next).copy(
+                                    isThreadLive = true,
                                     summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                     pendingConfigPicks = prunePending(cur.pendingConfigPicks),
                                 ),
@@ -2530,10 +2899,29 @@ class SessionModel(
                 } else {
                     null
                 }
+                if (!scope.isActive) return
                 providerSwitchToken += 1L
                 val token = providerSwitchToken
+                val optimisticModelValue = if (nextView == null && modelOptionId != null) {
+                    ConfigValue.Text(selection.modelId)
+                } else {
+                    null
+                }
+                fun clearOptimisticModelPick(picks: Map<String, ConfigValue>): Map<String, ConfigValue> =
+                    if (
+                        modelOptionId != null &&
+                        optimisticModelValue != null &&
+                        picks[modelOptionId] == optimisticModelValue
+                    ) {
+                        picks - modelOptionId
+                    } else {
+                        picks
+                    }
+
+                var clearedStagedSwitch = false
                 _state.update { state ->
                     val clearedSwitch = if (state.pendingSwitchAgentId == currentAgentId) {
+                        clearedStagedSwitch = true
                         state.copy(
                             pendingSwitchAgentId = null,
                             pendingSwitchProvider = null,
@@ -2542,10 +2930,13 @@ class SessionModel(
                     } else {
                         state
                     }
-                    val nextPicks = if (nextView == null && modelOptionId != null) {
-                        clearedSwitch.pendingConfigPicks + (modelOptionId to ConfigValue.Text(selection.modelId))
-                    } else {
-                        clearedSwitch.pendingConfigPicks
+                    val nextPicks = when {
+                        modelOptionId != null && optimisticModelValue != null ->
+                            clearedSwitch.pendingConfigPicks + (modelOptionId to optimisticModelValue)
+                        modelOptionId != null ->
+                            clearedSwitch.pendingConfigPicks - modelOptionId
+                        else ->
+                            clearedSwitch.pendingConfigPicks
                     }
                     clearedSwitch.copy(
                         hasOptimisticProvider = true,
@@ -2553,6 +2944,9 @@ class SessionModel(
                         providerSwitchNotice = notice,
                         pendingConfigPicks = nextPicks,
                     )
+                }
+                if (clearedStagedSwitch) {
+                    persistDraft(_state.value)
                 }
 
                 scope.launch {
@@ -2562,40 +2956,56 @@ class SessionModel(
                             provider = nextView,
                             sameProtocol = sameProtocol,
                         )
-                        if (nextView == null && modelOptionId != null) {
-                            runCatching {
-                                host.client.setConfigOption(
-                                    ref.sessionId,
-                                    modelOptionId,
-                                    ConfigValue.Text(selection.modelId),
+                        if (modelOptionId != null && optimisticModelValue != null) {
+                            try {
+                                configOptionMutex.withLock {
+                                    host.client.setConfigOption(
+                                        ref.sessionId,
+                                        modelOptionId,
+                                        optimisticModelValue,
+                                    )
+                                }
+                            } catch (err: CancellationException) {
+                                throw err
+                            } catch (err: Throwable) {
+                                host.reportActionError(failureWords(err, host.state.value.name))
+                            }
+                        }
+                        reloadSnapshot(invalidateLiveOnFailure = false)
+                        snapshotJob?.join()
+                        if (providerSwitchToken == token) {
+                            _state.update { state ->
+                                state.copy(
+                                    hasOptimisticProvider = false,
+                                    optimisticProvider = null,
+                                    pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
                         }
-                        runCatching {
-                            reloadSnapshot(invalidateLiveOnFailure = false)
-                        }
-                        if (providerSwitchToken == token) {
-                            _state.update { it.copy(hasOptimisticProvider = false, optimisticProvider = null) }
-                        }
-                    } catch (err: Throwable) {
+                    } catch (err: CancellationException) {
                         if (providerSwitchToken == token) {
                             _state.update { state ->
-                                val revertedPicks = if (nextView == null && modelOptionId != null &&
-                                    state.pendingConfigPicks[modelOptionId] == ConfigValue.Text(selection.modelId)
-                                ) {
-                                    state.pendingConfigPicks - modelOptionId
-                                } else {
-                                    state.pendingConfigPicks
-                                }
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
                                     providerSwitchNotice = null,
-                                    pendingConfigPicks = revertedPicks,
+                                    pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
                         }
-                        host.reportActionError(err.message)
+                        throw err
+                    } catch (err: Throwable) {
+                        if (providerSwitchToken == token) {
+                            _state.update { state ->
+                                state.copy(
+                                    hasOptimisticProvider = false,
+                                    optimisticProvider = null,
+                                    providerSwitchNotice = null,
+                                    pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
+                                )
+                            }
+                        }
+                        host.reportActionError(failureWords(err, host.state.value.name))
                     }
                 }
             }
@@ -2845,15 +3255,20 @@ class SessionModel(
 /** The composer as the device saved it; messages held in an earlier run wait for Retry, not sent unasked. */
 private fun SessionUiState.restoring(saved: SessionDraft?): SessionUiState {
     if (saved == null) return this
+    val restoredSwitchAgentId = saved.switchAgentId?.takeIf { it.isNotBlank() }
     return copy(
         draft = saved.text,
         pasted = saved.pasted,
         annotations = saved.annotations,
         attachments = saved.attachments,
         pendingFiles = saved.files,
+        pendingPluginMentions = saved.pluginMentions.distinctBy {
+            Triple(it.pluginId, it.source, it.item)
+        },
         pendingPages = saved.pages.map { it.toContentRef() },
-        pendingSwitchAgentId = saved.switchAgentId,
-        pendingSwitchOptions = saved.switchOptions,
+        pendingSwitchAgentId = restoredSwitchAgentId,
+        pendingSwitchOptions = if (restoredSwitchAgentId != null) saved.switchOptions else emptyMap(),
+        pendingSwitchProvider = if (restoredSwitchAgentId != null) saved.resolveSwitchProviderArg() else null,
         summarizeBeforeSwitch = saved.summarize,
         unsent = saved.unsent.map {
             when {

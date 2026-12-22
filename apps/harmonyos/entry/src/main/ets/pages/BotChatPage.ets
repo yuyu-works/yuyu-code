@@ -60,9 +60,12 @@ import { BotQuickDispatchSheet } from '../components/BotQuickDispatchSheet';
 import { BotPausedCallsSheet } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
+import { SlowConnectionBanner } from '../components/SlowConnectionBanner';
 import { TurnDots } from '../components/TurnDots';
 import { SessionDetailPage } from './SessionDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 let botChatScreenSeq: number = 0;
 const LONG_PASTE_THRESHOLD: number = 10000;
@@ -84,7 +87,7 @@ export struct BotChatPage {
   @State currentChatId: string = 'main';
   @State firstDraft: string = '';
   @State firstTiles: DraftTile[] = [];
-  @State sendingFirst: boolean = false;
+  @State private pendingTick: number = 0;
   @State sendError: string = '';
   @State activeSessionId: string = '';
   @State messageInstead: boolean = false;
@@ -95,7 +98,6 @@ export struct BotChatPage {
   @State columnOpen: boolean = false;
   @State renameOpen: boolean = false;
   @State renameDraft: string = '';
-  @State busyAction: boolean = false;
 
   // Blank-chat native start overrides (passed as BotChatStart on first message)
   @State pickedAgentId: string = '';
@@ -107,6 +109,9 @@ export struct BotChatPage {
   private lastTrackedSessionId: string = '';
   private appliedDraftQuote: string = '';
   private firstBox: AttachmentDraft | null = null;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   onBack: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -130,10 +135,51 @@ export struct BotChatPage {
   }
 
   aboutToDisappear(): void {
+    this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
     }
     this.clearFirstAttachmentBox();
+  }
+
+  private isSendingFirst(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('send_first');
+  }
+
+  private isActionBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('chat_action');
+  }
+
+  private isResuming(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('resume');
+  }
+
+  private isSpinning(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(key);
+  }
+
+  private async resumeBot(botId: string, source: string): Promise<void> {
+    if (!this.hostConnected()) return;
+    await this.pendingActions.run(
+      `resume:${source}`,
+      async (): Promise<void> => {
+        await this.store.setBotPaused(this.hostId, botId, false);
+      },
+      {
+        groupKey: 'resume',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   onTargetChanged(): void {
@@ -181,16 +227,20 @@ export struct BotChatPage {
   }
 
   private async startAndSwitchNewChat(): Promise<void> {
-    if (!this.hostConnected() || this.busyAction) return;
-    this.busyAction = true;
-    try {
-      const res = await this.store.newBotChat(this.hostId, this.botId);
-      this.switchToChat(res.chatId);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    if (!this.hostConnected()) return;
+    await this.pendingActions.run(
+      'chat:new',
+      async (): Promise<void> => {
+        const res = await this.store.newBotChat(this.hostId, this.botId);
+        this.switchToChat(res.chatId);
+      },
+      {
+        groupKey: 'chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private lang(): AppLanguage {
@@ -417,7 +467,7 @@ export struct BotChatPage {
   }
 
   private canSendFirst(): boolean {
-    if (this.sendingFirst || !this.hostConnected() || this.liveBot()?.paused === true) return false;
+    if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
     if (!this.firstAttachmentsReady()) return false;
     return this.firstDraft.trim().length > 0 || this.firstTiles.length > 0;
   }
@@ -456,18 +506,18 @@ export struct BotChatPage {
     this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${text}` : text;
   }
 
-  private async sendFirstMessage(text: string): Promise<void> {
+  private async sendFirstMessage(text: string, sourceKey: string = 'send_first'): Promise<void> {
     const bot = this.liveBot();
     const trimmed = text.trim();
     const hasAttachments = this.firstTiles.length > 0;
     if (bot === undefined || (trimmed.length === 0 && !hasAttachments) ||
-      this.sendingFirst || !this.hostConnected() || bot.paused || !this.firstAttachmentsReady()) return;
+      this.isSendingFirst() || !this.hostConnected() || bot.paused || !this.firstAttachmentsReady()) return;
 
-    this.sendingFirst = true;
     this.sendError = '';
     const prevDraft = this.firstDraft;
     this.firstDraft = '';
-    const taken: DraftTile[] = this.firstBox !== null ? this.firstBox.take() : [];
+    const box = this.firstBox;
+    const taken: DraftTile[] = box !== null ? box.take() : [];
     const records: AttachmentRecord[] = [];
     for (let i = 0; i < taken.length; i++) {
       if (taken[i].record !== undefined) {
@@ -475,98 +525,122 @@ export struct BotChatPage {
       }
     }
 
-    try {
-      const start: BotChatStart = {
-        agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
-        model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
-        effort: this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
-        mode: this.pickedMode.length > 0 ? this.pickedMode : undefined,
-      };
-      const useMainRpc = (bot.chats === undefined || bot.chats.length === 0) && this.effectiveChatId() === 'main';
-      const res = useMainRpc
-        ? await this.store.sendBotMain(this.hostId, bot.id, trimmed, records, start)
-        : await this.store.sendBotChat(
-          this.hostId,
-          bot.id,
-          this.effectiveChatId(),
-          trimmed,
-          records,
-          start,
-        );
-      this.activeSessionId = res.sessionId;
-      if (this.screenId.length > 0 && res.sessionId !== this.lastTrackedSessionId) {
-        this.store.botAppear(this.hostId, this.screenId, bot.id, res.sessionId);
-        this.lastTrackedSessionId = res.sessionId;
-      }
-      void this.store.openSession(`${this.hostId}/${res.sessionId}`);
-    } catch (error) {
+    const res = await this.pendingActions.run(
+      sourceKey,
+      async (): Promise<void> => {
+        const start: BotChatStart = {
+          agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
+          model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
+          effort: this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
+          mode: this.pickedMode.length > 0 ? this.pickedMode : undefined,
+        };
+        const useMainRpc = (bot.chats === undefined || bot.chats.length === 0) && this.effectiveChatId() === 'main';
+        const reply = useMainRpc
+          ? await this.store.sendBotMain(this.hostId, bot.id, trimmed, records, start)
+          : await this.store.sendBotChat(
+            this.hostId,
+            bot.id,
+            this.effectiveChatId(),
+            trimmed,
+            records,
+            start,
+          );
+        this.activeSessionId = reply.sessionId;
+        if (this.screenId.length > 0 && reply.sessionId !== this.lastTrackedSessionId) {
+          this.store.botAppear(this.hostId, this.screenId, bot.id, reply.sessionId);
+          this.lastTrackedSessionId = reply.sessionId;
+        }
+        void this.store.openSession(`${this.hostId}/${reply.sessionId}`);
+      },
+      {
+        groupKey: 'send_first',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang());
+          this.sendError = msg;
+          this.store.showToast(msg, '', undefined, 'alert');
+        },
+      },
+    );
+    if (res.status === 'completed') {
+      box?.releaseTiles(taken);
+    } else if (res.status === 'failed' || res.status === 'timeout') {
       this.firstDraft = prevDraft.length > 0 ? prevDraft : text;
-      if (taken.length > 0 && this.firstBox !== null) {
-        this.firstBox.putBack(taken);
+      if (taken.length > 0 && box !== null) {
+        if (this.firstBox === box) box.putBack(taken);
+        else box.releaseTiles(taken);
       }
-      this.sendError = (error as Error).message;
-    } finally {
-      this.sendingFirst = false;
     }
   }
 
   private async archiveCurrentChat(): Promise<void> {
     const bot = this.liveBot();
     const chat = this.liveChat();
-    if (bot === undefined || chat === undefined || !this.hostConnected() || this.busyAction) return;
+    if (bot === undefined || chat === undefined || !this.hostConnected()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = this.chatDisplayTitle(bot);
-    this.busyAction = true;
-    try {
-      const updated = await this.store.archiveBotChat(this.hostId, bot.id, chat.id);
-      const s = botV2Strings(this.lang());
-      const nextDefault = defaultBotChat(updated);
-      const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
-        ? s.archivedDefaultToast
-            .replace('{title}', title)
-            .replace('{next}', botChatDisplayTitle(nextDefault, undefined, this.lang()))
-        : s.archivedToast.replace('{title}', title);
-      this.store.showToast(msg, s.undo, (): void => {
-        void this.store.restoreBotChat(this.hostId, bot.id, chat.id).catch(() => {});
-      }, 'archive');
-      this.onBack();
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    await this.pendingActions.run(
+      'chat:archive',
+      async (): Promise<void> => {
+        const updated = await this.store.archiveBotChat(this.hostId, bot.id, chat.id);
+        const s = botV2Strings(this.lang());
+        const nextDefault = defaultBotChat(updated);
+        const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
+          ? s.archivedDefaultToast
+              .replace('{title}', title)
+              .replace('{next}', botChatDisplayTitle(nextDefault, undefined, this.lang()))
+          : s.archivedToast.replace('{title}', title);
+        this.store.showToast(msg, s.undo, (): void => {
+          void this.store.restoreBotChat(this.hostId, bot.id, chat.id).catch(() => {});
+        }, 'archive');
+        this.onBack();
+      },
+      {
+        groupKey: 'chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async restoreChat(chat: BotChat): Promise<void> {
-    if (!this.hostConnected() || this.busyAction) return;
-    this.busyAction = true;
-    try {
-      await this.store.restoreBotChat(this.hostId, this.botId, chat.id);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    if (!this.hostConnected()) return;
+    await this.pendingActions.run(
+      'chat:restore',
+      async (): Promise<void> => {
+        await this.store.restoreBotChat(this.hostId, this.botId, chat.id);
+      },
+      {
+        groupKey: 'chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async setCurrentAsDefault(): Promise<void> {
     const bot = this.liveBot();
     const chat = this.liveChat();
-    if (bot === undefined || chat === undefined || !this.hostConnected() || this.busyAction) return;
-    this.busyAction = true;
-    try {
-      await this.store.setBotDefaultChat(this.hostId, bot.id, chat.id);
-      this.store.showToast(
-        botV2Strings(this.lang()).nowDefaultChatToast.replace('{title}', this.chatDisplayTitle(bot)),
-        '',
-        undefined,
-        'star-filled',
-      );
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    if (bot === undefined || chat === undefined || !this.hostConnected()) return;
+    await this.pendingActions.run(
+      'chat:default',
+      async (): Promise<void> => {
+        await this.store.setBotDefaultChat(this.hostId, bot.id, chat.id);
+        this.store.showToast(
+          botV2Strings(this.lang()).nowDefaultChatToast.replace('{title}', this.chatDisplayTitle(bot)),
+          '',
+          undefined,
+          'star-filled',
+        );
+      },
+      {
+        groupKey: 'chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private confirmDeleteChat(bot: BotView, chat: BotChat, goBackAfter: boolean): void {
@@ -588,41 +662,49 @@ export struct BotChatPage {
   }
 
   private async performDeleteChat(bot: BotView, chat: BotChat, goBackAfter: boolean): Promise<void> {
-    if (!this.hostConnected() || this.busyAction) return;
+    if (!this.hostConnected()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = botChatDisplayTitle(chat, undefined, this.lang());
-    this.busyAction = true;
-    try {
-      const updated = await this.store.deleteBotChat(this.hostId, bot.id, chat.id);
-      const s = botV2Strings(this.lang());
-      const nextDefault = defaultBotChat(updated);
-      const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
-        ? s.deletedDefaultToast
-            .replace('{title}', title)
-            .replace('{next}', botChatDisplayTitle(nextDefault, undefined, this.lang()))
-        : s.deletedToast.replace('{title}', title);
-      this.store.showToast(msg, '', undefined, 'trash');
-      if (goBackAfter) this.onBack();
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    await this.pendingActions.run(
+      'chat:delete',
+      async (): Promise<void> => {
+        const updated = await this.store.deleteBotChat(this.hostId, bot.id, chat.id);
+        const s = botV2Strings(this.lang());
+        const nextDefault = defaultBotChat(updated);
+        const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
+          ? s.deletedDefaultToast
+              .replace('{title}', title)
+              .replace('{next}', botChatDisplayTitle(nextDefault, undefined, this.lang()))
+          : s.deletedToast.replace('{title}', title);
+        this.store.showToast(msg, '', undefined, 'trash');
+        if (goBackAfter) this.onBack();
+      },
+      {
+        groupKey: 'chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async submitRename(): Promise<void> {
     const chat = this.liveChat();
     const trimmed = this.renameDraft.trim();
-    if (chat === null || chat === undefined || trimmed.length === 0 || !this.hostConnected() || this.busyAction) return;
-    this.busyAction = true;
-    try {
-      await this.store.renameBotChat(this.hostId, this.botId, chat.id, trimmed);
-      this.renameOpen = false;
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    if (chat === null || chat === undefined || trimmed.length === 0 || !this.hostConnected()) return;
+    await this.pendingActions.run(
+      'chat:rename',
+      async (): Promise<void> => {
+        await this.store.renameBotChat(this.hostId, this.botId, chat.id, trimmed);
+        this.renameOpen = false;
+      },
+      {
+        groupKey: 'chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   @Builder
@@ -764,6 +846,9 @@ export struct BotChatPage {
             status: this.totalWaitingCount(bot) > 0 ? 'needs_you' : bot.status,
             fallbackName: bot.name,
             ground: this.palette.app,
+            botHostId: this.hostId,
+            botId: bot.id,
+            botUpdatedAt: bot.updatedAt,
             customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
@@ -821,45 +906,68 @@ export struct BotChatPage {
 
   @Builder
   private StatusBanners(bot: BotView) {
-    if (!this.hostConnected()) {
-      Row({ space: 7 }) {
-        YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
-        Text(botV2Strings(this.lang()).hostOfflineReadOnly.replace('{host}', this.hostName()))
-          .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.warning)
-          .layoutWeight(1);
-      }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-      .backgroundColor(this.palette.warningTint);
-    } else if (bot.paused) {
-      Row({ space: 7 }) {
-        YuyuIcon({ icon: 'pause', iconSize: 14, tint: this.palette.warning });
-        Text((bot.pausedCalls ?? []).length > 0
-          ? botV2Strings(this.lang()).pausedChatBannerCalls.replace('{n}', String((bot.pausedCalls ?? []).length))
-          : botV2Strings(this.lang()).pausedChatBannerDefault)
-          .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.warning)
-          .layoutWeight(1)
-          .onClick((): void => {
-            if ((bot.pausedCalls ?? []).length > 0) this.pausedCallsOpen = true;
-          });
-        Text(botStrings(this.lang()).resume)
-          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.primaryInk)
+    Column({ space: 0 }) {
+      if (!this.hostConnected()) {
+        Row({ space: 7 }) {
+          YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
+          Text(botV2Strings(this.lang()).hostOfflineReadOnly.replace('{host}', this.hostName()))
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.warning)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+        .backgroundColor(this.palette.warningTint);
+      } else if (bot.paused) {
+        Row({ space: 7 }) {
+          YuyuIcon({ icon: 'pause', iconSize: 14, tint: this.palette.warning });
+          Text((bot.pausedCalls ?? []).length > 0
+            ? botV2Strings(this.lang()).pausedChatBannerCalls.replace('{n}', String((bot.pausedCalls ?? []).length))
+            : botV2Strings(this.lang()).pausedChatBannerDefault)
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.warning)
+            .layoutWeight(1)
+            .onClick((): void => {
+              if ((bot.pausedCalls ?? []).length > 0) this.pausedCallsOpen = true;
+            });
+          Row({ space: 4 }) {
+            if (this.isSpinning('resume:banner')) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.primaryInk,
+                dotGridSize: 11,
+                reduceMotion: this.store.reduceMotion,
+              });
+            }
+            Text(botStrings(this.lang()).resume)
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk);
+          }
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(999)
+          .opacity(!this.isResuming() ? 1 : 0.6)
           .onClick((): void => {
-            void this.store.setBotPaused(this.hostId, bot.id, false).catch(() => {});
+            if (!this.isResuming()) void this.resumeBot(bot.id, 'banner');
           });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+        .backgroundColor(this.palette.warningTint)
+        .alignItems(VerticalAlign.Center);
       }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-      .backgroundColor(this.palette.warningTint)
-      .alignItems(VerticalAlign.Center);
+
+      if (this.hostConnected() && this.store.isHostSlow(this.hostId)) {
+        SlowConnectionBanner({
+          notice: this.store.slowNoticeForHost(this.hostId, this.lang()),
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          reduceMotion: this.store.reduceMotion,
+        });
+      }
     }
+    .width('100%');
   }
 
   @Builder
@@ -875,6 +983,9 @@ export struct BotChatPage {
               status: this.totalWaitingCount(bot) > 0 ? 'needs_you' : bot.status,
               fallbackName: bot.name,
               ground: this.palette.app,
+              botHostId: this.hostId,
+              botId: bot.id,
+              botUpdatedAt: bot.updatedAt,
               customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,
@@ -901,7 +1012,16 @@ export struct BotChatPage {
               botStarterSuggestions(bot, this.hostName(), botActiveChannels(bot, this.store.botChannels), this.lang()),
               (item: BotStarterSuggestion) => {
                 Row({ space: 9 }) {
-                  YuyuIcon({ icon: item.icon, iconSize: 15, tint: this.palette.ink3 });
+                  if (this.isSpinning(`starter:${item.text}`)) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.ink2,
+                      dotGridSize: 13,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  } else {
+                    YuyuIcon({ icon: item.icon, iconSize: 15, tint: this.palette.ink3 });
+                  }
                   Text(item.text)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
@@ -913,10 +1033,10 @@ export struct BotChatPage {
                 .padding({ left: 13, right: 13, top: 11, bottom: 11 })
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(14)
-                .opacity(!this.sendingFirst && this.hostConnected() && !bot.paused ? 1 : 0.45)
+                .opacity(!this.isSendingFirst() && this.hostConnected() && !bot.paused ? 1 : 0.45)
                 .onClick((): void => {
-                  if (!this.sendingFirst && this.hostConnected() && !bot.paused) {
-                    void this.sendFirstMessage(item.text);
+                  if (!this.isSendingFirst() && this.hostConnected() && !bot.paused) {
+                    void this.sendFirstMessage(item.text, `starter:${item.text}`);
                   }
                 });
               },
@@ -1000,16 +1120,27 @@ export struct BotChatPage {
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
             .layoutWeight(1);
-          Text(botStrings(this.lang()).resume)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .backgroundColor(this.palette.primaryBg)
-            .borderRadius(999)
-            .onClick((): void => {
-              void this.store.setBotPaused(this.hostId, bot.id, false).catch(() => {});
-            });
+          Row({ space: 4 }) {
+            if (this.isSpinning('resume:bar')) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.primaryInk,
+                dotGridSize: 12,
+                reduceMotion: this.store.reduceMotion,
+              });
+            }
+            Text(botStrings(this.lang()).resume)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk);
+          }
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .backgroundColor(this.palette.primaryBg)
+          .borderRadius(999)
+          .opacity(!this.isResuming() ? 1 : 0.6)
+          .onClick((): void => {
+            if (!this.isResuming()) void this.resumeBot(bot.id, 'bar');
+          });
         }
         .width('100%')
         .padding({ left: 14, right: 12, top: 10, bottom: 10 })
@@ -1102,7 +1233,7 @@ export struct BotChatPage {
 
             // Send button
             Stack({ alignContent: Alignment.Center }) {
-              if (this.sendingFirst) {
+              if (this.isSpinning('send_first')) {
                 TurnDots({
                   phase: 'chase',
                   color: this.palette.onFill,
@@ -1120,10 +1251,11 @@ export struct BotChatPage {
             .width(34)
             .height(34)
             .borderRadius(17)
-            .backgroundColor(this.canSendFirst() ? this.palette.inkFill : this.palette.subtle)
+            .backgroundColor(this.canSendFirst() || this.isSendingFirst() ? this.palette.inkFill : this.palette.subtle)
+            .opacity(this.isSendingFirst() && !this.isSpinning('send_first') ? 0.6 : 1)
             .onClick((): void => {
               if (this.canSendFirst()) {
-                void this.sendFirstMessage(this.firstDraft);
+                void this.sendFirstMessage(this.firstDraft, 'send_first');
               }
             });
           }
@@ -1192,15 +1324,27 @@ export struct BotChatPage {
               .backgroundColor(this.palette.subtle)
               .borderRadius(12)
               .onClick((): void => { this.renameOpen = false; });
-            Button(botV2Strings(this.lang()).save, { type: ButtonType.Normal })
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isSpinning('chat:rename')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.primaryInk,
+                    dotGridSize: 13,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(botV2Strings(this.lang()).save)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(40)
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(12)
-              .enabled(this.renameDraft.trim().length > 0 && !this.busyAction)
+              .enabled(this.renameDraft.trim().length > 0 && !this.isActionBusy())
               .onClick((): void => { void this.submitRename(); });
           }
           .width('100%');

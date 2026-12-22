@@ -107,8 +107,9 @@ What Yuyu Code has and upstream Kettu does not. An app before 0.2.2 passes over 
 
 Platform `1` remains the default for packages with only the original fields. To opt in to
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
-`format` and `api` at `1`. The only capability currently available is `yuyu.manifest@1`.
-It covers negotiation, review and permission requests. No release includes this trial yet.
+`format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
+and permission requests. Desktop hosts also offer `yuyu.profiles@1` for local settings.
+No release includes this trial yet.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -133,15 +134,15 @@ minimum to the first release that provides every required capability.
   access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
   until the plugin is disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
-  `yuyu.pages`, `yuyu.files.pick`, `yuyu.library`, `yuyu.profiles.use`, `yuyu.jobs.submit`,
-  `yuyu.media.export` and `yuyu.sessions.attach` describe access in the preview. None is
-  granted in this trial. Each required permission must also name its capability in
+  `yuyu.pages`, `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export`
+  and `yuyu.sessions.attach` describe access in the preview. Each required permission
+  must also name its capability in
   `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
   one of those unavailable capabilities blocks installation.
 
 The installer checks the following declarations even when the capability is optional.
 Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
-They do not create runtime pages, settings, tools or network operations in this trial.
+They do not create runtime pages, tools or network operations in this trial.
 
 - `pages` declare an `id`, `title` and optional `icon`. Each `sidebar` entry links its `id` to
   a declared `page` and can specify a `title` and `icon`. Name `yuyu.pages@1` in the capability
@@ -150,16 +151,40 @@ They do not create runtime pages, settings, tools or network operations in this 
   `type` (`secret`), `title`, `required`, `access` and `sync`. By default a static secret is
   optional, readable (`read`) and eligible for encrypted sync. `inject` always requires an
   explicit `"sync": false`. The installer rejects an implicit or true value on both install
-  and update. These fields never expose the secret through API 1. The contract records
+  and update. The legacy `settings.secret` cannot read these fields. The contract records
   these policies as `yuyu.settings` and `yuyu.profiles.secret`.
 - `profiles` declare `id`, `kind` (`endpoint`), `auth`, an inline `secret` or a reference
   (`secretKey`) to a static injected secret, exact `downloadDomains` and `operations`.
   Inline secrets require explicit `inject` access. An operation declares `id`, `method`,
   relative `path`, `body`, `parameters` and `result`. Name `yuyu.profiles@1`. The limits are
-  eight profiles and eight operations per profile.
+  eight templates and eight operations per template.
 - `tools` declare `name`, `description`, `input` and optional `intent` and `page`. Name
   `yuyu.tools@1` and request the original `tools` permission. Both tool lists share the
   16-tool limit.
+
+### Local profiles and secrets
+
+Request `yuyu.profiles.use` in the Yuyu extension to list profiles or request edits. Wait until
+the script is active. A host without a local profile manager omits `yuyu.profiles@1`.
+
+- `yuyu.profiles.list` accepts `{ template? }` and returns up to 32 rows for this installation.
+  Each row has `id`, `label`, `kind`, `model`, `enabled`, `isDefault`, `revision` and
+  `secretState` (`missing`, `set`, `reenter` or `locked`). Service addresses remain private.
+- `yuyu.profiles.manage` accepts `{ template, action, id? }`. Omit `id` for `add` and supply
+  it for `edit`, `copy`, `disable`, `delete` or `setDefault`. The `{ pending }` handle
+  acknowledges a request. Only the local user can save a change in the protected dialog.
+  Scripts cannot supply an address or credential. Saving makes no network request.
+- `yuyu.settings.secret` needs no additional permission. Pass `{ key }` for a static
+  `read` setting declared in the Yuyu extension. The result is a string of at most 8,192
+  bytes or `null` if missing. Locked storage fails with `unavailable`. A script with network
+  permission can transmit a readable value.
+
+Each inline credential belongs to one profile and its approved destination. A template that
+references a static `inject` field via `secretKey` allows only one instance. Copies and
+changed destinations need fresh credentials. Neither secret reader can read injected values.
+Changing a declaration to `read` invalidates the injected value. Restoring sync eligibility
+requires separate consent and a new value. On Windows and Linux, programs running with full
+access as the same system user may still be able to decrypt local data.
 
 ### Localized Settings Example
 
@@ -195,7 +220,12 @@ They do not create runtime pages, settings, tools or network operations in this 
 }
 ```
 
-Secrets never accept a `default`, are stored in the host key store (max 8,192 bytes), are never shown in the UI again, and are never included in plain settings snapshots. If **Keys and tokens** is turned on in cloud sync (off by default), they sync between your own devices through the end-to-end encrypted credential vault, like provider keys, and the server cannot read them. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
+Secrets never accept a `default`. The host protects them in storage (max 8,192 bytes), never
+shows a saved secret again and omits it from ordinary settings snapshots. If **Keys and
+tokens** is on in cloud sync (off by default), eligible secrets sync between your own devices
+through the end-to-end encrypted credential vault. The server cannot read them. Profiles and
+secrets marked `"sync": false` stay out of that vault. Marking a legacy `string`, `url` or
+`secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
 
 ## 4. Permissions and Update Security
 
@@ -209,28 +239,85 @@ reviewed package and host again. A client that cannot display the full platform 
 cannot approve it. API 1 scripts keep their existing permissions. Platform 2 also supports
 first-use approval for optional access.
 
+### Marketplace review (trial)
+
+Builds without a built-in Marketplace public key retain API 1 installs, updates, sync restore
+and manual rollback. They reject platform 2 packages, even if a response includes a review.
+Both generations can declare script API 1. The normalized platform declaration distinguishes them.
+
+The first build with the key activates `marketplace.review` for every Marketplace plugin
+version, including API 1, official packages, compatibility candidates and sync restores. A
+missing or invalid signed review blocks installation or update and leaves the installed version
+in place. Runtime settings and downloaded data cannot turn verification off. Ship the key with
+the signed index and per-version review service. Platform 2 submissions remain blocked until
+then. The separate Tier 3 native channel keeps its existing checks.
+
+The version response supplies `pluginReview` alongside `files`. Its fields are `indexVersion`
+(a positive safe integer shared across the index), `current` (the current version of this listing),
+`status` (only `approved` installs), `packageSha256`, `manifestSha256` and `signature`. The
+signature uses Ed25519 and padded standard Base64. Sign the UTF-8 bytes of this compact JSON
+array, with the listing's version list sorted by UTF-16 code unit.
+
+```js
+JSON.stringify([
+  'yuyu.market.plugin.v1',
+  indexVersion,
+  listing.id,
+  listing.handle,
+  listing.slug,
+  listing.official,
+  current,
+  [...listing.versions].sort(),
+  selectedVersion,
+  packageSha256,
+  manifestSha256,
+  status,
+])
+```
+
+- Digests use lowercase SHA-256 hex. Hash the compact JSON array of all
+  `[path, byteLength, fileSha256]` rows sorted by path in the same order. Use package-relative
+  paths with forward slashes. The host derives file modes from the bytes.
+- Hash the installing parser's normalized manifest without top-level `warnings`. Use UTF-8,
+  JSON string and number encoding, recursively sorted object keys in the same order, no
+  whitespace and unchanged array order. Omit undefined properties. The offline kit produces
+  both digests. The installer recomputes them from the download.
+- With the key built in, the host remembers the highest authenticated index and current version.
+  It pins the source and installed version's bytes across restarts and removal. It rejects
+  rollback, including manual rollback of a Marketplace plugin. A fresh install may select a
+  compatible older release from the same signed index if it meets the saved minimum.
+
+For each version, submit replayable examples for first use, populated data, loading, failure,
+denied access and full storage. Review tool descriptions for instructions to the model. Check
+operations against the provider documentation, every download domain against observed traffic,
+charges and data removal against the disclosure, and pages for imitation of system UI. Exercise
+light, dark and custom themes, narrow and wide windows, English and Chinese, keyboard and screen
+reader access, contrast, disabled controls and reduced motion. Switching themes must keep input
+and send no requests. Apply the same checks to official packages.
+
 ### Complete Permission Table
 
-| Permission                          | Risk    | Grants                                                                                                                                                                                                                              |
-| ----------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| _(none)_                            | —       | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                                    |
-| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                             |
-| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                                  |
-| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                                               |
-| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                                    |
-| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                                              |
-| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                                   |
-| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                                     |
-| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                                                |
-| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                                      |
-| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                                             |
-| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                                         |
-| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                                              |
-| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                            |
-| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                                         |
-| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                                      |
-| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                            |
+| Permission                          | Risk    | Grants                                                                                                                                                                                                                                 |
+| ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| _(none)_                            | —       | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.*`, `yuyu.settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
+| `yuyu.profiles.use`                 | high    | `yuyu.profiles.list` and `yuyu.profiles.manage` for the current plugin (desktop, platform 2)                                                                                                                                           |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                                       |
+| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                                |
+| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                                     |
+| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                                                  |
+| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                                       |
+| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                                                 |
+| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                                      |
+| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                                        |
+| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                                                   |
+| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                                         |
+| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                                                |
+| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                                            |
+| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                                                 |
+| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                               |
+| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                                            |
+| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                                         |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                               |
 
 ### Update Approval Gate
 
@@ -283,7 +370,7 @@ Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and 
 ### Zero-Permission Primitives
 
 - **The app**: `yuyu.api.info` (see [What the app has](#what-the-app-has))
-- **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`
+- **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `yuyu.settings.secret({ key })`, `status.set(text | null)`
 - **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
 - **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
   - `kettu.call('random.bytes', length)` -> lowercase hex string (`1..256` bytes)
@@ -453,6 +540,29 @@ Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for exa
 3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
 4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
 
+### Offline development kit (trial)
+
+From a client checkout with dependencies installed, run `pnpm plugin:kit`. Copy the entire
+`out/plugin-kit` directory to use the matching compiler, types, schema, test host and template
+offline. With Node.js on the path, run these commands from the copied directory.
+
+```sh
+node plugin.cjs create my-studio --template image-studio --lang ts
+node plugin.cjs check my-studio
+node plugin.cjs test my-studio
+node plugin.cjs test my-studio --host
+node plugin.cjs dev my-studio --watch
+# Stop the watcher before packing.
+node plugin.cjs pack my-studio
+```
+
+The `development.reload` policy requires review and reinstallation when a local folder adds a
+script, requests more access or changes a privileged server or native component. The watcher
+accepts only unchanged declarations and uses disposable storage, fake services and QuickJS.
+Review changes with `check --against` and restart the watcher. Optional grants expire with each
+script instance. See the [kit guide](../packages/plugin-api/kit.md) for the replay format and
+the limits of this trial. Packing creates a local bundle and inventory and never publishes it.
+
 ## 11. Events
 
 `Declared by` is the part of the manifest that wakes the script for the event. The ones with `—` only reach a script that already runs. A listener of an event that asks for an answer returns it, or a promise of it; what any other listener returns is ignored.
@@ -521,7 +631,7 @@ risk, type or default must stay compatible.
 | Stable    | Within API version 1 it is never removed, and an installed plugin keeps getting the same result from it |
 | Trial     | It may change. A change is announced at least one release ahead                                         |
 
-- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`; the calls `yuyu.api.info`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
+- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`; the calls `yuyu.api.info`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
 - **Limits** of stable parts may only loosen.
 - **Two exceptions**: a security problem may be closed at once, and a service of someone else's may end.
 - **A new API version** is opened only for what cannot be added under a new name. The version before it keeps working for at least 12 months, and for as long as a maintained plugin of the Marketplace uses it.

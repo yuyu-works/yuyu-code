@@ -61,6 +61,7 @@ import {
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
   undoOverviewSessions,
+  type HomeMessageSentFeedback,
   type HomeTagTone,
   type OverviewDecisionGroup,
   type OverviewTab,
@@ -90,6 +91,7 @@ import {
   queryProtectedEntryControl,
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
+import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
@@ -180,8 +182,9 @@ type UnifiedReviewItem =
 interface MessageSentHold {
   key: string
   item: AgentInboxItem
-  title: string
-  detail: string
+  updated: AgentInboxItem
+  answer: AgentInboxAnswer
+  feedback: HomeMessageSentFeedback
   nextKey: string | null
 }
 
@@ -223,7 +226,7 @@ function categoryOfMessage(item: AgentInboxItem): ReviewCategory {
 }
 
 export default function OverviewPage() {
-  const { t, i18n } = useTranslation('overview')
+  const { t, i18n } = useTranslation(['overview', 'yuyu'])
   const { t: ts } = useTranslation('sidebar')
   const now = useNow()
   const namesHosts = useNamesHosts()
@@ -406,17 +409,42 @@ export default function OverviewPage() {
 
   const openMessagesRaw = useMemo(
     () =>
-      selectOpenAgentInboxItems(agentInboxById, now, { tasksById, sessionsById }).filter((item) =>
-        matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
-      ),
-    [agentInboxById, agentInboxHosts, effectiveHostFilter, now, tasksById, sessionsById],
+      selectOpenAgentInboxItems(agentInboxById, now, { tasksById, sessionsById })
+        .filter((item) =>
+          matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
+        )
+        .map((item) => localizeAutoFailedInboxItem(item, i18n.language)),
+    [
+      agentInboxById,
+      agentInboxHosts,
+      effectiveHostFilter,
+      i18n.language,
+      now,
+      tasksById,
+      sessionsById,
+    ],
   )
 
   const openMessages = useMemo(() => {
     if (!messageSentHold) return openMessagesRaw
     if (openMessagesRaw.some((m) => m.id === messageSentHold.item.id)) return openMessagesRaw
-    return [messageSentHold.item, ...openMessagesRaw]
-  }, [openMessagesRaw, messageSentHold])
+    return [localizeAutoFailedInboxItem(messageSentHold.item, i18n.language), ...openMessagesRaw]
+  }, [openMessagesRaw, messageSentHold, i18n.language])
+
+  const messageSentDisplay = useMemo(() => {
+    if (!messageSentHold) return null
+    const item = localizeAutoFailedInboxItem(messageSentHold.updated, i18n.language)
+    const title =
+      messageSentHold.feedback === 'archived'
+        ? t('home.sentArchived')
+        : messageSentHold.feedback === 'declined'
+          ? t('home.sentDeclined')
+          : messageSentHold.feedback === 'kept_default'
+            ? t('home.sentKeptDefault')
+            : t('home.sentTitle')
+    const detail = item.done?.label || defaultAgentInboxAnswerLabel(item, messageSentHold.answer)
+    return { item, title, detail }
+  }, [messageSentHold, i18n.language, t])
 
   const archivableReportsCount = useMemo(
     () => openMessagesRaw.filter((item) => isArchivableInboxReport(item, false)).length,
@@ -500,10 +528,12 @@ export default function OverviewPage() {
   // ---- Resolved history items (View 3) ----
   const doneMessages = useMemo(
     () =>
-      selectDoneAgentInboxItems(agentInboxById).filter((item) =>
-        matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
-      ),
-    [agentInboxById, agentInboxHosts, effectiveHostFilter],
+      selectDoneAgentInboxItems(agentInboxById)
+        .filter((item) =>
+          matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
+        )
+        .map((item) => localizeAutoFailedInboxItem(item, i18n.language)),
+    [agentInboxById, agentInboxHosts, effectiveHostFilter, i18n.language],
   )
 
   const doneItems = useMemo<ResolvedHistoryEntry[]>(() => {
@@ -925,21 +955,13 @@ export default function OverviewPage() {
           answer === 'archive'
             ? await useAgentInboxStore.getState().archive(item.id)
             : await useAgentInboxStore.getState().answer(item.id, answer)
-        const label = updated.done?.label || defaultAgentInboxAnswerLabel(item, answer)
         const feedback = resolveHomeMessageSentFeedback(item, answer)
-        const sentTitle =
-          feedback === 'archived'
-            ? t('home.sentArchived')
-            : feedback === 'declined'
-              ? t('home.sentDeclined')
-              : feedback === 'kept_default'
-                ? t('home.sentKeptDefault')
-                : t('home.sentTitle')
         setMessageSentHold({
           key,
           item,
-          title: sentTitle,
-          detail: label,
+          updated,
+          answer,
+          feedback,
           nextKey,
         })
         if (msgSentTimerRef.current !== null) clearTimeout(msgSentTimerRef.current)
@@ -954,7 +976,7 @@ export default function OverviewPage() {
         setMsgBusyId(null)
       }
     },
-    [msgBusyId, nextReviewKeyAfter, setPicked, t],
+    [msgBusyId, nextReviewKeyAfter, setPicked],
   )
 
   const sendMessageAnswer = useCallback(
@@ -2444,7 +2466,7 @@ export default function OverviewPage() {
                       />
                     </div>
                   </div>
-                ) : messageSentHold ? (
+                ) : messageSentHold && messageSentDisplay ? (
                   <div className="k-ov-stage-scroll">
                     <div className="k-ov-stage-inner">
                       <SourceBar
@@ -2479,9 +2501,12 @@ export default function OverviewPage() {
                         onOpen={() => openMessageSession(messageSentHold.item)}
                       />
                       <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
-                        {messageSentHold.item.title}
+                        {messageSentDisplay.item.title}
                       </h2>
-                      <HomeSentView title={messageSentHold.title} detail={messageSentHold.detail} />
+                      <HomeSentView
+                        title={messageSentDisplay.title}
+                        detail={messageSentDisplay.detail}
+                      />
                     </div>
                   </div>
                 ) : selectedReview ? (

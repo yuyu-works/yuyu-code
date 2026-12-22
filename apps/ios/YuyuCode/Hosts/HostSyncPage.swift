@@ -292,7 +292,7 @@ struct HostSyncPage: View {
           Text("Optional extensions")
           let activeNames = Self.optionalDomainLabels
             .filter { state.optionalDomains[$0.key] == true }
-            .map { String(localized: $0.title) }
+            .map { String(shown: $0.title) }
           Text(
             activeNames.isEmpty
               ? String(localized: "Bot personas, routines, SSH bookmarks, model providers")

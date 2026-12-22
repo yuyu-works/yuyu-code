@@ -33,6 +33,7 @@ import {
   PROJECT_SCRIPT_ICONS,
   PROJECT_SCRIPT_NAME_MAX,
   type ProjectScript,
+  type ProjectScriptErrorCode,
   type ProjectScriptIcon,
 } from '@shared/project-scripts'
 import type { SessionView } from '@shared/thread'
@@ -50,6 +51,7 @@ import {
   FILE_MANAGER_TARGET_ID,
   groupExternalApps,
   moveProjectScript,
+  projectScriptErrorDescriptor,
   readPreferredOpenTarget,
   removeProjectScript,
   resolveDefaultOpenTarget,
@@ -251,7 +253,7 @@ export function SessionWorkspacePopoverContent({
   const [runningScriptId, setRunningScriptId] = useState<string | null>(null)
   const [savingScripts, setSavingScripts] = useState(false)
   const [editor, setEditor] = useState<ScriptEditorState | null>(null)
-  const [formError, setFormError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<ProjectScriptErrorCode | null>(null)
 
   useEffect(() => {
     if (!model.canOpenExternal) return
@@ -400,7 +402,7 @@ export function SessionWorkspacePopoverContent({
       icon: editor.icon,
     })
     if (!result.ok) {
-      setFormError(result.reason)
+      setFormError(result.code)
       return
     }
     setFormError(null)
@@ -511,7 +513,10 @@ export function SessionWorkspacePopoverContent({
 
           {formError ? (
             <p role="alert" className="ks-workspace-form__error">
-              {formError}
+              {(() => {
+                const { key, params } = projectScriptErrorDescriptor(formError)
+                return params ? t(`session:${key}`, params) : t(`session:${key}`)
+              })()}
             </p>
           ) : (
             <p className="ks-workspace-form__hint">
@@ -563,7 +568,7 @@ export function SessionWorkspacePopoverContent({
               </span>
               {model.worktreeBranch && (
                 <span className="ks-workspace-pop__tag" title={model.worktreeBranch}>
-                  worktree
+                  {t('session:workspace.worktreeTag')}
                 </span>
               )}
             </div>

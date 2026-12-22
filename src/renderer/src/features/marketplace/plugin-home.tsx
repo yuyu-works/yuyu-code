@@ -55,7 +55,8 @@ import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
-import { DangerButton, Pill } from '@renderer/features/settings/controls'
+import { DangerButton, Pill, SetButton } from '@renderer/features/settings/controls'
+import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { FlashContext } from '@renderer/features/settings/model'
@@ -67,6 +68,7 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { openPluginProfiles } from '@renderer/stores/plugin-profiles'
 import {
   openBotEditor,
   openBotManage,
@@ -825,6 +827,11 @@ function PluginBody({
     templateKey && loadedTemplates?.key === templateKey ? loadedTemplates.items : []
   const missing = missingSettings(plugin)
   const attention = plugin.enabled && missing.length > 0
+  const hasProfiles =
+    !isWeb &&
+    scope.hostId === null &&
+    (Boolean(contents.platform?.profiles.length) ||
+      contents.platform?.settings.some((field) => field.access === 'read'))
   const permissions = pluginAccess(contents).required
   const resolveOpenItem = (row: ReturnType<typeof contentsRows>[number]): (() => void) | null => {
     if (row.kind === 'skill' && row.name) {
@@ -865,7 +872,7 @@ function PluginBody({
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
         <PluginDiagnosticsSection plugin={plugin} state={state} logsHandle={logsHandle} />
-        {contents.settings.length > 0 && (
+        {(contents.settings.length > 0 || hasProfiles) && (
           <section className="k-plug-sec" data-attention={attention || undefined}>
             <h3>{t('plugin.page.settings')}</h3>
             <div className="ui-sg-card">
@@ -877,6 +884,16 @@ function PluginBody({
                   focus={setting.key === focus}
                 />
               ))}
+              {hasProfiles && (
+                <RowFrame text={<RowText name={t('plugin.profiles.title')} />}>
+                  <SetButton
+                    disabled={!plugin.enabled}
+                    onClick={() => openPluginProfiles({ pluginId: plugin.id })}
+                  >
+                    {t('plugin.profiles.manage')}
+                  </SetButton>
+                </RowFrame>
+              )}
             </div>
             {attention && (
               <p className="k-plug-missing" role="status">

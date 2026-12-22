@@ -322,6 +322,9 @@ enum PermissionSubject {
       let root = unprivate(folder ?? "")
       let file = unprivate(path)
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
+    case .search, .fetch, .think:
+      let subject = tool.semanticSubject
+      return subject.isEmpty ? tool.title : subject
     default:
       return tool.rawInput ?? tool.displayTitle
     }
@@ -706,10 +709,15 @@ private struct PlanDock<Pager: View>: View {
             options: modes.map(\.id)
           ) { id in
             let option = modes.first { $0.id == id }
-            return Text("\(Image(icon: PlanDock.icon(option))) \(option?.name ?? "")")
+            let name = option.map { PermissionOptionCopy.title(for: $0) } ?? ""
+            return Text("\(Image(icon: PlanDock.icon(option))) \(name)")
           }
-          if let description = chosen?.description {
-            Text(description).font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+          if let chosen,
+            let description = PermissionOptionCopy.description(
+              for: chosen,
+              isClaude: PermissionOptionCopy.isClaudeAgent(agentName: agentName))
+          {
+            Text(verbatim: description).font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
               .padding(.horizontal, 6)
           }
         }

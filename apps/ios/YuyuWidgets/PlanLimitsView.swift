@@ -258,7 +258,16 @@ struct LimitCardModel: Identifiable {
 
   /// True when this card should surface the High / Full alert badge (exhausted or >= 85% used).
   var showsHighBadge: Bool {
-    severity == .bad || (severity == .warn && (tightest?.percent ?? 0) >= 85)
+    if severity == .bad { return true }
+    let visible =
+      if !multiPoolSections.isEmpty {
+        multiPoolSections.flatMap(\.windows)
+      } else if !detailWindows.isEmpty {
+        detailWindows
+      } else {
+        tightest.map { [$0] } ?? []
+      }
+    return severity == .warn && visible.contains(where: { $0.percent >= 85 })
   }
 
   /// Caption beneath the Small widget headline figure: "5h reached", "5-hour used", or "5-hour left".
@@ -321,8 +330,12 @@ struct LimitCardModel: Identifiable {
     if apart < 3 * 3600 {
       let hours = Int(apart / 3600)
       let mins = Int((apart.truncatingRemainder(dividingBy: 3600)) / 60)
-      if hours > 0 { return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h" }
-      return "\(max(1, mins))m"
+      if hours > 0 {
+        return mins > 0
+          ? String(localized: "\(hours)h \(mins)m")
+          : String(localized: "\(hours)h")
+      }
+      return String(localized: "\(max(1, mins))m")
     }
     if apart < 86_400 {
       return date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
@@ -340,15 +353,15 @@ struct LimitCardModel: Identifiable {
     let apart = date.timeIntervalSince(now)
     if apart <= 0 { return String(localized: "Reset") }
     if apart < 3600 {
-      return "\(max(1, Int(apart / 60)))m"
+      return String(localized: "\(max(1, Int(apart / 60)))m")
     }
     if apart < 86_400 {
-      return "\(max(1, Int((apart / 3600).rounded())))h"
+      return String(localized: "\(max(1, Int((apart / 3600).rounded())))h (compact)")
     }
     if apart < 7 * 86_400 {
       return date.formatted(.dateTime.weekday(.abbreviated))
     }
-    return date.formatted(.dateTime.month(.abbreviated).day())
+    return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
   }
 
   /// "resets 11:20" / "resets Thu"，用于锁屏矩形和单行微件。
@@ -628,59 +641,137 @@ struct CompactAccountBarRow: View {
   let metric: LimitMetricMode
   let accented: Bool
 
+  private var rowTitle: String {
+    if card.multiPoolSections.isEmpty, let scoped = card.scopedLabel {
+      return "\(card.title) · \(scoped)"
+    }
+    return card.tier.map { "\(card.title) \($0)" } ?? card.title
+  }
+
   var body: some View {
-    let focus = card.primaryWindow
-    let barColor: Color =
-      if accented {
-        .primary
-      } else if let focus {
-        LimitCardModel.barColor(for: focus)
-      } else {
-        Palette.limitOk
-      }
-    let fillShare: Double = focus.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
-    let resetText: String = {
-      guard let focus else { return "" }
-      let win = LimitCardModel.briefWindow(focus.limit)
-      if let reset = card.compactReset(focus.limit) {
-        return "\(win) · \(reset)"
-      }
-      return win
-    }()
+    if !card.multiPoolSections.isEmpty {
+      HStack(spacing: 7) {
+        AgentMark(card.account.markAgentId, size: 14, mono: accented)
+        Text(verbatim: rowTitle)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .frame(width: 82, alignment: .leading)
 
-    HStack(spacing: 7) {
-      AgentMark(card.account.markAgentId, size: 14, mono: accented)
-      Text(verbatim: card.tier.map { "\(card.title) \($0)" } ?? card.title)
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1)
-        .frame(width: 82, alignment: .leading)
+        HStack(spacing: 8) {
+          ForEach(Array(card.multiPoolSections.prefix(2))) { section in
+            let focus = section.summaryWindow
+            let barColor: Color =
+              if accented {
+                .primary
+              } else if let focus {
+                LimitCardModel.barColor(for: focus)
+              } else {
+                Palette.limitOk
+              }
+            let fillShare: Double = focus.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
+            let pctText: String = focus.map { "\(LimitCardModel.displayPercent(for: $0, metric: metric))%" } ?? "—"
+            let pctColor: Color =
+              if accented {
+                Palette.ink
+              } else if let focus {
+                LimitCardModel.textColor(for: focus)
+              } else {
+                Palette.ink
+              }
 
-      GeometryReader { geo in
-        ZStack(alignment: .leading) {
-          Capsule().fill(accented ? Color.primary.opacity(0.18) : Palette.ringTrack)
-          if fillShare > 0 {
-            Capsule()
-              .fill(barColor)
-              .frame(width: max(4, geo.size.width * fillShare))
+            VStack(alignment: .leading, spacing: 2.5) {
+              HStack(spacing: 3) {
+                Text(verbatim: section.displayScope)
+                  .font(.system(size: 9.5, weight: .medium))
+                  .foregroundStyle(Palette.ink2)
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.8)
+                Spacer(minLength: 2)
+                Text(verbatim: pctText)
+                  .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                  .foregroundStyle(pctColor)
+                  .lineLimit(1)
+              }
+              GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                  Capsule().fill(accented ? Color.primary.opacity(0.18) : Palette.ringTrack)
+                  if fillShare > 0 {
+                    Capsule()
+                      .fill(barColor)
+                      .frame(width: max(3.5, geo.size.width * fillShare))
+                  }
+                }
+              }
+              .frame(height: 3.5)
+              .widgetAccentable()
+            }
+            .frame(maxWidth: .infinity)
           }
         }
       }
-      .frame(height: 5)
-      .widgetAccentable()
+      .accessibilityElement(children: .combine)
+    } else {
+      let focus = card.primaryWindow
+      let barColor: Color =
+        if accented {
+          .primary
+        } else if let focus {
+          LimitCardModel.barColor(for: focus)
+        } else {
+          Palette.limitOk
+        }
+      let fillShare: Double = focus.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
+      let resetText: String = {
+        guard let focus else { return "" }
+        let win = LimitCardModel.briefWindow(focus.limit)
+        if let reset = card.compactReset(focus.limit) {
+          return "\(win) · \(reset)"
+        }
+        return win
+      }()
 
-      Text(verbatim: card.primaryPercentText(metric: metric))
-        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-        .foregroundStyle(accented ? Palette.ink : card.primaryTextColor)
-        .frame(width: 34, alignment: .trailing)
+      HStack(spacing: 7) {
+        AgentMark(card.account.markAgentId, size: 14, mono: accented)
+        Text(verbatim: rowTitle)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .minimumScaleFactor(0.78)
+          .frame(width: 82, alignment: .leading)
 
-      Text(verbatim: resetText)
-        .font(.system(size: 10).monospacedDigit())
-        .foregroundStyle(Palette.ink3)
-        .lineLimit(1)
-        .frame(width: 48, alignment: .trailing)
+        GeometryReader { geo in
+          ZStack(alignment: .leading) {
+            Capsule().fill(accented ? Color.primary.opacity(0.18) : Palette.ringTrack)
+            if fillShare > 0 {
+              Capsule()
+                .fill(barColor)
+                .frame(width: max(4, geo.size.width * fillShare))
+            }
+          }
+        }
+        .frame(minWidth: 32, maxWidth: .infinity)
+        .frame(height: 5)
+        .widgetAccentable()
+
+        Text(verbatim: card.primaryPercentText(metric: metric))
+          .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+          .foregroundStyle(accented ? Palette.ink : card.primaryTextColor)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+          .frame(minWidth: 36, alignment: .trailing)
+
+        Text(verbatim: resetText)
+          .font(.system(size: 10).monospacedDigit())
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .frame(minWidth: 54, alignment: .trailing)
+          .layoutPriority(1)
+      }
+      .accessibilityElement(children: .combine)
     }
-    .accessibilityElement(children: .combine)
   }
 }
 
@@ -814,13 +905,18 @@ private struct AccountLimitCard: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let isMultiPool = !card.multiPoolSections.isEmpty
+    VStack(alignment: .leading, spacing: isMultiPool ? 4 : 8) {
       HStack(spacing: 5) {
         AgentMark(card.account.markAgentId, size: 15, mono: accented)
-        Text(verbatim: card.title)
-          .font(.system(size: 12.5, weight: .semibold))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
+        Text(
+          verbatim: isMultiPool
+            ? card.title : (card.scopedLabel.map { "\(card.title) · \($0)" } ?? card.title)
+        )
+        .font(.system(size: isMultiPool ? 12 : 12.5, weight: .semibold))
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1)
+        .minimumScaleFactor(0.82)
         Spacer(minLength: 3)
         if card.showsHighBadge && !accented {
           LimitAlertPill(reached: card.isReached)
@@ -831,27 +927,31 @@ private struct AccountLimitCard: View {
 
       Spacer(minLength: 0)
 
-      HStack(spacing: 6) {
-        PlanRings(
-          windows: card.ringWindows, size: ringSize, stroke: 4.0, gap: 1.9, showRemaining: metric == .remaining
-        )
-        .widgetAccentable()
-        VStack(alignment: .leading, spacing: 4) {
-          ForEach(card.detailWindows, id: \.limit.window) { window in
-            WindowMetricRow(
-              name: LimitCardModel.briefWindow(window.limit),
-              percent: "\(LimitCardModel.displayPercent(for: window, metric: metric))%",
-              color: accented ? Palette.ink : LimitCardModel.textColor(for: window),
-              reset: card.compactReset(window.limit),
-              fontSize: 11,
-              compact: true)
+      if isMultiPool {
+        CardMultiPoolRows(sections: card.multiPoolSections, metric: metric, accented: accented)
+      } else {
+        HStack(spacing: 6) {
+          PlanRings(
+            windows: card.ringWindows, size: ringSize, stroke: 4.0, gap: 1.9, showRemaining: metric == .remaining
+          )
+          .widgetAccentable()
+          VStack(alignment: .leading, spacing: 4) {
+            ForEach(card.detailWindows, id: \.limit.window) { window in
+              WindowMetricRow(
+                name: LimitCardModel.briefWindow(window.limit),
+                percent: "\(LimitCardModel.displayPercent(for: window, metric: metric))%",
+                color: accented ? Palette.ink : LimitCardModel.textColor(for: window),
+                reset: card.compactReset(window.limit),
+                fontSize: 11,
+                compact: true)
+            }
           }
+          .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
       }
     }
-    .padding(.horizontal, 9)
-    .padding(.vertical, 9)
+    .padding(.horizontal, isMultiPool ? 8 : 9)
+    .padding(.vertical, isMultiPool ? 7 : 9)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .background(
       cardFill,
@@ -862,6 +962,59 @@ private struct AccountLimitCard: View {
         .strokeBorder(cardStroke, lineWidth: 0.6)
     )
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// Stacked per-pool concentric rings and compact window readouts inside a Medium/Large
+/// `AccountLimitCard`, keeping multi-pool accounts (such as Antigravity's Gemini and Claude/GPT
+/// pools) visually separated rather than collapsing onto one pool.
+private struct CardMultiPoolRows: View {
+  let sections: [WidgetPoolSection]
+  let metric: LimitMetricMode
+  let accented: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2.5) {
+      ForEach(Array(sections.prefix(2).enumerated()), id: \.element.id) { index, section in
+        HStack(spacing: 5) {
+          PlanRings(
+            windows: section.windows, size: 22, stroke: 2.8, gap: 1.3, showRemaining: metric == .remaining
+          )
+          .widgetAccentable()
+
+          VStack(alignment: .leading, spacing: 0.5) {
+            Text(verbatim: section.displayScope)
+              .font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+              .minimumScaleFactor(0.82)
+
+            HStack(spacing: 4) {
+              ForEach(section.windows.prefix(2), id: \.limit.window) { window in
+                HStack(spacing: 2) {
+                  Text(verbatim: LimitCardModel.briefWindow(window.limit))
+                    .foregroundStyle(Palette.ink3)
+                  Text(verbatim: "\(LimitCardModel.displayPercent(for: window, metric: metric))%")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(accented ? Palette.ink : LimitCardModel.textColor(for: window))
+                }
+              }
+            }
+            .font(.system(size: 9.5).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.78)
+          }
+          .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, index > 0 ? 2.5 : 0)
+        .overlay(alignment: .top) {
+          if index > 0 {
+            Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+          }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -932,7 +1085,7 @@ private struct WindowMetricRow: View {
           .font(.system(size: fontSize - 0.5).monospacedDigit())
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
-          .minimumScaleFactor(0.8)
+          .minimumScaleFactor(0.7)
       }
     }
     .font(.system(size: fontSize).monospacedDigit())
@@ -1102,8 +1255,9 @@ private struct LockWindowBarRow: View {
         Text(verbatim: reset)
           .font(.system(size: 9.5).monospacedDigit())
           .foregroundStyle(.secondary)
-          .frame(minWidth: 22, alignment: .trailing)
           .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .frame(minWidth: 22, alignment: .trailing)
       }
     }
   }

@@ -69,6 +69,8 @@ export interface BrowserExtensionUpdaterDeps {
   connectStaleMs?: number
   requestTimeoutMs?: number
   downloadTimeoutMs?: number
+  /** When returning false (private instance policy), skips all public mirror and GitHub requests. */
+  publicUpdatesAllowed?: () => boolean
 }
 
 function isZipBuffer(buf: Buffer): boolean {
@@ -247,6 +249,9 @@ export class BrowserExtensionUpdater {
    * - `github` or Local Mode: GitHub Releases API only (never contacts the download mirror).
    */
   check(options: { manual?: boolean } = {}): Promise<BrowserExtensionUpdateStatus> {
+    if (this.deps.publicUpdatesAllowed?.() === false) {
+      return Promise.resolve(this.getStatus())
+    }
     const manual = options.manual === true
     if (!manual && !this.hasOfflineExtension()) {
       return Promise.resolve(this.getStatus())
@@ -278,6 +283,9 @@ export class BrowserExtensionUpdater {
   downloadUpdate(
     requestedTarget?: BrowserExtensionDownloadTarget,
   ): Promise<BrowserExtensionUpdateStatus> {
+    if (this.deps.publicUpdatesAllowed?.() === false) {
+      return Promise.resolve(this.getStatus())
+    }
     if (requestedTarget !== undefined && !isBrowserExtensionDownloadTarget(requestedTarget)) {
       return Promise.reject(new Error('Invalid browser extension download target'))
     }

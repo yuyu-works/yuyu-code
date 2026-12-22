@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import android.app.Activity
 import android.content.Context
@@ -996,22 +997,34 @@ private fun OfficialRelayRestrictedCard(
                 .background(AmberBannerAccent.copy(alpha = 0.14f))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
+        val guidance = relayRestrictionGuidance(phase)
+        if (guidance != null) {
             Text(
-                text = YuyuStrings.t("How to connect:"),
-                style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                color = HudInk,
+                text = guidance,
+                style = YuyuType.facts,
+                color = HudInkMuted,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
             )
-            GuidanceBullet(YuyuStrings.t("Connect on the same LAN or over a VPN for direct access."))
-            if (YuyuBrand.PRO_RELAY) {
-                GuidanceBullet(YuyuStrings.t("Enable Official Relay (Pro) on this computer for cross-network Remote Desktop fallback."))
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = YuyuStrings.t("How to connect:"),
+                    style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = HudInk,
+                )
+                GuidanceBullet(YuyuStrings.t("Connect on the same LAN or over a VPN for direct access."))
+                if (YuyuBrand.PRO_RELAY) {
+                    GuidanceBullet(YuyuStrings.t("Enable Official Relay (Pro) on this computer for cross-network Remote Desktop fallback."))
+                }
+                GuidanceBullet(YuyuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
             }
-            GuidanceBullet(YuyuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
         }
         Spacer(Modifier.height(4.dp))
         // The card has a dark background even when the app is in light mode.
@@ -1383,6 +1396,7 @@ internal enum class LocalRelayBlock { SIGNED_OUT, OFFICIAL_ONLY, DISABLED }
 internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.Restricted): String {
     val attempts = phase.attempts
     return when (attempts?.relay) {
+        DataLaneAttempts.Relay.APPROVAL_TIMEOUT -> YuyuStrings.t("Relay node approval timed out")
         DataLaneAttempts.Relay.BUSY -> YuyuStrings.tf(
             "Video bandwidth on %@ is full. Try again later.",
             attempts.nodeName ?: YuyuNodes.sponsoredNode(),
@@ -1399,6 +1413,13 @@ internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.R
         }
     }
 }
+
+internal fun relayRestrictionGuidance(phase: RemoteDesktopSessionUiState.Phase.Restricted): String? =
+    when (phase.attempts?.relay) {
+        DataLaneAttempts.Relay.APPROVAL_TIMEOUT ->
+            YuyuStrings.t("Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.")
+        else -> null
+    }
 
 internal fun routeDiagnosisText(
     phase: RemoteDesktopSessionUiState.Phase.Restricted,
@@ -1442,6 +1463,8 @@ internal fun routeDiagnosisText(
         }
         DataLaneAttempts.Relay.FAILED -> YuyuStrings.t("Could not connect through a supported relay.")
         DataLaneAttempts.Relay.DECLINED -> YuyuStrings.t("Relay skipped. You chose not to use a sponsored node.")
+        DataLaneAttempts.Relay.APPROVAL_TIMEOUT ->
+            YuyuStrings.t("Relay node approval timed out (not approved within 2 minutes).")
         DataLaneAttempts.Relay.BUSY, DataLaneAttempts.Relay.ACCOUNT_LIMIT ->
             YuyuStrings.tf("Tried to relay video via %@.", node)
         DataLaneAttempts.Relay.HOST_SIGNED_OUT ->
@@ -1464,6 +1487,7 @@ private fun p2pDiagnosisText(reason: P2pFailureReason?): String = when (reason) 
     P2pFailureReason.UDP_BLOCKED -> YuyuStrings.t(
         "P2P received no STUN responses. This network may block UDP.",
     )
+    P2pFailureReason.NO_STUN -> YuyuServiceText.p2pAcrossNetworks(YuyuStrings.isChinese())
     P2pFailureReason.TIMEOUT -> YuyuStrings.t(
         "Direct P2P connection timed out before both sides could reach each other.",
     )
@@ -1480,6 +1504,24 @@ private fun p2pDiagnosisText(reason: P2pFailureReason?): String = when (reason) 
     null -> YuyuStrings.t("The host blocked this route without reporting direct, P2P or relay attempts.")
 }
 
+/** Structured remote desktop failure reasons resolved dynamically on language changes. */
+internal sealed interface RemoteDesktopFailure {
+    data object StartFailed : RemoteDesktopFailure
+    data object FirstFrameTimeout : RemoteDesktopFailure
+    data class HostDisabled(val hostName: String) : RemoteDesktopFailure
+    data class Raw(val message: String) : RemoteDesktopFailure
+
+    fun localizedMessage(): String = when (this) {
+        StartFailed -> YuyuStrings.t("Couldn't start remote desktop")
+        FirstFrameTimeout -> YuyuStrings.t("No new picture arrived. Try again.")
+        is HostDisabled -> YuyuStrings.tf(
+            "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
+            hostName,
+        )
+        is Raw -> message.ifBlank { YuyuStrings.t("Couldn't start remote desktop") }
+    }
+}
+
 internal fun localizedNoticeMessage(code: String, rawMessage: String): String = when (code) {
     "uipi_blocked" -> YuyuStrings.t(
         "Windows blocked input to an elevated administrator window. Interact with it on the computer directly.",
@@ -1490,7 +1532,20 @@ internal fun localizedNoticeMessage(code: String, rawMessage: String): String = 
     "encoder_fallback" -> YuyuStrings.t(
         "Hardware video encoder is unavailable; switched to compatibility encoding.",
     )
+    "display_asleep" -> localizedWithChineseFallback(
+        "Host display is asleep and could not be woken.",
+        "电脑显示器处于休眠状态，无法唤醒。",
+    )
+    "no_active_display" -> localizedWithChineseFallback(
+        "No active display is available on the host computer.",
+        "电脑上没有可用的活动显示器。",
+    )
     else -> rawMessage.ifBlank { code }
+}
+
+private fun localizedWithChineseFallback(key: String, zhFallback: String): String {
+    val translated = YuyuStrings.t(key)
+    return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
 }
 
 private fun localizedClosedReason(reason: String, hostName: String): String = when (reason) {

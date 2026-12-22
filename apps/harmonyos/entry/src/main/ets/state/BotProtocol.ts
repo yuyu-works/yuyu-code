@@ -90,6 +90,7 @@ import type {
   BotRequest,
   BotRequestSource,
   BotRequestStatus,
+  BotRoutineSchedule,
   BotRoutineSummary,
   BotSendMainResult,
   BotSessionRef,
@@ -135,6 +136,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   cleanBotWebhookAuthHeader,
+  isBotAvatarLookId,
   isBotWebhookAuthMode,
   parsePermissionRisk,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -252,7 +254,13 @@ export function parseBotAvatar(value: unknown): BotAvatar {
     }
     return { kind: 'image', file: str(raw.file, ''), crop };
   }
-  return { kind: 'preset', preset: str(raw.preset, 'fox'), palette };
+  const avatar: BotAvatar = { kind: 'preset', preset: str(raw.preset, 'fox'), palette };
+  // One that is not an id is dropped, as the host drops it, rather than the whole avatar.
+  const set = str(raw.set);
+  if (isBotAvatarLookId(set)) avatar.set = set;
+  const outfit = str(raw.outfit);
+  if (isBotAvatarLookId(outfit)) avatar.outfit = outfit;
+  return avatar;
 }
 
 export function parsePermissionScope(value: unknown): PermissionScope {
@@ -1999,17 +2007,30 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   };
 }
 
-function formatScheduleSummary(trigger: unknown): string {
+function parseSchedule(trigger: unknown): BotRoutineSchedule | undefined {
   const trig = asObj(trigger);
   const sched = asObj(trig?.schedule);
-  if (sched === undefined) return '';
+  if (sched === undefined) return undefined;
   const every = str(sched.every);
-  const hour = Math.round(num(sched.hour, 0));
-  const minute = Math.round(num(sched.minute, 0));
+  if (every.length === 0) return undefined;
+  return {
+    every,
+    hours: every === 'hours' ? Math.round(num(sched.hours, 1)) : undefined,
+    hour: Math.round(num(sched.hour, 0)),
+    minute: Math.round(num(sched.minute, 0)),
+  };
+}
+
+function formatScheduleSummary(trigger: unknown): string {
+  const sched = parseSchedule(trigger);
+  if (sched === undefined) return '';
+  const every = sched.every;
+  const hour = sched.hour ?? 0;
+  const minute = sched.minute ?? 0;
   const hh = hour < 10 ? `0${hour}` : `${hour}`;
   const mm = minute < 10 ? `0${minute}` : `${minute}`;
   if (every === 'hours') {
-    const hours = Math.round(num(sched.hours, 1));
+    const hours = sched.hours ?? 1;
     return `Every ${hours}h`;
   }
   if (every === 'day') return `Daily ${hh}:${mm}`;
@@ -2037,6 +2058,7 @@ export function parseBotRoutines(value: unknown, hostId: string): BotRoutineSumm
       botId: optStr(obj.botId),
       projectPath: optStr(obj.projectPath),
       scheduleSummary: formatScheduleSummary(obj.trigger),
+      schedule: parseSchedule(obj.trigger),
     });
   }
   return out;
@@ -2135,11 +2157,14 @@ function encodeAvatar(avatar: BotAvatar): WireObj {
     }
     return obj;
   }
-  return {
+  const obj: WireObj = {
     kind: 'preset',
     preset: avatar.preset ?? 'architect',
     palette: avatar.palette ?? 'fox',
   };
+  if (avatar.set !== undefined) obj.set = avatar.set;
+  if (avatar.outfit !== undefined) obj.outfit = avatar.outfit;
+  return obj;
 }
 
 export function encodeBotGrant(grant: BotGrant): WireObj {

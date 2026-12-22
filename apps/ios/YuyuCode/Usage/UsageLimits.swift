@@ -166,7 +166,7 @@ struct PlanLimitDisplaySwitch: View {
 
   var body: some View {
     Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, small: true) { mode in
-      Text(mode.shortLabel)
+      Text(mode.shortLabel.shown)
     }
     .frame(width: min(width, 152))
     .accessibilityLabel(Text("Plan limit display"))

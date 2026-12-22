@@ -10,6 +10,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
+import { useActiveCompanyInstance, useEffectiveInstancePolicy } from '@renderer/stores/instances'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -52,6 +53,11 @@ const RemoteDesktopViewer = lazy(
   () => import('@renderer/features/remote-desktop/remote-desktop-viewer'),
 )
 const PluginPage = lazy(() => import('@renderer/features/plugin-pages/plugin-page'))
+const TeamAddServerPage = lazy(() => import('@renderer/features/team/add-server-page'))
+const TeamServerInfoPage = lazy(() => import('@renderer/features/team/server-info-page'))
+const TeamCompanyHomePage = lazy(() => import('@renderer/features/team/company-home-page'))
+const TeamMarketBlockedPage = lazy(() => import('@renderer/features/team/market-blocked-page'))
+const TeamInvitePage = lazy(() => import('@renderer/features/team/invite-page'))
 
 function mainResetKey(main: MainView): string {
   switch (main.kind) {
@@ -81,6 +87,12 @@ function mainResetKey(main: MainView): string {
       return `remote-desktop:${main.hostId ?? 'self'}`
     case 'plugin-page':
       return `plugin-page:${main.hostId ?? ''}:${main.pluginId}:${main.pageId}`
+    case 'team-server-add':
+      return `team-server-add:${main.initialUrl ?? ''}:${main.returnToInvite ?? ''}`
+    case 'team-server-info':
+      return `team-server-info:${main.instanceId}`
+    case 'team-invite':
+      return `team-invite:${main.initialLink ? 'link' : 'empty'}`
     default:
       return main.kind
   }
@@ -110,6 +122,8 @@ function MainAreaContent() {
   const selected = useViewStore((s) => s.projectPath)
   const main = useViewStore((s) => s.main)
   const layout = useViewStore((s) => s.layout)
+  const activeCompany = useActiveCompanyInstance()
+  const instancePolicy = useEffectiveInstancePolicy()
   const paths = useViewStore((s) => shownProjects(s, projects))
   const shownSessions = useViewStore((s) => shownLayoutSessions(s).join('\n'))
   const selectedRepos = useGitStore((s) => s.selectedRepo)
@@ -346,6 +360,15 @@ function MainAreaContent() {
     )
   }
   if (main.kind === 'marketplace') {
+    if (!instancePolicy.allowOfficialMarketplace) {
+      return (
+        <PageSheet>
+          <Suspense fallback={null}>
+            <TeamMarketBlockedPage />
+          </Suspense>
+        </PageSheet>
+      )
+    }
     return (
       <PageSheet>
         <Suspense fallback={null}>
@@ -410,6 +433,37 @@ function MainAreaContent() {
       </PageSheet>
     )
   }
+  if (main.kind === 'team-server-add') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamAddServerPage
+            key={`${main.initialUrl ?? ''}:${main.returnToInvite ?? ''}`}
+            initialUrl={main.initialUrl}
+            returnToInvite={main.returnToInvite}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-server-info') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamServerInfoPage key={main.instanceId} instanceId={main.instanceId} />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'team-invite') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamInvitePage key={main.initialLink ?? 'empty'} initialLink={main.initialLink} />
+        </Suspense>
+      </PageSheet>
+    )
+  }
   if (main.kind === 'task') {
     const page = (
       <Suspense fallback={<PageSheet>{null}</PageSheet>}>
@@ -424,6 +478,15 @@ function MainAreaContent() {
       </SidePanelArea>
     ) : (
       page
+    )
+  }
+  if (activeCompany && (main.kind === 'launch' || main.kind === 'new')) {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <TeamCompanyHomePage />
+        </Suspense>
+      </PageSheet>
     )
   }
   if (main.kind === 'launch') {

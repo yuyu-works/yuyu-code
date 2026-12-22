@@ -17,7 +17,11 @@ import type { YuyuStrings } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
 import { RequestAgentHeading, RequestChoiceMark, RequestDoneLine } from './RequestCardParts';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct QuestionCard {
@@ -31,9 +35,28 @@ export struct QuestionCard {
   @Prop isDark: boolean = false;
   @State answers: QuestionAnswer[] = [];
   @State currentIndex: number = 0;
-  @State submitting: boolean = false;
   @State expandedSettled: boolean = false;
+  @State private pendingRev: number = 0;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   onSubmit: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
+
+  aboutToDisappear(): void {
+    this.pending.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending('question');
+  }
+
+  private isKeySpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
+  }
 
   private allPrompts(): QuestionPrompt[] {
     if (this.question.prompts !== undefined && this.question.prompts.length > 0) {
@@ -63,7 +86,7 @@ export struct QuestionCard {
   }
 
   private toggle(prompt: QuestionPrompt, index: number, choice: number): void {
-    if (this.question.submitted || this.submitting || !this.online) return;
+    if (this.question.submitted || this.isBusy() || !this.online) return;
     this.save(selectQuestionChoice(this.answer(index), choice, prompt.multiSelect));
   }
 
@@ -76,15 +99,22 @@ export struct QuestionCard {
     return count;
   }
 
-  private async send(skipAll: boolean): Promise<void> {
-    if (!this.online || this.submitting) return;
-    this.submitting = true;
-    try {
-      const payload = skipAll ? [] : this.answers.filter((item: QuestionAnswer): boolean => isQuestionPromptAnswered(item));
-      await this.onSubmit(this.question.requestId, payload);
-    } finally {
-      this.submitting = false;
-    }
+  private send(skipAll: boolean): void {
+    if (!this.online || this.isBusy()) return;
+    const key = skipAll ? 'skip' : 'submit';
+    const payload = skipAll ? [] : this.answers.filter((item: QuestionAnswer): boolean => isQuestionPromptAnswered(item));
+    void this.pending.run(
+      key,
+      async (): Promise<void> => {
+        await this.onSubmit(this.question.requestId, payload);
+      },
+      {
+        groupKey: 'question',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private settledResults(): QuestionResult[] {
@@ -301,7 +331,7 @@ export struct QuestionCard {
                   .placeholderColor(this.palette.faint)
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
-                  .enabled(this.online && !this.submitting)
+                  .enabled(this.online && !this.isBusy())
                   .onChange((text: string): void => {
                     this.save(writeQuestionText(this.answer(this.safeIndex()), text, this.currentPrompt().multiSelect));
                   });
@@ -328,15 +358,23 @@ export struct QuestionCard {
 
         // Footer actions: Skip | Back / Next / Submit
         Row({ space: 8 }) {
-          Button(requestStrings(this.strings.language).skip)
+          Button() {
+            Row({ space: 5 }) {
+              if (this.isKeySpinning('skip')) {
+                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
+              }
+              Text(requestStrings(this.strings.language).skip)
+                .fontSize(scaledFont(13.5, this.textSizeIndex))
+                .fontColor(this.palette.ink2);
+            }
+          }
             .height(36)
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.ink2)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .padding({ left: 12, right: 12 })
-            .enabled(this.online && !this.submitting)
-            .onClick((): void => { void this.send(true); });
+            .enabled(this.online && !this.isBusy())
+            .opacity(this.online && (!this.isBusy() || this.isKeySpinning('skip')) ? 1 : 0.55)
+            .onClick((): void => this.send(true));
 
           Blank();
 
@@ -348,6 +386,7 @@ export struct QuestionCard {
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
               .padding({ left: 12, right: 12 })
+              .enabled(!this.isBusy())
               .onClick((): void => { this.currentIndex = Math.max(0, this.safeIndex() - 1); });
           }
 
@@ -360,20 +399,29 @@ export struct QuestionCard {
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
               .padding({ left: 14, right: 14 })
+              .enabled(!this.isBusy())
               .onClick((): void => { this.currentIndex = Math.min(this.allPrompts().length - 1, this.safeIndex() + 1); });
           } else {
-            Button(this.answeredCount() > 1
-              ? requestStrings(this.strings.language).submitAnswers.replace('{n}', String(this.answeredCount()))
-              : requestStrings(this.strings.language).submit)
+            Button() {
+              Row({ space: 6 }) {
+                if (this.isKeySpinning('submit')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(this.answeredCount() > 1
+                  ? requestStrings(this.strings.language).submitAnswers.replace('{n}', String(this.answeredCount()))
+                  : requestStrings(this.strings.language).submit)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .height(36)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
               .padding({ left: 16, right: 16 })
-              .enabled(this.online && !this.submitting && this.answeredCount() > 0)
-              .onClick((): void => { void this.send(false); });
+              .enabled(this.online && !this.isBusy() && this.answeredCount() > 0)
+              .opacity(this.online && this.answeredCount() > 0 && (!this.isBusy() || this.isKeySpinning('submit')) ? 1 : 0.55)
+              .onClick((): void => this.send(false));
           }
         }
         .width('100%')

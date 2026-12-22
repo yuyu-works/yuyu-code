@@ -420,6 +420,54 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 }
 
+/// Dock action invoked on an open `.approval` non-blocking Agent Inbox item.
+public enum AgentInboxApprovalAction: Equatable, Hashable, Sendable {
+  /// Explicit Decline button. Always preserves `.decline` semantics even when a note is present,
+  /// matching desktop and Android (`agentInbox.answer` has no note-bearing decline payload).
+  case decline
+  /// Primary Approve / Send button: sends `.approve` when the note is empty, or `.reply(text:)` when non-empty.
+  case primary
+}
+
+/// Canonical answer label for a resolved `.approval` action (localized by the UI layer).
+public enum AgentInboxApprovalLabel: String, Equatable, Hashable, Sendable {
+  case approved = "Approved"
+  case declined = "Declined"
+}
+
+/// Resolved `agentInbox.answer` payload and optional default label for an `.approval` message action.
+public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
+  public var answer: AgentInboxAnswer
+  public var label: AgentInboxApprovalLabel?
+
+  public init(answer: AgentInboxAnswer, label: AgentInboxApprovalLabel?) {
+    self.answer = answer
+    self.label = label
+  }
+
+  /// Resolves the protocol-accurate `agentInbox.answer` payload for an `.approval` message action.
+  ///
+  /// - `decline`: always resolves to `.decline` with `.declined` label regardless of draft note text,
+  ///   preventing Decline from degrading into a generic `.reply`.
+  /// - `primary`: resolves to `.approve` with `.approved` label when the trimmed note is empty,
+  ///   or `.reply(option: nil, text: trimmed)` with `nil` label when a non-empty note is entered.
+  public static func resolve(
+    action: AgentInboxApprovalAction,
+    note: String
+  ) -> AgentInboxApprovalSubmission {
+    switch action {
+    case .decline:
+      return AgentInboxApprovalSubmission(answer: .decline, label: .declined)
+    case .primary:
+      let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        return AgentInboxApprovalSubmission(answer: .approve, label: .approved)
+      }
+      return AgentInboxApprovalSubmission(answer: .reply(option: nil, text: trimmed), label: nil)
+    }
+  }
+}
+
 /// Day bucket for grouping completed items on the Done tab.
 public enum InboxDoneDayBucket: Hashable, Sendable {
   case today

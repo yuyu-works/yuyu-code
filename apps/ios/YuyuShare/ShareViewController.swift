@@ -6,6 +6,7 @@ import UIKit
 final class ShareViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
+    let locale = ShownLanguage.syncFromAppGroup()
     let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
     let choices = AppGroup.container.flatMap { AppGroupFile.shareChoices(in: $0).read() }
     let model = ShareModel(choices: choices ?? ShareChoices(hosts: [], sessions: []))
@@ -13,7 +14,8 @@ final class ShareViewController: UIViewController {
       rootView: ShareView(model: model) { [weak self] saved in
         model.discard()
         self?.close(saved)
-      })
+      }
+      .environment(\.locale, locale))
     addChild(hosting)
     hosting.view.frame = view.bounds
     hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]

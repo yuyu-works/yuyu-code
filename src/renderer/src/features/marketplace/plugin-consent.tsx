@@ -16,7 +16,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
-import { isPluginPermission, type PluginContents } from '@shared/plugins'
+import { describePermission, type PluginContents } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -152,7 +152,7 @@ export function PermissionList({ names }: { names: string[] }) {
         <PermissionLine key={row.permission} row={row} />
       ))}
       {names
-        .filter((name) => !isPluginPermission(name))
+        .filter((name) => !describePermission(name))
         .map((name) => {
           const risk = Object.hasOwn(PLATFORM_PERMISSION_RISK, name)
             ? PLATFORM_PERMISSION_RISK[name as PlatformPermissionName]
@@ -183,10 +183,16 @@ export function PermissionList({ names }: { names: string[] }) {
   )
 }
 
-export function PluginAccess({ contents }: { contents: PluginContents }) {
+export function PluginAccess({
+  contents,
+  promptPermissions,
+}: {
+  contents: PluginContents
+  promptPermissions?: string[]
+}) {
   const { t } = useTranslation('marketplace')
   const { platform } = contents
-  const access = pluginAccess(contents)
+  const access = pluginAccess(contents, promptPermissions)
   const none = t('pluginConsent.none')
   const downloads = [...new Set(access.profiles.flatMap((profile) => profile.downloadDomains))]
   const hasServices = access.custom || access.profiles.length > 0

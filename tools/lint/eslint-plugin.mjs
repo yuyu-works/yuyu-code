@@ -229,9 +229,158 @@ const noUnstableStoreSelector = {
   },
 }
 
+/**
+ * Returns the first inline object literal containing a `context` property inside `raw`
+ * (including inside conditional or logical option expressions).
+ * @param {any} raw
+ * @returns {any | null}
+ */
+function findInlineContextOption(raw) {
+  const expr = unwrapExpression(raw)
+  if (!expr) return null
+  if (expr.type === 'ObjectExpression') {
+    const hasContext = expr.properties.some(
+      (/** @type {any} */ prop) =>
+        prop.type === 'Property' &&
+        ((!prop.computed && prop.key?.type === 'Identifier' && prop.key.name === 'context') ||
+          (prop.key?.type === 'Literal' && prop.key.value === 'context')),
+    )
+    return hasContext ? expr : null
+  }
+  if (expr.type === 'ConditionalExpression') {
+    return findInlineContextOption(expr.consequent) ?? findInlineContextOption(expr.alternate)
+  }
+  if (expr.type === 'LogicalExpression') {
+    return findInlineContextOption(expr.left) ?? findInlineContextOption(expr.right)
+  }
+  return null
+}
+
+/**
+ * Checks whether `node` is `<i18n|i18next>.t` without unwrapping type assertions.
+ * @param {any} node
+ * @returns {boolean}
+ */
+function isDirectI18nTMember(node) {
+  return (
+    node?.type === 'MemberExpression' &&
+    !node.computed &&
+    node.property?.type === 'Identifier' &&
+    node.property.name === 't' &&
+    node.object?.type === 'Identifier' &&
+    (node.object.name === 'i18n' || node.object.name === 'i18next')
+  )
+}
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noHeavyI18nTypes = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow i18next call patterns that expand every locale namespace and risk TS2589',
+    },
+    schema: [],
+    messages: {
+      inlineContext:
+        "Passing an inline object literal with `context` directly to `t()` causes i18next's `ContextOfKey` to expand every locale namespace and can trigger TS2589. Extract the options into a variable with an explicit type such as `const options: { context?: 'mac' } = ...`.",
+      unboundBind:
+        'Calling `i18n.t.bind(...)` instantiates `OmitThisParameter<TFunction>` across every locale namespace. Call `i18n.t(...)` directly instead, or narrow the function type before calling `.bind()`.',
+    },
+  },
+  create(context) {
+    /** @type {Set<string>} */
+    const tIdentifiers = new Set()
+
+    /**
+     * Records parameter identifiers explicitly annotated as `TFunction<...>`.
+     * @param {any} param
+     */
+    function trackTFunctionParam(param) {
+      const target = param?.type === 'AssignmentPattern' ? param.left : param
+      const typeName = target?.typeAnnotation?.typeAnnotation?.typeName
+      const name =
+        typeName?.type === 'Identifier'
+          ? typeName.name
+          : typeName?.type === 'TSQualifiedName'
+            ? typeName.right?.name
+            : null
+      if (target?.type === 'Identifier' && name === 'TFunction') {
+        tIdentifiers.add(target.name)
+      }
+    }
+
+    /**
+     * Checks whether `callee` is a tracked translation function or `i18n.t` / `i18next.t`.
+     * @param {any} callee
+     * @returns {boolean}
+     */
+    function isTranslationCallee(callee) {
+      if (callee?.type === 'Identifier') return tIdentifiers.has(callee.name)
+      return isDirectI18nTMember(callee)
+    }
+
+    return {
+      VariableDeclarator(node) {
+        const init = unwrapExpression(node.init)
+        if (!init || init.type !== 'CallExpression') return
+        const callee = init.callee
+        const isUseTranslation = callee?.type === 'Identifier' && callee.name === 'useTranslation'
+        const isGetFixedT =
+          callee?.type === 'MemberExpression' &&
+          !callee.computed &&
+          callee.property?.type === 'Identifier' &&
+          callee.property.name === 'getFixedT'
+
+        if (isUseTranslation && node.id.type === 'ObjectPattern') {
+          for (const prop of node.id.properties) {
+            if (
+              prop.type === 'Property' &&
+              !prop.computed &&
+              prop.key?.type === 'Identifier' &&
+              prop.key.name === 't' &&
+              prop.value?.type === 'Identifier'
+            ) {
+              tIdentifiers.add(prop.value.name)
+            }
+          }
+        } else if (isGetFixedT && node.id.type === 'Identifier') {
+          tIdentifiers.add(node.id.name)
+        }
+      },
+      /** @param {any} node */
+      ':function'(node) {
+        for (const param of node.params ?? []) trackTFunctionParam(param)
+      },
+      CallExpression(node) {
+        if (
+          node.callee.type === 'MemberExpression' &&
+          !node.callee.computed &&
+          node.callee.property.type === 'Identifier' &&
+          node.callee.property.name === 'bind' &&
+          isDirectI18nTMember(node.callee.object)
+        ) {
+          context.report({ node, messageId: 'unboundBind' })
+          return
+        }
+
+        if (node.arguments.length < 2 || !isTranslationCallee(node.callee)) return
+        for (const arg of node.arguments.slice(1, 3)) {
+          const hit = findInlineContextOption(arg)
+          if (hit) {
+            context.report({ node: hit, messageId: 'inlineContext' })
+            break
+          }
+        }
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
+  'no-heavy-i18n-types': noHeavyI18nTypes,
 }
 
 export default { meta: { name: 'yuyu' }, rules }

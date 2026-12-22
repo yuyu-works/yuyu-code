@@ -1,5 +1,6 @@
 {
   "actions": {
+    "back": "Back",
     "cancel": "Cancel",
     "clear": "Clear",
     "close": "Close",
@@ -50,7 +51,8 @@
     "viewCrashedTitle": "This view ran into a problem",
     "viewCrashedBody": "Something went wrong while displaying this view. You can retry or switch to another item.",
     "reloadWindow": "Reload window",
-    "newSession": "New session"
+    "newSession": "New session",
+    "unexpected": "Unexpected error"
   },
   "planReset": {
     "in": "Resets in {{time}}",

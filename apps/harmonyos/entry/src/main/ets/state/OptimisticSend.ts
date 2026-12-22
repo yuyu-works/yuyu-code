@@ -1,9 +1,29 @@
-import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/index';
 
-type WireEntry = Record<string, unknown>;
+export type WireEntry = Record<string, unknown>;
+
+export const ECHO_SKEW_MS = 60_000;
+
+export interface SentMark {
+  /** Last non-optimistic entry ID in the thread before this send; omitted when none existed. */
+  after?: string;
+  /** True when the thread was loaded and held no non-optimistic entries before this send. */
+  wasEmpty?: boolean;
+  /** Unix timestamp in milliseconds when the send left this device. */
+  at: number;
+}
+
+export type SentDelivery = 'arrived' | 'missing' | 'unknown';
+
+export interface SentDeliveryThread {
+  entries: WireEntry[];
+  queue?: WireEntry[];
+  older?: number;
+}
 
 const BOT_CONTEXT_OPEN = '<kettu-bot-context>';
 const BOT_CONTEXT_CLOSE = '</kettu-bot-context>';
+const OPTIMISTIC_ID_PREFIX = 'optimistic:';
 
 function stripLeadingBotContext(text: string): string {
   let current = text;
@@ -43,15 +63,29 @@ export interface OptimisticReceipt {
 interface OptimisticItem {
   entry: WireEntry;
   id: string;
-  text: string;
-  attachmentIds: string[];
+  content: WireEntry[];
   afterId: unknown;
+  wasEmpty: boolean;
   sentAt: number;
   receipt?: OptimisticReceipt;
 }
 
 function normalized(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim();
+}
+
+function asObject(value: unknown): WireEntry | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as WireEntry)
+    : undefined;
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function isOptimisticId(id: unknown): boolean {
+  return typeof id === 'string' && id.startsWith(OPTIMISTIC_ID_PREFIX);
 }
 
 function encodeContentRef(ref: ContentRefItem): WireEntry | null {
@@ -96,29 +130,193 @@ export function messageContent(
   return content;
 }
 
-function echoText(entry: WireEntry, ownDeviceId: string): string | undefined {
-  if (entry.kind !== 'user' || entry.from != null || entry.approval === true || entry.kettu === true ||
-    !Array.isArray(entry.content)) return undefined;
-  const device = entry.device as WireEntry | undefined | null;
-  if (ownDeviceId.length > 0 && device?.id !== ownDeviceId) return undefined;
-  const parts = entry.content as WireEntry[];
-  if (parts.some((part: WireEntry): boolean => part.type !== 'text' && part.type !== 'command' &&
-    (part.type !== 'ref' || (part.ref as WireEntry | undefined)?.kind !== 'attachment'))) return undefined;
-  return normalized(stripLeadingBotContext(parts.filter((part: WireEntry): boolean => part.type === 'text' || part.type === 'command')
-    .map((part: WireEntry): string => typeof part.text === 'string' ? part.text : '').join('')));
+/** Captures where the thread stood right before a send went out. */
+export function createSentMark(entries: WireEntry[] | undefined, at: number): SentMark {
+  if (entries === undefined) return { at };
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const id = entries[i]?.id;
+    if (typeof id === 'string' && id.length > 0 && !isOptimisticId(id)) {
+      return { after: id, at };
+    }
+  }
+  return { wasEmpty: true, at };
+}
+
+function normalizedContentText(parts: WireEntry[]): string {
+  const raw = parts
+    .filter((part: WireEntry): boolean => part.type === 'text' || part.type === 'command')
+    .map((part: WireEntry): string => asString(part.text))
+    .join('');
+  return normalized(stripLeadingBotContext(raw));
+}
+
+function contentRefs(parts: WireEntry[]): WireEntry[] {
+  const out: WireEntry[] = [];
+  for (const part of parts) {
+    if (part.type !== 'ref') continue;
+    const ref = asObject(part.ref);
+    if (ref !== undefined) out.push(ref);
+  }
+  return out;
+}
+
+function sameRef(a: WireEntry, b: WireEntry): boolean {
+  const kindA = asString(a.kind);
+  const kindB = asString(b.kind);
+  if (kindA !== kindB) return false;
+  if (kindA === 'attachment') {
+    const attA = asObject(a.attachment);
+    const attB = asObject(b.attachment);
+    if (attA === undefined || attB === undefined) return false;
+    const idA = asString(attA.id);
+    const idB = asString(attB.id);
+    if (idA.length > 0 && idB.length > 0) return idA === idB;
+    return asString(attA.type) === asString(attB.type) && asString(attA.name) === asString(attB.name);
+  }
+  if (kindA === 'image') {
+    if (asString(a.mime) !== asString(b.mime)) return false;
+    const blobA = asString(a.blob);
+    const blobB = asString(b.blob);
+    if (blobA.length > 0 && blobB.length > 0) return blobA === blobB;
+    const dataA = asString(a.data);
+    const dataB = asString(b.data);
+    if (dataA.length > 0 && dataB.length > 0) return dataA === dataB;
+    return true;
+  }
+  if (kindA === 'audio' || kindA === 'video') {
+    return asString(a.mime) === asString(b.mime) && a.size === b.size && asString(a.name) === asString(b.name);
+  }
+  if (kindA === 'link') {
+    return asString(a.uri) === asString(b.uri) && asString(a.name) === asString(b.name);
+  }
+  if (kindA === 'terminal') {
+    return asString(a.terminalId) === asString(b.terminalId);
+  }
+  if (kindA === 'page') {
+    return asString(a.tabId) === asString(b.tabId);
+  }
+  if (kindA === 'device') {
+    return asString(a.deviceId) === asString(b.deviceId);
+  }
+  if (kindA === 'plugin') {
+    return asString(a.pluginId) === asString(b.pluginId) &&
+      asString(a.source) === asString(b.source) &&
+      asString(a.item) === asString(b.item);
+  }
+  if (kindA === 'unsupported') {
+    return asString(a.label) === asString(b.label);
+  }
+  return false;
+}
+
+export function sameContent(lhs: WireEntry[], rhs: WireEntry[]): boolean {
+  if (normalizedContentText(lhs) !== normalizedContentText(rhs)) return false;
+  const refsA = contentRefs(lhs);
+  const refsB = contentRefs(rhs);
+  if (refsA.length !== refsB.length) return false;
+  for (let i = 0; i < refsA.length; i++) {
+    if (!sameRef(refsA[i], refsB[i])) return false;
+  }
+  return true;
+}
+
+function isOwnUserItem(item: WireEntry, ownDeviceId: string): boolean {
+  if (item.from != null || item.channel != null || item.approval === true || item.kettu === true ||
+    !Array.isArray(item.content)) {
+    return false;
+  }
+  const device = asObject(item.device);
+  if (ownDeviceId.length > 0) {
+    return device !== undefined && asString(device.id) === ownDeviceId;
+  }
+  return true;
+}
+
+export function isOwnEcho(entry: WireEntry, ownDeviceId: string): boolean {
+  return entry.kind === 'user' && isOwnUserItem(entry, ownDeviceId);
+}
+
+/**
+ * Checks whether a message sent at `mark` with `content` has arrived in the host's thread or queue.
+ * Matched entry/queue IDs are added to `taken` so duplicate messages each match their own copy.
+ */
+export function checkSentDelivery(
+  mark: SentMark,
+  content: WireEntry[],
+  thread: SentDeliveryThread,
+  ownDeviceId: string,
+  taken: Set<string>,
+): SentDelivery {
+  const earliest = mark.at - ECHO_SKEW_MS;
+  const entries = thread.entries;
+  const afterIndex = mark.after !== undefined
+    ? entries.findIndex((entry: WireEntry): boolean => entry.id === mark.after)
+    : -1;
+
+  for (let i = entries.length - 1; i > afterIndex; i--) {
+    const entry = entries[i];
+    const id = asString(entry.id);
+    if (id.length === 0 || isOptimisticId(id) || taken.has(id)) continue;
+    if (!isOwnEcho(entry, ownDeviceId)) continue;
+    if (!sameContent(content, entry.content as WireEntry[])) continue;
+    if (afterIndex < 0 && mark.wasEmpty !== true) {
+      if (typeof entry.at !== 'number' || entry.at < earliest) continue;
+    }
+    taken.add(id);
+    return 'arrived';
+  }
+
+  const queue = thread.queue ?? [];
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const item = queue[i];
+    const id = asString(item.id);
+    if (id.length === 0 || taken.has(id)) continue;
+    if (!isOwnUserItem(item, ownDeviceId)) continue;
+    if (typeof item.at !== 'number' || item.at < earliest) continue;
+    if (!sameContent(content, item.content as WireEntry[])) continue;
+    taken.add(id);
+    return 'arrived';
+  }
+
+  if (thread.older === undefined || afterIndex >= 0) return 'missing';
+  for (let i = 0; i < entries.length; i++) {
+    const entryAt = entries[i]?.at;
+    if (typeof entryAt === 'number') {
+      return entryAt < earliest ? 'missing' : 'unknown';
+    }
+  }
+  return 'unknown';
 }
 
 export class OptimisticSend {
   private pending: OptimisticItem[] = [];
   private renderIds: Map<unknown, string> = new Map();
+  private settled: Set<string> = new Set();
 
   get waiting(): boolean { return this.pending.length > 0; }
 
-  append(entries: WireEntry[], id: string, text: string, steered: boolean, at: number, receipt?: OptimisticReceipt,
-    attachments: AttachmentRecord[] = []): void {
-    const entry: WireEntry = { id, kind: 'user', at, content: messageContent(text, attachments), steered };
-    this.pending.push({ entry, id, text: normalized(text), attachmentIds: attachments.map((item: AttachmentRecord): string => item.id),
-      afterId: entries[entries.length - 1]?.id, sentAt: at, receipt });
+  append(
+    entries: WireEntry[],
+    id: string,
+    text: string,
+    steered: boolean,
+    at: number,
+    receipt?: OptimisticReceipt,
+    attachments: AttachmentRecord[] = [],
+    refs: ContentRefItem[] = [],
+  ): void {
+    const content = messageContent(text, attachments, refs);
+    const entry: WireEntry = { id, kind: 'user', at, content, steered };
+    const mark = createSentMark(entries, at);
+    this.pending.push({
+      entry,
+      id,
+      content,
+      afterId: mark.after,
+      wasEmpty: mark.wasEmpty === true,
+      sentAt: at,
+      receipt,
+    });
   }
 
   remove(id: string): boolean {
@@ -131,33 +329,44 @@ export class OptimisticSend {
   reset(): void {
     this.pending = [];
     this.renderIds.clear();
+    this.settled.clear();
+  }
+
+  takeSettled(): string[] {
+    if (this.settled.size === 0) return [];
+    const ids = Array.from(this.settled);
+    this.settled.clear();
+    return ids;
   }
 
   renderId(entry: WireEntry): string | undefined { return this.renderIds.get(entry.id); }
 
   entries(): WireEntry[] { return this.pending.map((item: OptimisticItem): WireEntry => item.entry); }
 
-  reconcile(entries: WireEntry[], deviceId: string, added?: Set<unknown>): void {
-    if (!this.waiting) return;
+  reconcile(entries: WireEntry[], deviceId: string, added?: Set<unknown>): string[] {
+    if (!this.waiting) return [];
     const matched = new Set<unknown>();
+    const newlySettled: string[] = [];
     this.pending = this.pending.filter((item: OptimisticItem): boolean => {
-      const after = added !== undefined || item.afterId === undefined ? -1 :
-        entries.findIndex((entry: WireEntry): boolean => entry.id === item.afterId);
+      const after = added !== undefined || item.afterId === undefined
+        ? -1
+        : entries.findIndex((entry: WireEntry): boolean => entry.id === item.afterId);
       for (let index = after + 1; index < entries.length; index++) {
         const echo = entries[index];
         if (matched.has(echo.id) || this.renderIds.has(echo.id) || (added !== undefined && !added.has(echo.id))) continue;
-        if (added === undefined && after < 0 && item.afterId !== undefined &&
-          (typeof echo.at !== 'number' || echo.at < item.sentAt - 60000)) continue;
-        if (echoText(echo, deviceId) !== item.text) continue;
-        const refs = (echo.content as WireEntry[]).filter((part: WireEntry): boolean => part.type === 'ref');
-        if (refs.length !== item.attachmentIds.length || refs.some((part: WireEntry, index: number): boolean =>
-          ((part.ref as WireEntry).attachment as WireEntry | undefined)?.id !== item.attachmentIds[index])) continue;
+        if (added === undefined && after < 0 && !item.wasEmpty && item.afterId !== undefined &&
+          (typeof echo.at !== 'number' || echo.at < item.sentAt - ECHO_SKEW_MS)) continue;
+        if (!isOwnEcho(echo, deviceId)) continue;
+        if (!sameContent(item.content, echo.content as WireEntry[])) continue;
         matched.add(echo.id);
         this.renderIds.set(echo.id, item.id);
+        this.settled.add(item.id);
+        newlySettled.push(item.id);
         if (item.receipt !== undefined) item.receipt.echoed = true;
         return false;
       }
       return true;
     });
+    return newlySettled;
   }
 }

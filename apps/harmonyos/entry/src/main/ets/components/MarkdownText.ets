@@ -209,11 +209,14 @@ export struct MarkdownText {
   @Prop user: boolean = false;
   @Prop @Watch('syncInlineMath') isDark: boolean = false;
   @Prop streaming: boolean = false;
+  @Prop scrollAnchorIndex: number = -1;
   @StorageProp(INLINE_MATH_REVISION_KEY) @Watch('onInlineMathRevision') private inlineMathRev: number = 0;
   @StorageProp(YUYU_READING_FONT_KEY) private readingFont: ReadingFontChoice = 'system';
   @State private mathRenderTick: number = 0;
   private retainedMathKeys: string[] = [];
   onOpenLocalLink?: (rawTarget: string) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
+  onAnchorPosition?: (yOffsetVp: number) => void;
 
   private onInlineMathRevision(): void {
     this.mathRenderTick = this.inlineMathRev;
@@ -374,6 +377,13 @@ export struct MarkdownText {
   }
 
   private handleLinkTap(span: MarkdownSpan): void {
+    if (span.linkKind === 'artifact') {
+      const target = span.url ?? '';
+      if (target.length > 0 && this.onOpenArtifactLink !== undefined) {
+        this.onOpenArtifactLink(target);
+      }
+      return;
+    }
     if (span.linkKind === 'file' || span.linkKind === 'image') {
       const target = span.displayPath ?? span.url ?? span.text;
       if (target.length === 0) return;
@@ -595,7 +605,7 @@ export struct MarkdownText {
             SymbolSpan($r('sys.symbol.picture'))
               .fontSize(scaledFont(Math.max(12, font - 1), this.textSizeIndex))
               .fontColor([this.palette.threadInk]);
-          } else if (span.linkKind === 'file') {
+          } else if (span.linkKind === 'file' || span.linkKind === 'artifact') {
             SymbolSpan($r('sys.symbol.doc_text'))
               .fontSize(scaledFont(Math.max(12, font - 1), this.textSizeIndex))
               .fontColor([this.palette.threadInk]);
@@ -858,7 +868,16 @@ export struct MarkdownText {
         }
         .width(this.user ? 'auto' : '100%')
         .alignItems(HorizontalAlign.Start)
-        .margin({ top: this.blockGap(index) });
+        .margin({ top: this.blockGap(index) })
+        .onAreaChange((_oldArea: Area, nextArea: Area): void => {
+          if (this.scrollAnchorIndex >= 0 && index === this.scrollAnchorIndex && this.onAnchorPosition !== undefined) {
+            const rawY = nextArea.position.y;
+            const y = typeof rawY === 'number' ? rawY : (typeof rawY === 'string' ? Number(rawY) : NaN);
+            if (Number.isFinite(y)) {
+              this.onAnchorPosition(y);
+            }
+          }
+        });
       }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index));
     }
     .alignItems(HorizontalAlign.Start)

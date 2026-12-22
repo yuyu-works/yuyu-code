@@ -2,7 +2,7 @@ import { decodeBase64Url, encodeBase64Url, utf8Decode, utf8Encode } from '../cry
 import type { RdCredential } from './AccountClient';
 import type { ParsedOrigin } from './Relay';
 import { parseHttpOrigin, verifyRelaySignature } from './Relay';
-import { parseRegionListPayload, parseSignedRegionList, REGION_SIGNING_KEYS } from './RelayRegions';
+import { parseRegionListPayload, parseSignedRegionList, REGION_SIGNING_KEYS, SPONSOR_LIST_CONTEXT } from './RelayRegions';
 import type { SignedRegionList } from './RelayRegions';
 
 export interface RdNode {
@@ -43,6 +43,7 @@ interface RdMarker {
 interface SponsorEntry {
   id: string;
   url: string;
+  group?: string;
   operator: string;
   rd?: RdMarker;
 }
@@ -51,7 +52,6 @@ interface SponsorPayload {
   regions: SponsorEntry[];
 }
 
-const SPONSOR_CONTEXT = 'yuyu-sponsor-regions/1\n';
 const ALIAS = /^[0-9a-f]{32}$/;
 
 function positive(value: number, max = Number.MAX_SAFE_INTEGER): boolean {
@@ -108,7 +108,7 @@ function dedicatedPort(port: number): boolean {
 
 // Reserve every endpoint before dropping malformed, duplicate or excess ordinary entries.
 function candidates(payload: SponsorPayload, main: string): SponsorView | null {
-  const list = parseRegionListPayload(payload, main);
+  const list = parseRegionListPayload(payload, main, 'sponsors');
   if (!list) return null;
   const entries = new Map<string, SponsorEntry>();
   const seen = new Set<string>();
@@ -140,7 +140,7 @@ function candidates(payload: SponsorPayload, main: string): SponsorView | null {
     const raw = entries.get(region.id);
     const rd = raw?.rd;
     if (!raw || !rd || region.id === 'main' || conflicts.has('id:' + region.id) ||
-        region.group !== 'community' || raw.operator !== 'sponsor' || region.state !== 'active' ||
+        raw.group !== 'community' || raw.operator !== 'sponsor' || region.state !== 'active' ||
         !region.pin || canonical(region.pin)?.length !== 32 || raw.url !== region.origin) continue;
     if (rd.v !== 1 || rd.webOrigin !== undefined || !dedicatedPort(rd.port) ||
         !positive(rd.generation) || !positive(rd.maxStreams, 0x7fffffff) ||
@@ -170,7 +170,7 @@ export async function verifyRdSponsors(
   const payload = canonical(list.payload);
   if (publicKey?.length !== 32 || signature?.length !== 64 || !payload) return null;
   try {
-    if (!await verifyRelaySignature(publicKey, signature, utf8Encode(SPONSOR_CONTEXT + list.payload))) return null;
+    if (!await verifyRelaySignature(publicKey, signature, utf8Encode(SPONSOR_LIST_CONTEXT + list.payload))) return null;
     return candidates(JSON.parse(utf8Decode(payload)) as SponsorPayload, main);
   } catch {
     return null;

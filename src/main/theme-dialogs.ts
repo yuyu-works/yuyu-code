@@ -23,9 +23,7 @@ import {
   type ThemeStore,
 } from './themes'
 
-const THEME_FILTER = { name: 'Theme', extensions: ['json', 'zip'] }
 const JSON_FILTER = { name: 'JSON', extensions: ['json'] }
-const ZIP_FILTER = { name: 'Theme Package (.zip)', extensions: ['zip'] }
 
 async function uniqueFolderPath(parent: string, baseSlug: string): Promise<string> {
   for (let i = 0; i < 100; i++) {
@@ -55,7 +53,7 @@ export async function installThemeFile(
   const options: Electron.OpenDialogOptions = {
     title: t('dialogs.installTheme'),
     properties,
-    filters: [THEME_FILTER],
+    filters: [{ name: t('dialogs.themeFilter'), extensions: ['json', 'zip'] }],
   }
   const result = window
     ? await dialog.showOpenDialog(window, options)
@@ -175,7 +173,7 @@ export async function exportThemePackage(
     const dialogOpts: Electron.SaveDialogOptions = {
       title: t('dialogs.exportThemePackage'),
       defaultPath: join(app.getPath('downloads'), `${slug}.zip`),
-      filters: [ZIP_FILTER],
+      filters: [{ name: t('dialogs.themePackageFilter'), extensions: ['zip'] }],
     }
     const result = window
       ? await dialog.showSaveDialog(window, dialogOpts)

@@ -10,10 +10,13 @@ The community preview targets HarmonyOS NEXT API 23. It uses two modules.
   cryptography and network transports on devices.
 
 [Brand and service settings](../yuyu_kit/src/main/ets/yuyu/YuyuBrand.ts) keep the public
-endpoints separate from protocol identifiers shared with the other clients. The twelve
-Bot avatars use the desktop artwork and preserve existing preset IDs.
+endpoints separate from protocol identifiers shared with the other clients. Bot avatars
+draw the desktop's own figures in each set, from `entry/src/main/resources/rawfile`, and
+preserve existing preset IDs.
 
-The preview has no Remote Desktop viewer or Huawei Push Kit integration. Relay policies
-for other clients and the push envelope format are part of the shared protocol.
+The preview includes a Remote Desktop viewer (direct, P2P, self-hosted relay and
+Remote Desktop nodes; hardware decoding, input and clipboard are still being verified on
+physical devices), and has no Huawei Push Kit integration. Relay policies and the push
+envelope format are part of the shared protocol.
 
 See [development](development.md) for builds, tests and pairing.

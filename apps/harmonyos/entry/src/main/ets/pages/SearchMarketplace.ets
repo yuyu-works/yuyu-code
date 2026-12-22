@@ -101,7 +101,9 @@ import {
   THEME_SELECTED_ID_KEY,
   themeStore,
 } from '../state/ThemeStore';
-import { parseHostThemes } from '../state/ThemesProtocol';
+import { formatThemeInstallError, parseHostThemes } from '../state/ThemesProtocol';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
   MarketplaceStrings,
   discoverSectionSubtitle,
@@ -109,6 +111,7 @@ import {
   marketplaceCategoryLabel,
   marketplaceStrings,
 } from '../theme/MarketplaceStrings';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import {
   DARK_PALETTE,
   kettuThemePreview,
@@ -839,10 +842,20 @@ export struct SearchMarketplace {
             'check',
           );
         } else if (res.error !== undefined) {
-          this.store.showToast(res.error, '', undefined, 'alert');
+          this.store.showToast(
+            formatThemeInstallError(res, this.strings.language, yuyuUiCopy(this.strings.language).themeImportFailed),
+            '',
+            undefined,
+            'alert',
+          );
         }
       } catch (err) {
-        this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+        this.store.showToast(
+          rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).themeImportFailed),
+          '',
+          undefined,
+          'alert',
+        );
       } finally {
         this.oneTapInstallingId = '';
       }
@@ -1113,7 +1126,12 @@ export struct SearchMarketplace {
           'check',
         );
       } else if (res.error !== undefined) {
-        this.store.showToast(res.error, '', undefined, 'alert');
+        this.store.showToast(
+          formatThemeInstallError(res, this.strings.language, yuyuUiCopy(this.strings.language).themeImportFailed),
+          '',
+          undefined,
+          'alert',
+        );
       }
     } finally {
       this.themeConflictBusy = false;
@@ -1914,6 +1932,28 @@ export struct SearchMarketplace {
 
   // MARK: - Rebuilt Installed Space (matching m-hos-installed.png, m-hos-add.png, i5-empty.png)
 
+  private attentionTagText(item: MarketplaceInstalledItem): string {
+    const yc = yuyuUiCopy(this.strings.language);
+    switch (item.attentionKind) {
+      case 'sign_in_expired': return yc.attentionSignInExpired;
+      case 'connection_error': return yc.attentionConnectionError;
+      case 'tools_changed': {
+        const count = item.changedToolsCount ?? 1;
+        return count === 1
+          ? yc.attentionToolsChangedOne
+          : yc.attentionToolsChangedMany.replace('{n}', String(count));
+      }
+      case 'found_elsewhere': return yc.attentionFoundElsewhere;
+      case 'script_disabled': return yc.attentionScriptDisabled;
+      case 'needs_setup': return yc.attentionNeedsSetup;
+      case 'update_needs_approval': return yc.attentionUpdateNeedsApproval;
+      case 'needs_approval': return yc.attentionNeedsApproval;
+      default: break;
+    }
+    const raw = item.attentionReason ?? item.statusDetail ?? '';
+    return raw.length > 0 ? raw : this.installedStatusLabel(item);
+  }
+
   @Builder
   private NeedsAttentionRow(item: MarketplaceInstalledItem) {
     Row({ space: 12 }) {
@@ -1933,9 +1973,7 @@ export struct SearchMarketplace {
           .fontColor(this.palette.ink)
           .maxLines(1);
         MarketWarnTag({
-          text: (item.attentionReason ?? item.statusDetail ?? '').length > 0
-            ? (item.attentionReason ?? item.statusDetail ?? '')
-            : this.installedStatusLabel(item),
+          text: this.attentionTagText(item),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
         });
@@ -1981,9 +2019,7 @@ export struct SearchMarketplace {
 
         if (item.isProblem === true) {
           MarketWarnTag({
-            text: (item.attentionReason ?? item.statusDetail ?? '').length > 0
-              ? (item.attentionReason ?? item.statusDetail ?? '')
-              : this.installedStatusLabel(item),
+            text: this.attentionTagText(item),
             palette: this.palette,
             textSizeIndex: this.store.textSizeIndex,
           });
@@ -2363,7 +2399,7 @@ export struct SearchMarketplace {
                     .fontSize(scaledFont(15, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
-                  Text(`${themeStore.selectedName} \u00B7 ${1 + themeStore.installed.length}`)
+                  Text(`${themeStore.selectedId === KETTU_THEME_BUILTIN_ID ? providersThemesStrings(this.strings.language).themeBuiltinName : themeStore.selectedName} \u00B7 ${1 + themeStore.installed.length}`)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3);
                 }
@@ -2387,7 +2423,7 @@ export struct SearchMarketplace {
                 MarketItemTile({
                   kind: 'mcp',
                   builtIn: true,
-                  title: 'Yuyu Code',
+                  title: providersThemesStrings(this.strings.language).themeBuiltinName,
                   tileSize: 40,
                   palette: this.palette,
                 });
