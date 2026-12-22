@@ -2422,6 +2422,35 @@ describe('a hand-off result in a report (#4061)', () => {
         ?.handoff,
     ).toBeUndefined()
   })
+
+  it('keeps the words to send on, and drops a damaged one without the result', () => {
+    const handoff = (replySuggestion: unknown) =>
+      parseFromSession({
+        sessionId: 'bot-main-x',
+        title: 'X Ops',
+        handoff: {
+          id: 'ho-1',
+          botId: 'b-x',
+          name: 'X Ops',
+          title: 'Quote',
+          status: 'completed',
+          result: 'Ready.\n\nReply:\n> Hello',
+          tookMs: 1,
+          replySuggestion,
+        },
+      })?.handoff
+    const reply = { label: 'Reply', text: 'Hello', rest: 'Ready.' }
+    expect(handoff(reply)?.replySuggestion).toEqual(reply)
+    for (const damaged of [
+      null,
+      'Hello',
+      { ...reply, text: '' },
+      { label: 'Reply', text: 'Hello' },
+    ]) {
+      expect(handoff(damaged)).toMatchObject({ result: 'Ready.\n\nReply:\n> Hello' })
+      expect(handoff(damaged)).not.toHaveProperty('replySuggestion')
+    }
+  })
 })
 
 describe('structured diff protocol guards', () => {
