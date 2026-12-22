@@ -2785,6 +2785,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -2829,6 +2830,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
         onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
         onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
@@ -3823,6 +3825,7 @@ struct Index {
         showBackButton: false,
         isDark: this.isDark(),
         topInset: 0,
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -3886,6 +3889,7 @@ struct Index {
           lang: this.strings().language,
           isDark: this.isDark(),
           onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+          onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
           onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
           onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
           onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, this.activeBotHostId); },
