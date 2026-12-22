@@ -3330,6 +3330,15 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     }
     const fields: Record<string, Check> = SECTION_FIELDS[section]
     const target = settings[section] as Record<string, unknown>
+    // yuyu: 0.2.6 and earlier showed the pins or the Bots of every computer in one list; whoever
+    // chose that keeps one list, which is now a single choice for the whole sidebar.
+    if (
+      section === 'appearance' &&
+      !('sidebarArrangement' in value) &&
+      (value.sidebarPins === 'global' || value.sidebarBots === 'global')
+    ) {
+      target.sidebarArrangement = 'flat'
+    }
     for (const [key, check] of Object.entries(fields)) {
       if (!(key in value)) continue
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue

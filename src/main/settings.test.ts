@@ -2617,6 +2617,21 @@ describe('sidebar arrangement with several computers', () => {
     }
   })
 
+  it('reads the two former choices of a file from before it, and prefers a new one', async () => {
+    for (const [appearance, expected] of [
+      [{ sidebarPins: 'global', sidebarBots: 'byHost' }, 'flat'],
+      [{ sidebarBots: 'global' }, 'flat'],
+      [{ sidebarPins: 'byHost', sidebarBots: 'byHost' }, 'byHost'],
+      [{ sidebarPins: 'global', sidebarArrangement: 'byHost' }, 'byHost'],
+      [{ sidebarPins: 'byHost', sidebarArrangement: 'flat' }, 'flat'],
+    ] as const) {
+      await save({ version: 1, appearance })
+      const loaded = (await SettingsStore.load(dir)).get().appearance
+      expect(loaded.sidebarArrangement, JSON.stringify(appearance)).toBe(expected)
+      expect(loaded).not.toHaveProperty('sidebarPins')
+    }
+  })
+
   it('validates, merges, persists and keeps the setting on the client', async () => {
     const patch = validateSettingsPatch({ appearance: { sidebarArrangement: 'flat' } })
     expect(patch).toEqual({ appearance: { sidebarArrangement: 'flat' } })
