@@ -34,11 +34,27 @@ export function isYcrsShareInput(raw: string): boolean {
   return /^YCRS[-_\s]?/i.test(raw.trim())
 }
 
+/** Whether this computer still has to be let into the team, or was put out of it. */
+export function needsTeamDevice({ myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>): boolean {
+  return myDeviceStatus !== 'approved' && myDeviceStatus !== 'browser'
+}
+
+/** The user's other devices that the team has let in and that can let this one in. */
+export function otherOwnDevices({ summary, devices }: TeamDetailSnapshot) {
+  return devices.filter(
+    (d) =>
+      d.accountId === summary.myAccountId &&
+      !d.revoked &&
+      !d.isCurrentDevice &&
+      (d.kind === 'computer' || d.kind === 'phone'),
+  )
+}
+
 /** Counts pending attention items shown as badges in the team sidebar navigation. */
 export function teamDevicesAttentionCount(detail: TeamDetailSnapshot | null): number {
   if (!detail) return 0
   let count = 0
-  if (detail.summary.myDeviceStatus !== 'approved') count += 1
+  if (needsTeamDevice(detail.summary)) count += 1
   if (detail.summary.method4Confirmation !== null) count += 1
   if (detail.summary.lockState.level !== 'none') count += 1
   return count
@@ -66,7 +82,7 @@ export function teamSwitcherStatusKind(
   }
   if (summary.myDeviceStatus === 'removed' || summary.removedInfo) return 'removed'
   if (summary.lockState.level !== 'none') return 'locked'
-  if (summary.myDeviceStatus !== 'approved') return 'pending-device'
+  if (needsTeamDevice(summary)) return 'pending-device'
   if (summary.pendingApprovalsCount > 0) return 'pending-approvals'
   return 'ready'
 }

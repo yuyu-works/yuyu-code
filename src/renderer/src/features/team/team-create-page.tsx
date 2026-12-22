@@ -15,17 +15,21 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
-import { useAccountStore } from '@renderer/stores/account'
-import { useInstancesStore } from '@renderer/stores/instances'
+import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
+import { cancelInstanceSignIn, signInInstance, useInstancesStore } from '@renderer/stores/instances'
 import { selectActiveTeam, syncAllTeams, useTeamsStore } from '@renderer/stores/teams'
-import { goBack, openNewSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
+import {
+  goBack,
+  openNewSession,
+  openTeamMembers,
+  openTeamServerAdd,
+  useViewStore,
+} from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
-import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import {
   Button,
-  Head,
-  Pill,
   TeamCard,
   TeamCardSkeleton,
   TeamIcon,
@@ -42,6 +46,7 @@ export interface TeamCreatePageProps {
 
 export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProps) {
   const { t } = useTeamWorkspaceText()
+  const { t: ty } = useTeamText()
   const instancesSnap = useInstancesStore((s) => s.snapshot)
   const instancesLoaded = useInstancesStore((s) => s.loaded)
   const officialStatus = useAccountStore((s) => s.status)
@@ -194,10 +199,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           ]}
         />
       </TeamSideCard>
-      <TeamSideCard
-        title={t('teamWorkspace.create.asideServerHides')}
-        badge={<Pill tone="success">{t('teamWorkspace.devices.thisDeviceApproved')}</Pill>}
-      >
+      <TeamSideCard title={t('teamWorkspace.create.asideServerHides')}>
         <TeamMarks
           items={[
             { kind: 'ok', text: t('teamWorkspace.create.asideServerHides1') },
@@ -277,6 +279,12 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   }
 
   if (signedInServers.length === 0) {
+    const policy = instancesSnap?.effectivePolicy
+    const officialAllowed =
+      (policy?.allowPersonalSpace ?? true) && (policy?.allowPublicEgress ?? true)
+    const company = instancesSnap?.instances ?? []
+    const signingIn = company.find((i) => instancesSnap?.accounts[i.id]?.state === 'signing-in')
+    const officialSigningIn = officialStatus?.state === 'signing-in'
     return (
       <TeamPageLayout
         backLabel={t('teamWorkspace.common.back')}
@@ -290,12 +298,50 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
               <TeamIcon icon={Building03Icon} size={18} />
               <h1>{t('teamWorkspace.create.noServerTitle')}</h1>
             </div>
-            <p className="yy-team-status-hero__body">{t('teamWorkspace.create.noServerBody')}</p>
-            <div className="yy-team-buttons">
-              <Button size="md" variant="secondary" onClick={leave}>
-                {t('teamWorkspace.common.back')}
-              </Button>
-            </div>
+            <p className="yy-team-status-hero__body" role="status">
+              {signingIn || officialSigningIn
+                ? ty('teamInstances.account.signingIn')
+                : t('teamWorkspace.create.noServerBody')}
+            </p>
+            {signingIn || officialSigningIn ? (
+              <div className="yy-team-buttons">
+                <Button
+                  size="md"
+                  variant="secondary"
+                  onClick={() =>
+                    void (signingIn ? cancelInstanceSignIn(signingIn.id) : cancelSignIn())
+                  }
+                >
+                  {ty('teamInstances.account.cancelSignIn')}
+                </Button>
+              </div>
+            ) : (
+              <div className="yy-team-buttons">
+                {company.map((instance) => (
+                  <Button
+                    key={instance.id}
+                    size="md"
+                    onClick={() => void signInInstance(instance.id)}
+                  >
+                    {t('teamWorkspace.create.noServerSignInTo', { server: instance.name })}
+                  </Button>
+                ))}
+                {officialAllowed && (
+                  <Button
+                    size="md"
+                    variant={company.length > 0 ? 'secondary' : 'primary'}
+                    onClick={() => void signIn()}
+                  >
+                    {t('teamWorkspace.create.noServerSignIn')}
+                  </Button>
+                )}
+                {!policy?.managedLocked && (
+                  <Button size="md" variant="secondary" onClick={() => openTeamServerAdd()}>
+                    {ty('teamInstances.addServer.title')}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </TeamCard>
       </TeamPageLayout>
@@ -308,11 +354,18 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       onBack={leave}
       glyph={UserGroupIcon}
       title={t('teamWorkspace.create.title')}
-      state={<span>{t('teamWorkspace.create.stateStep')}</span>}
       aside={aside}
       dock={
         <>
-          <span className="yy-team-dock-note">{t('teamWorkspace.create.recoveryCodeBody')}</span>
+          <span className="yy-team-dock-note" role="status">
+            {!name.trim()
+              ? t('teamWorkspace.create.nextName')
+              : !prepared
+                ? t('teamWorkspace.create.nextCode')
+                : !recoveryAnswersMatch(prepared, answers)
+                  ? t('teamWorkspace.create.nextVerify')
+                  : t('teamWorkspace.create.nextReady')}
+          </span>
           <span className="yy-team-dock-actions">
             <Button size="md" variant="secondary" onClick={leave}>
               {t('teamWorkspace.common.cancel')}
@@ -324,7 +377,6 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         </>
       }
     >
-      <Head title={t('teamWorkspace.create.title')} />
       <TeamCard>
         <TeamLine
           title={t('teamWorkspace.create.nameLabel')}

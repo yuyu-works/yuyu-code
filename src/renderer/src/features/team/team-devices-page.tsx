@@ -1,39 +1,47 @@
-// Full-page Team Devices, Enrollment QR + 3-Group SAS Reveal, Key Rotation,
-// Recovery (YTRK / YPRK with immediate YCRS offline-only rejection), Atomic Owner Transfer,
-// Method-4 Secondary Confirmation, and Removed-From-Team Screen (Frames B7 & B8).
+// Full-page Devices & security: letting this computer in, the team's approved devices, its keys,
+// recovery codes, handing over ownership, and what is left after a removal.
 
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import {
   Alert02Icon,
   CheckmarkCircle02Icon,
   ComputerIcon,
-  Copy01Icon,
   Key01Icon,
   RefreshIcon,
   SecurityCheckIcon,
   Shield01Icon,
-  Tick02Icon,
+  SmartPhone01Icon,
 } from '@hugeicons/core-free-icons'
-import type { PreparedRecoveryCode } from '@shared/teams'
+import type {
+  Method4PreviewConfirmation,
+  PreparedRecoveryCode,
+  TeamDetailSnapshot,
+  TeamDeviceRecord,
+} from '@shared/teams'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { qrPath } from '@renderer/features/settings/qr-path'
+import { monthDayTime } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import {
   selectActiveTeam,
   syncSingleTeam,
   useIsWebShrinkOnly,
   useTeamDetail,
+  useTeamPolling,
   useTeamsStore,
 } from '@renderer/stores/teams'
 import { openNewSession } from '@renderer/stores/view'
+import { useConfirmDialog } from './confirm-dialog'
+import { OwnDeviceCard } from './own-device-card'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { TeamConnectionNotice } from './team-connection'
-import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
-import { emptyText } from './team-status-format'
+import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
+import { TeamPeopleNotices } from './team-notices'
+import { deviceKindText, emptyText, ownDeviceText, personName } from './team-status-format'
 import {
   buildConfirmedGroups,
   isTeamAway,
   isYcrsShareInput,
+  otherOwnDevices,
   recoveryAnswersMatch,
 } from './team-ui-model'
 import {
@@ -49,20 +57,34 @@ import {
   TeamPageLayout,
 } from './team-parts'
 
+const DEVICE_ICON: Record<TeamDeviceRecord['kind'], typeof ComputerIcon> = {
+  computer: ComputerIcon,
+  phone: SmartPhone01Icon,
+  'team-recovery': Key01Icon,
+  'project-recovery': Key01Icon,
+  'company-recovery': Key01Icon,
+}
+
+/** Kinds that someone holds in their hands. The others are recovery codes and keys. */
+const LIVE: Partial<Record<TeamDeviceRecord['kind'], true>> = { computer: true, phone: true }
+
+/** This computer first, then the user's other devices, then everyone else's. */
+function deviceOrder(accountId: string) {
+  const rank = (d: TeamDeviceRecord) => (d.isCurrentDevice ? 0 : d.accountId === accountId ? 1 : 2)
+  return (a: TeamDeviceRecord, b: TeamDeviceRecord) => rank(a) - rank(b)
+}
+
 export interface TeamDevicesPageProps {
   teamId: string
 }
 
 export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const { t } = useTeamWorkspaceText()
+  const { t: ty } = useTeamText()
   const loaded = useTeamsStore((s) => s.loaded)
   const syncing = useTeamsStore((s) => s.syncing)
   const detail = useTeamDetail(teamId)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
-
-  const [approverDeviceId, setApproverDeviceId] = useState('')
-  const [revealedSas, setRevealedSas] = useState<string | null>(null)
-  const [copiedQr, setCopiedQr] = useState(false)
 
   const [recoverCode, setRecoverCode] = useState('')
   const [recoverNewDraft, setRecoverNewDraft] = useState<PreparedRecoveryCode | null>(null)
@@ -84,11 +106,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const [error, setError] = useState<string | null>(null)
   const [infoNotice, setInfoNotice] = useState<string | null>(null)
 
-  const qrSvg = useMemo(() => {
-    const payload = detail?.myPendingEnrollment?.qrPayload
-    if (!payload) return null
-    return qrPath(payload)
-  }, [detail?.myPendingEnrollment?.qrPayload])
+  const { dialog, confirm } = useConfirmDialog()
+
+  const asked = detail?.myPendingEnrollment
+  const waits = Boolean(asked && !asked.expired && !asked.sasTimedOut)
+  useTeamPolling(detail?.summary, !waits ? null : asked?.challenges.length ? 4_000 : 10_000)
 
   if (!loaded) {
     return (
@@ -149,20 +171,19 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isApproved = detail.summary.myDeviceStatus === 'approved'
   const isLocked = detail.summary.lockState.level !== 'none'
   const isAlarm = detail.summary.lockState.level === 'alarm'
-  // The team's confirmation after joining by a browser link is this computer's alone.
+  // New keys replace one that does not open, so this pause ends without the server's help.
+  const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
   const blocked = busy !== null || isTeamAway(detail.summary)
   const isYcrsInput = isYcrsShareInput(recoverCode)
-  const pendingExpired = Boolean(detail.myPendingEnrollment?.expired)
-  const pendingSasTimedOut = Boolean(detail.myPendingEnrollment?.sasTimedOut)
-  const activeSasText =
-    pendingExpired || pendingSasTimedOut
-      ? null
-      : (revealedSas ?? detail.myPendingEnrollment?.safetyCode ?? null)
-  const sasGroups = activeSasText ? activeSasText.split(/[-\s]+/).filter(Boolean) : []
-  const defaultApproverId =
-    detail.myPendingEnrollment?.lockedApproverDeviceId ??
-    detail.myPendingEnrollment?.challenges[0]?.approverDeviceId ??
-    ''
+  const others = otherOwnDevices(detail)
+  const status = detail.summary.myDeviceStatus
+  const toConfirm = isWebShrinkOnly ? null : detail.summary.method4Confirmation
+  // The keys of a computer that is in, or is about to be, only come once the keyring opens.
+  const notIn = !isWebShrinkOnly && !isApproved && !toConfirm && status !== 'keyring-unavailable'
+  const devices = detail.devices
+    .filter((d) => !d.revoked && (!notIn || others.includes(d)))
+    .sort(deviceOrder(detail.summary.myAccountId))
+  const emptyProjects = detail.projects.filter((p) => p.empty)
   const myTransferAccept = detail.transferAccepts.find((entry) => entry.isMyAcceptance)
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
@@ -176,30 +197,165 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     }
   }
 
-  const copyQrPayload = async (payload: string) => {
-    try {
-      await navigator.clipboard.writeText(payload)
-      setCopiedQr(true)
-      window.setTimeout(() => setCopiedQr(false), 1800)
-    } catch {
-      // Ignore clipboard failures.
-    }
+  const requestApproval = () =>
+    void runAction('enroll-own', async () => {
+      const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
+        teamId,
+        detail.summary.instanceId,
+      )
+      if (res && !res.ok) setError(formatTeamError(t, res.code))
+    })
+
+  const revealCode = async (approverDeviceId: string): Promise<string | null> => {
+    let code: string | null = null
+    await runAction('sas-reveal', async () => {
+      const res = await window.kettu?.teams?.lockAndRevealSas(teamId, approverDeviceId)
+      if (res?.ok) code = res.data.safetyCode
+      else if (res) setError(formatTeamError(t, res.code))
+    })
+    return code
   }
+
+  const askToRevoke = (dev: TeamDeviceRecord) => {
+    const isOwn = dev.accountId === detail.summary.myAccountId
+    const isLast =
+      isOwn && devices.filter((d) => d.accountId === dev.accountId && d.kind in LIVE).length === 1
+    confirm({
+      title: dev.isCurrentDevice
+        ? t('teamWorkspace.devices.revokeThisTitle')
+        : t('teamWorkspace.devices.revokeTitle', {
+            name: personName(t, detail, dev.accountId, dev.ownerName),
+            device: deviceKindText(t, dev.kind),
+          }),
+      body: !isLast
+        ? t('teamWorkspace.devices.revokeBody')
+        : isOwner
+          ? t('teamWorkspace.devices.revokeLastOwnerBody')
+          : t('teamWorkspace.devices.revokeLastBody'),
+      action: t('teamWorkspace.devices.revokeDevice'),
+      run: () =>
+        void runAction(`revoke:${dev.deviceId}`, async () => {
+          const res = await window.kettu?.teams?.revokeDevice(teamId, dev.deviceId)
+          if (res && !res.ok) setError(formatTeamError(t, res.code))
+        }),
+    })
+  }
+
+  const recoverTeam = (
+    <>
+      <Head title={t('teamWorkspace.devices.recoverTeamHeading')} />
+      <TeamCard>
+        <TeamLine
+          title={t('teamWorkspace.devices.recoverCodeLabel')}
+          note={recoverNewDraft ? undefined : t('teamWorkspace.devices.recoverTeamHint')}
+        />
+        <div className="px-4 pb-3">
+          <div className="yy-team-input-row max-w-none">
+            <input
+              type="text"
+              className="yy-team-input max-w-none"
+              aria-label={t('teamWorkspace.devices.recoverCodeLabel')}
+              placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
+              value={recoverCode}
+              onChange={(e) => setRecoverCode(e.target.value)}
+            />
+            {!recoverNewDraft && (
+              <Button
+                size="sm"
+                disabled={!recoverCode.trim() || isYcrsInput || blocked || isLocked}
+                onClick={() =>
+                  void runAction('recover-prep', async () => {
+                    const prep = await window.kettu?.teams?.prepareRecoveryCode(3)
+                    if (prep?.ok) {
+                      setRecoverNewDraft(prep.data)
+                      setRecoverNewAnswers({})
+                    } else if (prep) {
+                      setError(formatTeamError(t, prep.code))
+                    }
+                  })
+                }
+              >
+                {ty('teamInstances.common.next')}
+              </Button>
+            )}
+          </div>
+          {isYcrsInput && (
+            <div className="yy-team-inline-error px-0 pt-2" role="alert">
+              {t('teamWorkspace.devices.ycrsBlocked')}
+            </div>
+          )}
+          {recoverNewDraft && (
+            <div className="mt-2">
+              <RecoveryCodeConfirmPanel
+                prepared={recoverNewDraft}
+                answers={recoverNewAnswers}
+                onAnswerChange={(idx, val) =>
+                  setRecoverNewAnswers((prev) => ({ ...prev, [idx]: val }))
+                }
+              />
+              <div className="yy-team-buttons mt-3 justify-end">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
+                    setRecoverNewDraft(null)
+                  }}
+                >
+                  {t('teamWorkspace.common.cancel')}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={
+                    !recoverCode.trim() ||
+                    isYcrsInput ||
+                    !recoveryAnswersMatch(recoverNewDraft, recoverNewAnswers) ||
+                    blocked ||
+                    isLocked
+                  }
+                  onClick={() =>
+                    void runAction('recover-team', async () => {
+                      const res = await window.kettu?.teams?.recoverTeamWithCode({
+                        teamId,
+                        recoveryCode: recoverCode.trim(),
+                        newRecoveryDraftToken: recoverNewDraft.draftToken,
+                        confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
+                      })
+                      if (res?.ok) {
+                        setRecoverCode('')
+                        setRecoverNewDraft(null)
+                      } else if (res) {
+                        setError(formatTeamError(t, res.code))
+                      }
+                    })
+                  }
+                >
+                  {t('teamWorkspace.devices.recoverTeamBtn')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </TeamCard>
+    </>
+  )
 
   return (
     <TeamPageLayout
       glyph={SecurityCheckIcon}
       title={`${detail.summary.name} · ${t('teamWorkspace.devices.title')}`}
       state={
-        isLocked ? (
-          <span>{t('teamWorkspace.common.statusLocked')}</span>
-        ) : isApproved ? (
-          <span>{t('teamWorkspace.devices.thisDeviceApproved')}</span>
-        ) : (
-          <span>{t('teamWorkspace.devices.thisDevicePending')}</span>
+        isWebShrinkOnly ? undefined : (
+          <span>
+            {isLocked
+              ? t('teamWorkspace.common.statusLocked')
+              : isApproved
+                ? t('teamWorkspace.devices.thisDeviceApproved')
+                : ownDeviceText(t, detail.summary)}
+          </span>
         )
       }
-      tone={isLocked ? 'fail' : isApproved ? 'ok' : 'warn'}
+      tone={isWebShrinkOnly ? undefined : isLocked ? 'fail' : isApproved ? 'ok' : 'warn'}
       actions={
         <Button
           size="sm"
@@ -213,10 +369,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       }
       notice={
         <>
-          <TeamConnectionNotice
-            summary={detail.summary}
-            waiting={!isApproved && detail.myPendingEnrollment !== null && !pendingExpired}
-          />
+          <TeamConnectionNotice summary={detail.summary} waiting={!isApproved && waits} />
           {isWebShrinkOnly && (
             <div className="yy-team-banner mb-4" data-tone="warn">
               <TeamIcon icon={Shield01Icon} size={16} />
@@ -234,48 +387,22 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </div>
             </div>
           )}
-          {detail.companyRecoveryNotice && (
-            <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
-              <TeamIcon icon={Shield01Icon} size={16} />
-              <div className="yy-team-banner__content">
-                <b>{t('teamWorkspace.members.companyRecoveryNoticeTitle')}</b>
-                <span>
-                  {t('teamWorkspace.members.companyRecoveryNoticeBody', {
-                    from: detail.companyRecoveryNotice.fromOwnerName,
-                    to: detail.companyRecoveryNotice.toOwnerName,
-                  })}
-                </span>
-              </div>
-            </div>
-          )}
-          {detail.summary.deviceResetNotices.map((notice) => (
-            <div
-              key={notice.accountId}
-              className="yy-team-banner mb-4"
-              data-tone="warn"
-              role="status"
-            >
-              <TeamIcon icon={SecurityCheckIcon} size={16} />
-              <div className="yy-team-banner__content">
-                <b>
-                  {t('teamWorkspace.members.deviceResetNoticeTitle', { name: notice.displayName })}
-                </b>
-                <span>
-                  {t('teamWorkspace.members.deviceResetNoticeBody', { name: notice.displayName })}
-                </span>
-              </div>
-            </div>
-          ))}
+          <TeamPeopleNotices detail={detail} />
           {isLocked && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
                 <b>{t('teamWorkspace.devices.lockedTitle')}</b>
                 <span>
-                  {isAlarm
-                    ? t('teamWorkspace.devices.lockedAlarmBody')
-                    : t('teamWorkspace.devices.lockedBody')}
+                  {badKey
+                    ? t('teamWorkspace.devices.lockedKeyBody')
+                    : isAlarm
+                      ? t('teamWorkspace.devices.lockedAlarmBody')
+                      : t('teamWorkspace.devices.lockedBody')}
                 </span>
+                {!isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode && (
+                  <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>
+                )}
                 <div className="yy-team-buttons mt-1">
                   {!isAlarm && (
                     <Button
@@ -310,63 +437,6 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </div>
             </div>
           )}
-          {detail.summary.method4Confirmation !== null && !isWebShrinkOnly && (
-            <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
-              <TeamIcon icon={SecurityCheckIcon} size={16} />
-              <div className="yy-team-banner__content">
-                <b>{t('teamWorkspace.devices.method4Title')}</b>
-                <span>
-                  {t('teamWorkspace.devices.method4Body', {
-                    team: detail.summary.name,
-                    server: detail.summary.instanceName,
-                  })}
-                </span>
-                <span>
-                  {t('teamWorkspace.devices.method4RecoveryLabel')}:{' '}
-                  <b>
-                    {detail.summary.method4Confirmation.verifiedRecovery === 'company'
-                      ? t('teamWorkspace.create.recoveryCompanyTitle')
-                      : t('teamWorkspace.create.recoveryMembersTitle')}
-                  </b>
-                  {detail.summary.method4Confirmation.verifiedCompanyFingerprint && (
-                    <>
-                      {' · '}
-                      {t('teamWorkspace.devices.method4CompanyFpLabel')}:{' '}
-                      <TeamMono>
-                        {detail.summary.method4Confirmation.verifiedCompanyFingerprint}
-                      </TeamMono>
-                    </>
-                  )}
-                </span>
-                <div className="yy-team-buttons mt-1">
-                  <Button
-                    size="sm"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void runAction('m4-accept', async () => {
-                        const res = await window.kettu?.teams?.confirmMethod4Join(teamId, true)
-                        if (res && !res.ok) setError(formatTeamError(t, res.code))
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.method4Keep')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void runAction('m4-reject', async () => {
-                        await window.kettu?.teams?.confirmMethod4Join(teamId, false)
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.method4Leave')}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
         </>
       }
       wide
@@ -384,277 +454,136 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         </div>
       )}
 
-      <Head title={t('teamWorkspace.devices.thisDeviceHeading')} />
-      <TeamCard>
-        <TeamLine
-          title={
-            isApproved
-              ? t('teamWorkspace.devices.thisDeviceApproved')
-              : pendingExpired
-                ? t('teamWorkspace.devices.requestExpiredTitle')
-                : pendingSasTimedOut
-                  ? t('teamWorkspace.devices.sasTimedOutTitle')
-                  : detail.myPendingEnrollment
-                    ? t('teamWorkspace.devices.thisDevicePending')
-                    : t('teamWorkspace.devices.thisDeviceNotEnrolled')
+      {dialog}
+
+      {toConfirm && (
+        <ConfirmTeamCard
+          detail={detail}
+          joined={toConfirm}
+          disabled={busy !== null}
+          onKeep={() =>
+            void runAction('m4-accept', async () => {
+              const res = await window.kettu?.teams?.confirmMethod4Join(teamId, true)
+              if (res && !res.ok) setError(formatTeamError(t, res.code))
+            })
           }
-          note={
-            detail.myPendingEnrollment ? (
-              <TeamMono>{detail.myPendingEnrollment.fingerprint}</TeamMono>
-            ) : detail.summary.myDeviceFingerprint ? (
-              <TeamMono>{detail.summary.myDeviceFingerprint}</TeamMono>
-            ) : undefined
+          onLeave={() =>
+            confirm({
+              title: t('teamWorkspace.devices.method4LeaveTitle', { team: detail.summary.name }),
+              body: t('teamWorkspace.devices.method4LeaveBody'),
+              action: t('teamWorkspace.devices.method4LeaveBtn'),
+              run: () =>
+                void runAction('m4-reject', async () => {
+                  await window.kettu?.teams?.confirmMethod4Join(teamId, false)
+                }),
+            })
           }
-        >
-          {!isWebShrinkOnly && !isApproved && !detail.myPendingEnrollment && (
-            <Button
-              size="sm"
-              disabled={blocked}
-              onClick={() =>
-                void runAction('enroll-own', async () => {
-                  const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
-                    teamId,
-                    detail.summary.instanceId,
-                  )
-                  if (res && !res.ok) setError(formatTeamError(t, res.code))
-                })
-              }
-            >
-              {t('teamWorkspace.devices.requestApprovalBtn')}
-            </Button>
-          )}
-          {!isWebShrinkOnly && !isApproved && detail.myPendingEnrollment && (
-            <Button
-              size="sm"
-              variant={pendingExpired || pendingSasTimedOut ? 'primary' : 'secondary'}
-              disabled={blocked}
-              onClick={() =>
-                void runAction('re-enroll-own', async () => {
-                  setRevealedSas(null)
-                  setApproverDeviceId('')
-                  const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
-                    teamId,
-                    detail.summary.instanceId,
-                  )
-                  if (res && !res.ok) setError(formatTeamError(t, res.code))
-                })
-              }
-            >
-              {t('teamWorkspace.devices.requestAgainBtn')}
-            </Button>
-          )}
-        </TeamLine>
+        />
+      )}
 
-        {!isWebShrinkOnly && detail.myPendingEnrollment && pendingExpired && (
-          <div className="px-4 pb-3">
-            <div className="yy-team-banner" data-tone="warn" role="status">
-              <TeamIcon icon={Alert02Icon} size={16} />
-              <div className="yy-team-banner__content">
-                <b>{t('teamWorkspace.devices.requestExpiredTitle')}</b>
-                <span>{t('teamWorkspace.devices.requestExpiredBody')}</span>
-              </div>
-            </div>
-          </div>
-        )}
+      {notIn && (
+        <OwnDeviceCard
+          detail={detail}
+          blocked={blocked}
+          onRequest={requestApproval}
+          onReveal={revealCode}
+        />
+      )}
 
-        {!isWebShrinkOnly &&
-          detail.myPendingEnrollment &&
-          !pendingExpired &&
-          pendingSasTimedOut && (
-            <div className="px-4 pb-3">
-              <div className="yy-team-banner" data-tone="warn" role="status">
-                <TeamIcon icon={Alert02Icon} size={16} />
-                <div className="yy-team-banner__content">
-                  <b>{t('teamWorkspace.devices.sasTimedOutTitle')}</b>
-                  <span>{t('teamWorkspace.devices.sasTimedOutBody')}</span>
-                </div>
-              </div>
-            </div>
-          )}
+      {notIn && isOwner && recoverTeam}
 
-        {!isWebShrinkOnly && detail.myPendingEnrollment && !pendingExpired && (
-          <>
-            <div className="yy-team-qr-wrap">
-              {qrSvg && (
-                <div className="yy-team-qr-box" aria-label={t('teamWorkspace.devices.qrAriaLabel')}>
-                  <svg viewBox={`0 0 ${qrSvg.size} ${qrSvg.size}`} role="img">
-                    <path d={qrSvg.path} fill="currentColor" />
-                  </svg>
-                </div>
-              )}
-              <div className="grid flex-1 gap-2">
-                <p className="yy-team-status-hero__sub">{t('teamWorkspace.devices.qrHint')}</p>
-                <TeamMono>{detail.myPendingEnrollment.qrPayload}</TeamMono>
-                <div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<TeamIcon icon={copiedQr ? Tick02Icon : Copy01Icon} size={14} />}
-                    onClick={() => void copyQrPayload(detail.myPendingEnrollment!.qrPayload)}
-                  >
-                    {copiedQr ? t('teamWorkspace.common.copied') : t('teamWorkspace.common.copy')}
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            <TeamLine
-              title={t('teamWorkspace.devices.sasRevealHeading')}
-              note={t('teamWorkspace.devices.sasRevealHint')}
-            />
-            {sasGroups.length === 3 ? (
-              <div className="yy-team-sas-row" aria-live="polite">
-                {sasGroups.map((grp, idx) => (
-                  <span key={idx} className="yy-team-sas-group">
-                    {grp}
-                  </span>
-                ))}
-              </div>
+      {!toConfirm && (!notIn || devices.length > 0) && (
+        <>
+          <Head title={t('teamWorkspace.devices.devicesHeading')} />
+          <TeamCard>
+            {devices.length === 0 ? (
+              <TeamLine
+                title={emptyText(t, detail.summary, 'teamWorkspace.devices.devicesEmpty')}
+              />
             ) : (
-              <div className="px-4 pb-3">
-                <div className="yy-team-input-row">
-                  {detail.myPendingEnrollment.challenges.length > 0 ? (
-                    <select
-                      className="yy-team-select flex-1"
-                      aria-label={t('teamWorkspace.devices.approverSelectLabel')}
-                      value={approverDeviceId || defaultApproverId}
-                      onChange={(e) => setApproverDeviceId(e.target.value)}
-                    >
-                      {detail.myPendingEnrollment.challenges.map((c) => (
-                        <option key={c.approverDeviceId} value={c.approverDeviceId}>
-                          {(c.approverName ?? c.approverAccountId.slice(0, 8)) +
-                            ' · ' +
-                            c.approverFingerprint}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <span className="yy-team-status-hero__sub flex-1">
-                      {t('teamWorkspace.devices.approverSelectEmpty')}
-                    </span>
-                  )}
-                  <Button
-                    size="sm"
-                    disabled={blocked || !(approverDeviceId || defaultApproverId)}
-                    onClick={() =>
-                      void runAction('sas-reveal', async () => {
-                        const targetApprover = (approverDeviceId || defaultApproverId).trim()
-                        const res = await window.kettu?.teams?.lockAndRevealSas(
-                          teamId,
-                          targetApprover,
-                        )
-                        if (res?.ok && res.data) {
-                          setRevealedSas(res.data.safetyCode)
-                        } else if (res && !res.ok) {
-                          setError(formatTeamError(t, res.code))
-                        }
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.sasRevealBtn')}
-                  </Button>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-      </TeamCard>
-
-      <Head title={t('teamWorkspace.devices.devicesHeading')} />
-      <TeamCard>
-        {detail.devices.length === 0 ? (
-          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.devices.devicesEmpty')} />
-        ) : (
-          detail.devices.map((dev) => {
-            const isOwn = dev.accountId === detail.summary.myAccountId
-            const canRevoke =
-              !dev.revoked &&
-              (isOwn || isManager) &&
-              dev.kind !== 'team-recovery' &&
-              dev.kind !== 'company-recovery'
-            return (
-              <TeamItem
-                key={dev.deviceId}
-                mark={<TeamIcon icon={ComputerIcon} size={16} />}
-                name={`${dev.ownerName ?? dev.deviceId.slice(0, 8)} · ${
-                  dev.kind === 'phone'
-                    ? t('teamWorkspace.common.devicePhone')
-                    : dev.kind === 'computer'
-                      ? t('teamWorkspace.common.deviceComputer')
-                      : t('teamWorkspace.common.deviceRecovery')
-                }`}
-                badge={
-                  <span className="inline-flex items-center gap-1.5">
-                    {dev.isCurrentDevice && (
+              devices.map((dev) => (
+                <TeamItem
+                  key={dev.deviceId}
+                  mark={<TeamIcon icon={DEVICE_ICON[dev.kind]} size={16} />}
+                  name={
+                    dev.accountId && dev.kind in LIVE
+                      ? `${personName(t, detail, dev.accountId, dev.ownerName)} · ${deviceKindText(t, dev.kind)}`
+                      : deviceKindText(t, dev.kind)
+                  }
+                  badge={
+                    dev.isCurrentDevice && (
                       <Pill tone="primary">{t('teamWorkspace.devices.thisDeviceTag')}</Pill>
+                    )
+                  }
+                  lines={dev.fingerprint && <TeamMono>{dev.fingerprint}</TeamMono>}
+                >
+                  {(isWebShrinkOnly || isApproved) &&
+                    (isManager || dev.accountId === detail.summary.myAccountId) &&
+                    dev.kind in LIVE && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={blocked || isLocked}
+                        onClick={() => askToRevoke(dev)}
+                      >
+                        {t('teamWorkspace.devices.revokeDevice')}
+                      </Button>
                     )}
-                    {dev.revoked && (
-                      <Pill tone="neutral">{t('teamWorkspace.common.statusRemoved')}</Pill>
-                    )}
-                  </span>
-                }
-                lines={<TeamMono>{dev.fingerprint}</TeamMono>}
-              >
-                {canRevoke && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={blocked}
-                    onClick={() =>
-                      void runAction(`revoke:${dev.deviceId}`, async () => {
-                        const res = await window.kettu?.teams?.revokeDevice(teamId, dev.deviceId)
-                        if (res && !res.ok) setError(formatTeamError(t, res.code))
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.revokeDevice')}
-                  </Button>
-                )}
-              </TeamItem>
-            )
-          })
-        )}
-      </TeamCard>
+                </TeamItem>
+              ))
+            )}
+          </TeamCard>
+        </>
+      )}
 
-      <Head title={t('teamWorkspace.devices.rekeyHeading')} />
-      <TeamCard>
-        <TeamLine
-          title={
-            isAlarm
-              ? t('teamWorkspace.devices.rekeyAlarm')
-              : detail.rekeyTasks.length > 0
-                ? t('teamWorkspace.devices.rekeyPending', { count: detail.rekeyTasks.length })
-                : t('teamWorkspace.devices.rekeyHealthy')
-          }
-        >
-          {!isWebShrinkOnly && isApproved && isManager && (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={blocked}
-              onClick={() =>
-                void runAction('rotate-keys', async () => {
-                  const res = await window.kettu?.teams?.rotateScopeKeys(teamId)
-                  if (res && !res.ok) setError(formatTeamError(t, res.code))
-                })
+      {(isWebShrinkOnly || isApproved) && (
+        <>
+          <Head title={t('teamWorkspace.devices.rekeyHeading')} />
+          <TeamCard>
+            <TeamLine
+              title={
+                badKey
+                  ? t('teamWorkspace.devices.rekeyBroken')
+                  : isLocked
+                    ? t('teamWorkspace.devices.rekeyAlarm')
+                    : detail.rekeyTasks.length > 0
+                      ? t('teamWorkspace.devices.rekeyPending', { count: detail.rekeyTasks.length })
+                      : t('teamWorkspace.devices.rekeyHealthy')
               }
             >
-              {busy === 'rotate-keys' ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                t('teamWorkspace.devices.rotateNow')
+              {!isWebShrinkOnly && isManager && (!isLocked || badKey) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={blocked}
+                  onClick={() =>
+                    void runAction('rotate-keys', async () => {
+                      const res = await window.kettu?.teams?.rotateScopeKeys(teamId)
+                      if (res && !res.ok) setError(formatTeamError(t, res.code))
+                    })
+                  }
+                >
+                  {busy === 'rotate-keys' ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    t('teamWorkspace.devices.rotateNow')
+                  )}
+                </Button>
               )}
-            </Button>
-          )}
-        </TeamLine>
-      </TeamCard>
+            </TeamLine>
+          </TeamCard>
+        </>
+      )}
 
-      {!isWebShrinkOnly && (
+      {isApproved && isOwner && (
         <>
           <Head title={t('teamWorkspace.devices.recoveryHeading')} />
           <TeamCard>
-            {isOwner && isApproved && (
-              <TeamLine title={t('teamWorkspace.devices.rotateYtrkBtn')}>
+            {!rotateYtrkDraft && (
+              <TeamLine
+                title={t('teamWorkspace.devices.rotateYtrkBtn')}
+                note={t('teamWorkspace.devices.rotateYtrkHint')}
+              >
                 <Button
                   size="sm"
                   variant="secondary"
@@ -718,76 +647,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </div>
             )}
 
-            <TeamLine
-              title={t('teamWorkspace.devices.recoverTeamHeading')}
-              note={t('teamWorkspace.devices.recoverCodeLabel')}
-            />
-            <div className="px-4 pb-3">
-              <div className="yy-team-input-row max-w-none">
-                <input
-                  type="text"
-                  className="yy-team-input max-w-none"
-                  aria-label={t('teamWorkspace.devices.recoverCodeLabel')}
-                  placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
-                  value={recoverCode}
-                  onChange={(e) => setRecoverCode(e.target.value)}
-                />
-                <Button
-                  size="sm"
-                  disabled={!recoverCode.trim() || isYcrsInput || blocked}
-                  onClick={() =>
-                    void runAction('recover-team', async () => {
-                      if (!recoverNewDraft) {
-                        const prep = await window.kettu?.teams?.prepareRecoveryCode(3)
-                        if (prep?.ok && prep.data) {
-                          setRecoverNewDraft(prep.data)
-                          setRecoverNewAnswers({})
-                        } else if (prep && !prep.ok) {
-                          setError(formatTeamError(t, prep.code))
-                        }
-                        return
-                      }
-                      const res = await window.kettu?.teams?.recoverTeamWithCode({
-                        teamId,
-                        recoveryCode: recoverCode.trim(),
-                        newRecoveryDraftToken: recoverNewDraft.draftToken,
-                        confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
-                      })
-                      if (res?.ok) {
-                        setRecoverCode('')
-                        setRecoverNewDraft(null)
-                      } else if (res && !res.ok) {
-                        setError(
-                          res.code === 'offline_only'
-                            ? t('teamWorkspace.devices.ycrsBlocked')
-                            : formatTeamError(t, res.code),
-                        )
-                      }
-                    })
-                  }
-                >
-                  {t('teamWorkspace.devices.recoverTeamBtn')}
-                </Button>
-              </div>
-              {isYcrsInput && (
-                <div className="yy-team-inline-error px-0 pt-2" role="alert">
-                  {t('teamWorkspace.devices.ycrsBlocked')}
-                </div>
-              )}
-              {recoverNewDraft && (
-                <div className="mt-2">
-                  <RecoveryCodeConfirmPanel
-                    prepared={recoverNewDraft}
-                    answers={recoverNewAnswers}
-                    onAnswerChange={(idx, val) =>
-                      setRecoverNewAnswers((prev) => ({ ...prev, [idx]: val }))
-                    }
-                  />
-                </div>
-              )}
-            </div>
-
-            {detail.projects.length > 0 && (
+            {emptyProjects.length > 0 && (
               <>
                 <TeamLine title={t('teamWorkspace.devices.recoverProjectHeading')} />
                 <div className="grid gap-2 px-4 pb-4">
@@ -799,7 +659,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       onChange={(e) => setRecoverProjId(e.target.value)}
                     >
                       <option value="">{t('teamWorkspace.devices.recoverProjectSelect')}</option>
-                      {detail.projects.map((p) => (
+                      {emptyProjects.map((p) => (
                         <option key={p.projectId} value={p.projectId}>
                           {p.name ?? p.code}
                         </option>
@@ -816,7 +676,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         .filter((m) => m.status === 'active')
                         .map((m) => (
                           <option key={m.accountId} value={m.accountId}>
-                            {m.displayName || m.accountId.slice(0, 8)}
+                            {personName(t, detail, m.accountId)}
                           </option>
                         ))}
                     </select>
@@ -859,7 +719,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </>
             )}
           </TeamCard>
+        </>
+      )}
 
+      {isApproved && (
+        <>
           <Head title={t('teamWorkspace.devices.transferHeading')} />
           <TeamCard>
             {!isOwner ? (
@@ -868,7 +732,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   <div className="grid gap-2">
                     <p className="yy-team-status-hero__body">
                       {t('teamWorkspace.devices.transferAcceptActive', {
-                        expires: myTransferAccept.expiresAt,
+                        expires: monthDayTime(Date.parse(myTransferAccept.expiresAt)),
                       })}
                     </p>
                     <div>
@@ -896,7 +760,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={!isApproved || blocked}
+                          disabled={blocked || isLocked}
                           onClick={() =>
                             void runAction('prep-ta', async () => {
                               const res = await window.kettu?.teams?.prepareRecoveryCode(3)
@@ -983,7 +847,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       <option value="">{t('teamWorkspace.devices.transferTargetLabel')}</option>
                       {detail.transferAccepts.map((cand) => (
                         <option key={cand.accountId} value={cand.accountId}>
-                          {cand.accountName ?? cand.accountId.slice(0, 8)}
+                          {personName(t, detail, cand.accountId, cand.accountName)}
                         </option>
                       ))}
                     </select>
@@ -1003,7 +867,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     <div>
                       <Button
                         size="sm"
-                        disabled={!transferTargetId || !isApproved || blocked}
+                        disabled={!transferTargetId || blocked || isLocked}
                         onClick={() =>
                           void runAction('exec-transfer', async () => {
                             const res = await window.kettu?.teams?.executeOwnerTransfer({
@@ -1034,5 +898,73 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         </>
       )}
     </TeamPageLayout>
+  )
+}
+
+/** Joined with a web link, whose words nothing vouched for until this computer was let in. */
+function ConfirmTeamCard({
+  detail,
+  joined,
+  disabled,
+  onKeep,
+  onLeave,
+}: {
+  detail: TeamDetailSnapshot
+  joined: Method4PreviewConfirmation
+  disabled: boolean
+  onKeep: () => void
+  onLeave: () => void
+}) {
+  const { t } = useTeamWorkspaceText()
+  const { t: ty } = useTeamText()
+  const { summary } = detail
+  const owner = detail.members.find((m) => m.role === 'owner')
+  return (
+    <TeamCard>
+      <div className="yy-team-status-hero">
+        <div className="yy-team-status-hero__head" role="status">
+          <TeamIcon icon={SecurityCheckIcon} size={18} />
+          <h1>{t('teamWorkspace.devices.method4Title')}</h1>
+        </div>
+        <p className="yy-team-status-hero__body">{t('teamWorkspace.devices.method4Body')}</p>
+      </div>
+      <TeamLine title={ty('teamInstances.switcher.teamsTitle')}>
+        <span className="yy-team-val">{summary.name}</span>
+      </TeamLine>
+      <TeamLine title={ty('teamInstances.invite.serverLabel')}>
+        <span className="yy-team-val">
+          <span>{summary.instanceName}</span>
+          <TeamMono>{URL.parse(summary.instanceOrigin)?.host ?? summary.instanceOrigin}</TeamMono>
+        </span>
+      </TeamLine>
+      {owner?.displayName && (
+        <TeamLine title={t('teamWorkspace.common.roleOwner')}>
+          <span className="yy-team-val">{owner.displayName}</span>
+        </TeamLine>
+      )}
+      <TeamLine title={ty('teamInstances.invite.recoveryLabel')}>
+        <span className="yy-team-val">
+          {joined.verifiedRecovery === 'company'
+            ? ty('teamInstances.invite.recoveryCompany')
+            : ty('teamInstances.invite.recoveryMembers')}
+        </span>
+      </TeamLine>
+      {joined.verifiedCompanyFingerprint && (
+        <TeamLine
+          title={t('teamWorkspace.devices.method4CompanyFpLabel')}
+          note={t('teamWorkspace.devices.method4CompanyFpNote')}
+        >
+          <TeamMono>{joined.verifiedCompanyFingerprint}</TeamMono>
+        </TeamLine>
+      )}
+      <div className="yy-team-buttons px-5 py-4">
+        <Button size="md" disabled={disabled} onClick={onKeep}>
+          {t('teamWorkspace.devices.method4Keep')}
+        </Button>
+        <Button size="md" variant="secondary" disabled={disabled} onClick={onLeave}>
+          {t('teamWorkspace.devices.method4Leave')}
+        </Button>
+      </div>
+    </TeamCard>
   )
 }

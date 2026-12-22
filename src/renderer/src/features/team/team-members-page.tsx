@@ -1,10 +1,11 @@
 // Full-page Team Members, Pending Device Approvals (QR / Link / 3-group SAS with zero skip),
-// Invitations (4-part native + 1-part web), and Post-Removal Checklist (Frames A3 & B6).
+// Invitations, and Post-Removal Checklist (Frames A3 & B6).
 
 import { useState } from 'react'
 import {
   Alert02Icon,
   CheckmarkCircle02Icon,
+  Clock01Icon,
   Copy01Icon,
   Link01Icon,
   RefreshIcon,
@@ -13,19 +14,33 @@ import {
   Tick02Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
-import type { TeamEnrollmentRequestView, TeamPostRemovalChecklist } from '@shared/teams'
+import type {
+  TeamEnrollmentRequestView,
+  TeamInviteRecord,
+  TeamPostRemovalChecklist,
+} from '@shared/teams'
 import { isWeb } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import {
   syncSingleTeam,
   useIsWebShrinkOnly,
   useTeamDetail,
+  useTeamPolling,
   useTeamsStore,
 } from '@renderer/stores/teams'
 import { openTeamDevices } from '@renderer/stores/view'
+import { useConfirmDialog } from './confirm-dialog'
 import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
-import { emptyText } from './team-status-format'
-import { isTeamAway, sasGroupsComplete } from './team-ui-model'
+import { TeamPeopleNotices } from './team-notices'
+import {
+  deviceKindText,
+  emptyText,
+  ownDeviceText,
+  personName,
+  timeLeftText,
+} from './team-status-format'
+import { isTeamAway, needsTeamDevice, sasGroupsComplete } from './team-ui-model'
 import {
   Button,
   Head,
@@ -33,6 +48,7 @@ import {
   TeamCard,
   TeamCardSkeleton,
   TeamFace,
+  TeamFacts,
   TeamIcon,
   TeamItem,
   TeamLine,
@@ -67,6 +83,12 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     projectCount: number
   } | null>(null)
   const [activeChecklist, setActiveChecklist] = useState<TeamPostRemovalChecklist | null>(null)
+  const { dialog, confirm } = useConfirmDialog()
+  const now = useNow()
+
+  const asking = detail?.enrollmentRequests.length ?? 0
+  const isApproved = !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
+  useTeamPolling(detail?.summary, !isApproved ? null : asking > 0 ? 10_000 : 30_000)
 
   if (!loaded) {
     return (
@@ -91,7 +113,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const away = isTeamAway(detail.summary)
   const isOwner = detail.summary.myRole === 'owner'
   const canManage = isOwner || detail.summary.myRole === 'admin'
-  const canEscalate = !isWebShrinkOnly && canManage && detail.summary.myDeviceStatus === 'approved'
+  const canEscalate = canManage && isApproved
   const leadProjects = detail.projects.filter((p) => p.myRole === 'lead')
 
   const copyText = async (key: string, text: string) => {
@@ -170,7 +192,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       targetId &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(targetId)
     ) {
-      setError(formatTeamError(t, 'validation'))
+      setError(t('teamWorkspace.members.inviteEmailInvalid'))
       return
     }
     setBusyKey('invite-create')
@@ -281,7 +303,45 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     if (status === 'removed') {
       return <Pill tone="neutral">{t('teamWorkspace.common.statusRemoved')}</Pill>
     }
-    return <Pill tone="success">{t('teamWorkspace.common.statusActive')}</Pill>
+    return null
+  }
+
+  const askToRemove = (accountId: string, name: string, action: 'remove' | 'suspend') => {
+    const team = detail.summary.name
+    confirm(
+      action === 'remove'
+        ? {
+            title: t('teamWorkspace.members.removeTitle', { name }),
+            body: t('teamWorkspace.members.removeConfirm', { name, team }),
+            action: t('teamWorkspace.members.remove'),
+            run: () => void handleRemoveOrSuspend(accountId, name, action),
+          }
+        : {
+            title: t('teamWorkspace.members.suspendTitle', { name }),
+            body: t('teamWorkspace.members.suspendConfirm', { name, team }),
+            action: t('teamWorkspace.members.suspend'),
+            run: () => void handleRemoveOrSuspend(accountId, name, action),
+          },
+    )
+  }
+
+  const copyButton = (key: string, text: string | null, label: string, main = false) =>
+    text ? (
+      <Button
+        size="sm"
+        variant={main ? 'primary' : 'secondary'}
+        icon={<TeamIcon icon={copiedId === key ? Tick02Icon : Copy01Icon} size={14} />}
+        onClick={() => void copyText(key, text)}
+      >
+        {copiedId === key ? t('teamWorkspace.common.copied') : label}
+      </Button>
+    ) : null
+
+  const inviteName = (inv: TeamInviteRecord) => {
+    if (inv.targetLabel) return t('teamWorkspace.members.inviteFor', { name: inv.targetLabel })
+    return inv.targetAccountId
+      ? t('teamWorkspace.members.inviteDirected')
+      : t('teamWorkspace.members.inviteOpen')
   }
 
   return (
@@ -319,49 +379,23 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 {t('teamWorkspace.common.webShrinkBanner')}
               </div>
             </div>
-          ) : detail.summary.myDeviceStatus !== 'approved' ? (
+          ) : needsTeamDevice(detail.summary) ? (
             <div className="yy-team-banner mb-4" data-tone="warn">
               <TeamIcon icon={SecurityCheckIcon} size={16} />
               <div className="yy-team-banner__content">
-                <b>{t('teamWorkspace.devices.thisDeviceNotEnrolled')}</b>
-                <div>
-                  <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
-                    {t('teamWorkspace.nav.devices')}
-                  </Button>
-                </div>
+                <b>{ownDeviceText(t, detail.summary)}</b>
               </div>
+              <Button size="sm" onClick={() => openTeamDevices(teamId)}>
+                {t('teamWorkspace.nav.goToDevices')}
+              </Button>
             </div>
           ) : null}
         </>
       }
       wide
     >
-      {detail.companyRecoveryNotice && (
-        <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
-          <TeamIcon icon={Shield01Icon} size={16} />
-          <div className="yy-team-banner__content">
-            <b>{t('teamWorkspace.members.companyRecoveryNoticeTitle')}</b>
-            <span>
-              {t('teamWorkspace.members.companyRecoveryNoticeBody', {
-                from: detail.companyRecoveryNotice.fromOwnerName,
-                to: detail.companyRecoveryNotice.toOwnerName,
-              })}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {detail.summary.deviceResetNotices.map((notice) => (
-        <div key={notice.accountId} className="yy-team-banner mb-4" data-tone="warn" role="status">
-          <TeamIcon icon={SecurityCheckIcon} size={16} />
-          <div className="yy-team-banner__content">
-            <b>{t('teamWorkspace.members.deviceResetNoticeTitle', { name: notice.displayName })}</b>
-            <span>
-              {t('teamWorkspace.members.deviceResetNoticeBody', { name: notice.displayName })}
-            </span>
-          </div>
-        </div>
-      ))}
+      {dialog}
+      <TeamPeopleNotices detail={detail} />
 
       {error && (
         <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
@@ -409,7 +443,9 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       {latestChecklist && (
         <>
           <Head
-            title={t('teamWorkspace.members.checklistTitle', { name: latestChecklist.memberName })}
+            title={t('teamWorkspace.members.checklistTitle', {
+              name: latestChecklist.memberName ?? t('teamWorkspace.common.personAccount'),
+            })}
           />
           <TeamCard className="mb-4">
             <TeamLine title={t('teamWorkspace.members.checklistAutoHeading')} />
@@ -417,14 +453,21 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
               <li>
                 <TeamIcon icon={CheckmarkCircle02Icon} size={15} />
                 <span>
-                  {t('teamWorkspace.devices.devicesHeading')} ({latestChecklist.revokedDeviceCount})
+                  {t('teamWorkspace.members.checklistDevices', {
+                    count: latestChecklist.revokedDeviceCount,
+                  })}
                 </span>
                 <Pill tone="success">{t('teamWorkspace.members.checklistDone')}</Pill>
               </li>
               {latestChecklist.rotatedProjects.map((item) => (
                 <li key={item.projectId}>
-                  <TeamIcon icon={CheckmarkCircle02Icon} size={15} />
-                  <span>{item.projectName}</span>
+                  <TeamIcon
+                    icon={item.status === 'rotated' ? CheckmarkCircle02Icon : Clock01Icon}
+                    size={15}
+                  />
+                  <span>
+                    {t('teamWorkspace.members.checklistKeys', { project: item.projectName })}
+                  </span>
                   <Pill tone={item.status === 'rotated' ? 'success' : 'neutral'}>
                     {item.status === 'rotated'
                       ? t('teamWorkspace.members.checklistDone')
@@ -433,186 +476,232 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 </li>
               ))}
             </ul>
-            <TeamLine title={t('teamWorkspace.members.checklistExternalHeading')} />
-            <ul className="yy-team-checklist">
-              {latestChecklist.externalItems.map((item) => (
-                <li key={item.id}>
-                  <label className="inline-flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={item.markedDone}
-                      onChange={() =>
-                        void handleToggleChecklist(latestChecklist.memberAccountId, item.id)
-                      }
-                    />
-                    <span>
-                      {item.label} <small>({item.host})</small>
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
+            {latestChecklist.externalItems.length > 0 && (
+              <>
+                <TeamLine title={t('teamWorkspace.members.checklistExternalHeading')} />
+                <ul className="yy-team-checklist">
+                  {latestChecklist.externalItems.map((item) => (
+                    <li key={item.id}>
+                      <label className="inline-flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={item.markedDone}
+                          onChange={() =>
+                            void handleToggleChecklist(latestChecklist.memberAccountId, item.id)
+                          }
+                        />
+                        <span>
+                          {item.kind === 'git'
+                            ? t('teamWorkspace.members.checklistExtGit', { host: item.host })
+                            : t('teamWorkspace.members.checklistExtModel', { host: item.host })}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </TeamCard>
         </>
       )}
 
-      <Head title={t('teamWorkspace.members.pendingHeading')} />
-      <TeamCard>
-        {detail.enrollmentRequests.length === 0 ? (
-          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.members.pendingEmpty')} />
-        ) : (
-          detail.enrollmentRequests.map((req) => {
-            const groups = sasInputs[req.requestId] ?? ['', '', '']
-            const sasReady = sasGroupsComplete(groups)
-            const qrVal = qrInputs[req.requestId] ?? ''
-            const canApproveThis =
-              !isWebShrinkOnly &&
-              detail.summary.myDeviceStatus === 'approved' &&
-              (req.isOwnDevice || canManage)
+      {detail.enrollmentRequests.length > 0 && (
+        <>
+          <Head title={t('teamWorkspace.members.pendingHeading')} />
+          <TeamCard>
+            {detail.enrollmentRequests.map((req) => {
+              const groups = sasInputs[req.requestId] ?? ['', '', '']
+              const sasReady = sasGroupsComplete(groups)
+              const qrVal = qrInputs[req.requestId] ?? ''
+              const canApproveThis = isApproved && (req.isOwnDevice || canManage)
+              // Only the computer that sent an invite can tell its link, so the others compare codes.
+              const byLink = req.linkMacVerified && !req.isOwnDevice
+              const name = personName(
+                t,
+                detail,
+                req.accountId,
+                req.accountName,
+                'teamWorkspace.common.personNew',
+              )
+              const canStart = canApproveThis && !byLink && !req.approverChallengeSent
+              const hints = !canApproveThis
+                ? []
+                : [
+                    req.isAllDevicesLostReset && t('teamWorkspace.members.allRevoked', { name }),
+                    byLink && t('teamWorkspace.members.linkHere'),
+                    canStart &&
+                      !req.isOwnDevice &&
+                      req.hasLinkMac &&
+                      t('teamWorkspace.members.linkElsewhere'),
+                    canStart && !req.isOwnDevice && t('teamWorkspace.members.sasBefore'),
+                    canStart && req.isOwnDevice && t('teamWorkspace.members.qrPasteHint'),
+                  ].filter((hint) => hint !== false)
 
-            return (
-              <div key={req.requestId} className="k-row">
-                <TeamItem
-                  mark={<TeamFace name={req.accountName ?? req.deviceId} />}
-                  name={`${req.accountName ?? req.accountId.slice(0, 8)} · ${
-                    req.kind === 'phone'
-                      ? t('teamWorkspace.common.devicePhone')
-                      : t('teamWorkspace.common.deviceComputer')
-                  }`}
-                  badge={
-                    <Pill tone="attention">
-                      {req.isOwnDevice
-                        ? t('teamWorkspace.members.pendingMethodOwnQr')
-                        : req.hasLinkMac
-                          ? t('teamWorkspace.members.pendingMethodLink')
-                          : t('teamWorkspace.members.pendingMethodSas')}
-                    </Pill>
-                  }
-                  lines={<TeamMono>{req.fingerprint}</TeamMono>}
-                >
-                  {canApproveThis && req.hasLinkMac && !req.isOwnDevice && (
-                    <Button
-                      size="sm"
-                      disabled={away || busyKey === `approve:${req.requestId}`}
-                      onClick={() => void handleApproveRequest(req, 'invite-link')}
-                    >
-                      {t('teamWorkspace.members.approveLinkBtn')}
-                    </Button>
-                  )}
-                  {canApproveThis && !req.hasLinkMac && !req.approverChallengeSent && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={away || busyKey === `sas-start:${req.requestId}`}
-                      onClick={() => void handleStartSas(req)}
-                    >
-                      {t('teamWorkspace.members.startSasCheck')}
-                    </Button>
-                  )}
-                </TeamItem>
-
-                {canApproveThis && req.isOwnDevice && (
-                  <div className="px-4 pb-3">
-                    <div className="yy-team-input-row">
-                      <input
-                        type="text"
-                        className="yy-team-input"
-                        aria-label={t('teamWorkspace.members.qrPasteLabel')}
-                        placeholder={t('teamWorkspace.members.qrPastePlaceholder')}
-                        value={qrVal}
-                        onChange={(e) =>
-                          setQrInputs((prev) => ({ ...prev, [req.requestId]: e.target.value }))
-                        }
-                      />
+              return (
+                <div key={req.requestId} className="k-row">
+                  <TeamItem
+                    mark={<TeamFace name={name} />}
+                    name={`${name} · ${deviceKindText(t, req.kind)}`}
+                    badge={
+                      <Pill tone="attention">
+                        {req.isOwnDevice
+                          ? t('teamWorkspace.members.pendingMethodOwnQr')
+                          : req.hasLinkMac
+                            ? t('teamWorkspace.members.pendingMethodLink')
+                            : t('teamWorkspace.members.pendingMethodSas')}
+                      </Pill>
+                    }
+                    lines={<TeamMono>{req.fingerprint}</TeamMono>}
+                  >
+                    {canApproveThis && byLink && (
                       <Button
                         size="sm"
-                        disabled={away || !qrVal.trim() || busyKey === `approve:${req.requestId}`}
-                        onClick={() => void handleApproveRequest(req, 'own-qr')}
+                        disabled={away || busyKey === `approve:${req.requestId}`}
+                        onClick={() => void handleApproveRequest(req, 'invite-link')}
                       >
-                        {t('teamWorkspace.members.approveOwnQrBtn')}
+                        {t('teamWorkspace.members.approveLinkBtn')}
                       </Button>
-                    </div>
-                  </div>
-                )}
+                    )}
+                    {canStart && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={away || busyKey === `sas-start:${req.requestId}`}
+                        onClick={() => void handleStartSas(req)}
+                      >
+                        {t('teamWorkspace.members.startSasCheck')}
+                      </Button>
+                    )}
+                  </TeamItem>
 
-                {canApproveThis && req.checkTimedOut && (
-                  <p className="yy-team-inline-hint">{formatTeamError(t, 'sas_expired')}</p>
-                )}
-
-                {canApproveThis && req.approverChallengeSent && !req.checkTimedOut && (
-                  <div className="px-4 pb-3">
-                    <p className="yy-team-inline-hint px-0 pb-2">
-                      {t('teamWorkspace.members.sasPrompt')}
-                    </p>
-                    <div className="yy-team-sas-row px-0">
-                      {[0, 1, 2].map((idx) => (
-                        <input
-                          key={idx}
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={5}
-                          className="yy-team-sas-input"
-                          aria-label={`${t('teamWorkspace.members.sasGroupPlaceholder')} ${idx + 1}`}
-                          placeholder={t('teamWorkspace.members.sasGroupPlaceholder')}
-                          value={groups[idx]}
-                          onChange={(e) => {
-                            const digits = e.target.value.replace(/\D/g, '').slice(0, 5)
-                            setSasInputs((prev) => {
-                              const cur: [string, string, string] = [
-                                ...(prev[req.requestId] ?? ['', '', '']),
-                              ] as [string, string, string]
-                              cur[idx] = digits
-                              return { ...prev, [req.requestId]: cur }
-                            })
-                          }}
-                        />
+                  {hints.length > 0 && (
+                    <p className="yy-team-inline-hint">
+                      {hints.map((hint) => (
+                        <span key={hint} className="block">
+                          {hint}
+                        </span>
                       ))}
-                      <Button
-                        size="sm"
-                        disabled={away || !sasReady || busyKey === `approve:${req.requestId}`}
-                        onClick={() =>
-                          void handleApproveRequest(req, req.isOwnDevice ? 'own-sas' : 'admin-sas')
-                        }
-                      >
-                        {t('teamWorkspace.members.sasConfirmApprove')}
-                      </Button>
+                    </p>
+                  )}
+
+                  {canApproveThis && req.isOwnDevice && !req.approverChallengeSent && (
+                    <div className="px-4 pb-3">
+                      <div className="yy-team-input-row">
+                        <input
+                          type="text"
+                          className="yy-team-input"
+                          aria-label={t('teamWorkspace.members.qrPasteLabel')}
+                          placeholder={t('teamWorkspace.members.qrPastePlaceholder')}
+                          value={qrVal}
+                          onChange={(e) =>
+                            setQrInputs((prev) => ({ ...prev, [req.requestId]: e.target.value }))
+                          }
+                        />
+                        <Button
+                          size="sm"
+                          disabled={away || !qrVal.trim() || busyKey === `approve:${req.requestId}`}
+                          onClick={() => void handleApproveRequest(req, 'own-qr')}
+                        >
+                          {t('teamWorkspace.members.approveOwnQrBtn')}
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            )
-          })
-        )}
-      </TeamCard>
+                  )}
+
+                  {canApproveThis && req.checkTimedOut && (
+                    <p className="yy-team-inline-hint">{formatTeamError(t, 'sas_expired')}</p>
+                  )}
+
+                  {canApproveThis && req.approverChallengeSent && !req.checkTimedOut && (
+                    <div className="px-4 pb-3">
+                      <p className="yy-team-inline-hint px-0 pb-2">
+                        {req.isOwnDevice
+                          ? t('teamWorkspace.members.sasPromptOwn')
+                          : t('teamWorkspace.members.sasPrompt')}
+                      </p>
+                      <div className="yy-team-sas-row px-0">
+                        {[0, 1, 2].map((idx) => (
+                          <input
+                            key={idx}
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={5}
+                            className="yy-team-sas-input"
+                            aria-label={`${t('teamWorkspace.members.sasGroupPlaceholder')} ${idx + 1}`}
+                            placeholder={t('teamWorkspace.members.sasGroupPlaceholder')}
+                            value={groups[idx]}
+                            onChange={(e) => {
+                              const digits = e.target.value.replace(/\D/g, '').slice(0, 5)
+                              setSasInputs((prev) => {
+                                const cur: [string, string, string] = [
+                                  ...(prev[req.requestId] ?? ['', '', '']),
+                                ] as [string, string, string]
+                                cur[idx] = digits
+                                return { ...prev, [req.requestId]: cur }
+                              })
+                            }}
+                          />
+                        ))}
+                        <Button
+                          size="sm"
+                          disabled={away || !sasReady || busyKey === `approve:${req.requestId}`}
+                          onClick={() =>
+                            void handleApproveRequest(
+                              req,
+                              req.isOwnDevice ? 'own-sas' : 'admin-sas',
+                            )
+                          }
+                        >
+                          {t('teamWorkspace.members.sasConfirmApprove')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </TeamCard>
+        </>
+      )}
 
       {canManage && (
         <>
           <Head title={t('teamWorkspace.members.invitesHeading')} />
           <TeamCard>
             {canEscalate ? (
-              <div className="k-row">
-                <div className="ui-sg-row flex-wrap gap-2">
+              <>
+                <TeamLine
+                  title={t('teamWorkspace.members.inviteEmailLabel')}
+                  note={t('teamWorkspace.members.inviteEmailHint')}
+                >
                   <input
                     type="text"
                     className="yy-team-input"
+                    spellCheck={false}
                     aria-label={t('teamWorkspace.members.inviteEmailLabel')}
                     placeholder={t('teamWorkspace.members.inviteEmailPlaceholder')}
                     value={inviteTargetAccountId}
                     onChange={(e) => setInviteTargetAccountId(e.target.value)}
                   />
-                  <select
-                    className="yy-team-select"
-                    aria-label={t('teamWorkspace.members.inviteProjectLabel')}
-                    value={inviteProjectId}
-                    onChange={(e) => setInviteProjectId(e.target.value)}
-                  >
-                    <option value="">{t('teamWorkspace.members.inviteProjectNone')}</option>
-                    {leadProjects.map((p) => (
-                      <option key={p.projectId} value={p.projectId}>
-                        {p.name ?? p.code}
-                      </option>
-                    ))}
-                  </select>
+                </TeamLine>
+                {leadProjects.length > 0 && (
+                  <TeamLine title={t('teamWorkspace.members.inviteProjectLabel')}>
+                    <select
+                      className="yy-team-select"
+                      aria-label={t('teamWorkspace.members.inviteProjectLabel')}
+                      value={inviteProjectId}
+                      onChange={(e) => setInviteProjectId(e.target.value)}
+                    >
+                      <option value="">{t('teamWorkspace.members.inviteProjectNone')}</option>
+                      {leadProjects.map((p) => (
+                        <option key={p.projectId} value={p.projectId}>
+                          {p.name ?? p.code}
+                        </option>
+                      ))}
+                    </select>
+                  </TeamLine>
+                )}
+                <TeamLine title={t('teamWorkspace.members.inviteCreateHint')}>
                   <Button
                     size="sm"
                     disabled={away || busyKey === 'invite-create'}
@@ -621,8 +710,8 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                   >
                     {t('teamWorkspace.members.inviteCreate')}
                   </Button>
-                </div>
-              </div>
+                </TeamLine>
+              </>
             ) : (
               <TeamLine
                 title={t('teamWorkspace.members.inviteCreate')}
@@ -635,92 +724,65 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 title={emptyText(t, detail.summary, 'teamWorkspace.members.invitesEmpty')}
               />
             ) : (
-              detail.invites.map((inv) => (
-                <div key={inv.inviteId} className="k-row">
+              detail.invites.map((inv) => {
+                const usable =
+                  (inv.status === 'open' || inv.status === 'pending') &&
+                  !(Date.parse(inv.expiresAt) <= now)
+                const waiting = inv.status === 'pending'
+                return (
                   <TeamItem
+                    key={inv.inviteId}
                     mark={<TeamIcon icon={Link01Icon} size={16} />}
-                    name={inv.targetLabel ?? inv.inviteId.slice(0, 8)}
+                    name={inviteName(inv)}
                     badge={
-                      <Pill
-                        tone={
-                          inv.status === 'open' || inv.status === 'pending' ? 'success' : 'neutral'
-                        }
-                      >
-                        {inv.status === 'open'
-                          ? t('teamWorkspace.common.inviteStatusOpen')
-                          : inv.status === 'pending'
+                      !usable || waiting ? (
+                        <Pill tone="neutral">
+                          {waiting && usable
                             ? t('teamWorkspace.common.inviteStatusPending')
                             : inv.status === 'claimed'
                               ? t('teamWorkspace.common.inviteStatusClaimed')
                               : inv.status === 'revoked'
                                 ? t('teamWorkspace.common.inviteStatusRevoked')
                                 : t('teamWorkspace.common.inviteStatusExpired')}
-                      </Pill>
+                        </Pill>
+                      ) : undefined
                     }
                     lines={
-                      <span className="grid gap-1">
-                        {inv.nativeLink && (
-                          <span>
-                            {t('teamWorkspace.members.inviteNativeLink')}:{' '}
-                            <TeamMono>{inv.nativeLink}</TeamMono>
-                          </span>
-                        )}
-                        {inv.fourPartCode && (
-                          <span>
-                            {t('teamWorkspace.members.inviteNativeCode')}:{' '}
-                            <TeamMono>{inv.fourPartCode}</TeamMono>
-                          </span>
-                        )}
-                        {inv.webLink && (
-                          <span>
-                            {t('teamWorkspace.members.inviteWebLink')}:{' '}
-                            <TeamMono>{inv.webLink}</TeamMono>
-                          </span>
-                        )}
-                      </span>
+                      <TeamFacts
+                        items={[
+                          inv.targetAccountId
+                            ? t('teamWorkspace.members.inviteDirectedNote')
+                            : t('teamWorkspace.members.inviteOpenNote'),
+                          inv.projectName,
+                          usable && timeLeftText(t, inv.expiresAt, now),
+                        ]}
+                      />
                     }
                   >
-                    <div className="yy-team-buttons">
-                      {inv.nativeLink && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          icon={
-                            <TeamIcon
-                              icon={copiedId === `n:${inv.inviteId}` ? Tick02Icon : Copy01Icon}
-                              size={14}
-                            />
-                          }
-                          onClick={() => void copyText(`n:${inv.inviteId}`, inv.nativeLink!)}
-                        >
-                          {copiedId === `n:${inv.inviteId}`
-                            ? t('teamWorkspace.common.copied')
-                            : t('teamWorkspace.common.copy')}
-                        </Button>
-                      )}
-                      {inv.fourPartCode && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => void copyText(`c:${inv.inviteId}`, inv.fourPartCode!)}
-                        >
-                          {copiedId === `c:${inv.inviteId}`
-                            ? t('teamWorkspace.common.copied')
-                            : t('teamWorkspace.members.inviteCodeCopy')}
-                        </Button>
-                      )}
-                      {inv.webLink && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => void copyText(`w:${inv.inviteId}`, inv.webLink)}
-                        >
-                          {copiedId === `w:${inv.inviteId}`
-                            ? t('teamWorkspace.common.copied')
-                            : t('teamWorkspace.members.inviteWebLinkCopy')}
-                        </Button>
-                      )}
-                      {(inv.status === 'open' || inv.status === 'pending') && (
+                    {usable && (
+                      <div className="yy-team-buttons">
+                        {!waiting && (
+                          <>
+                            {copyButton(
+                              `n:${inv.inviteId}`,
+                              inv.nativeLink,
+                              t('teamWorkspace.members.inviteLinkCopy'),
+                              true,
+                            )}
+                            {copyButton(
+                              `c:${inv.inviteId}`,
+                              inv.fourPartCode,
+                              t('teamWorkspace.members.inviteCodeCopy'),
+                            )}
+                            {!inv.nativeLink &&
+                              copyButton(
+                                `w:${inv.inviteId}`,
+                                inv.webLink,
+                                t('teamWorkspace.members.inviteWebLinkCopy'),
+                                true,
+                              )}
+                          </>
+                        )}
                         <Button
                           size="sm"
                           variant="secondary"
@@ -729,11 +791,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         >
                           {t('teamWorkspace.members.inviteWithdraw')}
                         </Button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </TeamItem>
-                </div>
-              ))
+                )
+              })
             )}
           </TeamCard>
         </>
@@ -745,7 +807,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.members.membersEmpty')} />
         ) : (
           detail.members.map((member) => {
-            const labelName = member.displayName || member.accountId.slice(0, 8)
+            const labelName = personName(t, detail, member.accountId)
             const isSelf = member.accountId === detail.summary.myAccountId
             const canShrinkMember =
               canManage &&
@@ -760,9 +822,8 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    <Pill tone={member.role === 'owner' ? 'primary' : 'neutral'}>
-                      {roleLabel(member.role)}
-                    </Pill>
+                    {isSelf && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    <Pill tone="neutral">{roleLabel(member.role)}</Pill>
                     {memberStatusPill(member.status)}
                   </span>
                 }
@@ -790,9 +851,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       size="sm"
                       variant="secondary"
                       disabled={away || busyKey === `suspend:${member.accountId}`}
-                      onClick={() =>
-                        void handleRemoveOrSuspend(member.accountId, labelName, 'suspend')
-                      }
+                      onClick={() => askToRemove(member.accountId, labelName, 'suspend')}
                     >
                       {t('teamWorkspace.members.suspend')}
                     </Button>
@@ -802,9 +861,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       size="sm"
                       variant="secondary"
                       disabled={away || busyKey === `remove:${member.accountId}`}
-                      onClick={() =>
-                        void handleRemoveOrSuspend(member.accountId, labelName, 'remove')
-                      }
+                      onClick={() => askToRemove(member.accountId, labelName, 'remove')}
                     >
                       {t('teamWorkspace.members.remove')}
                     </Button>
@@ -815,6 +872,9 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           })
         )}
       </TeamCard>
+      {!canManage && (
+        <p className="yy-team-status-hero__sub mt-3">{t('teamWorkspace.members.askManager')}</p>
+      )}
     </TeamPageLayout>
   )
 }

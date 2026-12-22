@@ -1,8 +1,9 @@
 // Renderer store for teams, device approvals, recovery, local repo bindings, and resources.
 
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
+import { isPageHidden } from '@renderer/lib/page-visibility'
 
 const EMPTY_TEAMS: TeamSummary[] = []
 
@@ -102,6 +103,31 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
   } finally {
     useTeamsStore.setState({ syncing: false })
   }
+}
+
+/**
+ * Asks the server about a team every `ms` while a page that waits for someone is in view, since
+ * nothing tells when they are done. Null asks nothing.
+ */
+export function useTeamPolling(summary: TeamSummary | undefined, ms: number | null): void {
+  const { instanceId, teamId } = summary ?? {}
+  useEffect(() => {
+    if (ms === null || !instanceId || !teamId) return
+    let timer: number | undefined
+    let over = false
+    const next = () => {
+      timer = window.setTimeout(() => void ask(), ms)
+    }
+    const ask = async () => {
+      if (!isPageHidden()) await window.kettu?.teams?.syncTeam(instanceId, teamId).catch(() => null)
+      if (!over) next()
+    }
+    next()
+    return () => {
+      over = true
+      window.clearTimeout(timer)
+    }
+  }, [instanceId, teamId, ms])
 }
 
 export async function selectActiveTeam(teamId: string | null): Promise<TeamsSnapshot | null> {

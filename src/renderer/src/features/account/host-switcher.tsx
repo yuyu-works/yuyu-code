@@ -25,6 +25,7 @@ import {
   type TeamTranslate,
   type TeamWorkspaceTranslate,
 } from '@renderer/features/team/team-i18n'
+import { openTeam } from '@renderer/features/team/team-landing'
 import { teamSwitcherStatusKind } from '@renderer/features/team/team-ui-model'
 import {
   formatRelativeAgo,
@@ -48,10 +49,7 @@ import {
   openNewSession,
   openSettings,
   openTeamCreate,
-  openTeamDevices,
   openTeamInvite,
-  openTeamMembers,
-  openTeamProject,
   openTeamServerAdd,
   THIS_COMPUTER,
   useViewStore,
@@ -646,21 +644,7 @@ function buildTeamSectionItems(options: {
           if (team.instanceId !== snapshot?.activeInstanceId) {
             await switchActiveInstance(team.instanceId)
           }
-          const updated = await selectActiveTeam(team.teamId)
-          const detail = updated?.byTeamId[team.teamId] ?? teamsSnapshot?.byTeamId[team.teamId]
-          if (
-            team.myDeviceStatus === 'removed' ||
-            Boolean(team.removedInfo) ||
-            team.lockState.level !== 'none' ||
-            team.myDeviceStatus !== 'approved' ||
-            team.method4Confirmation !== null
-          ) {
-            openTeamDevices(team.teamId)
-          } else if (detail?.projects[0]) {
-            openTeamProject(team.teamId, detail.projects[0].projectId)
-          } else {
-            openTeamMembers(team.teamId)
-          }
+          await openTeam(team.teamId)
         })()
       },
     }
@@ -781,16 +765,10 @@ function teamTopNoteOf(
       return ty('teamInstances.switcher.noteUnreachable')
     case 'signed-out':
       return ty('teamInstances.switcher.noteExpired')
-    case 'removed':
-      return tw('teamWorkspace.common.statusRemoved')
-    case 'locked':
-      return tw('teamWorkspace.common.statusLocked')
-    case 'pending-device':
-      return tw('teamWorkspace.common.statusPending')
-    case 'pending-approvals':
-      return tw('teamWorkspace.nav.pendingApprovals', { count: team.pendingApprovalsCount })
-    default:
+    case 'ready':
       return team.instanceName
+    default:
+      return teamStatusText(team, tw, ty)
   }
 }
 

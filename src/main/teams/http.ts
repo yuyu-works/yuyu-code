@@ -91,6 +91,8 @@ export interface WireDeviceRequest {
   signature: string
   revealedNonce?: string
   inviteId?: string
+  /** Who asks. Someone let in by an open invite is not among the members yet. */
+  displayName?: string
   expiresAt: string
 }
 
@@ -98,6 +100,7 @@ export interface WireDeviceRequestDetail extends WireDeviceRequest {
   status: string
   challenges: Array<{
     approverAccountId: string
+    approverDisplayName?: string
     approverDeviceId: string
     signPk: string
     kemPk: string
@@ -155,6 +158,7 @@ export interface WireInviteRecord {
   accountId?: string | null
   projectId?: string | null
   claimedBy?: string | null
+  claimantDisplayName?: string
   expiresAt: string
 }
 
@@ -388,8 +392,10 @@ export class TeamHttpClient {
       recovery?: 'members-only' | 'company'
       policyVersion?: number
       inviterId: string
+      inviterDisplayName?: string
       projectCode?: string
       requiresConfirmation?: boolean
+      expiresAt?: string
     }>
   > {
     return this.request(

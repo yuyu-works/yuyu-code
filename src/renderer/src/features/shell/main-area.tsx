@@ -6,6 +6,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { SplitView } from '@renderer/features/split/split-view'
 import { focusedPane } from '@renderer/features/split/layout'
+import { shownMain } from '@renderer/features/team/team-landing'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
@@ -136,10 +137,11 @@ export function MainArea() {
 function MainAreaContent() {
   const projects = useProjectsStore((s) => s.projects)
   const selected = useViewStore((s) => s.projectPath)
-  const main = useViewStore((s) => s.main)
+  const chosen = useViewStore((s) => s.main)
+  const activeTeam = useActiveTeamDetail()
+  const main = shownMain(chosen, activeTeam)
   const layout = useViewStore((s) => s.layout)
   const activeCompany = useActiveCompanyInstance()
-  const activeTeam = useActiveTeamDetail()
   const instancePolicy = useEffectiveInstancePolicy()
   const paths = useViewStore((s) => shownProjects(s, projects))
   const shownSessions = useViewStore((s) => shownLayoutSessions(s).join('\n'))
@@ -548,44 +550,6 @@ function MainAreaContent() {
       </SidePanelArea>
     ) : (
       page
-    )
-  }
-  if (activeTeam && (main.kind === 'launch' || main.kind === 'new')) {
-    if (
-      activeTeam.summary.myDeviceStatus === 'removed' ||
-      Boolean(activeTeam.summary.removedInfo) ||
-      activeTeam.summary.lockState.level !== 'none' ||
-      activeTeam.summary.myDeviceStatus !== 'approved' ||
-      activeTeam.summary.method4Confirmation !== null
-    ) {
-      return (
-        <PageSheet>
-          <Suspense fallback={null}>
-            <TeamDevicesPage key={activeTeam.summary.teamId} teamId={activeTeam.summary.teamId} />
-          </Suspense>
-        </PageSheet>
-      )
-    }
-    const firstProject = activeTeam.projects[0]
-    if (firstProject) {
-      return (
-        <PageSheet>
-          <Suspense fallback={null}>
-            <TeamProjectPage
-              key={`${activeTeam.summary.teamId}:${firstProject.projectId}`}
-              teamId={activeTeam.summary.teamId}
-              projectId={firstProject.projectId}
-            />
-          </Suspense>
-        </PageSheet>
-      )
-    }
-    return (
-      <PageSheet>
-        <Suspense fallback={null}>
-          <TeamMembersPage key={activeTeam.summary.teamId} teamId={activeTeam.summary.teamId} />
-        </Suspense>
-      </PageSheet>
     )
   }
   if (activeCompany && (main.kind === 'launch' || main.kind === 'new')) {

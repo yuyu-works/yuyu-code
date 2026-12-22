@@ -31,7 +31,9 @@ import {
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useTeamText, useTeamWorkspaceText } from '@renderer/features/team/team-i18n'
+import { openTeam, shownMain } from '@renderer/features/team/team-landing'
 import { emptyText } from '@renderer/features/team/team-status-format'
+import { needsTeamDevice } from '@renderer/features/team/team-ui-model'
 import { useShallow } from 'zustand/react/shallow'
 import type {
   AgentStatus,
@@ -118,7 +120,6 @@ import {
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import { useActiveCompanyInstance, useInstancesStore } from '@renderer/stores/instances'
 import {
-  selectActiveTeam,
   useActiveTeamDetail,
   useTeamListState,
   useTeamsForInstance,
@@ -177,9 +178,7 @@ import {
   openSettings,
   openSettingsItem,
   openTeamCreate,
-  openTeamDevices,
   openTeamInvite,
-  openTeamMembers,
   openTeamProject,
   openTeamServerInfo,
   PINNED_GROUP,
@@ -327,9 +326,10 @@ export function SidebarList() {
   const isWebShrinkOnly = useTeamsStore((s) => s.snapshot?.isWebShrinkOnly ?? false) || isWeb
   const companyTeams = useTeamsForInstance(activeCompany?.id)
   const companyTeamList = useTeamListState(activeCompany?.id)
-  const activeProjectId = useViewStore((s) =>
-    s.main.kind === 'team-project' ? s.main.projectId : null,
-  )
+  const activeProjectId = useViewStore((s) => {
+    const main = shownMain(s.main, activeTeam)
+    return main.kind === 'team-project' ? main.projectId : null
+  })
   const instancesLoaded = useInstancesStore((s) => s.loaded)
   const checkingInstanceId = useInstancesStore((s) => s.checkingInstanceId)
   const switchEpoch = useInstancesStore((s) => s.switchEpoch)
@@ -416,10 +416,22 @@ export function SidebarList() {
     : null
 
   if (activeTeam) {
+    const { summary } = activeTeam
     const canCreateProject =
       !isWebShrinkOnly &&
-      activeTeam.summary.myDeviceStatus === 'approved' &&
-      (activeTeam.summary.myRole === 'owner' || activeTeam.summary.myRole === 'admin')
+      summary.myDeviceStatus === 'approved' &&
+      (summary.myRole === 'owner' || summary.myRole === 'admin')
+    // The names of projects are read with the team's keys.
+    const projectsNote =
+      summary.myDeviceStatus === 'keyring-unavailable'
+        ? tw('teamWorkspace.common.keyringUnavailableTitle')
+        : needsTeamDevice(summary)
+          ? summary.projectCount > 0
+            ? tw('teamWorkspace.nav.projectsHidden', { count: summary.projectCount })
+            : tw('teamWorkspace.nav.projectsAfterApproval')
+          : activeTeam.projects.length === 0
+            ? emptyText(tw, summary, 'teamWorkspace.nav.noProjects')
+            : null
     return (
       <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
         <div
@@ -428,53 +440,55 @@ export function SidebarList() {
           aria-label={tw('teamWorkspace.nav.projects')}
           className="flex flex-col motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)"
         >
-          <div className="ui-as-side__group">
-            <div className="flex items-center justify-between pr-1">
-              <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
-                {tw('teamWorkspace.nav.projects')}
-              </span>
-              {canCreateProject && (
+          {summary.myDeviceStatus !== 'removed' && (
+            <div className="ui-as-side__group">
+              <div className="flex items-center justify-between pr-1">
+                <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
+                  {tw('teamWorkspace.nav.projects')}
+                </span>
+                {canCreateProject && (
+                  <button
+                    type="button"
+                    aria-label={tw('teamWorkspace.nav.newProject')}
+                    title={tw('teamWorkspace.nav.newProject')}
+                    className="ui-as-chat-row__tool"
+                    onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
+                  >
+                    <Glyph icon={PlusSignIcon} size={13} />
+                  </button>
+                )}
+              </div>
+              {projectsNote ? (
+                <p className="ui-as-side__empty px-2 py-1.5 text-small text-(--shell-muted)">
+                  {projectsNote}
+                </p>
+              ) : (
+                activeTeam.projects.map((proj) => (
+                  <button
+                    key={proj.projectId}
+                    type="button"
+                    data-sidebar-row=""
+                    data-active={activeProjectId === proj.projectId ? '' : undefined}
+                    className="ui-as-side__item"
+                    onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
+                  >
+                    <Glyph icon={GitBranchIcon} size={15} />
+                    <span className="truncate">{proj.name ?? proj.code}</span>
+                  </button>
+                ))
+              )}
+              {canCreateProject && activeTeam.projects.length === 0 && (
                 <button
                   type="button"
-                  aria-label={tw('teamWorkspace.nav.newProject')}
-                  title={tw('teamWorkspace.nav.newProject')}
-                  className="ui-as-chat-row__tool"
+                  className="ui-as-side__item"
                   onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
                 >
-                  <Glyph icon={PlusSignIcon} size={13} />
+                  <Glyph icon={PlusSignIcon} size={15} />
+                  <span className="truncate">{tw('teamWorkspace.nav.newProject')}</span>
                 </button>
               )}
             </div>
-            {activeTeam.projects.length === 0 ? (
-              <p className="ui-as-side__empty px-2 py-1.5 text-small text-(--shell-muted)">
-                {emptyText(tw, activeTeam.summary, 'teamWorkspace.nav.noProjects')}
-              </p>
-            ) : (
-              activeTeam.projects.map((proj) => (
-                <button
-                  key={proj.projectId}
-                  type="button"
-                  data-sidebar-row=""
-                  data-active={activeProjectId === proj.projectId ? '' : undefined}
-                  className="ui-as-side__item"
-                  onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
-                >
-                  <Glyph icon={GitBranchIcon} size={15} />
-                  <span className="truncate">{proj.name ?? proj.code}</span>
-                </button>
-              ))
-            )}
-            {canCreateProject && activeTeam.projects.length === 0 && (
-              <button
-                type="button"
-                className="ui-as-side__item"
-                onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
-              >
-                <Glyph icon={PlusSignIcon} size={15} />
-                <span className="truncate">{tw('teamWorkspace.nav.newProject')}</span>
-              </button>
-            )}
-          </div>
+          )}
           {activeCompany && (
             <div className="ui-as-side__group mt-2">
               <button
@@ -534,23 +548,7 @@ export function SidebarList() {
                       type="button"
                       data-sidebar-row=""
                       className="ui-as-side__item"
-                      onClick={() => {
-                        void selectActiveTeam(team.teamId).then((snap) => {
-                          const det = snap?.byTeamId[team.teamId]
-                          if (
-                            team.myDeviceStatus === 'removed' ||
-                            Boolean(team.removedInfo) ||
-                            team.lockState.level !== 'none' ||
-                            team.myDeviceStatus !== 'approved'
-                          ) {
-                            openTeamDevices(team.teamId)
-                          } else if (det?.projects[0]) {
-                            openTeamProject(team.teamId, det.projects[0].projectId)
-                          } else {
-                            openTeamMembers(team.teamId)
-                          }
-                        })
-                      }}
+                      onClick={() => void openTeam(team.teamId)}
                     >
                       <Glyph icon={UserGroupIcon} size={15} />
                       <span className="truncate">{team.name}</span>

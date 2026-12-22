@@ -24,6 +24,8 @@ export function RecoveryCodeConfirmPanel({
   const { t } = useTeamWorkspaceText()
   const [copiedToken, setCopiedToken] = useState<string | null>(null)
   const copied = copiedToken === prepared.draftToken
+  const [prefix] = prepared.code.split('-')
+  const forProject = prefix === 'YPRK'
   const allFilled = prepared.verifyGroups.every((g) => (answers[g.index] ?? '').trim().length >= 4)
   const allMatched = recoveryAnswersMatch(prepared, answers)
 
@@ -44,10 +46,16 @@ export function RecoveryCodeConfirmPanel({
         title={
           <span className="inline-flex items-center gap-2">
             <TeamIcon icon={Key01Icon} size={15} />
-            {t('teamWorkspace.create.recoveryCodeTitle')}
+            {forProject
+              ? t('teamWorkspace.project.recoveryCodeTitle')
+              : t('teamWorkspace.create.recoveryCodeTitle')}
           </span>
         }
-        note={t('teamWorkspace.create.recoveryCodeBody')}
+        note={
+          forProject
+            ? t('teamWorkspace.project.recoveryCodeBody')
+            : t('teamWorkspace.create.recoveryCodeBody')
+        }
       />
       <div className="yy-team-code-box">
         <code className="yy-team-code-box__text">{prepared.code}</code>
@@ -62,7 +70,7 @@ export function RecoveryCodeConfirmPanel({
       </div>
       <TeamLine
         title={t('teamWorkspace.create.verifyTitle')}
-        note={t('teamWorkspace.create.verifyHint')}
+        note={t('teamWorkspace.create.verifyHint', { prefix })}
       >
         {allMatched && <Pill tone="success">{t('teamWorkspace.members.checklistDone')}</Pill>}
       </TeamLine>

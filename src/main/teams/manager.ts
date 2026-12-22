@@ -310,8 +310,20 @@ function mapHttpError(err: TeamHttpError): TeamFailure {
     return { ok: false, code: 'unauthorized', message: err.message }
   }
   if (err.status === 404) return { ok: false, code: 'not_found', message: err.message }
-  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
+  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'storage_full' }
   return { ok: false, code: 'service', message: err.message ?? err.errorCode }
+}
+
+/** For asking and approving, where the server counts devices and open requests. */
+function mapDeviceError(err: TeamHttpError): TeamFailure {
+  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
+  if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
+  return mapHttpError(err)
+}
+
+/** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
+function nameIn(value: unknown): string | null {
+  return (typeof value === 'string' && value.trim()) || null
 }
 
 function mapProtocolError(err: unknown): TeamFailure {
@@ -1670,7 +1682,7 @@ export class TeamManager {
 
     const names = new Map(Object.entries(localState.cachedMemberNames ?? {}))
     for (const { accountId, displayName } of memberRows ?? []) {
-      const name = displayName?.trim()
+      const name = nameIn(displayName)
       if (name) names.set(accountId, name)
     }
     localState.cachedMemberNames = Object.fromEntries(names)
@@ -2170,7 +2182,7 @@ export class TeamManager {
     replay: VerifiedReplay,
     names: Map<string, string>,
   ): void {
-    const nameOf = (accountId: string) => names.get(accountId) ?? accountId.slice(0, 8)
+    const nameOf = (accountId: string) => names.get(accountId) ?? null
     const uuidOf = (hex: string) => bytesToUuid(hexToBytes(hex))
     if (replay.companyTransferNotice) {
       const { fromHex, toHex, seq } = replay.companyTransferNotice
@@ -2181,7 +2193,11 @@ export class TeamManager {
       }
     }
     for (const accountId of [...replay.allDevicesResetAccounts].map(uuidOf)) {
-      if (localState.deviceResetNotices.some((n) => n.accountId === accountId)) continue
+      const noted = localState.deviceResetNotices.find((n) => n.accountId === accountId)
+      if (noted) {
+        noted.displayName = nameOf(accountId) ?? noted.displayName
+        continue
+      }
       localState.deviceResetNotices.push({
         accountId,
         displayName: nameOf(accountId),
@@ -2242,7 +2258,7 @@ export class TeamManager {
       ...this.pendingView(pe),
       challenges: live.map((c) => ({
         approverAccountId: c.approverAccountId,
-        approverName: names.get(c.approverAccountId) ?? null,
+        approverName: names.get(c.approverAccountId) ?? nameIn(c.approverDisplayName),
         approverDeviceId: c.approverDeviceId,
         approverFingerprint: fingerprint({ sign: fromBase64(c.signPk), kem: fromBase64(c.kemPk) }),
         nonceBase64: c.nonce,
@@ -2316,7 +2332,7 @@ export class TeamManager {
       views.push({
         requestId: row.requestId,
         accountId: row.accountId,
-        accountName: names.get(row.accountId) ?? null,
+        accountName: names.get(row.accountId) ?? nameIn(row.displayName),
         deviceId: row.deviceId,
         kind: request.kind === 2 ? 'phone' : 'computer',
         fingerprint: fingerprint({ sign: request.sign, kem: request.kem }),
@@ -2406,7 +2422,7 @@ export class TeamManager {
   ): Pick<TeamDetailSnapshot, 'members' | 'devices'> {
     const { names, last } = pass
     const { state } = pass.team
-    const nameOf = (accountId: string) => names.get(accountId) ?? accountId.slice(0, 8)
+    const nameOf = (accountId: string) => names.get(accountId) ?? null
     const uuidOf = (hex: string) => bytesToUuid(hexToBytes(hex))
     const deviceRows = [...state.devices.entries()]
     const memberIds = new Set([
@@ -2481,7 +2497,7 @@ export class TeamManager {
         teamId,
         inviterId: row.inviterId ?? null,
         targetAccountId: row.accountId ?? null,
-        targetLabel: target ? (names.get(target) ?? target.slice(0, 8)) : null,
+        targetLabel: target ? (names.get(target) ?? nameIn(row.claimantDisplayName)) : null,
         claimedBy,
         projectId: row.projectId ?? null,
         projectName: row.projectId ? (projectNames.get(row.projectId) ?? null) : null,
@@ -2506,7 +2522,7 @@ export class TeamManager {
       const device = state.devices.get(bytesToHex(uuidToBytes(a.acceptDeviceId)))
       return {
         accountId: a.accountId,
-        accountName: names.get(a.accountId) ?? a.accountId.slice(0, 8),
+        accountName: names.get(a.accountId) ?? null,
         acceptDeviceId: a.acceptDeviceId,
         acceptDeviceFingerprint: device
           ? fingerprint({ sign: device.sign, kem: device.kem })
@@ -2840,7 +2856,7 @@ export class TeamManager {
         const accountId = bytesToUuid(hexToBytes(hex))
         return {
           accountId,
-          displayName: names.get(accountId) ?? accountId.slice(0, 8),
+          displayName: names.get(accountId) ?? null,
           role: roleOf(hex),
           unconfirmed: inForce?.unconfirmed.has(hex) ?? false,
           blocked: inForce?.blocked.has(hex) ?? false,
@@ -3610,6 +3626,7 @@ export class TeamManager {
       inviterId: string
       inviterName: string | null
       projectId: string | null
+      projectCode: string | null
       recoveryMode: TeamRecoveryMode
       companyRecoveryFingerprint: string | null
       method: 3 | 4
@@ -3674,15 +3691,16 @@ export class TeamManager {
           teamId: chainTeamId,
           teamName: p.name,
           inviterId: p.inviterId,
-          inviterName: null,
+          inviterName: nameIn(p.inviterDisplayName),
           projectId: null,
+          projectCode: p.projectCode ?? null,
           recoveryMode,
           companyRecoveryFingerprint: kind5
             ? fingerprint({ sign: kind5.sign, kem: kind5.kem })
             : null,
           method: effectiveMethod,
           anchorVerified: effectiveMethod === 3,
-          expiresAt: '',
+          expiresAt: p.expiresAt ?? '',
         },
       }
     } catch (err) {
@@ -3841,7 +3859,7 @@ export class TeamManager {
         body: toBase64(signed.body),
         signature: toBase64(signed.signature),
       })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return mapDeviceError(res)
 
       // Without a device of its own nothing saved here is trusted yet, a pause after a refused
       // approval included, so a new request starts from an empty record. Keys that would not open
@@ -4226,7 +4244,7 @@ export class TeamManager {
           teamCommit: encodeEnvelopeJson(built),
           backfillEnvelopes: teamBackfill.slice(0, BACKFILL_BATCH_MAX),
         })
-        if (!res.ok) return mapHttpError(res)
+        if (!res.ok) return mapDeviceError(res)
 
         // Upload any remaining team backfill batches (> 500 epochs) via POST T/envelopes.
         for (let i = BACKFILL_BATCH_MAX; i < teamBackfill.length; i += BACKFILL_BATCH_MAX) {
@@ -4364,7 +4382,7 @@ export class TeamManager {
                 }
               : {}),
           })
-          if (!res.ok) return mapHttpError(res)
+          if (!res.ok) return mapDeviceError(res)
         }
 
         secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
@@ -4579,8 +4597,7 @@ export class TeamManager {
       // Build Frame B6 post-removal checklist (external Git & model hosts must be revoked outside Yuyu Code).
       const detail = this.details.get(params.teamId)
       const memberName =
-        detail?.members.find((m) => m.accountId === params.accountId)?.displayName ??
-        params.accountId.slice(0, 8)
+        detail?.members.find((m) => m.accountId === params.accountId)?.displayName ?? null
       const checklist: TeamPostRemovalChecklist = {
         memberAccountId: params.accountId,
         memberName,
@@ -4598,14 +4615,12 @@ export class TeamManager {
           ...(ctx.allowedGitHosts ?? []).map((host, i) => ({
             id: `git-${i}`,
             kind: 'git' as const,
-            label: 'Code repository',
             host,
             markedDone: false,
           })),
           ...(ctx.allowedModelEndpoints ?? []).map((host, i) => ({
             id: `model-${i}`,
             kind: 'model' as const,
-            label: 'Company model',
             host,
             markedDone: false,
           })),

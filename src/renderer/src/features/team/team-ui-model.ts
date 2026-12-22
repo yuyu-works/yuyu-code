@@ -4,6 +4,8 @@ export {
   buildConfirmedGroups,
   isTeamAway,
   isYcrsShareInput,
+  needsTeamDevice,
+  otherOwnDevices,
   recoveryAnswersMatch,
   sasGroupsComplete,
   teamDevicesAttentionCount,

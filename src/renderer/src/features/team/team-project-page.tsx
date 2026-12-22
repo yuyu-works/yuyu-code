@@ -15,6 +15,7 @@ import {
 import type { LocalRepoBindingRecord, PreparedRecoveryCode } from '@shared/teams'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { Switch } from '@renderer/components/ui/switch'
 import { isWeb } from '@renderer/lib/platform'
 import {
   syncSingleTeam,
@@ -30,10 +31,17 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
+import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
-import { emptyText } from './team-status-format'
-import { buildConfirmedGroups, isTeamAway, recoveryAnswersMatch } from './team-ui-model'
+import { useConfirmDialog } from './confirm-dialog'
+import { emptyText, personName } from './team-status-format'
+import {
+  buildConfirmedGroups,
+  isTeamAway,
+  needsTeamDevice,
+  recoveryAnswersMatch,
+} from './team-ui-model'
 import {
   Button,
   Head,
@@ -76,6 +84,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const [addRole, setAddRole] = useState<'lead' | 'member'>('member')
   const [rotatePrepared, setRotatePrepared] = useState<PreparedRecoveryCode | null>(null)
   const [rotateAnswers, setRotateAnswers] = useState<Record<number, string>>({})
+
+  const [repoOpen, setRepoOpen] = useState(false)
+  const { dialog, confirm } = useConfirmDialog()
 
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -128,6 +139,18 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
   const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
   const away = isTeamAway(detail.summary)
+
+  if (needsTeamDevice(detail.summary)) {
+    return (
+      <TeamPageLayout
+        glyph={GitBranchIcon}
+        title={t('teamWorkspace.project.titleFallback')}
+        notice={<TeamConnectionNotice summary={detail.summary} />}
+      >
+        <OwnDeviceGate summary={detail.summary} />
+      </TeamPageLayout>
+    )
+  }
 
   // --- Mode 1: Create new project ---
   if (projectId === null) {
@@ -239,8 +262,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         notice={<TeamConnectionNotice summary={detail.summary} />}
         dock={
           <>
-            <span className="yy-team-dock-note">
-              {t('teamWorkspace.project.enableRecoveryHint')}
+            <span className="yy-team-dock-note" role="status">
+              {!projName.trim()
+                ? t('teamWorkspace.project.nextName')
+                : !enableRecovery || (prepared && recoveryAnswersMatch(prepared, answers))
+                  ? t('teamWorkspace.project.nextReady')
+                  : prepared
+                    ? t('teamWorkspace.create.nextVerify')
+                    : t('teamWorkspace.create.nextCode')}
             </span>
             <span className="yy-team-dock-actions">
               <Button size="md" variant="secondary" onClick={leave}>
@@ -261,7 +290,6 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           </>
         }
       >
-        <Head title={t('teamWorkspace.project.titleNew')} />
         <TeamCard>
           <TeamLine title={t('teamWorkspace.project.nameLabel')}>
             <input
@@ -288,12 +316,12 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             title={t('teamWorkspace.project.enableRecovery')}
             note={t('teamWorkspace.project.enableRecoveryHint')}
           >
-            <input
-              type="checkbox"
+            <Switch
+              aria-label={t('teamWorkspace.project.enableRecovery')}
               checked={enableRecovery}
-              onChange={(e) => {
-                setEnableRecovery(e.target.checked)
-                if (!e.target.checked && prepared?.draftToken) {
+              onCheckedChange={(checked) => {
+                setEnableRecovery(checked)
+                if (!checked && prepared?.draftToken) {
                   void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
                   setPrepared(null)
                 }
@@ -306,7 +334,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           <TeamCard className="mt-4">
             <TeamLine
               title={t('teamWorkspace.project.asideRecoveryTitle')}
-              note={t('teamWorkspace.create.recoveryCodeBody')}
+              note={t('teamWorkspace.project.recoveryCodeBody')}
             >
               <Button
                 size="md"
@@ -343,10 +371,16 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const project = detail.projects.find((p) => p.projectId === projectId) ?? null
   if (!project) {
     return (
-      <TeamPageLayout glyph={GitBranchIcon} title={t('teamWorkspace.project.titleFallback')}>
+      <TeamPageLayout
+        glyph={GitBranchIcon}
+        title={t('teamWorkspace.project.titleFallback')}
+        notice={<TeamConnectionNotice summary={detail.summary} />}
+      >
         <TeamCard>
           <div className="yy-team-status-hero">
-            <p className="yy-team-status-hero__body">{t('teamWorkspace.common.emptyNoTeam')}</p>
+            <p className="yy-team-status-hero__body">
+              {emptyText(t, detail.summary, 'teamWorkspace.project.gone')}
+            </p>
           </div>
         </TeamCard>
       </TeamPageLayout>
@@ -358,6 +392,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const readOnly = away || isLocked
   const projectMembers = project.members
   const isLead = project.myRole === 'lead'
+  const leads = projectMembers
+    .filter((pm) => pm.role === 'lead')
+    .map((pm) => personName(t, detail, pm.accountId, pm.displayName))
   const isOwnerLeaderless = project.leaderless && detail.summary.myRole === 'owner'
   // Protocol §3.6.3 / §5.7: only project leads have write access to a project.
   const canManageProjectDesktop =
@@ -400,6 +437,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         setError(formatTeamError(t, res.code))
         return
       }
+      setRepoOpen(false)
       setRepoUrl('')
       setRepoDisplayName('')
       setRepoDefaultBranch('')
@@ -718,20 +756,29 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 <TeamMono>{primaryRepo.canonicalUrl}</TeamMono>
                 {primaryRepo.defaultBranch && (
                   <>
-                    {' · '}
+                    {` · ${t('teamWorkspace.project.repoBranch')} `}
                     <TeamMono>{primaryRepo.defaultBranch}</TeamMono>
                   </>
                 )}
               </>
             }
           >
-            <Pill tone="success">{t('teamWorkspace.common.verified')}</Pill>
+            {canManageProjectDesktop && !repoOpen && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={readOnly}
+                onClick={() => setRepoOpen(true)}
+              >
+                {t('teamWorkspace.project.repoChange')}
+              </Button>
+            )}
           </TeamLine>
         ) : (
           <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.project.repoEmpty')} />
         )}
 
-        {canManageProjectDesktop && (
+        {canManageProjectDesktop && (!primaryRepo || repoOpen) && (
           <div className="k-row">
             <div className="grid gap-2 px-4 py-3">
               <input
@@ -755,7 +802,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                   type="text"
                   className="yy-team-input"
                   aria-label={t('teamWorkspace.project.repoBaselineLabel')}
-                  placeholder="main"
+                  placeholder={t('teamWorkspace.project.repoBaselineLabel')}
                   value={repoDefaultBranch}
                   onChange={(e) => setRepoDefaultBranch(e.target.value)}
                 />
@@ -785,7 +832,11 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               t('teamWorkspace.project.bindNotBound')
             )
           }
-          note={t('teamWorkspace.project.bindHint')}
+          note={
+            currentBinding?.status === 'needs-sync'
+              ? t('teamWorkspace.project.bindFetchHint')
+              : t('teamWorkspace.project.bindHint')
+          }
         >
           {currentBinding && (
             <Pill tone={bindingStatusMeta(currentBinding).tone}>
@@ -799,10 +850,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <div className="yy-team-banner" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
-                {t('teamWorkspace.project.bindForkWarning', {
-                  remote: currentBinding.detectedRemoteUrl ?? 'unknown',
-                  expected: primaryRepo.canonicalUrl,
-                })}
+                {currentBinding.detectedRemoteUrl
+                  ? t('teamWorkspace.project.bindForkWarning', {
+                      remote: currentBinding.detectedRemoteUrl,
+                      expected: primaryRepo.canonicalUrl,
+                    })
+                  : t('teamWorkspace.project.bindNoRemoteWarning', {
+                      expected: primaryRepo.canonicalUrl,
+                    })}
               </div>
             </div>
           </div>
@@ -866,7 +921,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 <option value="">{t('teamWorkspace.project.membersAddLabel')}</option>
                 {nonProjectTeamMembers.map((m) => (
                   <option key={m.accountId} value={m.accountId}>
-                    {m.displayName || m.accountId.slice(0, 8)}
+                    {personName(t, detail, m.accountId)}
                   </option>
                 ))}
               </select>
@@ -902,7 +957,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           </TeamLine>
         ) : (
           projectMembers.map((pm) => {
-            const labelName = pm.displayName || pm.accountId.slice(0, 8)
+            const labelName = personName(t, detail, pm.accountId, pm.displayName)
             const isSelfMember = pm.accountId === detail.summary.myAccountId
             const canToggleRole =
               !isSelfMember &&
@@ -917,11 +972,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 mark={<TeamFace name={labelName} />}
                 name={labelName}
                 badge={
-                  <Pill tone={pm.role === 'lead' ? 'primary' : 'neutral'}>
-                    {pm.role === 'lead'
-                      ? t('teamWorkspace.common.roleLead')
-                      : t('teamWorkspace.common.roleMember')}
-                  </Pill>
+                  <span className="inline-flex items-center gap-1.5">
+                    {isSelfMember && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    <Pill tone="neutral">
+                      {pm.role === 'lead'
+                        ? t('teamWorkspace.common.roleLead')
+                        : t('teamWorkspace.common.roleMember')}
+                    </Pill>
+                  </span>
                 }
               >
                 <div className="yy-team-buttons">
@@ -947,7 +1005,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                       size="sm"
                       variant="secondary"
                       disabled={readOnly || busy === `pm-rem:${pm.accountId}`}
-                      onClick={() => void handleRemoveProjectMember(pm.accountId)}
+                      onClick={() =>
+                        confirm({
+                          title: t('teamWorkspace.project.removeMemberTitle', { name: labelName }),
+                          body: t('teamWorkspace.project.removeMemberBody'),
+                          action: t('teamWorkspace.project.removeProjectMember'),
+                          run: () => void handleRemoveProjectMember(pm.accountId),
+                        })
+                      }
                     >
                       {t('teamWorkspace.project.removeProjectMember')}
                     </Button>
@@ -958,6 +1023,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           })
         )}
       </TeamCard>
+      {!isLead && leads.length > 0 && (
+        <p className="yy-team-status-hero__sub mt-3">
+          {t('teamWorkspace.project.askLead', {
+            names: leads.join(t('teamWorkspace.common.comma')),
+          })}
+        </p>
+      )}
+      {dialog}
     </TeamPageLayout>
   )
 }

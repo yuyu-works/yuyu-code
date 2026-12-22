@@ -20,6 +20,8 @@ export type MyTeamDeviceStatus =
   | 'revoked'
   | 'removed'
   | 'keyring-unavailable'
+  /** A browser, which is no device of a team and holds none of its keys. */
+  | 'browser'
 
 export type TeamErrorCode =
   | 'keyring_unavailable'
@@ -40,6 +42,9 @@ export type TeamErrorCode =
   | 'preview_mismatch'
   | 'scope_locked'
   | 'device_limit'
+  | 'too_many_requests'
+  | 'owner_device'
+  | 'storage_full'
   | 'validation'
   | 'needs_server'
   | 'needs_sign_in'
@@ -80,7 +85,7 @@ export interface Method4PreviewConfirmation {
 
 export interface TeamDeviceResetNotice {
   accountId: string
-  displayName: string
+  displayName: string | null
   detectedAt: number
 }
 
@@ -121,7 +126,8 @@ export interface TeamSummary {
 
 export interface TeamMemberRecord {
   accountId: string
-  displayName: string
+  /** Null while the server has given no name. An account's ID is never shown for one. */
+  displayName: string | null
   role: TeamRole
   status: TeamMemberStatus
   deviceCount: number
@@ -271,7 +277,7 @@ export interface LocalRepoCandidate {
 
 export interface TeamProjectMemberRecord {
   accountId: string
-  displayName: string
+  displayName: string | null
   role: ProjectRole
   unconfirmed?: boolean
   blocked?: boolean
@@ -337,7 +343,7 @@ export interface DecryptedResourceVersion {
 
 export interface TeamPostRemovalChecklist {
   memberAccountId: string
-  memberName: string
+  memberName: string | null
   removedAt: number
   revokedDeviceCount: number
   rotatedProjects: Array<{
@@ -349,7 +355,6 @@ export interface TeamPostRemovalChecklist {
   externalItems: Array<{
     id: string
     kind: 'git' | 'model'
-    label: string
     host: string
     markedDone: boolean
   }>
@@ -368,8 +373,8 @@ export interface TeamDetailSnapshot {
   resources: DecryptedResourceVersion[]
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice?: {
-    fromOwnerName: string
-    toOwnerName: string
+    fromOwnerName: string | null
+    toOwnerName: string | null
     seq: number
   } | null
 }
@@ -477,6 +482,8 @@ export interface InviteChainPreview {
   inviterId: string
   inviterName: string | null
   projectId: string | null
+  /** Names of projects are encrypted, so before joining there is only the code. */
+  projectCode: string | null
   recoveryMode: TeamRecoveryMode
   companyRecoveryFingerprint: string | null
   method: 3 | 4

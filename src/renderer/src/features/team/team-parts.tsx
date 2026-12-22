@@ -281,9 +281,19 @@ export function FingerprintHex({
 export function TeamFace({ name, size = 22 }: { name: string; size?: number }) {
   return (
     <span className="ui-as-user__initials yy-team-face" style={{ width: size, height: size }}>
-      {(name.trim() || '?').slice(0, 1).toUpperCase()}
+      {[...(name.trim() || '?')][0]!.toUpperCase()}
     </span>
   )
+}
+
+/** Small facts in a row, with a dot between those that are there. */
+export function TeamFacts({ items }: { items: ReactNode[] }) {
+  return items.filter(Boolean).map((item, idx) => (
+    <span key={idx}>
+      {idx > 0 && ' · '}
+      {item}
+    </span>
+  ))
 }
 
 export function TeamMono({ children }: { children: ReactNode }) {

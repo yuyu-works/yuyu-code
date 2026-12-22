@@ -37,14 +37,10 @@ import {
   openNewSession,
   openSettings,
   openTeamCreate,
-  openTeamDevices,
   openTeamInvite,
-  openTeamMembers,
-  openTeamProject,
   openTeamServerInfo,
 } from '@renderer/stores/view'
 import {
-  selectActiveTeam,
   syncAllTeams,
   useTeamListState,
   useTeamsForInstance,
@@ -63,27 +59,13 @@ import {
   TeamPageLayout,
 } from './team-parts'
 import { formatRelativeAgo, teamStatusText } from './team-status-format'
+import { openTeam } from './team-landing'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
 /** The teams of a server, each with a way in. What was saved of them opens without the server too. */
 function TeamRows({ teams }: { teams: readonly TeamSummary[] }) {
   const { t: ty } = useTeamText()
   const { t } = useTeamWorkspaceText()
-  const open = async (team: TeamSummary) => {
-    const detail = (await selectActiveTeam(team.teamId))?.byTeamId[team.teamId]
-    if (
-      team.myDeviceStatus !== 'approved' ||
-      team.removedInfo ||
-      team.lockState.level !== 'none' ||
-      team.method4Confirmation !== null
-    ) {
-      openTeamDevices(team.teamId)
-    } else if (detail?.projects[0]) {
-      openTeamProject(team.teamId, detail.projects[0].projectId)
-    } else {
-      openTeamMembers(team.teamId)
-    }
-  }
   return teams.map((team) => (
     <TeamItem
       key={team.teamId}
@@ -95,7 +77,7 @@ function TeamRows({ teams }: { teams: readonly TeamSummary[] }) {
         </Pill>
       }
     >
-      <Button size="sm" onClick={() => void open(team)}>
+      <Button size="sm" onClick={() => void openTeam(team.teamId)}>
         {t('teamWorkspace.nav.openTeam')}
       </Button>
     </TeamItem>

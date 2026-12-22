@@ -160,7 +160,7 @@ export interface StoredTeamState {
   deviceResetNotices: TeamDeviceResetNotice[]
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
   postRemovalChecklists: TeamPostRemovalChecklist[]
-  companyRecoveryNotice: { fromOwnerName: string; toOwnerName: string; seq: number } | null
+  companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
   cachedTeamName?: string
   cachedMemberNames?: Record<string, string>
 }

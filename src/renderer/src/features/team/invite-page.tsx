@@ -203,7 +203,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
                 inviterId: data.inviterId,
                 inviterName: data.inviterName,
                 projectId: data.projectId,
-                projectCode: null,
+                projectCode: data.projectCode,
                 projectName: null,
                 recovery: data.recoveryMode,
                 expiresAt: data.expiresAt,
@@ -919,10 +919,8 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
               <span className="yy-team-val">
                 <span>{flow.preview.instanceName}</span>
                 <TeamMono>{URL.parse(flow.preview.origin)?.host ?? flow.preview.origin}</TeamMono>
-                {flow.chainVerified ? (
+                {flow.chainVerified && (
                   <Pill tone="success">{tw('teamWorkspace.inviteExtra.chainVerified')}</Pill>
-                ) : (
-                  <Pill tone="neutral">{tw('teamWorkspace.inviteExtra.chainUnverifiedWeb')}</Pill>
                 )}
               </span>
             </TeamLine>
@@ -944,7 +942,14 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
               </TeamLine>
             )}
             {flow.preview.recovery !== null && (
-              <TeamLine title={t('teamInstances.invite.recoveryLabel')}>
+              <TeamLine
+                title={t('teamInstances.invite.recoveryLabel')}
+                note={
+                  flow.chainVerified
+                    ? undefined
+                    : tw('teamWorkspace.inviteExtra.chainUnverifiedWeb')
+                }
+              >
                 <span className="yy-team-val">
                   {flow.preview.recovery === 'members-only'
                     ? t('teamInstances.invite.recoveryMembers')

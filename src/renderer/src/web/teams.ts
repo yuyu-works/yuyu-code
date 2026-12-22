@@ -24,6 +24,7 @@ import type {
   TeamsSnapshot,
   TeamSummary,
 } from '@shared/teams'
+import { fingerprint } from '@shared/team-crypto/identity'
 
 export interface WebTeamServerContext {
   instanceId: string
@@ -52,6 +53,21 @@ function webDeviceKindLabel(kind: unknown): TeamDeviceKind {
 /** Whether the server itself refused, which it says with a code; a gateway in front of it has none. */
 function isRefusal(res: { status: number; data: Record<string, unknown> }): boolean {
   return (res.status === 403 || res.status === 404) && /^[a-z_]+$/.test(String(res.data.error))
+}
+
+function nameIn(value: unknown): string | null {
+  return (typeof value === 'string' && value.trim()) || null
+}
+
+/** What the device's owner sees on it, made from its public keys. Empty when they did not come. */
+function fingerprintOf({ signPk, kemPk }: Record<string, unknown>): string {
+  if (typeof signPk !== 'string' || typeof kemPk !== 'string') return ''
+  const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+  try {
+    return fingerprint({ sign: bytes(signPk), kem: bytes(kemPk) })
+  } catch {
+    return ''
+  }
 }
 
 function desktopOnly<T = never>(): Promise<TeamActionResult<T>> {
@@ -201,12 +217,8 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       : []
     for (const m of rawMembers) {
       const aid = String(m.accountId ?? '')
-      if (!aid) continue
-      const label =
-        typeof m.displayName === 'string' && m.displayName.trim()
-          ? m.displayName.trim()
-          : aid.slice(0, 8)
-      memberNameById.set(aid, label)
+      const name = nameIn(m.displayName)
+      if (aid && name) memberNameById.set(aid, name)
     }
 
     const rawDevices = Array.isArray(devicesRes.data.devices)
@@ -226,9 +238,9 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
         return {
           deviceId,
           accountId,
-          ownerName: accountId ? (memberNameById.get(accountId) ?? accountId.slice(0, 8)) : null,
+          ownerName: accountId ? (memberNameById.get(accountId) ?? null) : null,
           kind: webDeviceKindLabel(kindNum),
-          fingerprint: deviceId.slice(0, 8),
+          fingerprint: fingerprintOf(d),
           addedSeq: typeof d.addedSeq === 'number' ? d.addedSeq : 0,
           revoked,
           isCurrentDevice: false,
@@ -262,7 +274,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
             if (!aid) return null
             return {
               accountId: aid,
-              displayName: memberNameById.get(aid) ?? aid.slice(0, 8),
+              displayName: memberNameById.get(aid) ?? null,
               role: (pm.role === 'lead' ? 'lead' : 'member') as ProjectRole,
             }
           })
@@ -321,7 +333,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       const accountId = String(m.accountId ?? '')
       return {
         accountId,
-        displayName: memberNameById.get(accountId) ?? accountId.slice(0, 8),
+        displayName: memberNameById.get(accountId) ?? null,
         role: (m.role === 'owner' || m.role === 'admin' ? m.role : 'member') as TeamRole,
         status:
           m.status === 'suspended'
@@ -355,11 +367,9 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
             teamId,
             inviterId: typeof inv.inviterId === 'string' ? inv.inviterId : null,
             targetAccountId,
-            targetLabel: targetAccountId
-              ? (memberNameById.get(targetAccountId) ?? targetAccountId.slice(0, 8))
-              : claimedBy
-                ? (memberNameById.get(claimedBy) ?? claimedBy.slice(0, 8))
-                : null,
+            targetLabel:
+              memberNameById.get(targetAccountId ?? claimedBy ?? '') ??
+              nameIn(inv.claimantDisplayName),
             claimedBy,
             projectId: typeof inv.projectId === 'string' ? inv.projectId : null,
             projectName: null,
@@ -398,7 +408,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       projectCount: projects.length,
       myDeviceId: null,
       myDeviceFingerprint: null,
-      myDeviceStatus: 'pending-enroll',
+      myDeviceStatus: 'browser',
       chainSeq: 0,
       keyEpoch: 0,
       rekeyPending: false,
@@ -499,7 +509,12 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
     const ctx = this.options.resolveServer()
     if (!ctx) return { ok: false, code: 'unauthorized' }
     const res = await this.apiJson(ctx, 'DELETE', `/api/v1/teams/${teamId}/devices/${deviceId}`)
-    if (!res.ok) return { ok: false, code: res.status === 403 ? 'unauthorized' : 'service' }
+    if (!res.ok) {
+      if (res.status !== 403) return { ok: false, code: 'service' }
+      // The owner's own devices leave only by a signed change, which takes a computer's keys.
+      const code = res.data.error === 'owner_device' ? 'owner_device' : 'unauthorized'
+      return { ok: false, code }
+    }
     await this.syncTeam(ctx.instanceId, teamId)
     return { ok: true, data: undefined }
   }

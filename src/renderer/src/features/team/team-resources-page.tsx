@@ -2,12 +2,7 @@
 // Activation, and Withdrawal (Block-New vs Security-Stop).
 
 import { useMemo, useState } from 'react'
-import {
-  Alert02Icon,
-  PencilEdit02Icon,
-  Shield01Icon,
-  StackStarIcon,
-} from '@hugeicons/core-free-icons'
+import { Alert02Icon, PencilEdit02Icon, StackStarIcon } from '@hugeicons/core-free-icons'
 import {
   diffPlainTextLines,
   type DecryptedResourceVersion,
@@ -18,10 +13,11 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
 import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stores/teams'
+import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { emptyText } from './team-status-format'
-import { isTeamAway } from './team-ui-model'
+import { isTeamAway, needsTeamDevice } from './team-ui-model'
 import {
   Button,
   Head,
@@ -63,6 +59,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
   const [name, setName] = useState('')
   const [summary, setSummary] = useState('')
   const [body, setBody] = useState('')
+  const [composing, setComposing] = useState(false)
+  // The resource that gets a new version; null for a new one.
   const [editingResourceId, setEditingResourceId] = useState<string | null>(null)
   const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>('edit')
   const [inspecting, setInspecting] = useState<DecryptedResourceVersion | null>(null)
@@ -114,20 +112,36 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
     )
   }
 
+  if (isWebShrinkOnly || needsTeamDevice(detail.summary)) {
+    return (
+      <TeamPageLayout
+        glyph={StackStarIcon}
+        title={`${detail.summary.name} · ${t('teamWorkspace.resources.title')}`}
+        notice={<TeamConnectionNotice summary={detail.summary} />}
+        wide
+      >
+        {isWebShrinkOnly ? (
+          <TeamCard>
+            <TeamLine
+              title={t('teamWorkspace.resources.listWeb')}
+              note={t('teamWorkspace.resources.listWebNote')}
+            />
+          </TeamCard>
+        ) : (
+          <OwnDeviceGate summary={detail.summary} />
+        )}
+      </TeamPageLayout>
+    )
+  }
+
   const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
   const selectedProject = selectedProjectId
     ? (detail.projects.find((p) => p.projectId === selectedProjectId) ?? null)
     : null
   const isProjectLead = selectedProject?.myRole === 'lead'
-  // Protocol §5.7: only project leads may publish/activate/withdraw project resources; team managers manage team scope.
-  const canPublishInScope =
-    !isWebShrinkOnly &&
-    detail.summary.myDeviceStatus === 'approved' &&
-    (selectedProjectId ? isProjectLead : isTeamManager)
-  const canManageProjectActivation =
-    !isWebShrinkOnly &&
-    detail.summary.myDeviceStatus === 'approved' &&
-    Boolean(selectedProjectId && isProjectLead)
+  // A project's resources are its leads' to publish and use; those of the team are its managers'.
+  const canPublishInScope = selectedProjectId ? isProjectLead : isTeamManager
+  const canManageProjectActivation = isProjectLead
   const hasSecurityStopped = detail.resources.some((r) => r.withdrawn?.mode === 'security-stop')
   const hasChainMarked =
     detail.resources.some((r) => r.marked) ||
@@ -139,10 +153,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
     return res.activeProjectIds ? res.activeProjectIds.includes(selectedProjectId) : res.active
   }
 
-  const canManageResourceItem = (res: DecryptedResourceVersion): boolean => {
-    if (isWebShrinkOnly || detail.summary.myDeviceStatus !== 'approved') return false
-    return res.scope === 'team' ? isTeamManager : isProjectLead
-  }
+  const canManageResourceItem = (res: DecryptedResourceVersion): boolean =>
+    res.scope === 'team' ? isTeamManager : isProjectLead
 
   const away = isTeamAway(detail.summary)
   const usedBytes = utf8Bytes(body)
@@ -177,11 +189,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         setError(formatTeamError(t, res.code))
         return
       }
-      setEditingResourceId(null)
-      setName('')
-      setSummary('')
-      setBody('')
-      setEditorTab('edit')
+      setComposing(false)
     } finally {
       setBusy(null)
     }
@@ -285,49 +293,115 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
     }
   }
 
-  const loadIntoEditor = (resource: DecryptedResourceVersion) => {
-    setEditingResourceId(resource.resourceId)
-    setKind(resource.kind)
-    setName(resource.name)
-    setSummary(resource.summary ?? '')
-    setBody(resource.body)
+  /** Opens the form, for a new version of `resource` or for a new resource. */
+  const compose = (resource: DecryptedResourceVersion | null) => {
+    setEditingResourceId(resource?.resourceId ?? null)
+    setKind(resource?.kind ?? 'skill')
+    setName(resource?.name ?? '')
+    setSummary('')
+    setBody(resource?.body ?? '')
     setEditorTab('edit')
+    setComposing(true)
   }
+
+  const tab = editorTab === 'diff' && !previousVersion ? 'edit' : editorTab
+  const tabButton = (id: typeof editorTab, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={tab === id}
+      data-active={tab === id}
+      className="yy-team-tab"
+      onClick={() => setEditorTab(id)}
+    >
+      {label}
+    </button>
+  )
+
+  const withdrawForm = (
+    <div className="px-4 pb-3">
+      <label className="grid justify-items-start gap-1.5">
+        <span className="yy-team-status-hero__sub">
+          {t('teamWorkspace.resources.withdrawReasonLabel')}
+        </span>
+        <select
+          className="yy-team-select"
+          value={withdrawReason}
+          onChange={(e) => setWithdrawReason(e.target.value as TeamResourceWithdrawalReason)}
+        >
+          <option value="superseded">{t('teamWorkspace.common.reasonSuperseded')}</option>
+          <option value="security">{t('teamWorkspace.common.reasonSecurity')}</option>
+          <option value="policy">{t('teamWorkspace.common.reasonPolicy')}</option>
+          <option value="other">{t('teamWorkspace.common.reasonOther')}</option>
+        </select>
+      </label>
+      <div className="yy-team-radio-group px-0" role="radiogroup">
+        {(['block-new', 'security-stop'] as const).map((mode) => (
+          <label key={mode} className="yy-team-radio-option" data-checked={withdrawMode === mode}>
+            <input
+              type="radio"
+              checked={withdrawMode === mode}
+              onChange={() => setWithdrawMode(mode)}
+            />
+            <span className="yy-team-radio-option__text">
+              <b>
+                {mode === 'block-new'
+                  ? t('teamWorkspace.resources.withdrawModeBlock')
+                  : t('teamWorkspace.resources.withdrawModeSecurity')}
+              </b>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div className="yy-team-buttons">
+        <Button size="sm" disabled={away || busy !== null} onClick={() => void handleWithdraw()}>
+          {t('teamWorkspace.resources.withdrawConfirm')}
+        </Button>
+        <Button size="sm" variant="secondary" onClick={() => setWithdrawing(null)}>
+          {t('teamWorkspace.common.cancel')}
+        </Button>
+      </div>
+    </div>
+  )
 
   return (
     <TeamPageLayout
       glyph={StackStarIcon}
       title={`${detail.summary.name} · ${t('teamWorkspace.resources.title')}`}
       actions={
-        <select
-          className="yy-team-select"
-          aria-label={t('teamWorkspace.resources.title')}
-          value={selectedProjectId ?? ''}
-          onChange={(e) => {
-            setSelectedProjectId(e.target.value || null)
-            setInspecting(null)
-            setWithdrawing(null)
-          }}
-        >
-          <option value="">{t('teamWorkspace.resources.scopeTeam')}</option>
-          {detail.projects.map((p) => (
-            <option key={p.projectId} value={p.projectId}>
-              {t('teamWorkspace.resources.scopeProject', { name: p.name ?? p.code })}
-            </option>
-          ))}
-        </select>
+        <>
+          <select
+            className="yy-team-select"
+            aria-label={t('teamWorkspace.resources.scopeLabel')}
+            value={selectedProjectId ?? ''}
+            onChange={(e) => {
+              setSelectedProjectId(e.target.value || null)
+              setInspecting(null)
+              setWithdrawing(null)
+              setComposing(false)
+            }}
+          >
+            <option value="">{t('teamWorkspace.resources.scopeTeam')}</option>
+            {detail.projects.map((p) => (
+              <option key={p.projectId} value={p.projectId}>
+                {t('teamWorkspace.resources.scopeProject', { name: p.name ?? p.code })}
+              </option>
+            ))}
+          </select>
+          {canPublishInScope && !composing && (
+            <Button
+              size="sm"
+              icon={<TeamIcon icon={PencilEdit02Icon} size={14} />}
+              onClick={() => compose(null)}
+            >
+              {t('teamWorkspace.resources.newBtn')}
+            </Button>
+          )}
+        </>
       }
       notice={
         <>
           <TeamConnectionNotice summary={detail.summary} />
-          {isWebShrinkOnly && (
-            <div className="yy-team-banner mb-4" data-tone="warn">
-              <TeamIcon icon={Shield01Icon} size={16} />
-              <div className="yy-team-banner__content">
-                {t('teamWorkspace.common.webShrinkBanner')}
-              </div>
-            </div>
-          )}
           {hasSecurityStopped && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
@@ -357,24 +431,17 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         </div>
       )}
 
-      <Head title={t('teamWorkspace.resources.publishHeading')} />
-      <TeamCard>
-        {isWebShrinkOnly ? (
-          <TeamLine
-            title={t('teamWorkspace.common.desktopOnlyTitle')}
-            note={t('teamWorkspace.common.desktopOnlyBody')}
-          />
-        ) : !canPublishInScope ? (
-          <TeamLine
-            title={t('teamWorkspace.common.noPermissionTitle')}
-            note={
-              selectedProjectId
-                ? t('teamWorkspace.common.noPermissionLead')
-                : t('teamWorkspace.common.noPermissionOwnerAdmin')
+      {composing && canPublishInScope && (
+        <>
+          <Head
+            title={
+              editingResourceId
+                ? t('teamWorkspace.resources.publishNextHeading', { name })
+                : t('teamWorkspace.resources.publishHeading')
             }
           />
-        ) : (
-          <>
+          {/* A new form for each resource, so that the field to fill in takes the focus. */}
+          <TeamCard key={editingResourceId ?? 'new'} className="mb-4">
             <TeamLine title={t('teamWorkspace.resources.kindLabel')}>
               <select
                 className="yy-team-select"
@@ -389,6 +456,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
             <TeamLine title={t('teamWorkspace.resources.nameLabel')}>
               <input
                 type="text"
+                autoFocus={!editingResourceId}
                 className="yy-team-input"
                 aria-label={t('teamWorkspace.resources.nameLabel')}
                 placeholder={t('teamWorkspace.resources.namePlaceholder')}
@@ -411,41 +479,15 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
               note={t('teamWorkspace.resources.sizeMeter', { used: formatKiB(usedBytes) })}
             >
               <div className="yy-team-tabs" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editorTab === 'edit'}
-                  data-active={editorTab === 'edit'}
-                  className="yy-team-tab"
-                  onClick={() => setEditorTab('edit')}
-                >
-                  {t('teamWorkspace.resources.editTab')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editorTab === 'preview'}
-                  data-active={editorTab === 'preview'}
-                  className="yy-team-tab"
-                  onClick={() => setEditorTab('preview')}
-                >
-                  {t('teamWorkspace.resources.previewTab')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editorTab === 'diff'}
-                  data-active={editorTab === 'diff'}
-                  className="yy-team-tab"
-                  onClick={() => setEditorTab('diff')}
-                >
-                  {t('teamWorkspace.resources.diffTab')}
-                </button>
+                {tabButton('edit', t('teamWorkspace.resources.editTab'))}
+                {tabButton('preview', t('teamWorkspace.resources.previewTab'))}
+                {previousVersion && tabButton('diff', t('teamWorkspace.resources.diffTab'))}
               </div>
             </TeamLine>
 
-            {editorTab === 'edit' && (
+            {tab === 'edit' && (
               <textarea
+                autoFocus={Boolean(editingResourceId)}
                 className="yy-team-editor"
                 aria-label={t('teamWorkspace.resources.bodyLabel')}
                 placeholder={t('teamWorkspace.resources.bodyPlaceholder')}
@@ -453,33 +495,25 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                 onChange={(e) => setBody(e.target.value)}
               />
             )}
-            {editorTab === 'preview' && (
+            {tab === 'preview' && (
               <div className="yy-team-preview-box">
-                {body.trim() ? body : t('teamWorkspace.resources.bodyPlaceholder')}
+                {body.trim() ? body : t('teamWorkspace.resources.previewEmpty')}
               </div>
             )}
-            {editorTab === 'diff' && (
+            {tab === 'diff' && (
               <div className="yy-team-diff">
-                {!previousVersion ? (
-                  <div className="px-3 py-2 text-small text-(--muted)">
-                    {t('teamWorkspace.resources.diffEmpty')}
+                {diffLines.map((line, idx) => (
+                  <div
+                    key={idx}
+                    className="yy-team-diff__row"
+                    data-kind={
+                      line.kind === 'added' ? 'add' : line.kind === 'removed' ? 'remove' : 'same'
+                    }
+                  >
+                    <span>{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}</span>
+                    <span>{line.text}</span>
                   </div>
-                ) : (
-                  diffLines.map((line, idx) => (
-                    <div
-                      key={idx}
-                      className="yy-team-diff__row"
-                      data-kind={
-                        line.kind === 'added' ? 'add' : line.kind === 'removed' ? 'remove' : 'same'
-                      }
-                    >
-                      <span>
-                        {line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}
-                      </span>
-                      <span>{line.text}</span>
-                    </div>
-                  ))
-                )}
+                ))}
               </div>
             )}
 
@@ -491,80 +525,26 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
 
             <div className="k-row">
               <div className="ui-sg-row justify-end">
-                <Button
-                  size="sm"
-                  disabled={!canSubmitPublish}
-                  icon={<TeamIcon icon={PencilEdit02Icon} size={14} />}
-                  onClick={() => void handlePublish()}
-                >
-                  {busy === 'publish' ? (
-                    <Spinner className="size-3.5" />
-                  ) : (
-                    t('teamWorkspace.resources.publishBtn')
-                  )}
-                </Button>
+                <div className="yy-team-buttons">
+                  <Button size="sm" variant="secondary" onClick={() => setComposing(false)}>
+                    {t('teamWorkspace.common.cancel')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={!canSubmitPublish}
+                    onClick={() => void handlePublish()}
+                  >
+                    {busy === 'publish' ? (
+                      <Spinner className="size-3.5" />
+                    ) : (
+                      t('teamWorkspace.resources.publishBtn')
+                    )}
+                  </Button>
+                </div>
               </div>
             </div>
-          </>
-        )}
-      </TeamCard>
-
-      {withdrawing && (
-        <TeamCard className="mt-4">
-          <TeamLine
-            title={`${t('teamWorkspace.resources.withdrawBtn')} ${withdrawing.name} v${withdrawing.version}`}
-          />
-          <div className="px-4 pb-3">
-            <select
-              className="yy-team-select mb-3"
-              aria-label={t('teamWorkspace.resources.withdrawReasonLabel')}
-              value={withdrawReason}
-              onChange={(e) => setWithdrawReason(e.target.value as TeamResourceWithdrawalReason)}
-            >
-              <option value="superseded">{t('teamWorkspace.common.reasonSuperseded')}</option>
-              <option value="security">{t('teamWorkspace.common.reasonSecurity')}</option>
-              <option value="policy">{t('teamWorkspace.common.reasonPolicy')}</option>
-              <option value="other">{t('teamWorkspace.common.reasonOther')}</option>
-            </select>
-            <div className="yy-team-radio-group px-0" role="radiogroup">
-              <label className="yy-team-radio-option" data-checked={withdrawMode === 'block-new'}>
-                <input
-                  type="radio"
-                  checked={withdrawMode === 'block-new'}
-                  onChange={() => setWithdrawMode('block-new')}
-                />
-                <span className="yy-team-radio-option__text">
-                  <b>{t('teamWorkspace.resources.withdrawModeBlock')}</b>
-                </span>
-              </label>
-              <label
-                className="yy-team-radio-option"
-                data-checked={withdrawMode === 'security-stop'}
-              >
-                <input
-                  type="radio"
-                  checked={withdrawMode === 'security-stop'}
-                  onChange={() => setWithdrawMode('security-stop')}
-                />
-                <span className="yy-team-radio-option__text">
-                  <b>{t('teamWorkspace.resources.withdrawModeSecurity')}</b>
-                </span>
-              </label>
-            </div>
-            <div className="yy-team-buttons justify-end">
-              <Button size="sm" variant="secondary" onClick={() => setWithdrawing(null)}>
-                {t('teamWorkspace.common.cancel')}
-              </Button>
-              <Button
-                size="sm"
-                disabled={away || busy !== null}
-                onClick={() => void handleWithdraw()}
-              >
-                {t('teamWorkspace.resources.withdrawConfirm')}
-              </Button>
-            </div>
-          </div>
-        </TeamCard>
+          </TeamCard>
+        </>
       )}
 
       <Head title={t('teamWorkspace.resources.listHeading')} />
@@ -639,35 +619,26 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       {t('teamWorkspace.resources.previewTab')}
                     </Button>
                     {canEditOrWithdraw && !res.withdrawn && (
-                      <Button size="sm" variant="secondary" onClick={() => loadIntoEditor(res)}>
+                      <Button size="sm" variant="secondary" onClick={() => compose(res)}>
                         {t('teamWorkspace.resources.editTab')}
                       </Button>
                     )}
-                    {canManageProjectActivation &&
-                      selectedProjectId &&
-                      !res.withdrawn &&
-                      !activeHere && (
-                        <Button
-                          size="sm"
-                          disabled={away || busy !== null}
-                          onClick={() => void handleActivate(res, selectedProjectId)}
-                        >
-                          {t('teamWorkspace.resources.activateBtn')}
-                        </Button>
-                      )}
-                    {canManageProjectActivation &&
-                      selectedProjectId &&
-                      !res.withdrawn &&
-                      activeHere && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={away || busy !== null}
-                          onClick={() => void handleDeactivate(res, selectedProjectId)}
-                        >
-                          {t('teamWorkspace.resources.deactivateBtn')}
-                        </Button>
-                      )}
+                    {canManageProjectActivation && selectedProjectId && !res.withdrawn && (
+                      <Button
+                        size="sm"
+                        variant={activeHere ? 'secondary' : 'primary'}
+                        disabled={away || busy !== null}
+                        onClick={() =>
+                          void (activeHere
+                            ? handleDeactivate(res, selectedProjectId)
+                            : handleActivate(res, selectedProjectId))
+                        }
+                      >
+                        {activeHere
+                          ? t('teamWorkspace.resources.deactivateBtn')
+                          : t('teamWorkspace.resources.activateBtn')}
+                      </Button>
+                    )}
                     {canEditOrWithdraw && !res.withdrawn && (
                       <Button
                         size="sm"
@@ -701,11 +672,29 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       </div>
                     </div>
                   )}
+                {withdrawing?.scope === res.scope &&
+                  withdrawing.resourceId === res.resourceId &&
+                  withdrawing.version === res.version &&
+                  withdrawForm}
               </div>
             )
           })
         )}
       </TeamCard>
+      {!canPublishInScope ? (
+        <p className="yy-team-status-hero__sub mt-3">
+          {selectedProjectId
+            ? t('teamWorkspace.resources.askLead')
+            : t('teamWorkspace.resources.askManager')}
+        </p>
+      ) : (
+        !selectedProjectId &&
+        detail.projects.some((p) => p.myRole === 'lead') && (
+          <p className="yy-team-status-hero__sub mt-3">
+            {t('teamWorkspace.resources.activateHint')}
+          </p>
+        )
+      )}
     </TeamPageLayout>
   )
 }

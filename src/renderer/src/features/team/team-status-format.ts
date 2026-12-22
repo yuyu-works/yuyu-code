@@ -5,7 +5,7 @@ import type {
   InstanceAccountSession,
   SavedInstanceRecord,
 } from '@shared/instances'
-import type { TeamSummary } from '@shared/teams'
+import type { TeamDetailSnapshot, TeamDeviceKind, TeamSummary } from '@shared/teams'
 import type { TeamTranslate, TeamWorkspaceKey, TeamWorkspaceTranslate } from './team-i18n'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
@@ -16,6 +16,63 @@ export function emptyText(
   empty: TeamWorkspaceKey,
 ): string {
   return t(connection === 'online' ? empty : 'teamWorkspace.common.notRead')
+}
+
+/** A person's name, or what they are in the team while the server has given none. */
+export function personName(
+  t: TeamWorkspaceTranslate,
+  { members }: Pick<TeamDetailSnapshot, 'members'>,
+  accountId: string | null,
+  name?: string | null,
+  fallback: TeamWorkspaceKey = 'teamWorkspace.common.personAccount',
+): string {
+  const member = members.find((m) => m.accountId === accountId)
+  const known = name || member?.displayName
+  if (known) return known
+  if (member?.role === 'owner') return t('teamWorkspace.common.personOwner')
+  if (member?.role === 'admin') return t('teamWorkspace.common.personAdmin')
+  return t(fallback)
+}
+
+const DEVICE_KIND_TEXT: Record<TeamDeviceKind, TeamWorkspaceKey> = {
+  computer: 'teamWorkspace.common.deviceComputer',
+  phone: 'teamWorkspace.common.devicePhone',
+  'team-recovery': 'teamWorkspace.common.deviceTeamRecovery',
+  'project-recovery': 'teamWorkspace.common.deviceProjectRecovery',
+  'company-recovery': 'teamWorkspace.common.deviceCompanyRecovery',
+}
+
+export function deviceKindText(t: TeamWorkspaceTranslate, kind: TeamDeviceKind): string {
+  return t(DEVICE_KIND_TEXT[kind])
+}
+
+/** How long a request, a check or an invite still lasts. Null when it is over or not known. */
+export function timeLeftText(
+  t: TeamWorkspaceTranslate,
+  expiresAt: string,
+  now: number,
+): string | null {
+  const ms = Date.parse(expiresAt) - now
+  if (!(ms > 0)) return null
+  const hours = Math.floor(ms / 3_600_000)
+  return hours > 0
+    ? t('teamWorkspace.common.hoursLeft', { count: hours })
+    : t('teamWorkspace.common.minutesLeft', { minutes: Math.ceil(ms / 60_000) })
+}
+
+const DEVICE_STATUS_TEXT: Partial<Record<TeamSummary['myDeviceStatus'], TeamWorkspaceKey>> = {
+  'waiting-approval': 'teamWorkspace.common.statusWaiting',
+  'needs-method4-confirm': 'teamWorkspace.devices.method4Title',
+  'keyring-unavailable': 'teamWorkspace.common.keyringUnavailableTitle',
+  removed: 'teamWorkspace.common.statusRemoved',
+}
+
+/** Where this computer stands with a team that has not let it in, or not all the way. */
+export function ownDeviceText(
+  t: TeamWorkspaceTranslate,
+  { myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>,
+): string {
+  return t(DEVICE_STATUS_TEXT[myDeviceStatus] ?? 'teamWorkspace.common.statusComputerPending')
 }
 
 /** What a team's row says about it. */
@@ -34,7 +91,7 @@ export function teamStatusText(
     case 'locked':
       return t('teamWorkspace.common.statusLocked')
     case 'pending-device':
-      return t('teamWorkspace.common.statusPending')
+      return ownDeviceText(t, team)
     case 'pending-approvals':
       return t('teamWorkspace.nav.pendingApprovals', { count: team.pendingApprovalsCount })
     default:

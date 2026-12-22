@@ -237,6 +237,15 @@ describe('WebTeamManager', () => {
     ).toBe(true)
   })
 
+  it.each([
+    ['owner_device', 'owner_device'],
+    ['forbidden', 'unauthorized'],
+    ['reauth_required', 'unauthorized'],
+  ])('answers a revocation refused with %s with %s', async (error, code) => {
+    const mgr = makeWebManager(async () => new Response(JSON.stringify({ error }), { status: 403 }))
+    expect(await mgr.revokeDevice(teamId, deviceId)).toEqual({ ok: false, code })
+  })
+
   describe('while an answer does not come', () => {
     const answers: Record<string, unknown> = {
       '/teams': { teams: [{ id: teamId, name: 'Pay Team', role: 'owner' }] },

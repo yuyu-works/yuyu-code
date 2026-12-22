@@ -39,6 +39,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { useTeamWorkspaceText } from '@renderer/features/team/team-i18n'
+import { shownMain } from '@renderer/features/team/team-landing'
 import { teamDevicesAttentionCount } from '@renderer/features/team/team-ui-model'
 import {
   MarketplaceSignalMark,
@@ -65,7 +66,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t: trd } = useTranslation('remoteDesktop')
   const { t: tw } = useTeamWorkspaceText()
   const activeTeam = useActiveTeamDetail()
-  const mainKind = useViewStore((s) => (s.settings.open ? null : s.main.kind))
+  const mainKind = useViewStore((s) =>
+    s.settings.open ? null : shownMain(s.main, activeTeam).kind,
+  )
   const labels = {
     newSession: t('nav.newSession'),
     more: t('nav.more'),
@@ -213,15 +216,17 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     const pendingApprovals = activeTeam.summary.pendingApprovalsCount
     const deviceAttention = teamDevicesAttentionCount(activeTeam)
     const teamNav: ShellNavItem[] = [
-      {
-        label: membersLabel,
-        icon: UserGroupIcon,
-        end: pendingApprovals > 0 ? <OverviewBadge waiting={pendingApprovals} /> : undefined,
-      },
-      {
-        label: resourcesLabel,
-        icon: StackStarIcon,
-      },
+      // Someone who is out of the team has nothing left there but the page that says so.
+      ...(activeTeam.summary.myDeviceStatus === 'removed'
+        ? []
+        : [
+            {
+              label: membersLabel,
+              icon: UserGroupIcon,
+              end: pendingApprovals > 0 ? <OverviewBadge waiting={pendingApprovals} /> : undefined,
+            },
+            { label: resourcesLabel, icon: StackStarIcon },
+          ]),
       {
         label: devicesLabel,
         icon: SecurityCheckIcon,

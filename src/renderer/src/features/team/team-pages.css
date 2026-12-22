@@ -655,15 +655,15 @@
   flex: none;
   padding: 10px;
   border-radius: var(--radius);
-  background: var(--bg-app);
+  background: var(--canvas);
   box-shadow: inset 0 0 0 0.5px var(--line-strong);
-  color: var(--ink);
 }
 
+/* Large enough for a phone to read its small squares off the screen. */
 .yy-team-qr-box > svg {
   display: block;
-  width: 132px;
-  height: 132px;
+  width: 200px;
+  height: 200px;
 }
 
 .yy-team-banner {

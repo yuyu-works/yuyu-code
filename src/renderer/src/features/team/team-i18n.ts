@@ -114,6 +114,12 @@ export function formatTeamError(
       return t('teamWorkspace.errors.scope_locked')
     case 'device_limit':
       return t('teamWorkspace.errors.device_limit')
+    case 'too_many_requests':
+      return t('teamWorkspace.errors.too_many_requests')
+    case 'owner_device':
+      return t('teamWorkspace.errors.owner_device')
+    case 'storage_full':
+      return t('teamWorkspace.errors.storage_full')
     case 'validation':
       return t('teamWorkspace.errors.validation')
     case 'needs_server':
