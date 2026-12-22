@@ -21214,6 +21214,7 @@ function primaryPushDeliverableOf(
       kind: 'artifact',
       title: artifact.title.slice(0, 120),
       artifactId: artifact.artifactId,
+      hostId: artifact.hostId,
     }
   }
   const file = deliverables.find(
@@ -21223,6 +21224,7 @@ function primaryPushDeliverableOf(
     return {
       kind: 'file',
       title: file.name.slice(0, 120),
+      hostId: file.hostId,
     }
   }
   return undefined

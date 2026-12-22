@@ -314,6 +314,7 @@ export struct ModelProvidersPage {
           anthropic: this.endpointAnthropic.trim().length > 0 ? this.endpointAnthropic.trim() : undefined,
           openaiChat: this.endpointChat.trim().length > 0 ? this.endpointChat.trim() : undefined,
           openaiResponses: this.endpointResponses.trim().length > 0 ? this.endpointResponses.trim() : undefined,
+          gemini: p.endpoints.gemini,
         },
       });
       this.store.showToast(providersThemesStrings(this.lang).save, '', undefined, 'check');

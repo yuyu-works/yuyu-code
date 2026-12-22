@@ -197,7 +197,9 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
     models: [{ id: 'm1', enabled: true }],
   });
   assert.equal(created?.id, 'p2');
+  assert.deepEqual(calls.at(-1).params.endpoints, { responses: 'https://api.custom.dev/v1/responses' });
   const tested = await testModelProvider(rpc, 'p1', 'm1');
+  assert.deepEqual(calls.at(-1).params, { providerId: 'p1', modelId: 'm1' });
   assert.equal(tested.ok, true);
   await applyModelProviderSync(rpc, 'p1', ['m1'], ['old-m']);
 

@@ -332,16 +332,8 @@ export function buildMcpPreviewParams(text: string): Object {
   return { text };
 }
 
-export function buildMcpAddParams(text: string, choices: McpImportChoice[]): Object {
-  const base = buildMcpImportChoicesParams(choices) as WireObject;
-  return { text, choices: base.choices };
-}
-
-export function buildMcpStopInstanceParams(instanceId: string, serverId?: string): Object {
-  if (serverId !== undefined && serverId.length > 0) {
-    return { serverId, instance: instanceId };
-  }
-  return { id: instanceId };
+export function buildMcpStopInstanceParams(instanceId: string, serverId: string): Object {
+  return { serverId, instance: instanceId };
 }
 
 export function parseMcpCheck(raw: unknown): McpCheck | null {
