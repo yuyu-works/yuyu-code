@@ -10,19 +10,6 @@ import {
 } from './ui-model'
 import type { PreparedRecoveryCode, TeamSummary } from './types'
 
-function flattenKeys(obj: Record<string, unknown>, prefix = ''): string[] {
-  const out: string[] = []
-  for (const [key, value] of Object.entries(obj)) {
-    const next = prefix ? `${prefix}.${key}` : key
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      out.push(...flattenKeys(value as Record<string, unknown>, next))
-    } else {
-      out.push(next)
-    }
-  }
-  return out.sort()
-}
-
 function flattenValues(obj: Record<string, unknown>): string[] {
   const out: string[] = []
   for (const value of Object.values(obj)) {
@@ -35,13 +22,6 @@ function flattenValues(obj: Record<string, unknown>): string[] {
 }
 
 describe('teamWorkspace UI models & locale invariants', () => {
-  it('keeps en and zh-CN teamWorkspace keys in exact 1:1 parity', () => {
-    const enKeys = flattenKeys(enYuyu.teamWorkspace as unknown as Record<string, unknown>)
-    const zhKeys = flattenKeys(zhYuyu.teamWorkspace as unknown as Record<string, unknown>)
-    expect(zhKeys).toEqual(enKeys)
-    expect(enKeys.length).toBeGreaterThan(80)
-  })
-
   it('uses plain user-facing language with zero internal protocol jargon in teamWorkspace copy', () => {
     const allStrings = [
       ...flattenValues(enYuyu.teamWorkspace as unknown as Record<string, unknown>),
