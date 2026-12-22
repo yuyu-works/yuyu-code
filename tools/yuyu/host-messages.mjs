@@ -12,7 +12,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { ROOT, useRendererSources } from './bot-figures/loader.mjs'
 
 useRendererSources()
-const { templateRoots } = await import(`${ROOT}src/shared/message-templates.ts`)
+const { marketFailureTemplates, templateRoots } = await import(
+  `${ROOT}src/shared/message-templates.ts`
+)
 const { brandCatalog, brandResources } = await import(`${ROOT}src/shared/yuyu/brand-text.ts`)
 
 const read = (file) => JSON.parse(readFileSync(`${ROOT}${file}`, 'utf8'))
@@ -32,6 +34,10 @@ const lossy = ['bot_start_failed', 'git_status_failed']
 const extra = Object.entries(read('src/shared/message-templates.json')).filter(
   ([key]) => !lossy.includes(key),
 )
+// The Marketplace's refusals come with the service's code, which the apps look up as
+// `market.code.<code>`. These say only that something failed, where the host's own words say what.
+const vague = ['unexpected', 'invalid', 'failed']
+const marketCodes = Object.entries(marketFailureTemplates).filter(([code]) => !vague.includes(code))
 
 /** Every text under a value of a catalog, by its key path. */
 function* textsOf(key, value) {
@@ -46,7 +52,7 @@ function messages(locale) {
     read(`src/shared/locales/${locale}/${namespace}.json`),
   ])
   const branded = brandResources({ [locale]: Object.fromEntries(catalogs) })[locale]
-  return new Map([
+  const table = new Map([
     ...Object.entries(roots).flatMap(([namespace, keys]) =>
       keys.flatMap((root) => {
         const value = root.split('.').reduce((at, name) => at?.[name], branded[namespace])
@@ -58,6 +64,8 @@ function messages(locale) {
       brandCatalog(Object.fromEntries(extra.map(([key, text]) => [key, text[locale]])), locale),
     ),
   ])
+  for (const [code, key] of marketCodes) table.set(`market.code.${code}`, table.get(key))
+  return table
 }
 
 const texts = Object.entries(LANGUAGES).map(([language, locale]) => [language, messages(locale)])
