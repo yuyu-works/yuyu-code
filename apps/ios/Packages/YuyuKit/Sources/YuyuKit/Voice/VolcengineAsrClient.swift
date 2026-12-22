@@ -468,7 +468,7 @@ private final class HandshakeCaptureDelegate: NSObject, URLSessionWebSocketDeleg
       st.openContinuations.removeAll()
       return list
     }
-    let err =
+    let err: any Error =
       state.withLock { $0.failureError }
       ?? VolcengineAsrError(kind: .network, message: "WebSocket connection timed out")
     for w in waiters {

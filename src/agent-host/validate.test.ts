@@ -1878,6 +1878,17 @@ describe('routine requests', () => {
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
   })
 
+  it('validates the explicit Bot Full access choice on create and update', () => {
+    const routineId = 'r-0123456789ab'
+    expect(
+      posix['routines.create']({ ...draft, botId: 'bot-1', botFullAccess: true }),
+    ).toHaveProperty('botFullAccess', true)
+    const changes = { botFullAccess: false }
+    expect(posix['routines.update']({ routineId, changes })).toEqual({ routineId, changes })
+    rejects(() => posix['routines.create']({ ...draft, botFullAccess: 'true' }))
+    rejects(() => posix['routines.update']({ routineId, changes: { botFullAccess: 1 } }))
+  })
+
   it('validates botId on routine create and update', () => {
     const routineId = 'r-0123456789ab'
     expect(posix['routines.create'](draft)).not.toHaveProperty('botId')
@@ -3408,6 +3419,21 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: '' }))
     rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
+  })
+
+  it('validates sessions.moveQueued and requires an explicit destination or null', () => {
+    const move = posix['sessions.moveQueued']
+    const item = { sessionId: 's', itemId: 'first' }
+    for (const beforeItemId of ['second', null]) {
+      const params = { ...item, beforeItemId }
+      expect(move(params)).toEqual(params)
+    }
+    rejects(() => move(item))
+    for (const beforeItemId of ['', 'x'.repeat(257), 0, false, {}]) {
+      rejects(() => move({ ...item, beforeItemId }))
+    }
+    rejects(() => move({ ...item, sessionId: '', beforeItemId: null }))
+    rejects(() => move({ ...item, itemId: null, beforeItemId: null }))
   })
 
   it("runs only a reply's code block that shows all it runs", () => {
@@ -5865,5 +5891,165 @@ describe('static model provider requests', () => {
     rejects(() => win({ sessionId: 'sess-1', before: -1, from: 0 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: -1 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
+  })
+
+  it('validates optional hostId and sessionId on read-only artifact proxy RPCs', () => {
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(
+      posix['artifacts.read']({ id, version: 2, hostId: 'host-mac', sessionId: 'sess-1' }),
+    ).toEqual({
+      id,
+      version: 2,
+      hostId: 'host-mac',
+      sessionId: 'sess-1',
+    })
+    expect(posix['artifacts.read']({ id, hostId: null })).toEqual({ id, hostId: null })
+    expect(
+      posix['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
+    ).toEqual({
+      id,
+      version: 1,
+      path: 'index.html',
+      hostId: 'host-mac',
+    })
+    expect(posix['artifacts.versions']({ id, hostId: 'host-mac', sessionId: 'sess-1' })).toEqual({
+      id,
+      hostId: 'host-mac',
+      sessionId: 'sess-1',
+    })
+    expect(
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'md',
+        hostId: 'host-mac',
+        sessionId: 'sess-1',
+      }),
+    ).toEqual({
+      id,
+      version: 1,
+      format: 'md',
+      hostId: 'host-mac',
+      sessionId: 'sess-1',
+    })
+    rejects(() => posix['artifacts.read']({ id, hostId: '' }))
+    rejects(() => posix['artifacts.read']({ id, hostId: 'bad\0host' }))
+    rejects(() => posix['artifacts.read']({ id, sessionId: '' }))
+    rejects(() => posix['artifacts.read']({ id, sessionId: 'bad\0sess' }))
+    rejects(() => posix['artifacts.versions']({ id, hostId: 123 }))
+  })
+
+  it('validates bots.setPersonal, bots.reassign, and Bot.routing patches', () => {
+    const setPersonal = posix['bots.setPersonal']
+    expect(setPersonal({ botId: 'bot-aabbcc112233' })).toEqual({ botId: 'bot-aabbcc112233' })
+    expect(setPersonal({ botId: 'bot-aabbcc112233', routingMode: 'confirm' })).toEqual({
+      botId: 'bot-aabbcc112233',
+      routingMode: 'confirm',
+    })
+    expect(setPersonal({ botId: null, routingMode: 'auto' })).toEqual({
+      botId: null,
+      routingMode: 'auto',
+    })
+    rejects(() => setPersonal({}))
+    rejects(() => setPersonal({ botId: 'bad-id' }))
+    rejects(() => setPersonal({ botId: null, routingMode: 'ask' }))
+    rejects(() => setPersonal({ botId: null, extra: true }))
+
+    const reassign = posix['bots.reassign']
+    expect(
+      reassign({
+        requestId: 'req-1',
+        target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+        rememberRule: true,
+        ruleNote: 'Route weekly reports to Weekly Bot.',
+      }),
+    ).toEqual({
+      requestId: 'req-1',
+      target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+      rememberRule: true,
+      ruleNote: 'Route weekly reports to Weekly Bot.',
+    })
+    expect(
+      reassign({
+        handoffId: 'ho-1',
+        target: { kind: 'self', hostId: null, projectPath: '/workspace/app' },
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      target: { kind: 'self', hostId: null, projectPath: '/workspace/app' },
+    })
+    expect(reassign({ handoffId: 'ho-1', target: { kind: 'self' } })).toEqual({
+      handoffId: 'ho-1',
+      target: { kind: 'self' },
+    })
+    rejects(() => reassign({ target: { kind: 'self' } }))
+    rejects(() => reassign({ requestId: 'req-1', handoffId: 'ho-1', target: { kind: 'self' } }))
+    rejects(() => reassign({ requestId: 'req-1', target: { kind: 'bot', botId: 'not-a-bot' } }))
+    rejects(() =>
+      reassign({ requestId: 'req-1', target: { kind: 'self', projectPath: '/bad\0path' } }),
+    )
+    rejects(() => reassign({ requestId: 'req-1', target: { kind: 'self' }, rememberRule: 'yes' }))
+    rejects(() =>
+      reassign({ requestId: 'req-1', target: { kind: 'self' }, ruleNote: 'x'.repeat(201) }),
+    )
+    rejects(() => reassign({ requestId: 'req-1', target: { kind: 'self' }, unknown: 1 }))
+
+    expect(
+      posix['bots.create']({
+        name: 'Triage',
+        handle: 'triage',
+        agentId: 'claude-code',
+        routing: {
+          acceptAutoRoute: true,
+          specialties: ['bug triage', 'release notes'],
+          examples: ['Triage incoming GitHub issues'],
+          defaultTarget: { hostId: null, projectPath: '/work/repo' },
+        },
+      }),
+    ).toMatchObject({
+      routing: {
+        acceptAutoRoute: true,
+        specialties: ['bug triage', 'release notes'],
+        examples: ['Triage incoming GitHub issues'],
+        defaultTarget: { hostId: null, projectPath: '/work/repo' },
+      },
+    })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { routing: null },
+    })
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: { acceptAutoRoute: 'yes' } },
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          routing: { specialties: Array.from({ length: 9 }, (_, i) => `s${i}`) },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          routing: { defaultTarget: { hostId: null, projectPath: '/bad\0path' } },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: { unknownField: true } },
+      }),
+    )
   })
 })

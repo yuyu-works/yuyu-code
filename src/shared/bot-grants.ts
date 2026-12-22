@@ -218,6 +218,27 @@ export function botWorkExecutionLevel(
   return configLevel
 }
 
+/** Both ends of remote dispatch must agree on when a preset may replace the scope gate. */
+export function remoteBotPermissionMode(
+  source: BotRequestSourceKind | undefined,
+  scope: PermissionScope | undefined,
+  mode: WorkflowPermissionMode | null | undefined,
+  requested: BotGrantLevel | null,
+): WorkflowPermissionMode | null {
+  if (!mode || requested === 'read') return null
+  if (source === 'routine') {
+    return scope?.level === 'commands' &&
+      mode === 'full-access' &&
+      (!requested || requested === 'full')
+      ? mode
+      : null
+  }
+  if (source !== 'main' && !(source === 'handoff' && mode === 'full-access')) return null
+  return workflowPermissionOfGrantLevel(
+    minGrantLevel(grantLevelOfWorkflowPermission(mode), requested),
+  )
+}
+
 /** Maps a 4-tier workflow permission mode to the corresponding Bot grant level. */
 export function grantLevelOfWorkflowPermission(mode: WorkflowPermissionMode): BotGrantLevel {
   if (mode === 'full-access') return 'full'

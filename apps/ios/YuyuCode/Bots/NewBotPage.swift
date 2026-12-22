@@ -72,7 +72,8 @@ struct NewBotPage: View {
         step2Form
       }
     }
-    .navigationTitle(step == .chooseStart ? "New Bot" : (name.isEmpty ? "New Bot" : name))
+    .navigationTitle(
+      step == .chooseStart ? String(localized: "New Bot") : (name.isEmpty ? String(localized: "New Bot") : name))
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
       if selectedHostId.isEmpty, let first = targetHost {

@@ -12,13 +12,18 @@ import {
   formatSheetCellValue,
   isTextArtifactMime,
   normalizeArtifactMimeType,
+  parseArtifactPlace,
   parseCanvasDocument,
   parseMarkdown,
   parseSlidesDeck,
   parseWorkbookDocument,
   prepareCanvasFrameHtml,
   resolveArtifactServedPath,
+  resolveCanvasInitialTarget,
   resolveCanvasNoteEndpoints,
+  resolveDocumentTargetBlockIndex,
+  resolveSheetInitialTarget,
+  resolveSlideInitialIndex,
   selectLiveCanvasFrameIndices,
   sheetColumnName,
   SLIDE_DARK_PALETTE,
@@ -53,9 +58,11 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { artifactFrameLoadFailedText } from '../yuyu/YuyuArtifactLinkText';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 // MARK: - 1. Native Document Viewer (`DocumentViewer.swift`)
 
@@ -68,13 +75,19 @@ export struct ArtifactDocumentViewer {
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop showSource: boolean = false;
+  @Prop initialPlace: string = '';
   @State private loading: boolean = true;
   @State private errorText: string = '';
   @State private rawSource: string = '';
   @State private titleHeading: string = '';
   @State private blocks: MarkdownBlock[] = [];
+  @State private anchorBlockIndex: number = -1;
   private scroller: Scroller = new Scroller();
+  private markdownOffsetY: number = 0;
+  private pendingAnchorY: number = -1;
+  private scrolledAnchorKey: string = '';
   onScrollDelta?: (delta: number) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
     void this.loadDoc();
@@ -84,9 +97,18 @@ export struct ArtifactDocumentViewer {
     void this.loadDoc();
   }
 
+  private applyAnchorScroll(): void {
+    if (this.anchorBlockIndex < 0 || this.pendingAnchorY < 0 || this.initialPlace.length === 0) return;
+    if (this.scrolledAnchorKey === this.initialPlace) return;
+    this.scrolledAnchorKey = this.initialPlace;
+    const targetY = Math.max(0, this.markdownOffsetY + this.pendingAnchorY);
+    this.scroller.scrollTo({ xOffset: 0, yOffset: targetY });
+  }
+
   private async loadDoc(): Promise<void> {
     this.loading = true;
     this.errorText = '';
+    this.pendingAnchorY = -1;
     try {
       const targetArt: ArtifactSummary = {
         id: this.art.id,
@@ -104,12 +126,17 @@ export struct ArtifactDocumentViewer {
       const source = utf8Decode(bytes);
       this.rawSource = source;
       const parsed = parseMarkdown(source);
+      const rawTarget = this.initialPlace.length > 0 && this.scrolledAnchorKey !== this.initialPlace
+        ? resolveDocumentTargetBlockIndex(parsed, parseArtifactPlace(this.initialPlace))
+        : null;
       if (parsed.length > 0 && parsed[0].kind === 'heading' && parsed[0].level === 1) {
         this.titleHeading = parsed[0].spans.map((s: MarkdownSpan): string => s.text).join('');
         this.blocks = parsed.slice(1);
+        this.anchorBlockIndex = rawTarget !== null && rawTarget > 0 ? rawTarget - 1 : -1;
       } else {
         this.titleHeading = this.art.title;
         this.blocks = parsed;
+        this.anchorBlockIndex = rawTarget !== null ? rawTarget : -1;
       }
     } catch (err) {
       this.errorText = err instanceof Error ? err.message : String(err);
@@ -157,12 +184,30 @@ export struct ArtifactDocumentViewer {
                   .width('100%')
                   .margin({ bottom: 6 });
               }
-              MarkdownText({
-                blocks: this.blocks,
-                palette: this.palette,
-                language: this.language,
-                textSizeIndex: this.store.textSizeIndex,
-                isDark: this.isDark,
+              Column() {
+                MarkdownText({
+                  blocks: this.blocks,
+                  palette: this.palette,
+                  language: this.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  isDark: this.isDark,
+                  scrollAnchorIndex: this.anchorBlockIndex,
+                  onAnchorPosition: (yOffsetVp: number): void => {
+                    this.pendingAnchorY = yOffsetVp;
+                    this.applyAnchorScroll();
+                  },
+                  onOpenArtifactLink: this.onOpenArtifactLink,
+                });
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .onAreaChange((_oldArea: Area, nextArea: Area): void => {
+                const rawY = nextArea.position.y;
+                const y = typeof rawY === 'number' ? rawY : (typeof rawY === 'string' ? Number(rawY) : NaN);
+                if (Number.isFinite(y)) {
+                  this.markdownOffsetY = y + 12;
+                  this.applyAnchorScroll();
+                }
               });
             }
           }
@@ -197,6 +242,7 @@ export struct ArtifactSlidesViewer {
   @Prop @Watch('onVersionChanged') version: number = 1;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
+  @Prop initialPlace: string = '';
   @State private loading: boolean = true;
   @State private errorText: string = '';
   @State private deck: SlidesDeck | null = null;
@@ -205,6 +251,8 @@ export struct ArtifactSlidesViewer {
   @State private imageUrls: Record<string, string> = {};
   @State private imageRev: number = 0;
   private swiperController: SwiperController = new SwiperController();
+  private thumbScroller: Scroller = new Scroller();
+  private appliedInitialPlace: string = '';
 
   aboutToAppear(): void {
     void this.loadDeck();
@@ -241,7 +289,12 @@ export struct ArtifactSlidesViewer {
         this.errorText = this.language === 'zh-CN' ? '无法读取幻灯片内容' : 'Could not parse slides';
       } else {
         this.deck = parsed;
-        if (this.currentIndex >= parsed.slides.length) this.currentIndex = 0;
+        if (this.initialPlace.length > 0 && this.appliedInitialPlace !== this.initialPlace) {
+          this.appliedInitialPlace = this.initialPlace;
+          this.currentIndex = resolveSlideInitialIndex(parsed, parseArtifactPlace(this.initialPlace));
+        } else if (this.currentIndex >= parsed.slides.length) {
+          this.currentIndex = 0;
+        }
         void this.loadSlideImages(targetArt, parsed);
       }
     } catch (err) {
@@ -512,7 +565,7 @@ export struct ArtifactSlidesViewer {
               } else {
                 Column() {
                   YuyuIcon({ icon: 'artifacts', iconSize: compact ? 14 : 28, tint: pal.muted });
-                  Text(slide.alt ?? slide.image ?? 'Image')
+                  Text(slide.alt ?? slide.image ?? yuyuUiCopy(this.language).imageFallback)
                     .fontSize(compact ? 5 : 12)
                     .fontColor(pal.muted)
                     .margin({ top: 4 })
@@ -628,7 +681,7 @@ export struct ArtifactSlidesViewer {
         }
 
         // Horizontal thumbnail strip
-        Scroll() {
+        Scroll(this.thumbScroller) {
           Row({ space: 8 }) {
             ForEach(this.deck.slides, (slide: SlideItem, idx: number) => {
               Stack({ alignContent: Alignment.BottomStart }) {
@@ -653,7 +706,12 @@ export struct ArtifactSlidesViewer {
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
-        .width('100%');
+        .width('100%')
+        .onAppear((): void => {
+          if (this.currentIndex > 0) {
+            this.thumbScroller.scrollTo({ xOffset: Math.max(0, (this.currentIndex - 1) * 100), yOffset: 0 });
+          }
+        });
       }
       .width('100%').height('100%').backgroundColor(this.palette.desk);
     }
@@ -848,11 +906,13 @@ export struct ArtifactCanvasViewer {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop initialPlace: string = '';
   @State private loading: boolean = true;
   @State private doc: CanvasDocumentModel | null = null;
   @State private activeSheetId: string = '';
   @State private selectedPageIndex: number = 0;
   @State private focusedMode: boolean = false;
+  @State private focusFailed: boolean = false;
   @State private zoomScale: number = 0.28;
   @State private panX: number = 16;
   @State private panY: number = 24;
@@ -864,6 +924,8 @@ export struct ArtifactCanvasViewer {
   private panStartX: number = 0;
   private panStartY: number = 0;
   private fittedSheetId: string = '';
+  private appliedInitialPlace: string = '';
+  private pendingFrameIndex: number = -1;
   private focusRootUrl: string = 'https://' + util.generateRandomUUID() + '.artifact.invalid/';
   private focusWebCtrl: webview.WebviewController = new webview.WebviewController();
   private focusWebAttached: boolean = false;
@@ -927,14 +989,54 @@ export struct ArtifactCanvasViewer {
           notes: [],
         };
       }
-      this.activeSheetId = this.doc?.sheets[0]?.id ?? 'canvas-1';
-      this.fittedSheetId = '';
-      this.fitAll();
+      const place = parseArtifactPlace(this.initialPlace);
+      const target = this.initialPlace.length > 0 && this.appliedInitialPlace !== this.initialPlace
+        ? resolveCanvasInitialTarget(this.doc, place)
+        : null;
+      if (target !== null) {
+        this.appliedInitialPlace = this.initialPlace;
+        this.activeSheetId = target.sheetId;
+        this.selectedPageIndex = target.frameIndex;
+        this.fittedSheetId = '';
+        if (target.fitWholeSheet) {
+          this.pendingFrameIndex = -1;
+          this.fitAll();
+        } else {
+          this.pendingFrameIndex = target.frameIndex;
+          this.fitFrame(target.frameIndex);
+          if (target.focus) {
+            void this.openFocusedFrame(target.frameIndex);
+          }
+        }
+      } else {
+        this.pendingFrameIndex = -1;
+        this.activeSheetId = this.doc?.sheets[0]?.id ?? 'canvas-1';
+        this.fittedSheetId = '';
+        this.fitAll();
+      }
     } catch {
       this.doc = null;
     } finally {
       this.loading = false;
     }
+  }
+
+  private fitFrame(idx: number): void {
+    const pages = this.sheetPages();
+    if (idx < 0 || idx >= pages.length || this.stageW <= 0 || this.stageH <= 0) {
+      this.fitAll();
+      return;
+    }
+    const p = pages[idx];
+    const padX = 24;
+    const padY = 96;
+    const availW = Math.max(120, this.stageW - padX * 2);
+    const availH = Math.max(120, this.stageH - padY * 2);
+    const fitZ = Math.max(0.08, Math.min(1.5, Math.min(availW / Math.max(120, p.width), availH / Math.max(120, p.height))));
+    this.zoomScale = fitZ;
+    this.panX = (this.stageW - p.width * fitZ) / 2 - p.x * fitZ;
+    this.panY = (this.stageH - p.height * fitZ) / 2 - p.y * fitZ;
+    this.fittedSheetId = this.activeSheetId;
   }
 
   private sheetPages(): CanvasPageFrame[] {
@@ -1058,6 +1160,7 @@ export struct ArtifactCanvasViewer {
   private exitFocusedMode(): void {
     this.focusLoadGen++;
     this.focusedMode = false;
+    this.focusFailed = false;
     this.focusedHtml = '';
     this.focusUrl = '';
     this.focusWebAttached = false;
@@ -1072,6 +1175,7 @@ export struct ArtifactCanvasViewer {
     const frame = pages[idx];
     const wasFocused = this.focusedMode;
     this.focusedMode = true;
+    this.focusFailed = false;
     this.focusedHtml = '';
     if (!wasFocused) {
       this.focusWebAttached = false;
@@ -1100,6 +1204,7 @@ export struct ArtifactCanvasViewer {
       if (gen === this.focusLoadGen) {
         this.focusedHtml = '';
         this.focusUrl = '';
+        this.focusFailed = true;
       }
     }
   }
@@ -1146,6 +1251,10 @@ export struct ArtifactCanvasViewer {
                 .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse =>
                   this.interceptFocusRequest(event.request.getRequestUrl()),
                 );
+            } else if (this.focusFailed) {
+              Column() {
+                Text(artifactFrameLoadFailedText(this.language)).fontSize(14).fontColor(this.palette.ink);
+              }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(24);
             } else {
               Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 18 }); }
                 .width('100%').layoutWeight(1).justifyContent(FlexAlign.Center);
@@ -1250,7 +1359,13 @@ export struct ArtifactCanvasViewer {
               this.stageW = w;
               this.stageH = h;
               if (this.fittedSheetId !== this.activeSheetId) {
-                this.fitAll();
+                if (this.pendingFrameIndex >= 0) {
+                  const targetIdx = this.pendingFrameIndex;
+                  this.pendingFrameIndex = -1;
+                  this.fitFrame(targetIdx);
+                } else {
+                  this.fitAll();
+                }
               }
             }
           })
@@ -1289,6 +1404,7 @@ export struct ArtifactCanvasViewer {
                 .onClick((): void => {
                   this.activeSheetId = sh.id;
                   this.selectedPageIndex = 0;
+                  this.pendingFrameIndex = -1;
                   this.exitFocusedMode();
                   this.fittedSheetId = '';
                   this.fitAll();
@@ -1384,12 +1500,18 @@ export struct ArtifactSheetViewer {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop initialPlace: string = '';
   @State private loading: boolean = true;
   @State private errorText: string = '';
   @State private workbook: WorkbookModel | null = null;
   @State private activeSheetIndex: number = 0;
   @State private selectedAddress: string = '';
   @State private selectedCellKey: string = '';
+  private vScroller: Scroller = new Scroller();
+  private hScroller: Scroller = new Scroller();
+  private appliedInitialPlace: string = '';
+  private pendingScrollX: number = -1;
+  private pendingScrollY: number = -1;
 
   aboutToAppear(): void {
     void this.loadWorkbook();
@@ -1425,9 +1547,28 @@ export struct ArtifactSheetViewer {
         this.errorText = this.copy().emptySheet;
       } else {
         this.workbook = parsed;
-        if (this.activeSheetIndex >= parsed.sheets.length) this.activeSheetIndex = 0;
-        this.selectedAddress = '';
-        this.selectedCellKey = '';
+        const target = this.initialPlace.length > 0 && this.appliedInitialPlace !== this.initialPlace
+          ? resolveSheetInitialTarget(parsed, parseArtifactPlace(this.initialPlace))
+          : null;
+        if (target !== null) {
+          this.appliedInitialPlace = this.initialPlace;
+          this.activeSheetIndex = target.sheetIndex;
+          this.selectedAddress = target.address;
+          this.selectedCellKey = target.cellKey;
+          const sheet = parsed.sheets[target.sheetIndex];
+          let xOffset = 0;
+          for (let c = 0; c < target.col; c++) xOffset += this.colWidthPx(sheet, c);
+          let yOffset = 0;
+          for (let r = 0; r < target.row; r++) yOffset += this.rowHeightPx(sheet, r);
+          this.pendingScrollX = xOffset;
+          this.pendingScrollY = yOffset;
+        } else {
+          if (this.activeSheetIndex >= parsed.sheets.length) this.activeSheetIndex = 0;
+          this.selectedAddress = '';
+          this.selectedCellKey = '';
+          this.pendingScrollX = -1;
+          this.pendingScrollY = -1;
+        }
       }
     } catch (err) {
       this.errorText = err instanceof Error ? err.message : String(err);
@@ -1613,8 +1754,8 @@ export struct ArtifactSheetViewer {
         .alignItems(VerticalAlign.Center);
 
         // Scrollable 2D spreadsheet grid
-        Scroll() {
-          Scroll() {
+        Scroll(this.vScroller) {
+          Scroll(this.hScroller) {
             Column({ space: 0 }) {
               // Column header row (A, B, C...)
               Row({ space: 0 }) {
@@ -1684,13 +1825,27 @@ export struct ArtifactSheetViewer {
             .alignItems(HorizontalAlign.Start);
           }
           .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Auto);
+          .scrollBar(BarState.Auto)
+          .onAppear((): void => {
+            if (this.pendingScrollX > 0) {
+              const x = this.pendingScrollX;
+              this.pendingScrollX = -1;
+              this.hScroller.scrollTo({ xOffset: x, yOffset: 0 });
+            }
+          });
         }
         .scrollable(ScrollDirection.Vertical)
         .scrollBar(BarState.Auto)
         .layoutWeight(1)
         .width('100%')
-        .backgroundColor(this.palette.desk);
+        .backgroundColor(this.palette.desk)
+        .onAppear((): void => {
+          if (this.pendingScrollY > 0) {
+            const y = this.pendingScrollY;
+            this.pendingScrollY = -1;
+            this.vScroller.scrollTo({ xOffset: 0, yOffset: y });
+          }
+        });
 
         // Bottom sheet tabs bar
         if ((this.workbook?.sheets.length ?? 0) > 1) {

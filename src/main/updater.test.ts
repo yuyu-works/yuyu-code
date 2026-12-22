@@ -497,4 +497,43 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(dispatchDownloadedCalled).toBe(1)
     expect(dispatchErrorCalled).toBe(0)
   })
+
+  it('makes zero public update or release-notes requests when publicUpdatesAllowed returns false', async () => {
+    let allowPublic = true
+    const fetchReleaseNotes = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+      async () => new Response('[]', { status: 200 }),
+    )
+    const updater = new Updater({
+      settings: makeSettings,
+      appState: makeAppState(),
+      platform: 'win32',
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+      fetchReleaseNotes,
+      publicUpdatesAllowed: () => allowPublic,
+    })
+
+    // First discover an available update while public updates are allowed, then disallow them
+    // (simulating switching into a private company server after an update was already discovered).
+    await updater.check()
+    expect(updater.getStatus().state.kind).toBe('available')
+    allowPublic = false
+    mockState.autoUpdater!.checkForUpdates.mockClear()
+    mockState.autoUpdater!.downloadUpdate.mockClear()
+    fetchReleaseNotes.mockClear()
+
+    await updater.check()
+    await expect(updater.releaseNotes('0.1.82')).rejects.toThrow(/instance policy/i)
+    await expect(updater.releaseNotesRange('0.1.82', { fromVersion: '0.1.80' })).rejects.toThrow(
+      /instance policy/i,
+    )
+    expect(await updater.releaseNotesHighlight('0.1.82', { lang: 'en', theme: 'light' })).toBeNull()
+    await expect(updater.download()).rejects.toThrow(/instance policy/i)
+    updater.startRemoteDownload({ kind: 'remote', deviceId: 'dev-1', deviceName: 'Phone' })
+
+    expect(mockState.autoUpdater!.checkForUpdates).not.toHaveBeenCalled()
+    expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
+    expect(fetchReleaseNotes).not.toHaveBeenCalled()
+  })
 })

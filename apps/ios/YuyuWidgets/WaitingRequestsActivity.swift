@@ -13,38 +13,50 @@ import os
 struct WaitingRequestsActivity: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: WaitingRequestsAttributes.self) { context in
+      let locale = ShownLanguage.syncFromAppGroup()
       let shown = LiveShown(context.state, isStale: context.isStale)
       ActivityCard(shown: shown)
         .padding(EdgeInsets(top: 14, leading: 16, bottom: 15, trailing: 16))
         .environment(\.colorScheme, .dark)
+        .environment(\.locale, locale)
         .activityBackgroundTint(LiveInk.ground)
         .activitySystemActionForegroundColor(.white)
         .widgetURL(shown.url)
     } dynamicIsland: { context in
+      let locale = ShownLanguage.syncFromAppGroup()
       let shown = LiveShown(context.state, isStale: context.isStale)
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           IslandExpandedLeading(shown: shown)
             .environment(\.colorScheme, .dark)
+            .environment(\.locale, locale)
             .padding(.leading, 4)
         }
         DynamicIslandExpandedRegion(.trailing) {
           IslandExpandedTrailing(shown: shown)
             .environment(\.colorScheme, .dark)
+            .environment(\.locale, locale)
             .padding(.trailing, 4)
         }
         DynamicIslandExpandedRegion(.bottom) {
           IslandExpandedBottom(shown: shown)
             .environment(\.colorScheme, .dark)
+            .environment(\.locale, locale)
             .padding(.horizontal, 4)
             .padding(.bottom, 4)
         }
       } compactLeading: {
-        IslandLeading(shown: shown).environment(\.colorScheme, .dark)
+        IslandLeading(shown: shown)
+          .environment(\.colorScheme, .dark)
+          .environment(\.locale, locale)
       } compactTrailing: {
-        IslandTrailing(shown: shown).environment(\.colorScheme, .dark)
+        IslandTrailing(shown: shown)
+          .environment(\.colorScheme, .dark)
+          .environment(\.locale, locale)
       } minimal: {
-        IslandMinimal(shown: shown).environment(\.colorScheme, .dark)
+        IslandMinimal(shown: shown)
+          .environment(\.colorScheme, .dark)
+          .environment(\.locale, locale)
       }
       .widgetURL(shown.url)
       .keylineTint(shown.keylineTint)

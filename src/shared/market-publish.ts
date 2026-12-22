@@ -2,6 +2,8 @@
 // calls the agent host makes through main or the daemon, which alone hold the access token, and
 // the drafts a host keeps of what was not published.
 
+import type { Locale } from './locale'
+
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
   'skill',
@@ -319,7 +321,18 @@ export interface VersionFile {
   sha256: string
 }
 
+/** Detached evidence from the version endpoint. Only the installing host verifies it. */
+export interface MarketPluginReview {
+  indexVersion: number
+  current: string
+  status: string
+  packageSha256: string
+  manifestSha256: string
+  signature: string
+}
+
 export interface MarketVersionFiles {
+  pluginReview?: MarketPluginReview
   files: VersionFile[]
   server?: Record<string, unknown>
 }
@@ -360,7 +373,7 @@ export interface PublishFileData {
 }
 
 /** A call of the Marketplace API that the agent host asks main or the daemon to make. */
-export type MarketCall =
+export type MarketCall = { locale?: Locale } & (
   | { kind: 'publisher' }
   | { kind: 'set-publisher'; handle: string }
   | { kind: 'mine' }
@@ -385,6 +398,7 @@ export type MarketCall =
   | { kind: 'icon'; url: string; preview?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | { kind: 'report'; id: string; message: string }
+)
 
 /** What each call answers; a file's bytes in base64. */
 export interface MarketResults {

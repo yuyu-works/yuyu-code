@@ -12,6 +12,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import {
+  allowsBotFullAccess,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
@@ -779,7 +780,7 @@ export class RoutineTools {
       (view.readRoots && view.readRoots.length > 0
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
-      (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
+      (card.permissionMode ? `, mode ${card.permissionMode}` : '') +
       (view.allowSubsessions ? ', sub-sessions allowed' : '')
     const botPrefix = view.botId
       ? bot
@@ -819,7 +820,7 @@ export class RoutineTools {
         readRoots: view.readRoots ?? [],
         scope: view.scope.level,
         web: view.scope.web,
-        permissionMode: view.permissionMode ?? null,
+        permissionMode: card.permissionMode ?? null,
         allowSubsessions: view.allowSubsessions === true,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
@@ -966,6 +967,11 @@ export class RoutineTools {
     bots?: ReadonlyMap<string, RoutineBotInfo>,
   ): RoutineCardFields {
     const bot = routine.botId ? (bots?.get(routine.botId) ?? null) : null
+    const permissionMode = routine.botId
+      ? allowsBotFullAccess(routine)
+        ? 'full-access'
+        : undefined
+      : routine.permissionMode
     const inherits =
       bot !== null &&
       (routine.inheritBotAgent === true ||
@@ -1006,7 +1012,7 @@ export class RoutineTools {
       model,
       effort,
       scope: routine.scope,
-      ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(routine.allowSubsessions !== undefined
         ? { allowSubsessions: routine.allowSubsessions }
         : {}),
@@ -1314,6 +1320,18 @@ export class RoutineTools {
         ),
       }
     }
+    // Apply the same downgrade to the preview, direct edits and edits confirmed later.
+    if (
+      changes.prompt !== undefined ||
+      changes.projectPath !== undefined ||
+      changes.agentId !== undefined ||
+      changes.inheritBotAgent !== undefined ||
+      changes.options !== undefined ||
+      changes.allowSubsessions !== undefined ||
+      changes.botId !== undefined
+    ) {
+      changes.botFullAccess = false
+    }
     const before = this.cardOf(view, bots)
     const after = this.cardOf(
       {
@@ -1332,9 +1350,9 @@ export class RoutineTools {
       ask: { action: 'update', routineId: view.id, routine: after, before, sessions: null },
       apply: async () => {
         const next = await this.deps.update(view.id, changes)
-        const changed = Object.keys(changes).map((key) =>
-          key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key,
-        )
+        const changed = Object.keys(changes)
+          .filter((key) => key !== 'botFullAccess')
+          .map((key) => (key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key))
         const when =
           next.nextRunAt === null
             ? next.enabled

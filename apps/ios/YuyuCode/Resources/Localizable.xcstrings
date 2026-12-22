@@ -11961,7 +11961,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent Plugins"
+            "value": "智能体插件"
           }
         }
       }
@@ -12816,6 +12816,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部允许一次 (%lld)"
+          }
+        }
+      }
+    },
+    "Allow edits, commands and reads outside the project without asking where the Bot has Full access.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Bot 获得完全访问授权的目标上，允许直接编辑、运行命令和读取项目外的文件。"
           }
         }
       }
@@ -14570,10 +14580,16 @@
     },
     "As kettu:%@": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As yuyu:%@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "作为 kettu:%@"
+            "value": "作为 yuyu:%@"
           }
         }
       }
@@ -14583,13 +14599,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "As kettu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page."
+            "value": "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "作为 kettu:%@ 交给智能体。鱼鱼 Code 保留一份副本，所以文件夹改了要在这个 Skill 的页上点更新。"
+            "value": "作为 yuyu:%@ 交给智能体。鱼鱼 Code 保留一份副本，所以文件夹改了要在这个 Skill 的页上点更新。"
           }
         }
       }
@@ -20397,7 +20413,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Computer use"
+            "value": "电脑操控"
           }
         }
       }
@@ -25427,7 +25443,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "DevTools Protocol"
+            "value": "DevTools 协议"
           }
         }
       }
@@ -27196,6 +27212,16 @@
         }
       }
     },
+    "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。"
+          }
+        }
+      }
+    },
     "Each question runs in a hidden session on %@ with no tools: it can’t read or change files or run commands. It uses your own %@ plan, at most two questions at a time. You can take this back in %@’s Settings › Artifacts.": {
       "localizations": {
         "zh-Hans": {
@@ -27793,7 +27819,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Emoji"
+            "value": "表情符号"
           }
         }
       }
@@ -30141,7 +30167,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Flow"
+            "value": "流程"
           }
         }
       }
@@ -30151,7 +30177,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Flowchart"
+            "value": "流程图"
           }
         }
       }
@@ -31957,7 +31983,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Harness"
+            "value": "运行引擎"
           }
         }
       }
@@ -32537,7 +32563,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hook"
+            "value": "钩子"
           }
         }
       }
@@ -32547,7 +32573,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hooks"
+            "value": "钩子"
           }
         }
       }
@@ -34723,7 +34749,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instructions"
+            "value": "指令"
           }
         }
       }
@@ -40227,7 +40253,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "MCP Registry"
+            "value": "MCP 注册表"
           }
         }
       }
@@ -50005,7 +50031,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pace"
+            "value": "节奏"
           }
         }
       }
@@ -56977,7 +57003,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Responses"
+            "value": "Responses 接口"
           }
         }
       }
@@ -59694,6 +59720,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "分配给此 Bot 的定时任务将按其角色执行并在此汇报结果。"
+          }
+        }
+      }
+    },
+    "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。"
           }
         }
       }
@@ -64259,7 +64295,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Star"
+            "value": "标星"
           }
         }
       }
@@ -64305,7 +64341,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已 Star"
+            "value": "已标星"
           }
         }
       }
@@ -64315,7 +64351,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在 Star…"
+            "value": "正在标星…"
           }
         }
       }
@@ -66539,7 +66575,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "System"
+            "value": "系统提示"
           }
         }
       }
@@ -72137,7 +72173,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Timeline"
+            "value": "时间线"
           }
         }
       }
@@ -82486,7 +82522,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "my-server"
+            "value": "我的服务器"
           }
         }
       }
@@ -82616,7 +82652,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "notes / inbox"
+            "value": "笔记 / 收件箱"
           }
         }
       }
@@ -88284,10 +88320,16 @@
     },
     "Official Relay (Pro)": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Official Relay"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方中继（Pro）"
+            "value": "官方中继"
           }
         }
       }
@@ -88450,10 +88492,16 @@
     },
     "Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefers the official relay on this %@ and falls back automatically if unavailable."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本 %@ 优先使用官方中继（Pro），不可用时自动切换至备用路线。"
+            "value": "本 %@ 优先使用官方中继，不可用时自动切换至备用路线。"
           }
         }
       }
@@ -89270,22 +89318,6 @@
         }
       }
     },
-    "Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Yuyu Code checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上传前，鱼鱼 Code 会检查包含 SKILL.md、plugin.json、workflow.yaml 或 server.json 的文件夹。"
-          }
-        }
-      }
-    },
     "Kettu checks again as you go. You can already see and touch the screen; until the runner is signed, %@ can’t read it.": {
       "localizations": {
         "en": {
@@ -89589,7 +89621,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的所有 Agent"
+            "value": "你的所有智能体"
           }
         }
       }
@@ -89609,7 +89641,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 会按需读取这个技能，不会启动后台进程。"
+            "value": "智能体会按需读取这个 Skill，不会启动后台进程。"
           }
         }
       }
@@ -89639,7 +89671,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当你的请求符合 %@ 的用途时，Agent 会自动加载它。"
+            "value": "当你的请求符合 %@ 的用途时，智能体会自动加载它。"
           }
         }
       }
@@ -89779,7 +89811,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "从 %@ 发布技能、插件、MCP 服务器、工作流或主题。"
+            "value": "从 %@ 发布 Skill、插件、MCP 服务器、工作流或主题。"
           }
         }
       }
@@ -89829,7 +89861,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请 Agent 帮你发布"
+            "value": "请智能体帮你发布"
           }
         }
       }

@@ -18,6 +18,8 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "plugin:kit": "vite build -c tools/yuyu/plugin-kit/vite.config.mjs",
+    "plugin": "node out/plugin-kit/plugin.cjs",
     "dev": "vite build -c vite.viewers.config.mts && electron-vite dev",
     "dev:web": "vite -c vite.web.config.mts",
     "dev:web:hosted": "vite build -c vite.viewers.config.mts && vite -c vite.web.config.mts --mode hosted",

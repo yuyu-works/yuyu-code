@@ -1,6 +1,8 @@
 // The clients' ports, windows' and paired devices': the request/response/event envelope,
 // validation and dispatch.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { isLocale, type Locale } from '@shared/locale'
 import {
   HOST_METHODS,
   REMOVED_PLUGIN_METHODS,
@@ -28,6 +30,12 @@ import { findPlaces, isBinary } from '@shared/remote/places'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+
+// A market request can make several API calls through async services shared by all devices.
+const marketLanguage = new AsyncLocalStorage<Locale>()
+export function marketRequestLocale(): Locale | undefined {
+  return marketLanguage.getStore()
+}
 
 export interface RequestContext {
   portId: string
@@ -656,36 +664,62 @@ export class PortHub {
       logRequest(method, params, deviceId)
       return { outcome: inFlight, shared: true }
     }
-    if (hostRequestLimit(method) === null) return { outcome: run(), shared: false }
+    const limit = hostRequestLimit(method)
+    if (limit === null) return { outcome: run(), shared: false }
     const lane = LIVE_METHODS.has(method) ? load.live : load.normal
     if (lane.running >= lane.limit && lane.waiting.length >= DEVICE_WAITING) {
       return { outcome: Promise.resolve('busy'), shared: false }
     }
-    const outcome = this.slot(lane).then(async (): Promise<Outcome> => {
-      try {
-        return load.closed ? { ok: false, error: PORT_CLOSED } : await run()
-      } finally {
-        if (key !== null) load.shared.delete(key)
-        lane.running--
-        lane.waiting.shift()?.()
-      }
+    const slot = this.slot(lane)
+    const request = slot.ready.then((): Promise<Outcome> | Outcome =>
+      load.closed ? { ok: false, error: PORT_CLOSED } : run(),
+    )
+    // Count queue time too. A phone retrying a stalled read needs a fresh handler even
+    // when the original operation never settles. Only the winning answer releases the slot.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let result = request
+    if (method === 'sessions.snapshot' || method === 'sessions.open') {
+      const expired = new Promise<Outcome>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({
+            ok: false,
+            error: new HostError('unavailable', t('hostError.sessionReadTimeout')),
+          })
+        }, limit)
+        timer.unref()
+      })
+      result = Promise.race([request, expired])
+    }
+    const outcome = result.finally(() => {
+      if (timer) clearTimeout(timer)
+      if (key !== null) load.shared.delete(key)
+      slot.release()
     })
     if (key !== null) load.shared.set(key, outcome)
     return { outcome, shared: false }
   }
 
-  /** Resolves once the lane has a free place, which the request then holds. */
-  private slot(lane: Lane): Promise<void> {
-    if (lane.running < lane.limit) {
+  /** Releasing a queued request removes it without borrowing another request's slot. */
+  private slot(lane: Lane): { ready: Promise<void>; release: () => void } {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const enter = (): void => {
       lane.running++
-      return Promise.resolve()
+      resolve()
     }
-    return new Promise((resolve) =>
-      lane.waiting.push(() => {
-        lane.running++
-        resolve()
-      }),
-    )
+    if (lane.running < lane.limit) enter()
+    else lane.waiting.push(enter)
+    return {
+      ready: promise,
+      release: () => {
+        const waiting = lane.waiting.indexOf(enter)
+        if (waiting !== -1) {
+          lane.waiting.splice(waiting, 1)
+          return
+        }
+        lane.running--
+        lane.waiting.shift()?.()
+      },
+    }
   }
 
   private async dispatch<M extends HostMethod>(
@@ -693,6 +727,19 @@ export class PortHub {
     raw: unknown,
     ctx: RequestContext,
   ): Promise<HostResult<M> | DeviceResult<M>> {
+    let language: Locale | undefined
+    if (
+      method.startsWith('market.') &&
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      'locale' in raw
+    ) {
+      const { locale, ...payload } = raw
+      if (!isLocale(locale)) throw new HostError('invalid_params', 'Invalid Marketplace locale')
+      language = locale
+      raw = payload
+    }
     let params: HostParams<M>
     try {
       params = this.deps.validators[method](raw)
@@ -701,6 +748,7 @@ export class PortHub {
       throw new HostError('invalid_params', (error as Error).message)
     }
     logRequest(method, params, ctx.device?.id ?? null)
-    return this.deps.handlers[method](params, ctx)
+    const handle = () => this.deps.handlers[method](params, ctx)
+    return language ? marketLanguage.run(language, handle) : handle()
   }
 }

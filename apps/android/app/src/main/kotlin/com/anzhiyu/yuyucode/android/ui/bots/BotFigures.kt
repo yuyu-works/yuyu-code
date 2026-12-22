@@ -232,7 +232,7 @@ internal fun BotFigure(
         )
 
     Box(modifier = containerModifier) {
-        if (library != null && figure != null) {
+        if (library != null && figure != null && (!figure.felt || felt != null)) {
             val painter = remember(library, palette, preset, text, felt) {
                 BotFigurePainter(library, palette, text, felt)
             }
@@ -321,6 +321,11 @@ internal object BotFigures {
     var cached: BotFigureLibrary? = null
         private set
     private val felts = ConcurrentHashMap<String, Felt>()
+
+    /** Releases decoded Plush felt bitmaps under memory pressure; disk assets reload on demand. */
+    fun trimMemory() {
+        felts.clear()
+    }
 
     fun load(context: Context): BotFigureLibrary? {
         cached?.let { return it }

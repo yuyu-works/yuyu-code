@@ -41,4 +41,7 @@ export function gather(
   },
 ): Promise<void>
 export function layOutSite(folder: string, version: string, nodePem?: string): Promise<string>
-export function signRelease(folder: string, keys: { pem: string; nodePem: string }): Promise<void>
+export function signRelease(
+  folder: string,
+  keys: { pem: string; nodePem: string; allowLegacyUnkeyedMarket?: boolean },
+): Promise<void>

@@ -2,6 +2,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
+import { parseShownSessions, SESSION_ID_CHARS } from '@shared/front-sessions'
 import { START_MODE_CHARS } from '@shared/agents'
 import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
 import {
@@ -44,7 +45,13 @@ import {
   BOT_MAX_GRANTS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
+  BOT_REASSIGN_RULE_NOTE_CHARS,
   BOT_ROLE_CHARS,
+  BOT_ROUTING_EXAMPLE_CHARS,
+  BOT_ROUTING_MAX_EXAMPLES,
+  BOT_ROUTING_MAX_SPECIALTIES,
+  BOT_ROUTING_PATH_CHARS,
+  BOT_ROUTING_SPECIALTY_CHARS,
   BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
   BOT_WEBHOOK_ID_RE,
@@ -54,6 +61,8 @@ import {
   isBotAuthorizedHost,
   isBotGrant,
   isBotGrantLevel,
+  isBotId,
+  isBotRoutingMode,
   isBotWebhookAuthMode,
   normalizeBotAvatar,
   isBotHandle,
@@ -83,6 +92,10 @@ import {
   type BotHostProjectMode,
   type BotMoveBundle,
   type BotMoveFile,
+  type BotReassignParams,
+  type BotReassignTarget,
+  type BotRoutingProfile,
+  type BotRoutingTarget,
   type BotTargetAccessDecision,
   type BotWebhookInput,
 } from '@shared/bots'
@@ -352,8 +365,6 @@ const PROMPT_ITEMS = 1_000
 const KEPT_SESSIONS = 10_000
 // Sessions one archive or delete may take at once, as a selection in the sidebar can.
 const STAKED_SESSIONS = 10_000
-// The panes a split view shows at most, which a window reports as in front.
-const SHOWN_SESSIONS = 9
 // The Marketplace's search, which the registry matches against server names.
 const MARKET_QUERY_MIN = 3
 const MARKET_QUERY_MAX = 100
@@ -1586,6 +1597,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const botFullAccess = optionalFlag(o, 'botFullAccess')
   const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
@@ -1605,6 +1617,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     scope: routineScope(o.scope),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
+    ...(botFullAccess === undefined ? {} : { botFullAccess }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1625,6 +1638,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'readRoots',
     'botId',
     'inheritBotAgent',
+    'botFullAccess',
     'options',
     'trigger',
     'scope',
@@ -1659,6 +1673,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.inheritBotAgent !== undefined) {
     changes.inheritBotAgent = flag(o, 'inheritBotAgent')
   }
+  if (o.botFullAccess !== undefined) changes.botFullAccess = flag(o, 'botFullAccess')
   if (o.options !== undefined) changes.options = routineOptions(o.options)
   if (o.trigger !== undefined) changes.trigger = routineTrigger(o.trigger)
   if (o.scope !== undefined) changes.scope = routineScope(o.scope)
@@ -1771,6 +1786,111 @@ function grantLevel(value: unknown): BotGrantLevel {
   return value
 }
 
+/** Validates a partial BotRoutingProfile payload from a client. */
+function botRoutingPatch(value: unknown): Partial<BotRoutingProfile> {
+  const o = fields(value)
+  const known = new Set(['acceptAutoRoute', 'specialties', 'examples', 'defaultTarget'])
+  for (const key of Object.keys(o)) {
+    if (!known.has(key)) throw invalidParams(`Unknown routing field "${key}"`)
+  }
+  const out: Partial<BotRoutingProfile> = {}
+  if (o.acceptAutoRoute !== undefined) {
+    out.acceptAutoRoute = flag(o, 'acceptAutoRoute')
+  }
+  if (o.specialties !== undefined) {
+    if (!Array.isArray(o.specialties) || o.specialties.length > BOT_ROUTING_MAX_SPECIALTIES) {
+      throw invalidParams(
+        `specialties must be an array of at most ${BOT_ROUTING_MAX_SPECIALTIES} strings`,
+      )
+    }
+    out.specialties = o.specialties.map((item) => {
+      if (typeof item !== 'string') throw invalidParams('Each specialty must be a string')
+      const clean = item.replace(/\s+/g, ' ').trim()
+      if (!clean || clean.length > BOT_ROUTING_SPECIALTY_CHARS) {
+        throw invalidParams(`Each specialty must be 1 to ${BOT_ROUTING_SPECIALTY_CHARS} characters`)
+      }
+      return clean
+    })
+  }
+  if (o.examples !== undefined) {
+    if (!Array.isArray(o.examples) || o.examples.length > BOT_ROUTING_MAX_EXAMPLES) {
+      throw invalidParams(
+        `examples must be an array of at most ${BOT_ROUTING_MAX_EXAMPLES} strings`,
+      )
+    }
+    out.examples = o.examples.map((item) => {
+      if (typeof item !== 'string') throw invalidParams('Each routing example must be a string')
+      const clean = item.replace(/\s+/g, ' ').trim()
+      if (!clean || clean.length > BOT_ROUTING_EXAMPLE_CHARS) {
+        throw invalidParams(
+          `Each routing example must be 1 to ${BOT_ROUTING_EXAMPLE_CHARS} characters`,
+        )
+      }
+      return clean
+    })
+  }
+  if (o.defaultTarget !== undefined) {
+    if (o.defaultTarget === null) {
+      out.defaultTarget = null
+    } else {
+      const t = fields(o.defaultTarget)
+      for (const key of Object.keys(t)) {
+        if (key !== 'hostId' && key !== 'projectPath') {
+          throw invalidParams(`Unknown defaultTarget field "${key}"`)
+        }
+      }
+      const hostId = t.hostId === null ? null : string(t, 'hostId', ID_CHARS)
+      const projectPath = string(t, 'projectPath', BOT_ROUTING_PATH_CHARS)
+      if (projectPath.includes('\0')) {
+        throw invalidParams('defaultTarget.projectPath must not contain null bytes')
+      }
+      const target: BotRoutingTarget = { hostId, projectPath }
+      out.defaultTarget = target
+    }
+  }
+  return out
+}
+
+/** Validates the destination target of `bots.reassign`. */
+function botReassignTarget(value: unknown): BotReassignTarget {
+  const o = fields(value)
+  if (o.kind === 'bot') {
+    for (const key of Object.keys(o)) {
+      if (key !== 'kind' && key !== 'botId') {
+        throw invalidParams(`Unknown reassign target field "${key}"`)
+      }
+    }
+    const botId = string(o, 'botId', ID_CHARS)
+    if (!isBotId(botId)) throw invalidParams('target.botId must be a valid Bot ID')
+    return { kind: 'bot', botId }
+  }
+  if (o.kind === 'self') {
+    for (const key of Object.keys(o)) {
+      if (key !== 'kind' && key !== 'hostId' && key !== 'projectPath') {
+        throw invalidParams(`Unknown reassign target field "${key}"`)
+      }
+    }
+    const hostId =
+      o.hostId === undefined ? undefined : o.hostId === null ? null : string(o, 'hostId', ID_CHARS)
+    let projectPath: string | null | undefined
+    if (o.projectPath === undefined) {
+      projectPath = undefined
+    } else if (o.projectPath === null) {
+      projectPath = null
+    } else {
+      const raw = boundedText(o, 'projectPath', PATH_CHARS).trim()
+      if (raw.includes('\0')) throw invalidParams('target.projectPath must not contain null bytes')
+      projectPath = raw.length > 0 ? raw : null
+    }
+    return {
+      kind: 'self',
+      ...(hostId !== undefined ? { hostId } : {}),
+      ...(projectPath !== undefined ? { projectPath } : {}),
+    }
+  }
+  throw invalidParams('target.kind must be "bot" or "self"')
+}
+
 /** Validates input parameters for creating a Bot. */
 function botDraft(value: unknown): BotDraft {
   const o = fields(value)
@@ -1866,6 +1986,7 @@ function botDraft(value: unknown): BotDraft {
     ...(limits === undefined ? {} : { limits }),
     ...(roleMarkdown === undefined ? {} : { roleMarkdown }),
     ...(createdBy ? { createdBy } : {}),
+    ...(o.routing === undefined ? {} : { routing: botRoutingPatch(o.routing) }),
   }
 }
 
@@ -1894,6 +2015,7 @@ function botChanges(value: unknown): BotChanges {
     'chatLevel',
     'notify',
     'collab',
+    'routing',
     'showWorkInProjects',
     'syncMode',
   ])
@@ -2036,11 +2158,14 @@ function botChanges(value: unknown): BotChanges {
     }
     changes.syncMode = o.syncMode
   }
+  if (o.routing !== undefined) {
+    changes.routing = o.routing === null ? null : botRoutingPatch(o.routing)
+  }
   return changes
 }
 
 function sessionId(o: Fields): string {
-  return string(o, 'sessionId', ID_CHARS)
+  return string(o, 'sessionId', SESSION_ID_CHARS)
 }
 
 function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
@@ -2145,6 +2270,37 @@ function artifactId(o: Fields): string {
   const value = string(o, 'id', ID_CHARS)
   if (!ARTIFACT_ID.test(value)) throw invalidParams('id is not an artifact id')
   return value
+}
+
+function optionalArtifactProxyScope(o: Fields): { hostId?: string | null; sessionId?: string } {
+  const out: { hostId?: string | null; sessionId?: string } = {}
+  if (o.hostId !== undefined) {
+    if (o.hostId === null) {
+      out.hostId = null
+    } else if (
+      typeof o.hostId === 'string' &&
+      o.hostId.trim().length > 0 &&
+      o.hostId.length <= 128 &&
+      !o.hostId.includes('\0')
+    ) {
+      out.hostId = o.hostId.trim()
+    } else {
+      throw invalidParams('hostId must be null or a non-empty host ID')
+    }
+  }
+  if (o.sessionId !== undefined) {
+    if (
+      typeof o.sessionId === 'string' &&
+      o.sessionId.trim().length > 0 &&
+      o.sessionId.length <= ID_CHARS &&
+      !o.sessionId.includes('\0')
+    ) {
+      out.sessionId = o.sessionId.trim()
+    } else {
+      throw invalidParams('sessionId must be a non-empty session ID')
+    }
+  }
+  return out
 }
 
 function version(o: Fields, key: string): number {
@@ -3934,7 +4090,8 @@ export function createValidators(platform: Platform): Validators {
       let scripts: ProjectScript[] | undefined
       if (o.scripts !== undefined) {
         const checked = validateProjectScripts(o.scripts)
-        if (!checked.ok) throw invalidParams(checked.reason)
+        if (!checked.ok)
+          throw invalidParams(checked.reason, { reason: checked.code, params: checked.params })
         scripts = checked.scripts
       }
       let groupId: string | null | undefined
@@ -4455,18 +4612,9 @@ export function createValidators(platform: Platform): Validators {
     'sessions.watch': session,
     'sessions.unwatch': session,
     'sessions.show': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > SHOWN_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
-      }
-      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
-        throw invalidParams('focused must be a boolean')
-      }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-        ...(o.focused !== undefined ? { focused: o.focused } : {}),
-      }
+      const shown = parseShownSessions(params)
+      if (typeof shown === 'string') throw invalidParams(shown)
+      return shown
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
@@ -4871,11 +5019,13 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.toolStop': (params) => {
       const o = fields(params)
+      const routineAccessRevoked = optionalFlag(o, 'routineAccessRevoked')
       if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {
         throw invalidParams('cascade must be a boolean')
       }
       return {
         sessionId: sessionId(o),
+        ...(routineAccessRevoked ? { routineAccessRevoked } : {}),
         ...(o.cascade !== undefined ? { cascade: o.cascade } : {}),
       }
     },
@@ -4995,6 +5145,13 @@ export function createValidators(platform: Platform): Validators {
         sessionId: sessionId(o),
         itemId: string(o, 'itemId', ID_CHARS),
         ...(o.holdForUndo === true ? { holdForUndo: true } : {}),
+      }
+    },
+    'sessions.moveQueued': (params) => {
+      const o = fields(params)
+      return {
+        ...queueItem(o),
+        beforeItemId: o.beforeItemId === null ? null : string(o, 'beforeItemId', ID_CHARS),
       }
     },
     'sessions.restoreUnqueued': queueItem,
@@ -5180,6 +5337,62 @@ export function createValidators(platform: Platform): Validators {
     'bots.setPaused': (params) => {
       const o = fields(params)
       return { botId: string(o, 'botId', ID_CHARS), paused: flag(o, 'paused') }
+    },
+    'bots.setPersonal': (params) => {
+      const o = fields(params)
+      for (const key of Object.keys(o)) {
+        if (key !== 'botId' && key !== 'routingMode') {
+          throw invalidParams(`Unknown bots.setPersonal field "${key}"`)
+        }
+      }
+      let botId: string | null
+      if (o.botId === null) {
+        botId = null
+      } else {
+        botId = string(o, 'botId', ID_CHARS)
+        if (!isBotId(botId)) throw invalidParams('botId must be null or a valid Bot ID')
+      }
+      if (o.routingMode !== undefined && !isBotRoutingMode(o.routingMode)) {
+        throw invalidParams('routingMode must be "auto" or "confirm"')
+      }
+      return {
+        botId,
+        ...(o.routingMode !== undefined ? { routingMode: o.routingMode } : {}),
+      }
+    },
+    'bots.reassign': (params): BotReassignParams => {
+      const o = fields(params)
+      for (const key of Object.keys(o)) {
+        if (
+          key !== 'requestId' &&
+          key !== 'handoffId' &&
+          key !== 'target' &&
+          key !== 'rememberRule' &&
+          key !== 'ruleNote'
+        ) {
+          throw invalidParams(`Unknown bots.reassign field "${key}"`)
+        }
+      }
+      const hasRequest = o.requestId !== undefined
+      const hasHandoff = o.handoffId !== undefined
+      if (Number(hasRequest) + Number(hasHandoff) !== 1) {
+        throw invalidParams('Provide exactly one of requestId or handoffId')
+      }
+      const requestId = hasRequest ? string(o, 'requestId', ID_CHARS) : undefined
+      const handoffId = hasHandoff ? string(o, 'handoffId', ID_CHARS) : undefined
+      const target = botReassignTarget(o.target)
+      const rememberRule = o.rememberRule === undefined ? undefined : flag(o, 'rememberRule')
+      const ruleNote =
+        o.ruleNote === undefined
+          ? undefined
+          : boundedText(o, 'ruleNote', BOT_REASSIGN_RULE_NOTE_CHARS).trim()
+      return {
+        ...(requestId !== undefined ? { requestId } : {}),
+        ...(handoffId !== undefined ? { handoffId } : {}),
+        target,
+        ...(rememberRule !== undefined ? { rememberRule } : {}),
+        ...(ruleNote ? { ruleNote } : {}),
+      }
     },
     'bots.sendMain': (params) => {
       const o = fields(params)
@@ -6551,6 +6764,7 @@ export function createValidators(platform: Platform): Validators {
       return {
         id: artifactId(o),
         ...(o.version === undefined ? {} : { version: version(o, 'version') }),
+        ...optionalArtifactProxyScope(o),
       }
     },
     'artifacts.file': (params) => {
@@ -6559,7 +6773,12 @@ export function createValidators(platform: Platform): Validators {
       if (typeof path !== 'string' || artifactPathProblem(path) !== null) {
         throw invalidParams("path must be a path of one of the artifact's files")
       }
-      return { id: artifactId(o), version: version(o, 'version'), path }
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        path,
+        ...optionalArtifactProxyScope(o),
+      }
     },
     'artifacts.content': (params) => {
       const o = fields(params)
@@ -6568,7 +6787,13 @@ export function createValidators(platform: Platform): Validators {
         ...(o.version === undefined ? {} : { version: version(o, 'version') }),
       }
     },
-    'artifacts.versions': artifact,
+    'artifacts.versions': (params) => {
+      const o = fields(params)
+      return {
+        id: artifactId(o),
+        ...optionalArtifactProxyScope(o),
+      }
+    },
     'artifacts.changes': (params) => {
       const o = fields(params)
       const from = version(o, 'from')
@@ -6816,6 +7041,7 @@ export function createValidators(platform: Platform): Validators {
         ...(sheet !== undefined && { sheet: sheet as number }),
         // Each result is checked against the version's own formula cells when it is written.
         ...(results !== undefined && { results: results as SheetResults }),
+        ...optionalArtifactProxyScope(o),
       }
     },
     // The host checks the answer's shape as it checks main's.

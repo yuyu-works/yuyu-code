@@ -1,21 +1,12 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
-import type { AttachmentRecord } from './LiveSessions';
+import type { AttachmentRecord, ContentRefItem } from '@yuyu/kit';
+import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftTypes';
+import { isDraftEmpty, serializeDraftForStorage } from './DraftTypes';
+import type { SentMark } from './OptimisticSend';
 
-export interface HeldMessage {
-  id: string;
-  text: string;
-  sending?: boolean;
-  attachments?: AttachmentRecord[];
-}
-
-export interface SessionDraft {
-  text: string;
-  held: HeldMessage[];
-  attachments?: AttachmentRecord[];
-  attachmentHost?: string;
-}
+export type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftTypes';
 
 let storage: preferences.Preferences | undefined;
 let writes: Promise<void> = Promise.resolve();
@@ -34,14 +25,35 @@ function validRecords(records?: AttachmentRecord[]): boolean {
     typeof record.name === 'string' && typeof record.type === 'string'));
 }
 
+function validRefs(refs?: ContentRefItem[]): boolean {
+  return refs === undefined || (Array.isArray(refs) && refs.every((ref: ContentRefItem): boolean =>
+    ref !== null && typeof ref === 'object' && typeof ref.kind === 'string' &&
+    typeof ref.id === 'string' && typeof ref.name === 'string'));
+}
+
+function validSwitch(switchTo?: SessionSwitchPick): boolean {
+  return switchTo === undefined || (switchTo !== null && typeof switchTo === 'object' &&
+    typeof switchTo.agentId === 'string' && switchTo.agentId.length > 0 &&
+    (switchTo.summarize === undefined || typeof switchTo.summarize === 'boolean'));
+}
+
+function validSentMark(mark?: SentMark): boolean {
+  return mark === undefined || (mark !== null && typeof mark === 'object' &&
+    typeof mark.at === 'number' &&
+    (mark.after === undefined || typeof mark.after === 'string') &&
+    (mark.wasEmpty === undefined || typeof mark.wasEmpty === 'boolean'));
+}
+
 export function readDraft(id: string): SessionDraft {
   const encoded = storage?.getSync(id, '');
   if (typeof encoded !== 'string' || encoded.length === 0) return { text: '', held: [] };
   const value = JSON.parse(encoded) as SessionDraft;
   if (typeof value.text !== 'string' || !Array.isArray(value.held) || !validRecords(value.attachments) ||
+    !validSwitch(value.switchTo) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
     value.held.some((message: HeldMessage): boolean => message === null || typeof message !== 'object' ||
-      !validRecords(message.attachments) || typeof message.id !== 'string' || typeof message.text !== 'string' ||
+      !validRecords(message.attachments) || !validRefs(message.refs) || !validSwitch(message.switchTo) ||
+      !validSentMark(message.sent) || typeof message.id !== 'string' || typeof message.text !== 'string' ||
       (message.sending !== undefined && typeof message.sending !== 'boolean'))) {
     throw new Error('Invalid session draft');
   }
@@ -49,8 +61,9 @@ export function readDraft(id: string): SessionDraft {
 }
 
 export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
-  const encoded = JSON.stringify(draft);
-  const empty = draft.text.length === 0 && draft.held.length === 0 && (draft.attachments?.length ?? 0) === 0;
+  const clean = serializeDraftForStorage(draft);
+  const encoded = JSON.stringify(clean);
+  const empty = isDraftEmpty(clean);
   const write = writes.then(async (): Promise<void> => {
     if (storage === undefined) throw new Error('Session draft storage is unavailable');
     if (empty) storage.deleteSync(id);

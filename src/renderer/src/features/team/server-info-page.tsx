@@ -1,0 +1,304 @@
+// Read-only company server information, sign-out, and remove confirmation (Section 8).
+
+import { useCallback, useEffect, useState } from 'react'
+import {
+  ArrowDown01Icon,
+  CheckmarkCircle02Icon,
+  Copy01Icon,
+  ServerStack01Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTeamText } from './team-i18n'
+import { canShow } from '@renderer/app/history'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  removeSavedInstance,
+  signInInstance,
+  signOutInstance,
+  useInstancesStore,
+} from '@renderer/stores/instances'
+import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
+import {
+  Button,
+  FingerprintHex,
+  Head,
+  ServerAsideCards,
+  TeamCard,
+  TeamIcon,
+  TeamItem,
+  TeamLine,
+  TeamMono,
+  TeamPageLayout,
+} from './team-parts'
+import {
+  companyAccountDisplayName,
+  formatShortDate,
+  friendlyIssuerName,
+} from './team-status-format'
+
+export interface ServerInfoPageProps {
+  instanceId: string
+}
+
+export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
+  const { t, i18n } = useTeamText()
+  const snapshot = useInstancesStore((s) => s.snapshot)
+  const instance = snapshot?.instances.find((item) => item.id === instanceId) ?? null
+  const session = instance ? (snapshot?.accounts[instance.id] ?? null) : null
+  const policy = snapshot?.effectivePolicy ?? null
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [copiedFp, setCopiedFp] = useState(false)
+
+  const leave = useCallback(() => {
+    if (useViewStore.getState().history.back.length > 0) {
+      goBack(canShow)
+      return
+    }
+    openNewSession(null, null)
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      event.preventDefault()
+      if (confirmRemove) {
+        setConfirmRemove(false)
+        return
+      }
+      leave()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [confirmRemove, leave])
+
+  if (!instance) {
+    return (
+      <TeamPageLayout
+        backLabel={t('teamInstances.common.back')}
+        onBack={leave}
+        glyph={ServerStack01Icon}
+        title={t('teamInstances.addServer.serverCard')}
+      >
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <p className="yy-team-status-hero__body">{t('teamInstances.home.emptyTitle')}</p>
+          </div>
+        </TeamCard>
+      </TeamPageLayout>
+    )
+  }
+
+  const signedIn = session?.state === 'signed-in'
+  const accountName = companyAccountDisplayName(session, t('teamInstances.account.companyAccount'))
+  const oidc = instance.identityProviders.find((p) => p.type === 'oidc')
+  const loginHost = oidc ? (URL.parse(oidc.issuer)?.host ?? oidc.issuer) : null
+
+  const handleCopyFp = async () => {
+    if (!instance.certificate?.sha256) return
+    try {
+      await navigator.clipboard.writeText(instance.certificate.sha256)
+      setCopiedFp(true)
+      window.setTimeout(() => setCopiedFp(false), 1800)
+    } catch {
+      // Ignore clipboard failures.
+    }
+  }
+
+  const handleRemove = async () => {
+    setRemoving(true)
+    const ok = await removeSavedInstance(instance.id)
+    setRemoving(false)
+    if (ok) {
+      openNewSession(null, null)
+    }
+  }
+
+  return (
+    <TeamPageLayout
+      backLabel={t('teamInstances.common.back')}
+      onBack={leave}
+      glyph={ServerStack01Icon}
+      title={instance.name}
+      state={
+        <span>
+          {signedIn ? t('teamInstances.account.signedIn') : t('teamInstances.account.signedOut')}
+        </span>
+      }
+      tone={signedIn ? 'ok' : undefined}
+      aside={
+        <ServerAsideCards
+          egress={instance.egress}
+          recovery={instance.recovery}
+          allowedModelEndpoints={policy?.allowedModelEndpoints ?? []}
+          allowedGitHosts={policy?.allowedGitHosts ?? []}
+        />
+      }
+    >
+      <Head title={t('teamInstances.addServer.serverCard')} />
+      <TeamCard>
+        <TeamLine title={t('teamInstances.addServer.addressLabel')}>
+          <TeamMono>{instance.origin}</TeamMono>
+        </TeamLine>
+        <TeamLine title={t('teamInstances.addServer.companyLabel')}>
+          <span className="yy-team-val">{instance.name}</span>
+        </TeamLine>
+        {loginHost && (
+          <TeamLine title={t('teamInstances.addServer.signInMethodLabel')}>
+            <span className="yy-team-val">
+              <span>{t('teamInstances.addServer.signInMethodValue')}</span>
+              <TeamMono>{loginHost}</TeamMono>
+            </span>
+          </TeamLine>
+        )}
+      </TeamCard>
+
+      {instance.certificate && (
+        <>
+          <Head title={t('teamInstances.addServer.certTrustedCard')} />
+          <TeamCard>
+            <TeamItem
+              mark={<TeamIcon icon={CheckmarkCircle02Icon} size={20} />}
+              name={
+                instance.certificate.trustedBy === 'system'
+                  ? t('teamInstances.info.certLineSystem')
+                  : t('teamInstances.info.certLine', {
+                      date: formatShortDate(instance.certificate.trustedAt, i18n.language),
+                    })
+              }
+              lines={t('teamInstances.addServer.certTrustedNote', {
+                issuer: friendlyIssuerName(instance.certificate.issuer),
+                date: formatShortDate(instance.certificate.validTo, i18n.language),
+              })}
+            />
+          </TeamCard>
+        </>
+      )}
+
+      <Head title={t('teamInstances.info.accountCard')} />
+      <TeamCard>
+        <TeamLine
+          title={
+            signedIn
+              ? t('teamInstances.info.accountSignedIn', { name: accountName })
+              : t('teamInstances.info.accountSignedOut', { name: accountName })
+          }
+        >
+          {signedIn ? (
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={async () => {
+                await signOutInstance(instance.id)
+                openNewSession(null, null)
+              }}
+            >
+              {t('teamInstances.account.signOut')}
+            </Button>
+          ) : !isWeb ? (
+            <Button size="md" variant="secondary" onClick={() => void signInInstance(instance.id)}>
+              {t('teamInstances.common.signIn')}
+            </Button>
+          ) : (
+            <span className="yy-team-status-hero__sub">
+              {t('teamInstances.addServer.webSignInNote', { server: instance.name })}
+            </span>
+          )}
+        </TeamLine>
+      </TeamCard>
+
+      <TeamCard className="mt-4">
+        <details className="yy-team-details">
+          <summary className="yy-team-details__summary">
+            <span>{t('teamInstances.common.details')}</span>
+            <TeamIcon icon={ArrowDown01Icon} size={14} />
+          </summary>
+          <div className="yy-team-details__rows">
+            <div className="yy-team-details__kv">
+              <span>{t('teamInstances.addServer.detailServerId')}</span>
+              <b>
+                <TeamMono>{instance.id}</TeamMono>
+              </b>
+              {instance.certificate && (
+                <>
+                  <span>{t('teamInstances.addServer.detailIssuer')}</span>
+                  <b>{instance.certificate.issuer}</b>
+                  <span>{t('teamInstances.addServer.detailValid')}</span>
+                  <b>
+                    {formatShortDate(instance.certificate.validFrom, i18n.language)} –{' '}
+                    {formatShortDate(instance.certificate.validTo, i18n.language)}
+                  </b>
+                </>
+              )}
+              <span>{t('teamInstances.addServer.detailMinVersion')}</span>
+              <b>{instance.minimumClientVersion}</b>
+            </div>
+            {!isWeb && instance.certificate?.sha256 && (
+              <div className="yy-team-details__fp">
+                <span className="yy-team-status-hero__sub">
+                  {t('teamInstances.addServer.detailFullFp')}
+                </span>
+                <div className="yy-team-details__fp-row">
+                  <FingerprintHex sha256={instance.certificate.sha256} />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<TeamIcon icon={copiedFp ? Tick02Icon : Copy01Icon} size={14} />}
+                    onClick={() => void handleCopyFp()}
+                  >
+                    {copiedFp ? t('teamInstances.common.copied') : t('teamInstances.common.copy')}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
+      </TeamCard>
+
+      {!instance.managedLocked && (
+        <div className="mt-6">
+          {!confirmRemove ? (
+            <button
+              type="button"
+              className="yy-team-danger-link"
+              onClick={() => setConfirmRemove(true)}
+            >
+              {t('teamInstances.info.removeButton')}
+            </button>
+          ) : (
+            <TeamCard>
+              <div
+                className="yy-team-remove-box"
+                role="alertdialog"
+                aria-labelledby="yy-remove-title"
+              >
+                <b id="yy-remove-title">
+                  {t('teamInstances.info.removeTitle', { server: instance.name })}
+                </b>
+                <p>{t('teamInstances.info.removeBody')}</p>
+                <div className="yy-team-buttons">
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    disabled={removing}
+                    onClick={() => setConfirmRemove(false)}
+                  >
+                    {t('teamInstances.common.cancel')}
+                  </Button>
+                  <Button
+                    size="md"
+                    variant="destructive"
+                    disabled={removing}
+                    onClick={() => void handleRemove()}
+                  >
+                    {t('teamInstances.info.removeConfirm')}
+                  </Button>
+                </div>
+              </div>
+            </TeamCard>
+          )}
+        </div>
+      )}
+    </TeamPageLayout>
+  )
+}

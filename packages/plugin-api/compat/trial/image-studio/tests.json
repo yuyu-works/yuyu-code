@@ -1,0 +1,161 @@
+[
+  {
+    "steps": [
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "initial"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["No images"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "steps": [
+      {
+        "event": "view.action",
+        "payload": {
+          "view": "studio",
+          "params": {},
+          "action": "generate",
+          "values": {
+            "prompt": "Checkerboard"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "notice": "Image saved"
+        },
+        "keys": ["notice"]
+      },
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "loaded"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["Image saved"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "steps": [
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "loading"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["Preparing an image"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "steps": [
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "failure"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["Unable to generate an image"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "steps": [
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "denied"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["Permission denied"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "steps": [
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "full"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["Storage full"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  },
+  {
+    "fixtures": {
+      "legacy": true
+    },
+    "steps": [
+      {
+        "event": "view.data",
+        "payload": {
+          "view": "studio",
+          "params": {
+            "state": "upgrade"
+          },
+          "locale": "en"
+        },
+        "expect": {
+          "scope": ["Upgrade Yuyu Code"]
+        },
+        "keys": ["fields", "scope", "submit"]
+      }
+    ],
+    "posts": 0,
+    "requests": 0
+  }
+]

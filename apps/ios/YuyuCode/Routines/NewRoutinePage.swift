@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// New routine, a pushed page: the name and prompt, where it runs, its schedule on one card, its
 /// permissions and time limit. Create in the bar stays off until there is a prompt; nothing runs,
@@ -103,7 +103,7 @@ struct NewRoutinePage: View {
         RoutineScopeRows(
           scope: draft.scope, projectName: draft.projectPath.map { host?.projectName($0) ?? $0 },
           timeLimitMinutes: draft.timeLimitMinutes,
-          set: { draft.scope = $0 }, setTimeLimit: { draft.timeLimitMinutes = $0 })
+          set: { scope, _ in draft.scope = scope }, setTimeLimit: { draft.timeLimitMinutes = $0 })
       } header: {
         Text("Permissions")
       } footer: {

@@ -97,6 +97,7 @@ export struct OverviewPage {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenBot?: (hostId: string, botId: string) => void;
   onOpenArtifact?: (art: ArtifactSummary) => void;
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenDetail?: (rowId: string, hostId: string) => void;
   onOpenUsage?: () => void;
@@ -518,6 +519,9 @@ export struct OverviewPage {
           onOpenArtifact: (art: ArtifactSummary): void => {
             if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
           },
+          onOpenArtifactLink: (rawUrl: string, hId: string): void => {
+            if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, hId);
+          },
           onOpenUsage: (): void => {
             if (this.onOpenUsage !== undefined) this.onOpenUsage();
           },
@@ -654,6 +658,9 @@ export struct OverviewPage {
             },
             onOpenDocument: (hid: string, artId: string, title: string, ver?: number): void => {
               if (this.onOpenDocument !== undefined) this.onOpenDocument(hid, artId, title, ver);
+            },
+            onOpenArtifactLink: (rawUrl: string, hid: string): void => {
+              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, hid);
             },
             onOpenLink: (url: string): void => {
               if (this.onOpenLink !== undefined) this.onOpenLink(url);
@@ -1006,6 +1013,9 @@ export struct OverviewPage {
         status: 'needs_you',
         fallbackName: this.store.botById(item.botRequest.hostId, item.botRequest.botId)!.name,
         ground: this.palette.card,
+        botHostId: item.botRequest.hostId,
+        botId: item.botRequest.botId,
+        botUpdatedAt: this.store.botById(item.botRequest.hostId, item.botRequest.botId)!.updatedAt,
         palette: this.palette,
         isDark: this.isDark,
         quiet: true,
@@ -1019,6 +1029,9 @@ export struct OverviewPage {
         status: 'idle',
         fallbackName: this.store.botById(item.hostId, item.inboxItem.botId)!.name,
         ground: this.palette.card,
+        botHostId: item.hostId,
+        botId: item.inboxItem.botId,
+        botUpdatedAt: this.store.botById(item.hostId, item.inboxItem.botId)!.updatedAt,
         palette: this.palette,
         isDark: this.isDark,
         quiet: true,

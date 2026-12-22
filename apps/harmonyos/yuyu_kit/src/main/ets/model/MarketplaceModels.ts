@@ -158,6 +158,16 @@ export interface MarketplaceCommunityDirectoryResult {
   error: string | null;
 }
 
+export type MarketplaceAttentionKind =
+  | 'sign_in_expired'
+  | 'connection_error'
+  | 'tools_changed'
+  | 'found_elsewhere'
+  | 'script_disabled'
+  | 'needs_setup'
+  | 'update_needs_approval'
+  | 'needs_approval';
+
 export interface MarketplaceInstalledItem {
   id: string;
   kind: MarketplaceItemKind;
@@ -173,6 +183,7 @@ export interface MarketplaceInstalledItem {
   statusDetail: string | null;
   needsAttention: boolean;
   attentionReason: string | null;
+  attentionKind?: MarketplaceAttentionKind;
   iconDataUrl: string | null;
   locales: Record<string, MarketplaceLocalizedCopy>;
   toolCount: number | null;
@@ -1408,6 +1419,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       let statusDetail: string | null = null;
       let needsAttention = false;
       let attentionReason: string | null = null;
+      let attentionKind: MarketplaceAttentionKind | undefined = undefined;
       let updateVersion: string | null = null;
 
       if (enabled) {
@@ -1416,6 +1428,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
           statusDetail = conn !== null ? asOptionalString(conn['reason']) : null;
           needsAttention = true;
           attentionReason = statusDetail ?? 'Sign-in expired';
+          if (statusDetail === null) attentionKind = 'sign_in_expired';
           attention.mcpAuth++;
         } else if (connState === 'error' || checkState === 'error') {
           status = 'error';
@@ -1423,11 +1436,13 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
             ?? (check !== null ? asOptionalString(check['detail']) ?? asOptionalString(check['reason']) : null);
           needsAttention = true;
           attentionReason = statusDetail ?? 'Connection error';
+          if (statusDetail === null) attentionKind = 'connection_error';
           attention.mcpError++;
         } else if (changedTools > 0) {
           status = 'needs_review';
           needsAttention = true;
           attentionReason = changedTools === 1 ? '1 tool changed' : `${changedTools} tools changed`;
+          attentionKind = 'tools_changed';
           attention.mcpToolsChanged++;
         } else if (connState === 'connected' || checkState === 'connected') {
           status = 'running';
@@ -1471,6 +1486,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         statusDetail,
         needsAttention,
         attentionReason,
+        attentionKind,
         iconDataUrl: null,
         locales: {},
         toolCount: checkTools !== null ? Math.max(0, Math.round(checkTools)) : null,
@@ -1596,6 +1612,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         statusDetail: sourceLabels.length > 0 ? sourceLabels.join(', ') : null,
         needsAttention: true,
         attentionReason: 'Found elsewhere',
+        attentionKind: 'found_elsewhere',
         iconDataUrl: null,
         locales: {},
         toolCount: null,
@@ -1630,6 +1647,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     let status: MarketplaceInstalledStatus = enabled ? 'ready' : 'off';
     let needsAttention = false;
     let attentionReason: string | null = null;
+    let attentionKind: MarketplaceAttentionKind | undefined = undefined;
     let updateVersion: string | null = held !== null ? asOptionalString(held['version']) : null;
 
     if (enabled) {
@@ -1637,16 +1655,19 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         status = 'error';
         needsAttention = true;
         attentionReason = statusLine ?? 'Script disabled';
+        if (statusLine === null) attentionKind = 'script_disabled';
         attention.pluginError++;
       } else if (missingCount > 0) {
         status = 'needs_setup';
         needsAttention = true;
         attentionReason = 'Needs setup';
+        attentionKind = 'needs_setup';
         attention.pluginSetup++;
       } else if (held !== null) {
         status = 'update_available';
         needsAttention = true;
         attentionReason = 'Update needs approval';
+        attentionKind = 'update_needs_approval';
         attention.pluginUpdate++;
       } else if (updateError !== null) {
         status = 'error';
@@ -1678,6 +1699,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       statusDetail: statusLine,
       needsAttention,
       attentionReason,
+      attentionKind,
       iconDataUrl: asSafeIconDataUrl(p['icon']),
       locales: parseMarketplaceLocales(p),
       toolCount: null,
@@ -1799,12 +1821,14 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     let status: MarketplaceInstalledStatus = enabled ? 'ready' : 'off';
     let needsAttention = false;
     let attentionReason: string | null = null;
+    let attentionKind: MarketplaceAttentionKind | undefined = undefined;
     let updateVersion: string | null = null;
 
     if (!approved) {
       status = 'needs_review';
       needsAttention = true;
       attentionReason = 'Needs approval';
+      attentionKind = 'needs_approval';
       attention.workflowApproval++;
     } else if (listingId !== null) {
       installedListingIds.push(listingId);
@@ -1835,6 +1859,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       statusDetail: null,
       needsAttention,
       attentionReason,
+      attentionKind,
       iconDataUrl: null,
       locales,
       toolCount: null,
