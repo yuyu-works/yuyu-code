@@ -940,6 +940,8 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       ['http://s1.corp.example', 'http-not-allowed'],
       ['ftp://s1.corp.example', 'invalid-url'],
       ['{"origin":"https://s1.corp.example"', 'invalid-config'],
+      ['{"origin":', 'invalid-config'],
+      ['"origin":', 'invalid-url'],
       [ACCOUNT_URL, 'official-service'],
       [JSON.stringify({ origin: RELAY_URL }), 'official-service'],
     ] as const
