@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopLift, desktopPicture, overlaps,
+  DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopLift, desktopPicture, desktopTileWidth, overlaps,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -104,6 +104,22 @@ test('a tablet keeps a narrow toolbar in the middle and takes the panel from the
     assert.equal(l.aside, true);
     assert.deepEqual(l.panel, { x: width - 360, y: 0, width: 360, height: l.bar.y });
   }
+});
+
+test('tiles that do not all fit leave half of one at the edge of the panel', () => {
+  for (const panel of [320, 330, 360, 390, 412, 430]) {
+    for (const scale of [0.85, 1, 1.15, 1.3, 2]) {
+      for (let count = 2; count <= 5; count++) {
+        const tile = desktopTileWidth(panel, count, scale);
+        const where = `${count} tiles of ${tile} in ${panel}, text ${scale}`;
+        assert.ok(tile >= 72, where);
+        if (14 + count * (tile + 10) - 10 + 14 <= panel + 0.001) continue;
+        assert.ok(Math.abs((panel - 14) % (tile + 10) - tile / 2) < 0.001, where);
+      }
+    }
+  }
+  assert.equal(desktopTileWidth(390, 3, 1), 80);
+  assert.ok(desktopTileWidth(390, 3, 1.3) > 90);
 });
 
 test('the keyboard leaves the picture its size, and other changes of the window do not', () => {

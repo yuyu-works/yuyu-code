@@ -1,5 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
+import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
+import { DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTileWidth } from '../state/RemoteDesktopLayout';
 import { toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ThemePalette } from '../theme/Palette';
@@ -19,6 +21,7 @@ const PULL_TO_CLOSE: number = 56;
 @Component
 struct DesktopTile {
   @Prop palette: ThemePalette;
+  @Prop wide: number;
   @Prop icon: string;
   @Prop label: string;
   @Prop active: boolean = false;
@@ -40,7 +43,7 @@ struct DesktopTile {
       YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
       Text(this.label).fontSize(12).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontColor(this.ink());
     }
-    .width(80).height(80).padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
+    .width(this.wide).height(80).padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
     .borderRadius(16).backgroundColor(this.ground())
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
     .accessibilityGroup(true).accessibilityText(this.label).accessibilitySelected(this.active)
@@ -89,6 +92,7 @@ export struct RemoteDesktopPanel {
   @Prop language: string;
   @Prop platform: string;
   @Prop aside: boolean;
+  @Prop room: number;
   @Prop bottom: number;
   @Prop motion: number;
   @Prop computer: string;
@@ -116,6 +120,7 @@ export struct RemoteDesktopPanel {
   onQuality: (quality: RemoteDesktopQuality) => void = () => {};
   onRelease: () => void = () => {};
   onClose: () => void = () => {};
+  @StorageProp(SYSTEM_FONT_SCALE_KEY) textScale: number = 1;
   @State private details: boolean = false;
   @State private pull: number = 0;
   private pulling: boolean = false;
@@ -132,6 +137,14 @@ export struct RemoteDesktopPanel {
   private qualities(): string[] {
     const copy = this.copy();
     return [copy.smooth, copy.auto, copy.crisp, copy.native];
+  }
+
+  private tileWidth(): number {
+    let count = 1;
+    if (this.canRotate) count++;
+    if (this.live) count += this.canSwitch ? 2 : 1;
+    if (this.zoomed) count++;
+    return desktopTileWidth(this.room, count, this.textScale);
   }
 
   // Only called by the system PasteButton, after a tap on it.
@@ -203,35 +216,36 @@ export struct RemoteDesktopPanel {
   @Builder
   private Tiles() {
     Scroll(this.tiles) {
-      Row({ space: 10 }) {
+      Row({ space: DESKTOP_TILE_GAP }) {
         DesktopTile({
-          palette: this.palette, icon: 'logout', label: this.copy().disconnect, leaves: true,
+          palette: this.palette, wide: this.tileWidth(), icon: 'logout', label: this.copy().disconnect, leaves: true,
           onTap: (): void => this.onLeave(),
         });
         if (this.canRotate) {
           DesktopTile({
-            palette: this.palette, icon: 'screen-rotate', label: this.copy().rotate,
+            palette: this.palette, wide: this.tileWidth(), icon: 'screen-rotate', label: this.copy().rotate,
             onTap: (): void => this.onRotate(),
           });
         }
         if (this.live) {
           DesktopTile({
-            palette: this.palette, icon: 'eye', label: this.copy().viewOnly, active: !this.control,
-            onTap: (): void => this.onControl(),
+            palette: this.palette, wide: this.tileWidth(), icon: 'eye', label: this.copy().viewOnly,
+            active: !this.control, onTap: (): void => this.onControl(),
           });
         }
         if (this.live && this.canSwitch) {
           DesktopTile({
-            palette: this.palette, icon: 'switch-display', label: this.copy().display,
+            palette: this.palette, wide: this.tileWidth(), icon: 'switch-display', label: this.copy().display,
             onTap: (): void => this.onSwitch(),
           });
         }
         if (this.zoomed) {
           DesktopTile({
-            palette: this.palette, icon: 'fit-screen', label: this.copy().fit, onTap: (): void => this.onFit(),
+            palette: this.palette, wide: this.tileWidth(), icon: 'fit-screen', label: this.copy().fit,
+            onTap: (): void => this.onFit(),
           });
         }
-      }.padding({ left: 14, right: 14 });
+      }.padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
     }
     .width('100%').align(Alignment.Start).margin({ top: 8 })
     .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
@@ -313,7 +327,7 @@ export struct RemoteDesktopPanel {
             if (this.details && this.facts.length > 0) {
               this.Facts();
             }
-          }.width('100%').padding({ left: 14, right: 14 });
+          }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
           this.Tiles();
           Column() {
             Column() {
@@ -330,7 +344,7 @@ export struct RemoteDesktopPanel {
                 onChoose: (index: number): void => this.onQuality(QUALITIES[index]),
               });
             }
-          }.width('100%').padding({ left: 14, right: 14 });
+          }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
         }.width('100%').padding({ top: this.aside ? 12 : 4, bottom: this.bottom + 16 });
       }
       .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None);

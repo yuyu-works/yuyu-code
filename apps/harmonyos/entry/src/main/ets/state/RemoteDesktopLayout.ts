@@ -36,6 +36,8 @@ export const DESKTOP_DISC = 52;
 export const DESKTOP_WHEEL_WIDTH = 28;
 export const DESKTOP_WHEEL_THUMB = 32;
 export const DESKTOP_KEY_ROW = 56;
+export const DESKTOP_PANEL_SIDE = 14;
+export const DESKTOP_TILE_GAP = 10;
 
 const TARGET = 64;
 const WHEEL_WIDTH = 48;
@@ -45,6 +47,8 @@ const BAR_WIDTH = 76;
 const BAR_NARROW = 64;
 const BAR_MAX = 480;
 const PICTURE_GAP = 12;
+const TILE = 80;
+const TILE_LEAST = 72;
 // Around the pointer, so that what it points at stays readable above the keyboard.
 const POINTER_ROOM = 48;
 
@@ -127,6 +131,18 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     sideways, picture, bar, cells, shaded: overlaps(picture, bar), left, right, middle, wheel, panel,
     aside: !phone || sideways,
   };
+}
+
+// Tiles that do not all fit leave half of one at the edge, which tells that there are more. Larger
+// text makes them wider, so that a long word stays whole.
+export function desktopTileWidth(panel: number, count: number, textScale: number): number {
+  const grown = 1 + (clamp(textScale, 1, 1.3) - 1) * 2 / 3;
+  const least = TILE_LEAST * grown;
+  const fit = (panel - 2 * DESKTOP_PANEL_SIDE + DESKTOP_TILE_GAP) / count - DESKTOP_TILE_GAP;
+  if (fit >= least) return Math.min(TILE * grown, fit);
+  const room = panel - DESKTOP_PANEL_SIDE;
+  const whole = Math.max(1, Math.floor((room - least / 2) / (least + DESKTOP_TILE_GAP)));
+  return (room - whole * DESKTOP_TILE_GAP) / (whole + 0.5);
 }
 
 // How far the picture moves up to keep the pointer above the keyboard and its row of keys.

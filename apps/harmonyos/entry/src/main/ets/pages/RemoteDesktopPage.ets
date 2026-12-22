@@ -591,7 +591,7 @@ struct DesktopStage {
   private Panel() {
     RemoteDesktopPanel({
       palette: this.dark, language: this.language, platform: this.platform(), aside: this.plan.aside,
-      bottom: this.plan.sideways ? this.bottom : 0, motion: this.motion(),
+      room: this.plan.panel.width, bottom: this.plan.sideways ? this.bottom : 0, motion: this.motion(),
       computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
       connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
       control: this.info.control, pointer: this.trackpad, buttons: this.buttons, quality: this.info.quality,
