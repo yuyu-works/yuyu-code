@@ -93,7 +93,7 @@ For each new build, increment the version. Minor and patch must each be below 10
 
 ## Sideload an unsigned HAP
 
-For a graphical installer or a build from source, see [Install on a device](../README.md#install-on-a-device).
+For a graphical installer or a build from source, see [Install on a device](../README.en.md#install-on-a-device).
 The following commands are for a Mac with Node.js 24 and `java`, `unzip` and `hdc` on
 `PATH`. Run them from the repository root in an interactive terminal.
 

@@ -11,7 +11,7 @@
 <p>
   <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
   <a href="../../README.md">桌面端</a> &nbsp;·&nbsp;
-  <a href="./README.md">English</a>
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>

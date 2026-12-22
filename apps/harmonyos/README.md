@@ -11,7 +11,7 @@
 <p>
   <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
   <a href="../../README.md">桌面端</a> &nbsp;·&nbsp;
-  <a href="./README.md">English</a>
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>
@@ -19,6 +19,8 @@
 > [!NOTE]
 > **鸿蒙社区预览版**支持 HarmonyOS NEXT 6.1.0（API 23）及以上。不在华为应用市场提供，需开启开发者模式并自行签名安装。也可以直接使用网页版。
 > 远程桌面已随预览版接入，但硬件解码、输入和剪贴板尚未在真机上验证。本版不支持华为推送和 App Linking，配对时请在应用内扫码或粘贴链接。
+
+<a id="install-on-a-device"></a>
 
 ## 在设备上安装
 
