@@ -474,9 +474,15 @@ yet. These fields of it, and no others, go into that preset's entry:
 ```
 
 New session's pet brings it between the two times, in UTC, to those who have no such key and show
-sponsored providers. Whoever has a key is told by YUYU.API alone. The script refuses a letter the app
-would not take, and versions that do not know the field use the rest of the list as ever. The
-bundled `presets.json` never holds one.
+sponsored providers. The script refuses a letter the app would not take, and versions that do not
+know the field use the rest of the list as ever. The bundled `presets.json` never holds one. Before
+putting such a list online:
+
+- Whoever has a key is told by YUYU.API alone, so this has to be the same letter. Under another `id`
+  nobody could take it, and another amount would change once they connect.
+- Everybody can read the list from then on, also before the letter starts.
+- The list does not hear that the credit has run out. To take the letter back before its end, put up
+  the next list without it; apps read the list each hour.
 
 ## Test packages
 
