@@ -76,6 +76,7 @@ struct HomeView: View {
         hiddenBotIds: app.hiddenProjectBotIds
       )
     let empty = isEmpty
+    let companyHome = app.showsCompanyHome
     let treeStates: [String: Bool] =
       isTreeStyle
       ? HomeTreeExpansion.resolve(
@@ -87,11 +88,13 @@ struct HomeView: View {
     let hasVisibleBots = hosts.contains { !$0.bots.isEmpty }
     let hasOnlineHost = hosts.contains { $0.state.isConnected }
     let showBotsInMenu = HomeBotsVisibility.resolve(preference: app.homeShowBots, hasBots: hasVisibleBots)
-    let showBotsSection = HomeBotsVisibility.shouldShowSection(
-      preference: app.homeShowBots,
-      hasBots: hasVisibleBots,
-      hasOnlineHost: hasOnlineHost
-    )
+    let showBotsSection =
+      !companyHome
+      && HomeBotsVisibility.shouldShowSection(
+        preference: app.homeShowBots,
+        hasBots: hasVisibleBots,
+        hasOnlineHost: hasOnlineHost
+      )
     let projectsAllCollapsed: Bool =
       isTreeStyle
       ? (!nonEmptyDisplayed.isEmpty && nonEmptyDisplayed.allSatisfy { treeStates[$0.foldKey] != true })
@@ -111,8 +114,11 @@ struct HomeView: View {
         if inSplitLayout && !splitSidebarDocked {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
-        HomeGreeting(line: greetingLine(nodes: nodes, running: groups.running), chosen: filtered)
-          .padding(.bottom, 4)
+        if !companyHome {
+          if let trouble = app.companyTrouble { CompanyTroubleBanner(trouble: trouble) }
+          HomeGreeting(line: greetingLine(nodes: nodes, running: groups.running), chosen: filtered)
+            .padding(.bottom, 4)
+        }
         if let filtered, filtered.isOffline {
           offline(filtered)
         }
@@ -144,7 +150,9 @@ struct HomeView: View {
             .opacity(filteredOffline ? 0.45 : 1)
             .moveDisabled(true)
         }
-        if empty {
+        if companyHome {
+          CompanyHome()
+        } else if empty {
           HomeEmpty()
         } else {
           HomeProjectsSectionBar(
@@ -183,6 +191,7 @@ struct HomeView: View {
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
     .contentMargins(.bottom, 24, for: .scrollContent)
+    .fadesInAfterSwitch()
     .modifier(HomeBars())
     .onChange(of: app.hostFilter) { draggingProjectId = nil }
     .onChange(of: app.homeProjectLayout) { draggingProjectId = nil }

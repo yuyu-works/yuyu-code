@@ -3934,6 +3934,11 @@ export interface HostContract {
   }
   'sessions.settle': { params: { sessionId: string; settled: boolean }; result: void }
   /**
+   * Shows a sub-session at the top level, on its own from then on, or with `topLevel: false` puts
+   * it back under the parent it left. The link to the session that started it stays either way.
+   */
+  'sessions.setTopLevel': { params: { sessionId: string; topLevel: boolean }; result: void }
+  /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
    */
@@ -5269,6 +5274,7 @@ export const HOST_METHODS = [
   'sessions.close',
   'sessions.pin',
   'sessions.settle',
+  'sessions.setTopLevel',
   'sessions.archive',
   'sessions.archiveCompletedSubsessions',
   'sessions.unarchive',

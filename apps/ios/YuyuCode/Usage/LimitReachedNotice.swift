@@ -17,10 +17,7 @@ struct LimitReachedNotice: View {
       ?? session.config.first { $0.category == .model }
       ?? ConfigOption.modelOption(nil, value: model.summary?.model)
     let agent = model.host.agents.first { $0.id == session.agentId }
-    let reached =
-      agent.map(model.host.planLimits)?.holding(option).filter {
-        $0.isReached(now: now) || ($0.state == .reached && $0.resetsAt == nil)
-      } ?? []
+    let reached = agent.map(model.host.planLimits)?.holding(option).filter { $0.isReached(now: now) } ?? []
     return reached.max { ($0.resetsAt ?? .infinity) < ($1.resetsAt ?? .infinity) }
   }
 

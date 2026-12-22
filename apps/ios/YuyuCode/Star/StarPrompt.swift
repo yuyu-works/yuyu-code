@@ -71,8 +71,9 @@ final class StarPrompt {
   }
 
   /// The card and New session's line show: after enough use, until starred, opened or closed, and
-  /// while they thank for a star made here.
+  /// while they thank for a star made here. Never shown on private internal-egress instances.
   func shown(_ app: AppModel) -> Bool {
+    guard app.instancePolicy.allowsPublicLinks else { return false }
     if thanking { return true }
     #if DEBUG
       if galleryShown && !record.dismissed && !starred(app) { return true }
@@ -93,6 +94,7 @@ final class StarPrompt {
 
   /// Asks the online computers that have not said yet whether their GitHub CLI can star.
   func refresh(_ app: AppModel) async {
+    guard app.instancePolicy.allowsPublicLinks else { return }
     for host in app.hosts where host.state.isConnected && host.star == nil {
       await host.readStar()
     }

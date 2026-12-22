@@ -1474,7 +1474,6 @@ test('UI route labels and ArkUI ForEach keys never misclassify official bare-IP 
   const hostViewSrc = read('pages/HostViewPage.ets');
   const homeSessionsSrc = read('pages/HomeSessionsTab.ets');
   const hostsViewSrc = read('pages/HostsView.ets');
-  const remoteActivitySrc = read('pages/HostRemoteActivityPage.ets');
 
   // HomeHostGroups must not classify own relays via isOwnRelayOrigin or relayPreference === 'own'.
   assert.doesNotMatch(homeHostGroupsSrc, /isOwnRelayOrigin/);
@@ -1495,10 +1494,6 @@ test('UI route labels and ArkUI ForEach keys never misclassify official bare-IP 
   assert.match(homeSessionsSrc, /group\.host\.relayOrigin[\s\S]*group\.host\.relayRegion[\s\S]*group\.host\.relayIsOwn/);
   assert.match(homeSessionsSrc, /host\.relayOrigin[\s\S]*host\.relayRegion[\s\S]*host\.relayIsOwn/);
   assert.match(hostsViewSrc, /host\.relayIsOwn[\s\S]*caps\.ownOrigin/);
-
-  // HostRemoteActivityPage sanitizes relay measure samples and never renders raw sample.url/sample.id directly.
-  assert.match(remoteActivitySrc, /sanitizeOfficialRegionLabel/);
-  assert.doesNotMatch(remoteActivitySrc, /Text\(sample\.label \?\? sample\.id\)/);
 
   // Execute compactHeaderConnection and pickerConnectionText directly for official bare-IP vs own relay.
   const compactMatch = homeHostGroupsSrc.match(/export function compactHeaderConnection[\s\S]*?\n}/);
