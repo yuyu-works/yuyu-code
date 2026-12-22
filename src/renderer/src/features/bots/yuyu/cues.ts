@@ -33,7 +33,7 @@ const ANSWERS: Partial<Record<Cue, Act>> = {
 const GREETING: Act = { move: 'hop', mood: 'happy', ms: 1100 }
 /** When it has nothing better to do than to read along. */
 const READS: ReadonlySet<FigureState> = new Set(['idle', 'unread', 'needs'])
-/** A request is told of a moment before its card is drawn. */
+/** A request is told of a moment before the chat has a row for its card. */
 const CARD_MS = 120
 const NAP_MS = 60_000
 const GREET_MS = 300
@@ -91,6 +91,9 @@ export function useFigureCues(
       window.clearTimeout(timer)
       if (quiet) {
         timer = window.setTimeout(() => actor.act({ mood: 'asleep' }), NAP_MS)
+      } else if (actor.drowsy && actor.offscreen) {
+        // A greeting nobody sees would play once it is scrolled back to.
+        actor.act()
       } else if (actor.drowsy) {
         // Once in front the Bot counts as read, and that change of state must not end this.
         actor.act({ mood: 'asleep', through: true })

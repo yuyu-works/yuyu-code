@@ -46,11 +46,16 @@ const AGREED =
 export function wentAhead(sessionId: string, entryId: string): boolean {
   const entry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
   if (!entry) return false
+  // A server command has an outcome only once it has run.
+  if (entry.kind === 'ssh_exec' && !entry.outcome) {
+    return entry.phase === 'canary_running' || entry.phase === 'rolling'
+  }
   const answer =
     ('permissionResult' in entry && entry.permissionResult) ||
     ('decision' in entry && entry.decision) ||
     ('outcome' in entry && entry.outcome) ||
-    ('state' in entry && entry.state) ||
+    // Only a channel reply's: the state of a form is what the user filled in.
+    (entry.kind === 'bot_channel_reply' && entry.state) ||
     ('status' in entry && entry.status)
   const word =
     typeof answer !== 'object' || answer === null

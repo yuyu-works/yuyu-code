@@ -17,7 +17,7 @@ const TYPING_MS = 2200
 // A thank-you opens a clause or closes the message. A message about one, such as to write a
 // thank-you note, has it elsewhere or in quotes.
 const OPENS =
-  /(?:^|[,.!?;:~\n，。！？；：～])\s*(?:(?:thanks|thank you|thx)\b|谢谢|謝謝|多谢|多謝|谢啦|谢了|感谢(?!信)|感謝(?!信))/iu
+  /(?:^|[,.!?;:~\n，。！？；：～])[^\S\n]*(?:(?:thanks|thank you|thx)\b|谢谢|謝謝|多谢|多謝|谢啦|谢了|感谢(?!信)|感謝(?!信))/iu
 const CLOSES =
   /(?:thanks|thank you|谢谢|謝謝)[你您啦了哦呀]*[\s.!~。！～…\p{Extended_Pictographic}]*$/iu
 
@@ -150,10 +150,12 @@ export function botScene({
       }
     },
     composer: () => composer,
-    // What waits elsewhere, as in another chat, is listed beside this one.
+    // Some kinds of card load on first use, but the chat has a row for each from the start. What
+    // waits elsewhere, as in another chat, is listed beside this one.
     card() {
       const id = sessionId && firstWaiting(sessionId)
-      const card = id && page.querySelector(`[data-entry-id="${CSS.escape(id)}"]`)
+      const at = id && CSS.escape(id)
+      const card = at && page.querySelector(`[data-entry-id="${at}"], [data-message-id="${at}"]`)
       return card || document.querySelector('[data-bot-needs-you]')
     },
   }
