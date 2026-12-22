@@ -11,6 +11,7 @@ import {
   lead,
   objectKey,
   recipientIDs,
+  withRole,
   type State,
 } from '../team-crypto/chain'
 import { sealEnvelope } from '../team-crypto/envelope'
@@ -360,7 +361,7 @@ export async function buildTeamAddMemberAndDeviceCommit(params: {
   const epochKey = randomBytes(32)
   const recipients = computeNextRecipients(params.state, params.state, (draft) => {
     if (!alreadyMember) {
-      draft.members.set(memberHex, { role: 2, since: params.state.head![0] + 1, epoch: nextEpoch })
+      draft.members.set(memberHex, withRole(draft, undefined, 2, params.state.head![0] + 1))
     }
     draft.devices.set(newDevHex, {
       ...params.memberDevice,
@@ -916,7 +917,7 @@ export async function buildProjectGenesisCommits(params: {
   try {
     const epochKey = randomBytes(32)
     const recipients = computeNextRecipients(base, params.teamState, (draft) => {
-      draft.members.set(creatorHex, { role: 1, since: params.teamState.head![0], epoch: 1 })
+      draft.members.set(creatorHex, withRole(draft, undefined, 1, params.teamState.head![0]))
       if (kind4) {
         draft.devices.set(bytesToHex(deviceID(kind4)), {
           sign: kind4.sign,
@@ -1029,11 +1030,7 @@ export async function buildProjectMemberGrantOrRoleCommit(params: {
     epochKey = randomBytes(32)
     const nextEpoch = params.projectState.epoch + 1
     const recipients = computeNextRecipients(params.projectState, params.teamState, (draft) => {
-      draft.members.set(targetHex, {
-        role: roleCode,
-        since: existing?.since ?? params.teamState.head![0],
-        epoch: existing?.epoch ?? nextEpoch,
-      })
+      draft.members.set(targetHex, withRole(draft, existing, roleCode, params.teamState.head![0]))
       if (revokeKind4 && activeKind4) {
         draft.devices.set(activeKind4[0], { ...activeKind4[1], revoked: true })
       }
@@ -1318,7 +1315,7 @@ export async function buildProjectEmptyRecoveryBatchCommit(params: {
     const epochKey = randomBytes(32)
     const recipients = computeNextRecipients(params.projectState, params.teamState, (draft) => {
       for (const idHex of departed) draft.members.delete(idHex)
-      draft.members.set(newLeadHex, { role: 1, since: params.teamState.head![0], epoch: nextEpoch })
+      draft.members.set(newLeadHex, withRole(draft, undefined, 1, params.teamState.head![0]))
       const oldRec = draft.devices.get(kind4Hex)
       if (oldRec) draft.devices.set(kind4Hex, { ...oldRec, revoked: true })
     })

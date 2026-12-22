@@ -297,9 +297,8 @@ export function receiveTaskEvent(
 }
 
 /**
- * Whether whoever took a verified step could still take it with the newest states of both chains.
- * Having left and joined again since counts as having lost the right. A membership only knows the
- * team's head it began at, so this misses who left and came back while the team's chain stood still.
+ * Whether whoever took a verified step could still take it with the newest states of both chains. It
+ * has to be the same stay in the team and the project as at the heads the step names.
  */
 export function taskAuthorStillValid(state: State, team: State, event: TaskEvent) {
   if (
@@ -310,13 +309,15 @@ export function taskAuthorStillValid(state: State, team: State, event: TaskEvent
     !equalBytes(team.team, state.team)
   )
     return false
-  const at = event.teamHead[0]
+  const [teamSeq] = event.teamHead
+  const [seq] = event.projectHead
   const d = team.devices.get(hex(event.author))
-  if (!d || d.revoked || d.kind > (desktopOnly(event.action) ? 1 : 2) || d.added > at) return false
-  if (!active(state, team, d.account)) return false
-  if (team.members.get(d.account)!.since > at || state.members.get(d.account)!.since > at)
+  if (!d || d.revoked || d.kind > (desktopOnly(event.action) ? 1 : 2) || d.added > teamSeq)
     return false
-  return !leadOnly(event) || lead(state, team, d.account)
+  if (!active(state, team, d.account)) return false
+  const { role, added } = state.members.get(d.account)!
+  if (team.members.get(d.account)!.since > teamSeq || added > seq) return false
+  return !leadOnly(event) || role === 1
 }
 
 function parseTaskHeader(raw: Uint8Array) {

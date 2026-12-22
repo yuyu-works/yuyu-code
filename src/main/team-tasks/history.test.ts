@@ -192,10 +192,9 @@ describe('the signed steps of a task', () => {
     expect(chain.lost()).toEqual([])
     await own.setRole('ben', 'member')
     expect(chain.lost()).toEqual([assign])
-    // Whoever left and came back is not who gave the task its words.
     await own.leaveProject('cat')
     expect(chain.lost()).toEqual([create, assign])
-    await own.joinTeam('dan')
+    // Coming back does not bring back the right to what was signed before.
     await own.setRole('cat', 'member')
     expect(chain.lost()).toEqual([create, assign])
     const { digest } = chain.history!.content

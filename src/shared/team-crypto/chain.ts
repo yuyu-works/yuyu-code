@@ -20,7 +20,12 @@ import {
 } from './suite'
 
 type Device = Keys & { kind: number; account: string; revoked: boolean; added: number }
-type Member = { role: number; since: number; epoch: number }
+/**
+ * One stay in a team or project: whoever leaves and comes back begins a new one. `since` is the
+ * team's sequence number it rests on and `epoch` the first key it gets. `added` counts in the chain
+ * itself: the commit that began the stay.
+ */
+type Member = { role: number; since: number; epoch: number; added: number }
 export type Publication = {
   type: number
   id: Uint8Array
@@ -57,6 +62,10 @@ export function initial(scope: Scope, mode: 1 | 2): State {
     recipients: [],
     publications: new Map(),
   }
+}
+/** A membership once the next commit gives it a role. Without one before, a new stay begins. */
+export function withRole(s: State, before: Member | undefined, role: number, since: number) {
+  return { since, epoch: s.epoch + 1, added: s.head ? s.head[0] + 1 : 0, ...before, role }
 }
 export function active(s: State, t: State, id: string) {
   const m = s.members.get(id),
@@ -323,12 +332,12 @@ export function apply(b: State, record: Signed, team?: State): State {
       case 1:
       case 21:
         check(!c.seq && !i, 'invalid_commit')
-        n.members.set(id, { role: 1, since, epoch: 1 })
+        n.members.set(id, withRole(b, undefined, 1, since))
         rotate = true
         break
       case 2:
         check(admin && !m, 'commit_forbidden')
-        n.members.set(id, { role: 2, since, epoch: b.epoch + 1 })
+        n.members.set(id, withRole(b, undefined, 2, since))
         rotate = true
         break
       case 3:
@@ -341,13 +350,13 @@ export function apply(b: State, record: Signed, team?: State): State {
         break
       case 4:
         check(owner && m && id !== b.owner && m.role !== o.role, 'commit_forbidden')
-        n.members.set(id, { ...m, role: o.role })
+        n.members.set(id, withRole(b, m, o.role, since))
         rotate ||= o.role === 2
         break
       case 5:
         check(m, 'invalid_commit')
-        n.members.set(b.owner, { ...b.members.get(b.owner)!, role: 2 })
-        n.members.set(id, { ...m, role: 1 })
+        n.members.set(b.owner, withRole(b, b.members.get(b.owner), 2, since))
+        n.members.set(id, withRole(b, m, 1, since))
         n.owner = id
         rotate = true
         break
@@ -417,11 +426,7 @@ export function apply(b: State, record: Signed, team?: State): State {
               ((owner && m) || d.kind === 5 || (d.kind === 4 && empty && t.recovery === 1))),
           'commit_forbidden',
         )
-        n.members.set(id, {
-          role: o.role,
-          since: m?.since ?? since,
-          epoch: m?.epoch ?? b.epoch + 1,
-        })
+        n.members.set(id, withRole(b, m, o.role, since))
         rotate ||= !m || o.role === 2
         break
       }

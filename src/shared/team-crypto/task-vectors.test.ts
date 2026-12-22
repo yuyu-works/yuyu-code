@@ -15,8 +15,20 @@ import {
   verifyExecAuth,
   type RepoBaseline,
 } from './attempts'
-import { bytes, check, decode, encode, fields, map, ProtocolError, uint, type Value } from './cbor'
+import {
+  bytes,
+  check,
+  decode,
+  encode,
+  fields,
+  list,
+  map,
+  ProtocolError,
+  uint,
+  type Value,
+} from './cbor'
 import { apply, initial, type State } from './chain'
+import { parseCommit } from './commit'
 import { encryptObject, objectDigest, wrapAAD, wrapDEK } from './object'
 import {
   compare,
@@ -48,7 +60,7 @@ function load(file: string, checksum: string) {
   })
   return JSON.parse(source.toString('utf8')) as Vector[]
 }
-const tasks = load('tasks.json', 'df1870e31b646a1a9ad6141ae7cdc35246d3499bf7d001db7df97790544f5638')
+const tasks = load('tasks.json', '863adb12b8f30957f2d3f6ab08df269139cbce9c7e733ca438a4e5912213166f')
 const attempts = load(
   'attempts.json',
   'e4a7ce0e9029e46ae8e4675bfe82317e728ea57b812eedab9b74426bfe6c606f',
@@ -269,6 +281,21 @@ const baselines: Record<string, RepoBaseline[]> = {
   repo_baseline_empty: [],
 }
 
+/** Both chains once the commits a row brings along are applied. */
+function continued(i: Data) {
+  const commits = (key: string) =>
+    (i[key] ? list(decode(raw(i[key]))) : []).map((record) => parseSigned(encode(record)))
+  const teams = [team]
+  for (const record of commits('teamCommits')) teams.push(apply(teams.at(-1)!, record))
+  let state = project
+  for (const record of commits('projectCommits')) {
+    const [seq] = parseCommit(record.body).teamHead!
+    const named = teams.find(({ head }) => head![0] === seq)
+    state = apply(state, record, named)
+  }
+  return { state, newestTeam: teams.at(-1)! }
+}
+
 function previous(e: TaskEvent, hash?: string): Head | undefined {
   if (e.seq === 1) return undefined
   const before = e.seq === 2 ? 'task_event_create_member_ok' : 'task_event_assign_lead_ok'
@@ -304,16 +331,13 @@ function run({ name, kind, input: i, output: o = {} }: Vector) {
     case 'taskEventFormat':
       parseTaskEvent(read('raw'))
       break
-    case 'taskAuthority':
-      check(
-        taskAuthorStillValid(
-          i.case === 'after_demote' ? demoted : project,
-          team,
-          parseTaskEvent(read('event')),
-        ),
-        'commit_forbidden',
-      )
+    case 'taskAuthority': {
+      const { state, newestTeam } = continued(i)
+      const newest = i.case === 'after_demote' ? demoted : state
+      const event = parseTaskEvent(read('event'))
+      check(taskAuthorStillValid(newest, newestTeam, event), 'commit_forbidden')
       break
+    }
     case 'taskReceipt': {
       const m = map(decode(read('receipt')), [0, 1, 2, 3, 4, 5])
       const scope = {
