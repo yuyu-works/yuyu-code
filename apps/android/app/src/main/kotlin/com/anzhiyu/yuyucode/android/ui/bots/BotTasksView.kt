@@ -93,7 +93,6 @@ import com.anzhiyu.yuyucode.kit.model.groupDoneByDay
 import com.anzhiyu.yuyucode.kit.model.isCutOff
 import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.notDoneBuckets
-import com.anzhiyu.yuyucode.kit.model.oneLineError
 import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
 
 // ============================================================================
@@ -909,7 +908,7 @@ private fun BotTaskRequestRow(
                     val detailLine = when {
                         interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
-                        !req.shownError.isNullOrBlank() -> req.shownError!!
+                        !req.failureLine.isNullOrBlank() -> req.failureLine!!
                         !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
                         else -> null
                     }
@@ -919,7 +918,7 @@ private fun BotTaskRequestRow(
                             style = YuyuType.tag,
                             color = when {
                                 interrupted -> colors.att
-                                !req.shownError.isNullOrBlank() -> colors.dangerStrong
+                                !req.failureLine.isNullOrBlank() -> colors.dangerStrong
                                 else -> colors.ink2
                             },
                             maxLines = 1,
@@ -935,9 +934,17 @@ private fun BotTaskRequestRow(
     }
 }
 
-/** What went wrong, on one line: in the app's own words where it has them, else in the computer's. */
-private val BotRequest.shownError: String?
-    get() = if (status == BotRequestStatus.Expired) expiredJobReason(this) else oneLineError
+/**
+ * What went wrong, on one line. An expired job names the computer that stayed away, the others say what
+ * [BotRequest.shownError] does. Not named like that member, which would win over this.
+ */
+internal val BotRequest.failureLine: String?
+    get() {
+        val expired = if (status == BotRequestStatus.Expired) expiredJobReason(this) else null
+        // The computer's own words are left to the member, which has some of them in the app's language.
+        val words = expired?.takeIf { it != error } ?: shownError
+        return words?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
+    }
 
 @Composable
 private fun BotNotDoneFloatingDock(
@@ -981,7 +988,7 @@ private fun BotNotDoneFloatingDock(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val reason = single.shownError ?: BotV2Labels.requestStatusLabel(single.status)
+                        val reason = single.failureLine ?: BotV2Labels.requestStatusLabel(single.status)
                         Text(
                             text = reason,
                             style = YuyuType.tag,
@@ -1562,7 +1569,7 @@ fun BotTaskDetailScreen(
             }
 
             // Error card with copy button
-            val errorText = req.shownError
+            val errorText = req.failureLine
             if (!errorText.isNullOrBlank()) {
                 item(key = "detail_err") {
                     Surface(

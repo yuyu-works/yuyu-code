@@ -391,6 +391,18 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun failureLine_namesTheComputerThatStayedAwayOnOneLine() {
+        val expired = handedOffRequest(BotRequestStatus.Expired).copy(targetHostName = "Office Mac mini")
+        assertEquals(
+            YuyuStrings.tf("%@ stayed offline", "Office Mac mini"),
+            expired.copy(errorCode = "bot_offline", error = "The computer did not come back online within 24 hours.").failureLine,
+        )
+        val failed = handedOffRequest(BotRequestStatus.Failed)
+        assertEquals("Build failed: 2 errors", failed.copy(errorCode = null, error = "Build failed:\n  2 errors\n").failureLine)
+        assertNull(failed.copy(errorCode = null, error = " \n").failureLine)
+    }
+
+    @Test
     fun capabilityGate_hidesPersonalCardsWhenFeatureMissing() {
         val delivery = BotDeliveryEntry(
             id = "e-del-1",
