@@ -9003,6 +9003,39 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(evaluated.hasUncalculatedFormulas).toBe(true)
     })
 
+    it('shows long numbers without a format in full, such as order numbers and barcodes', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const { cellMap } = sheetEval.evaluateProxiedSheet(
+        {
+          title: 'Orders',
+          sheets: [
+            {
+              name: 'Orders',
+              cells: {
+                A1: 20261222000123, // order numbers of 14 digits that differ in the last three
+                A2: 20261222000124,
+                A3: 6901234567892, // a barcode of 13 digits
+                A4: 6222021234567891, // 16 digits
+                A5: 98765432109.87,
+                A6: { f: '=A3*1' },
+                A7: { f: '=0.1+0.2' },
+              },
+            },
+          ],
+        },
+        0,
+      )
+      expect([1, 2, 3, 4, 5, 6, 7].map((row) => cellMap.get(`${row}:0`)?.display)).toEqual([
+        '20261222000123',
+        '20261222000124',
+        '6901234567892',
+        '6222021234567891',
+        '98765432109.87',
+        '6901234567892',
+        '0.3',
+      ])
+    })
+
     it('localizes host offline/retry errors and strips Markdown when copying replies (Opus R2 #2, #4)', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       const delivMod = await import('@renderer/features/bots/personal-deliverables')

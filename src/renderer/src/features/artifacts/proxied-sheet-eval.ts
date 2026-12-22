@@ -269,7 +269,8 @@ function formatNumberValue(value: number, format: string | undefined): string {
       // Fall through to plain numeric formatting if a custom format is unsupported by SSF.
     }
   }
-  return String(Number(value.toPrecision(12)))
+  // Whole numbers stay in full: order numbers and barcodes have more digits than rounding keeps.
+  return String(Number.isInteger(value) ? value : excelNumberSig(value))
 }
 
 function formatCellValue(
