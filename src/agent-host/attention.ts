@@ -8,6 +8,7 @@ import { diffHunkStats } from '@shared/diff-hunks'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { LiveQuickOptions } from '@shared/remote/push'
 import {
+  askedAccessOf,
   previewsCommand,
   type PendingPermission,
   type PendingQuestion,
@@ -61,7 +62,7 @@ export function allowOnceOption(
   options: PendingPermission['options'],
 ): string | null {
   if (!tool || tool.question !== undefined) return null
-  if (tool.content.some((item) => item.type === 'markdown' && item.permissionLines)) return null
+  if (askedAccessOf(tool.content).length > 0) return null
   switch (tool.toolKind) {
     case 'execute':
       if (previewsCommand(tool.rawInput ?? tool.title)) return null
