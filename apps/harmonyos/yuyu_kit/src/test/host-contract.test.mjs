@@ -265,6 +265,54 @@ test('each status of cloud sync has its words, and only a finished sync reads as
   assert.equal(await says({ status: 'locked', keyInitialized: false }), 'Sync key not set up');
 });
 
+test('the Cloud Sync page lists what did not sync, and why', async () => {
+  const issues = [
+    { domain: 'skills', itemId: 'custom:s1', title: 'pdf-tools', reason: 'too_large' },
+    { domain: 'commands-roles', itemId: 'role:r1', title: 'Reviewer', reason: 'quota' },
+  ];
+  const sent = sampleOf('SyncIssue', syncTypes);
+  assert.deepEqual(Object.keys(issues[0]).filter((name) => !(name in sent)), []);
+  const row = ({ page }) => controls(page).find(({ label }) => label.includes('did not sync'));
+
+  const some = await openSync({ ...synced, issues });
+  assert.match(some.text, /\bSynced\b.*\b2 items did not sync Everything else keeps syncing\./);
+  row(some).press();
+  assert.match(textOn(some.page), /Items that did not sync .*· pdf-tools a file over 128 KB\b.*· Reviewer not uploaded,/);
+
+  const offline = await openSync({ ...synced, issues, status: 'error', error: 'No network' });
+  assert.ok(row(offline) && !offline.text.includes('Everything else keeps syncing'), offline.text);
+  const none = [
+    {}, { issues: [] },
+    { issues, status: 'disabled', enabled: false }, { issues, status: 'locked', keyInitialized: false },
+  ];
+  for (const state of none) assert.equal(row(await openSync({ ...synced, ...state })), undefined);
+});
+
+test('each reason an item did not sync has its words, and an unknown one shows no code', () => {
+  const item = { domain: 'mcp', itemId: 'server:s1', title: 'github' };
+  const reasons = [...choicesOf('SyncIssueReason', syncTypes), 'a_reason_from_a_later_version'];
+  const issues = [
+    ...reasons.map((reason) => ({ ...item, reason })),
+    ...['commands-roles', 'workflows', 'skills'].map((domain) => ({ ...item, domain, reason: 'too_large' })),
+    { domain: 'workflows', itemId: '', title: '', reason: 'read_failed' },
+  ];
+  for (const language of ['en', 'zh']) {
+    const words = issues.map((issue) => syncText.syncIssueReason(issue, language));
+    assert.equal(new Set(words).size, issues.length);
+    issues.forEach(({ reason }, index) => assert.ok(words[index] && !words[index].includes(reason), reason));
+  }
+});
+
+test('an item that did not sync is not named by an id', () => {
+  const name = (domain, itemId, title) => syncText.syncIssueName({ domain, itemId, title }, 'en');
+  assert.equal(name('mcp', 'server:s1', 'github'), 'MCP servers · github');
+  assert.equal(name('mcp', 'server:s1', ''), 'MCP servers');
+  assert.equal(name('commands-roles', '', ''), 'Slash commands & roles');
+  assert.equal(name('themes', 'themes', 'themes'), 'Themes');
+  assert.equal(name('secrets', 'provider-key:p1', 'p1'), 'Credentials vault (E2EE)');
+  assert.equal(name('settings', `conflict-notice-${'a'.repeat(64)}`, 'conflict-notice'), 'Sync conflict notice');
+});
+
 test('the demo computer sends its cloud sync state as a real one does', () => {
   const answer = new DemoHostResponder(DEMO_MAC_HOST_ID).handle(JSON.stringify({ id: 1, method: 'sync.status' }));
   const keys = (state) =>

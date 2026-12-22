@@ -28,7 +28,12 @@ const ids = [
   'session.status',
   ...modes.map((mode) => `claude.mode.${mode}.name`),
 ]
-const roots = { ...templateRoots, host: [...templateRoots.host, ...ids] }
+// So is why an item did not sync, which the Cloud Sync page lists.
+const roots = {
+  ...templateRoots,
+  host: [...templateRoots.host, ...ids],
+  yuyu: [...templateRoots.yuyu, 'sync.issues', 'sync.noticeTitle'],
+}
 // These leave out why, which the host's own words say, so the apps keep to those.
 const lossy = ['bot_start_failed', 'git_status_failed']
 const extra = Object.entries(read('src/shared/message-templates.json')).filter(
