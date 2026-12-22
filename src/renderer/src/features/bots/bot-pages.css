@@ -1036,7 +1036,7 @@
 .kbw-bar-sep:last-child {
   display: none;
 }
-@container top-bar (max-width: 520px) {
+@container top-bar (max-width: 640px) {
   .kbw-bar-btn {
     width: var(--control-height);
     padding: 0;

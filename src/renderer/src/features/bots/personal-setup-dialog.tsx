@@ -288,14 +288,16 @@ export function PersonalSetupDialog({
                 aria-label={t('personalAgent.setup.pickPlaceholder')}
                 onKeyDown={handlePickKeyDown}
               >
-                {existingBots.map((bot) => {
+                {existingBots.map((bot, idx) => {
                   const selected = bot.id === selectedBotId
+                  const isTabStop = selectedBotId !== null ? selected : idx === 0
                   return (
                     <button
                       key={bot.id}
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={isTabStop ? 0 : -1}
                       data-selected={selected ? '' : undefined}
                       className="kpa-option"
                       disabled={busy}

@@ -639,3 +639,58 @@ export function openDeliverableFile(params: {
   const { botId, ownerBotId, relativePath, openBotSpaceFile } = params
   openBotSpaceFile(botId, relativePath, null, ownerBotId)
 }
+
+/**
+ * Converts a Markdown reply into clean plain text suitable for pasting into chat apps (WeChat,
+ * Slack, email): strips headings, emphasis (`**`, `*`, `__`, `_`, `~~`), inline code backticks,
+ * code fences, and link syntax while preserving line breaks, bullet/numbered lists, and `snake_case`.
+ */
+export function markdownToPlainText(markdown: string): string {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const out: string[] = []
+  let inFence = false
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) {
+      out.push(rawLine)
+      continue
+    }
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      continue
+    }
+
+    let line = rawLine
+    // Strip leading blockquote markers and heading hashes.
+    line = line.replace(/^\s*(?:>\s?)+/, '')
+    line = line.replace(/^\s*#{1,6}\s+/, '')
+    // Normalize `* ` / `+ ` bullets to `- ` so no raw asterisk stays in pasted lists.
+    line = line.replace(/^(\s*)[*+]\s+/, '$1- ')
+    // Replace images and links with their visible label.
+    line = line.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Strip inline code backticks while keeping code text.
+    line = line.replace(/`([^`]+)`/g, '$1')
+    // Strip bold, italic, and strikethrough without touching snake_case identifiers (`a_b_c`) or math (`2 * 3`).
+    line = line.replace(/\*\*\*([^\s*](?:[^*]*[^\s*])?)\*\*\*/g, '$1')
+    line = line.replace(/___([^\s_](?:[^_]*[^\s_])?)___/g, '$1')
+    line = line.replace(/\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g, '$1')
+    line = line.replace(/__([^\s_](?:[^_]*[^\s_])?)__/g, '$1')
+    line = line.replace(/~~([^\s~](?:[^~]*[^\s~])?)~~/g, '$1')
+    line = line.replace(/(^|[^\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?=[^\w*]|$)/g, '$1$2')
+    line = line.replace(/(^|[^\w_])_([^\s_](?:[^_]*[^\s_])?)_(?=[^\w_]|$)/g, '$1$2')
+    // Unescape Markdown backslash escapes (`\*`, `\_`, `\[`, etc.).
+    line = line.replace(/\\([\\`*_{}[\]()#+\-.!~])/g, '$1')
+
+    out.push(line.replace(/[ \t]+$/g, ''))
+  }
+
+  return out
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}

@@ -1825,7 +1825,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               open: state.left,
               onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
             }
-          : showing && isDeck && place.where === 'panel' && deck && deck.slides.length > 0
+          : showing && isDeck && !proxy && place.where === 'panel' && deck && deck.slides.length > 0
             ? {
                 title: (
                   <>
@@ -1856,6 +1856,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       showing,
       isDocument,
       isDeck,
+      proxy,
       deck,
       docHeadings,
       rightKey,
@@ -1908,7 +1909,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           ? { kind: 'web', files }
           : showing && isDocument && shownDocSection
             ? { kind: 'document', section: shownDocSection }
-            : showing && isDeck && deck && deck.slides.length > 0
+            : showing && isDeck && !proxy && deck && deck.slides.length > 0
               ? (() => {
                   const n = Math.min(Math.max(1, deckSlide), deck.slides.length)
                   const slide = deck.slides[n - 1]!

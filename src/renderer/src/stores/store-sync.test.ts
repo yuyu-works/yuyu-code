@@ -8857,5 +8857,121 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(denseEval.cellMap.get('1:0')?.uncalculated).toBe(true)
       expect(denseEval.hasUncalculatedFormulas).toBe(true)
     })
+
+    it('matches Excel across all 13 reviewed formulas, whole-column B:B refs, fill contrast, and truncation counts (Opus R2 #3)', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Excel Parity',
+        sheets: [
+          {
+            name: 'Sheet1',
+            cells: {
+              // B1:B5 = 10..50, C1:C5 = 甲, 乙, 甲, 丙, 乙, A2 blank, E1 = #DIV/0!, E2 = 7
+              B1: 10,
+              B2: 20,
+              B3: 30,
+              B4: 40,
+              B5: 50,
+              C1: '甲',
+              C2: '乙',
+              C3: '甲',
+              C4: '丙',
+              C5: '乙',
+              E1: { f: '=1/0' },
+              E2: 7,
+              F1: { f: '=IF(A2=0,"y","n")' },
+              F2: { f: '=IF(A2>=0,"y","n")' },
+              F3: { f: '=ROUND(1.005,2)' },
+              F4: { f: '=ROUND(-2.5,0)' },
+              F5: { f: '=VLOOKUP(25,B1:C5,2)' },
+              F6: { f: '=VLOOKUP(25,B1:C5,2,TRUE)' },
+              F7: { f: '=MATCH(25,B1:B5)' },
+              F8: { f: '=MATCH(25,B1:B5,1)' },
+              F9: { f: '=COUNTIF(C1:C5,"乙*")' },
+              F10: { f: '=SUMIF(C1:C5,"*甲*",B1:B5)' },
+              F11: { f: '=SUM(E1:E2)' },
+              F12: { f: '=2^3^2' },
+              F13: { f: '=RIGHT("abc",0)' },
+              F14: { f: '=SUM(B:B)' },
+              F15: { f: '=MATCH("丙",C1:C5,0)' },
+            },
+          },
+        ],
+      }
+
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:5')?.display).toBe('y') // IF(A2=0,"y","n")
+      expect(evaluated.cellMap.get('2:5')?.display).toBe('y') // IF(A2>=0,"y","n")
+      expect(evaluated.cellMap.get('3:5')?.display).toBe('1.01') // ROUND(1.005,2)
+      expect(evaluated.cellMap.get('4:5')?.display).toBe('-3') // ROUND(-2.5,0)
+      expect(evaluated.cellMap.get('5:5')?.display).toBe('乙') // VLOOKUP(25,B1:C5,2)
+      expect(evaluated.cellMap.get('6:5')?.display).toBe('乙') // VLOOKUP(25,B1:C5,2,TRUE)
+      expect(evaluated.cellMap.get('7:5')?.display).toBe('2') // MATCH(25,B1:B5)
+      expect(evaluated.cellMap.get('8:5')?.display).toBe('2') // MATCH(25,B1:B5,1)
+      expect(evaluated.cellMap.get('9:5')?.display).toBe('2') // COUNTIF(C1:C5,"乙*")
+      expect(evaluated.cellMap.get('10:5')?.display).toBe('40') // SUMIF(C1:C5,"*甲*",B1:B5)
+      expect(evaluated.cellMap.get('11:5')?.display).toBe('#DIV/0!') // SUM(E1:E2) propagates error
+      expect(evaluated.cellMap.get('12:5')?.display).toBe('64') // 2^3^2 left-associative
+      expect(evaluated.cellMap.get('13:5')?.display).toBe('') // RIGHT("abc",0)
+      expect(evaluated.cellMap.get('14:5')?.display).toBe('150') // SUM(B:B)
+      expect(evaluated.cellMap.get('15:5')?.display).toBe('4') // MATCH("丙",C1:C5,0) exact match
+      expect(evaluated.hasUncalculatedFormulas).toBe(false)
+
+      // Dark-mode contrast on explicit fills: light fill gets dark ink token, dark fill gets light ink token.
+      expect(sheetEval.fillContrastColor('#eef2f7')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#1e3a5f')).toBe('var(--hud-ink)')
+      expect(sheetEval.fillContrastColor(undefined)).toBeUndefined()
+
+      // 1,200-row sheet tracks totalRows=1200 and truncatedRows=true while rendering first 500 rows.
+      const longCells: Record<string, string | number> = {}
+      for (let r = 1; r <= 1200; r++) {
+        longCells[`A${r}`] = `客户 ${r}`
+        longCells[`B${r}`] = 1
+      }
+      longCells['C1'] = '=SUM(B1:B1200)'
+      const longEval = sheetEval.evaluateProxiedSheet(
+        {
+          title: 'Long List',
+          sheets: [{ name: 'List', cells: { ...longCells, C1: { f: '=SUM(B1:B1200)' } } }],
+        },
+        0,
+      )
+      expect(longEval.maxRow).toBe(500)
+      expect(longEval.totalRows).toBe(1200)
+      expect(longEval.truncatedRows).toBe(true)
+      expect(longEval.cellMap.get('1:2')?.display).toBe('1200')
+    })
+
+    it('localizes host offline/retry errors and strips Markdown when copying replies (Opus R2 #2, #4)', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+
+      // Localizes "<host> is still offline." with interpolated host name.
+      const zhT = (key: string, params?: Record<string, unknown>) => {
+        if (key === 'personalAgent.errors.hostStillOffline') {
+          return `${params?.host ?? ''} 仍未上线。`
+        }
+        if (key === 'personalAgent.errors.botPaused') {
+          return `「${params?.name ?? ''}」已暂停。`
+        }
+        return key
+      }
+      expect(
+        personalMod.formatPersonalActionError(new Error('办公室 Mac mini is still offline.'), zhT),
+      ).toBe('办公室 Mac mini 仍未上线。')
+      expect(
+        personalMod.formatPersonalActionError(new Error('Bot "运维助手" is paused.'), zhT),
+      ).toBe('「运维助手」已暂停。')
+
+      // Strips Markdown markers while preserving line breaks, lists, and snake_case identifiers.
+      expect(
+        delivMod.markdownToPlainText(
+          '## 报价完成\n\n200 台、含税合计 **¥356,000**。\n\n* *明细*：`shop_admin` 见 [报价单](https://example.com/quote)\n- 备注：~~旧价格~~ 已更新',
+        ),
+      ).toBe(
+        '报价完成\n\n200 台、含税合计 ¥356,000。\n\n- 明细：shop_admin 见 报价单\n- 备注：旧价格 已更新',
+      )
+    })
   })
 })

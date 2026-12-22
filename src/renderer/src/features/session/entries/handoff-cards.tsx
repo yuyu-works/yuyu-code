@@ -142,7 +142,6 @@ export function HandoffResultCard({
   const { t } = useTranslation(['bots', 'yuyu'])
   const bot = useBotsStore((s) => s.byId[handoff.botId])
   const requestsById = useBotsStore((s) => s.requestsById)
-  const retryPending = useBotsStore((s) => s.retryPending)
   const senderBot = useBotsStore((s) =>
     Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null),
   )
@@ -292,15 +291,6 @@ export function HandoffResultCard({
               summary={displayResult}
               deliverables={deliverables}
               failed={failed}
-              onRetry={
-                linkedRequest
-                  ? () => {
-                      void retryPending(linkedRequest.id).catch((err: unknown) =>
-                        toast(errorMessage(err), undefined, { tone: 'warning' }),
-                      )
-                    }
-                  : undefined
-              }
               onReassign={reassignContext ? () => setReassignOpen(true) : undefined}
             />
           </>

@@ -38,6 +38,7 @@ import {
 } from '@renderer/features/artifacts/proxy'
 import {
   isDeliverableArtifactVisible,
+  markdownToPlainText,
   openDeliverableFile,
 } from '@renderer/features/bots/personal-deliverables'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
@@ -470,8 +471,10 @@ export function PersonalResultFooter({
 
   const copySummary = () => {
     if (!summary) return
+    const plain = markdownToPlainText(summary)
+    if (!plain) return
     void navigator.clipboard
-      ?.writeText(summary)
+      ?.writeText(plain)
       .then(() => setCopiedAt(Date.now()))
       .catch(() => {})
   }

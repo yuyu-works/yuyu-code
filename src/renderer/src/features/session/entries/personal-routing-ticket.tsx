@@ -39,6 +39,7 @@ import {
 } from '@renderer/features/bots/bot-tasks'
 import {
   canMovePersonalRequestLocal,
+  formatPersonalActionError,
   normalizeReassignProjectPath,
 } from '@renderer/features/bots/personal-agent'
 import {
@@ -56,7 +57,7 @@ import {
 import type { PersonalReassignContext } from '@renderer/features/bots/personal-reassign-dialog'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { runningFor } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { botHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openBotTask } from '@renderer/stores/bot-panel'
@@ -384,7 +385,9 @@ export function PersonalWorkTicket({
     if (busy) return
     setBusy(true)
     void fn()
-      .catch((err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }))
+      .catch((err: unknown) =>
+        toast(formatPersonalActionError(err), undefined, { tone: 'warning' }),
+      )
       .finally(() => setBusy(false))
   }
 
@@ -650,7 +653,6 @@ export function PersonalHandoffTicket({
   const targets = useBotsStore((s) => s.targets)
   const targetsHome = useBotsStore((s) => s.targetsHome)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
-  const retryPending = useBotsStore((s) => s.retryPending)
   const moveRequest = useBotsStore((s) => s.moveRequest)
   const originBot = byId[originBotId]
   const targetBot = byId[entry.botId]
@@ -840,7 +842,9 @@ export function PersonalHandoffTicket({
     if (busy) return
     setBusy(true)
     void fn()
-      .catch((err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }))
+      .catch((err: unknown) =>
+        toast(formatPersonalActionError(err), undefined, { tone: 'warning' }),
+      )
       .finally(() => setBusy(false))
   }
 
@@ -993,25 +997,14 @@ export function PersonalHandoffTicket({
                 : t('yuyu:personalAgent.ticket.status.expired')}
             </span>
             <span className="kpa-ticket__foot-acts">
-              {linkedRequest && (
+              {canReassign && (
                 <Button
                   type="button"
                   variant="outline"
                   size="dialog"
-                  disabled={busy}
-                  onClick={() => runAction(() => retryPending(linkedRequest.id))}
-                >
-                  {t('yuyu:personalAgent.ticket.retryJob')}
-                </Button>
-              )}
-              {canReassign && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="dialog"
                   onClick={() => setReassignOpen(true)}
                 >
-                  {t('yuyu:personalAgent.ticket.reassign')}
+                  {t('yuyu:personalAgent.ticket.giveToOther')}
                 </Button>
               )}
             </span>
@@ -1024,21 +1017,10 @@ export function PersonalHandoffTicket({
               {failText || t('yuyu:personalAgent.ticket.status.failed')}
             </span>
             <span className="kpa-ticket__foot-acts">
-              {linkedRequest && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="dialog"
-                  disabled={busy}
-                  onClick={() => runAction(() => retryPending(linkedRequest.id))}
-                >
-                  {t('yuyu:personalAgent.ticket.retryJob')}
-                </Button>
-              )}
               {canReassign && (
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="dialog"
                   onClick={() => setReassignOpen(true)}
                 >

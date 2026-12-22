@@ -1038,6 +1038,8 @@
       "sendBackExport": "导出…",
       "copiedAt": "已复制 · {{time}}",
       "sheetFormulaFallback": "部分公式无法在预览中计算，请导出为 Excel 查看完整数值。",
+      "sheetRowsTruncated": "当前仅显示前 {{shown}} 行（共 {{total}} 行）。",
+      "sheetColsTruncated": "当前仅显示前 {{shown}} 列（共 {{total}} 列）。",
       "exportExcel": "导出 Excel",
       "slidesOutlineNotice": "简化文本预览，导出 PowerPoint 可查看完整排版、主题与配图。",
       "exportPowerPoint": "导出 PowerPoint",
@@ -1059,6 +1061,14 @@
       "drawerOfflineTitle": "源电脑不在线",
       "drawerOfflineDesc": "这份产物存放在「{{host}}」上，电脑重新上线后即可在这里预览和导出。",
       "drawerRetry": "重试"
+    },
+    "errors": {
+      "hostStillOffline": "{{host}} 仍未上线。",
+      "botPaused": "「{{name}}」已暂停。",
+      "previousStillStopping": "上一次会话还在停止中，请稍后再试。",
+      "requestStatusChanged": "这件事的状态刚发生了变化，已刷新最新状态。",
+      "hostUnreachable": "暂时连不上 {{host}}，请检查连接后再试。",
+      "requestNotFound": "找不到这件事，可能已被移除。"
     },
     "settings": {
       "personalSection": "个人助理",

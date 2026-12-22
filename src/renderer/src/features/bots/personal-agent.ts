@@ -16,6 +16,7 @@ import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import type { HostsStatus } from '@shared/remote/hosts'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -115,6 +116,62 @@ export interface ClassifiedReassignError {
   kind: ReassignErrorKind
   code: string | null
   detail: string
+}
+
+const HOST_STILL_OFFLINE_RE = /^(.+?)\s+is still offline\.?$/i
+const BOT_PAUSED_RE = /^Bot\s+"(.+?)"\s+is paused\.?$/i
+const PREVIOUS_STOPPING_RE = /^The previous work session has not stopped yet\.?$/i
+const REQUEST_STATUS_RE = /^Request\s+\S+\s+is in status\s+\S+\.?$/i
+const HOST_UNREACHABLE_RE = /^Could not check work session on\s+(.+?)(?::.*|\.?)$/i
+const REQUEST_NOT_FOUND_RE = /^Bot(?: request)?\s+\S+\s+not found\.?$/i
+
+/**
+ * Translates common English host errors from `bots.retryPending`, `bots.moveRequest`, and
+ * `bots.cancelRequest` (such as `"<host> is still offline."`) into localized strings so users
+ * never see raw English sentences in non-English locales.
+ */
+export function formatPersonalActionError(
+  error: unknown,
+  translate?: (key: string, params?: Record<string, unknown>) => string,
+): string {
+  const raw = errorMessage(error).trim()
+  const offlineMatch = HOST_STILL_OFFLINE_RE.exec(raw)
+  if (offlineMatch) {
+    const host = offlineMatch[1]!.trim()
+    return translate
+      ? translate('personalAgent.errors.hostStillOffline', { host })
+      : i18n.t('yuyu:personalAgent.errors.hostStillOffline', { host })
+  }
+  const pausedMatch = BOT_PAUSED_RE.exec(raw)
+  if (pausedMatch) {
+    const name = pausedMatch[1]!.trim()
+    return translate
+      ? translate('personalAgent.errors.botPaused', { name })
+      : i18n.t('yuyu:personalAgent.errors.botPaused', { name })
+  }
+  if (PREVIOUS_STOPPING_RE.test(raw)) {
+    return translate
+      ? translate('personalAgent.errors.previousStillStopping')
+      : i18n.t('yuyu:personalAgent.errors.previousStillStopping')
+  }
+  if (REQUEST_STATUS_RE.test(raw)) {
+    return translate
+      ? translate('personalAgent.errors.requestStatusChanged')
+      : i18n.t('yuyu:personalAgent.errors.requestStatusChanged')
+  }
+  const unreachableMatch = HOST_UNREACHABLE_RE.exec(raw)
+  if (unreachableMatch) {
+    const host = unreachableMatch[1]!.trim()
+    return translate
+      ? translate('personalAgent.errors.hostUnreachable', { host })
+      : i18n.t('yuyu:personalAgent.errors.hostUnreachable', { host })
+  }
+  if (REQUEST_NOT_FOUND_RE.test(raw)) {
+    return translate
+      ? translate('personalAgent.errors.requestNotFound')
+      : i18n.t('yuyu:personalAgent.errors.requestNotFound')
+  }
+  return raw
 }
 
 /**

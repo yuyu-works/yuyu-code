@@ -1041,6 +1041,8 @@
       "sendBackExport": "Export…",
       "copiedAt": "Copied · {{time}}",
       "sheetFormulaFallback": "Some formulas couldn’t be calculated here. Export to Excel to see all values.",
+      "sheetRowsTruncated": "Showing first {{shown}} of {{total}} rows.",
+      "sheetColsTruncated": "Showing first {{shown}} of {{total}} columns.",
       "exportExcel": "Export Excel",
       "slidesOutlineNotice": "Simplified text preview — export to PowerPoint for full layout, theme, and images.",
       "exportPowerPoint": "Export PowerPoint",
@@ -1062,6 +1064,14 @@
       "drawerOfflineTitle": "Source computer is offline",
       "drawerOfflineDesc": "This deliverable lives on {{host}}. Once it reconnects, you can preview and export it here.",
       "drawerRetry": "Try again"
+    },
+    "errors": {
+      "hostStillOffline": "{{host}} is still offline.",
+      "botPaused": "{{name}} is paused.",
+      "previousStillStopping": "The previous work session is still stopping. Try again in a moment.",
+      "requestStatusChanged": "This job’s status just changed. Showing the latest state.",
+      "hostUnreachable": "Could not reach {{host}}. Check its connection and try again.",
+      "requestNotFound": "This job is no longer available."
     },
     "settings": {
       "personalSection": "Personal Assistant",

@@ -30,6 +30,12 @@ export interface EvaluatedProxiedCell {
 export interface EvaluatedProxiedSheet {
   maxRow: number
   maxCol: number
+  /** True populated row count across the entire sheet (may exceed `maxRow` when truncated at `MAX_ROWS`). */
+  totalRows: number
+  /** True populated column count across the entire sheet (may exceed `maxCol` when truncated at `MAX_COLS`). */
+  totalCols: number
+  truncatedRows: boolean
+  truncatedCols: boolean
   cellMap: Map<string, EvaluatedProxiedCell>
   merges: Map<string, { rowSpan: number; colSpan: number }>
   covered: Set<string>
@@ -43,6 +49,69 @@ type EvalOutcome = { ok: true; value: CellValue } | { ok: false }
 const MAX_ROWS = 500
 const MAX_COLS = 50
 const MAX_RANGE_CELLS = 10_000
+const EXCEL_ERROR_RE = /^#(?:DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|NULL!)$/
+
+function isErrorValue(value: CellValue): boolean {
+  return typeof value === 'string' && EXCEL_ERROR_RE.test(value)
+}
+
+/**
+ * Picks a theme-invariant readable text token for a spreadsheet cell that specifies an explicit
+ * `fill` without an explicit `color`, preventing unreadable light-on-light text in dark mode.
+ */
+export function fillContrastColor(
+  fill: string | undefined,
+): 'var(--bot-figure-ink)' | 'var(--hud-ink)' | undefined {
+  if (!fill) return undefined
+  const raw = fill.trim()
+  let r: number
+  let g: number
+  let b: number
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw)
+  if (hex) {
+    const h = hex[1]!
+    if (h.length === 3) {
+      r = parseInt(h[0]! + h[0]!, 16)
+      g = parseInt(h[1]! + h[1]!, 16)
+      b = parseInt(h[2]! + h[2]!, 16)
+    } else {
+      r = parseInt(h.slice(0, 2), 16)
+      g = parseInt(h.slice(2, 4), 16)
+      b = parseInt(h.slice(4, 6), 16)
+    }
+  } else {
+    const rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/i.exec(raw)
+    if (!rgb) return undefined
+    r = Number(rgb[1])
+    g = Number(rgb[2])
+    b = Number(rgb[3])
+  }
+  const linear = (c: number) => {
+    const s = Math.min(255, Math.max(0, c)) / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+  return luminance > 0.35 ? 'var(--bot-figure-ink)' : 'var(--hud-ink)'
+}
+
+function excelRound(n: number, digits: number, mode: 'nearest' | 'up' | 'down'): number {
+  const d = Math.trunc(digits)
+  if (!Number.isFinite(n) || n === 0) return 0
+  const sign = n < 0 ? -1 : 1
+  // Normalize to Excel's 15 significant decimal digits before shifting so binary float artifacts
+  // such as `1.005 * 100 = 100.49999999999999` round half away from zero identically to Excel.
+  const sig = Number(Math.abs(n).toPrecision(15))
+  const shifted = Number(`${sig}e${d}`)
+  if (!Number.isFinite(shifted)) return n
+  const rounded =
+    mode === 'nearest'
+      ? Math.floor(shifted + 0.5)
+      : mode === 'up'
+        ? Math.ceil(shifted)
+        : Math.floor(shifted)
+  const result = Number(`${rounded}e${-d}`)
+  return result === 0 ? 0 : sign * result
+}
 
 function excelSerialToDateParts(serial: number): { year: number; month: number; day: number } {
   // Excel 1900 epoch with Lotus 1-2-3 leap year bug (serial 60 = 1900-02-29).
@@ -155,38 +224,138 @@ function toBoolean(value: CellValue): boolean | null {
   return null
 }
 
+function excelTypeRank(v: Exclude<CellValue, null>): number {
+  if (typeof v === 'number') return 0
+  if (typeof v === 'string') return 1
+  return 2
+}
+
+/**
+ * Compares two cell values using Excel's comparison rules: blank (`null`) coerces to `0` against a
+ * number, `""` against a string, and `FALSE` against a boolean; cross-type ordering is
+ * number < text < boolean.
+ */
 function compareValues(a: CellValue, b: CellValue): number {
+  if (a === null && b === null) return 0
+  if (a === null) {
+    if (typeof b === 'number') return 0 - b
+    if (typeof b === 'string') {
+      const sb = b.toLowerCase()
+      return '' < sb ? -1 : '' > sb ? 1 : 0
+    }
+    return b ? -1 : 0
+  }
+  if (b === null) return -compareValues(b, a)
   if (typeof a === 'number' && typeof b === 'number') return a - b
-  const sa = toText(a).toLowerCase()
-  const sb = toText(b).toLowerCase()
-  return sa < sb ? -1 : sa > sb ? 1 : 0
+  if (typeof a === 'string' && typeof b === 'string') {
+    const sa = a.toLowerCase()
+    const sb = b.toLowerCase()
+    return sa < sb ? -1 : sa > sb ? 1 : 0
+  }
+  if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
+  return excelTypeRank(a) - excelTypeRank(b)
+}
+
+function hasExcelWildcard(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!
+    if (ch === '~' && i + 1 < pattern.length) {
+      i++
+      continue
+    }
+    if (ch === '*' || ch === '?') return true
+  }
+  return false
+}
+
+function excelWildcardMatch(text: string, pattern: string): boolean {
+  let re = '^'
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!
+    if (ch === '~' && i + 1 < pattern.length) {
+      const next = pattern[++i]!
+      re += next.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    } else if (ch === '*') {
+      re += '[\\s\\S]*'
+    } else if (ch === '?') {
+      re += '[\\s\\S]'
+    } else {
+      re += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  re += '$'
+  return new RegExp(re, 'i').test(text)
+}
+
+function matchesExactExcelValue(value: CellValue, target: CellValue): boolean {
+  if (typeof target === 'string' && (hasExcelWildcard(target) || target.includes('~'))) {
+    return typeof value === 'string' && excelWildcardMatch(value, target)
+  }
+  if (value === null || target === null) return value === target
+  if (typeof value !== typeof target) return false
+  return compareValues(value, target) === 0
 }
 
 function matchesCriteria(value: CellValue, criteria: CellValue): boolean {
-  if (typeof criteria === 'number' || typeof criteria === 'boolean') {
-    if (typeof value === typeof criteria) return value === criteria
-    const nVal = toNumber(value)
-    const nCrit = toNumber(criteria)
-    return nVal !== null && nCrit !== null && nVal === nCrit
+  if (typeof criteria === 'number') {
+    if (typeof value === 'number') return value === criteria
+    if (typeof value === 'string' && value.trim() !== '') {
+      const parsed = Number(value.trim())
+      return Number.isFinite(parsed) && parsed === criteria
+    }
+    return false
+  }
+  if (typeof criteria === 'boolean') {
+    return typeof value === 'boolean' && value === criteria
   }
   const text = toText(criteria)
   const opMatch = /^(<=|>=|<>|!=|=|<|>)(.*)$/.exec(text)
   if (opMatch) {
     const op = opMatch[1]!
     const rhsRaw = opMatch[2]!
-    const rhsNum = rhsRaw.trim() !== '' && Number.isFinite(Number(rhsRaw)) ? Number(rhsRaw) : rhsRaw
-    const cmp =
-      typeof value === 'number' && typeof rhsNum === 'number'
-        ? value - rhsNum
-        : compareValues(value, rhsNum)
-    if (op === '=') return cmp === 0
-    if (op === '<>' || op === '!=') return cmp !== 0
-    if (op === '<') return cmp < 0
-    if (op === '<=') return cmp <= 0
-    if (op === '>') return cmp > 0
-    if (op === '>=') return cmp >= 0
+    if (op === '=' || op === '<>' || op === '!=') {
+      const wantEqual = op === '='
+      if (rhsRaw === '') {
+        const isBlank = value === null || value === ''
+        return wantEqual ? isBlank : !isBlank
+      }
+      if (hasExcelWildcard(rhsRaw) || rhsRaw.includes('~')) {
+        const matched = typeof value === 'string' && excelWildcardMatch(value, rhsRaw)
+        return wantEqual ? matched : !matched
+      }
+      const rhsNum = Number(rhsRaw.trim())
+      const isNum = rhsRaw.trim() !== '' && Number.isFinite(rhsNum)
+      let matched = false
+      if (isNum) {
+        matched =
+          (typeof value === 'number' && value === rhsNum) ||
+          (typeof value === 'string' && value.trim() !== '' && Number(value.trim()) === rhsNum)
+      } else if (typeof value === 'string') {
+        matched = value.toLowerCase() === rhsRaw.toLowerCase()
+      }
+      return wantEqual ? matched : !matched
+    }
+    if (value === null) return false
+    const rhsNum = Number(rhsRaw.trim())
+    const isNum = rhsRaw.trim() !== '' && Number.isFinite(rhsNum)
+    if (isNum) {
+      if (typeof value !== 'number') return false
+      const cmp = value - rhsNum
+      return op === '<' ? cmp < 0 : op === '<=' ? cmp <= 0 : op === '>' ? cmp > 0 : cmp >= 0
+    }
+    if (typeof value !== 'string') return false
+    const cmp = compareValues(value, rhsRaw)
+    return op === '<' ? cmp < 0 : op === '<=' ? cmp <= 0 : op === '>' ? cmp > 0 : cmp >= 0
   }
-  return toText(value).toLowerCase() === text.toLowerCase()
+  if (text === '') return value === null || value === ''
+  if (hasExcelWildcard(text) || text.includes('~')) {
+    return typeof value === 'string' && excelWildcardMatch(value, text)
+  }
+  const textNum = Number(text.trim())
+  if (text.trim() !== '' && Number.isFinite(textNum) && typeof value === 'number') {
+    return value === textNum
+  }
+  return typeof value === 'string' && value.toLowerCase() === text.toLowerCase()
 }
 
 type Token =
@@ -467,8 +636,9 @@ function evalFormulaText(
       if (args.length < 2 || args.length > 3) return { ok: false }
       const condRes = toScalar(args[0]!)
       if (!condRes.ok) return { ok: false }
+      if (isErrorValue(condRes.value)) return { ok: true, value: condRes.value }
       const flag = toBoolean(condRes.value)
-      if (flag === null) return { ok: false }
+      if (flag === null) return { ok: true, value: '#VALUE!' }
       if (flag) return toScalar(args[1]!)
       return args.length === 3 ? toScalar(args[2]!) : { ok: true, value: false }
     }
@@ -477,6 +647,7 @@ function evalFormulaText(
       for (let i = 0; i < args.length; i += 2) {
         const condRes = toScalar(args[i]!)
         if (!condRes.ok) return { ok: false }
+        if (isErrorValue(condRes.value)) return { ok: true, value: condRes.value }
         if (toBoolean(condRes.value) === true) return toScalar(args[i + 1]!)
       }
       return { ok: true, value: '#N/A' }
@@ -485,7 +656,7 @@ function evalFormulaText(
       if (args.length !== 2) return { ok: false }
       const primary = toScalar(args[0]!)
       if (!primary.ok) return toScalar(args[1]!)
-      if (typeof primary.value === 'string' && primary.value.startsWith('#')) {
+      if (isErrorValue(primary.value)) {
         if (fn === 'IFERROR' || primary.value === '#N/A') return toScalar(args[1]!)
       }
       return primary
@@ -495,6 +666,7 @@ function evalFormulaText(
       if (!exp.ok) return { ok: false }
       let total = 0
       for (const v of exp.values) {
+        if (isErrorValue(v)) return { ok: true, value: v }
         if (typeof v === 'number') total += v
       }
       return { ok: true, value: total }
@@ -505,6 +677,7 @@ function evalFormulaText(
       let total = 0
       let count = 0
       for (const v of exp.values) {
+        if (isErrorValue(v)) return { ok: true, value: v }
         if (typeof v === 'number') {
           total += v
           count++
@@ -515,6 +688,9 @@ function evalFormulaText(
     if (fn === 'MIN' || fn === 'MAX') {
       const exp = expandArgs(args)
       if (!exp.ok) return { ok: false }
+      for (const v of exp.values) {
+        if (isErrorValue(v)) return { ok: true, value: v }
+      }
       const nums = exp.values.filter((v): v is number => typeof v === 'number')
       if (nums.length === 0) return { ok: true, value: 0 }
       return { ok: true, value: fn === 'MIN' ? Math.min(...nums) : Math.max(...nums) }
@@ -537,6 +713,9 @@ function evalFormulaText(
     if (fn === 'PRODUCT') {
       const exp = expandArgs(args)
       if (!exp.ok) return { ok: false }
+      for (const v of exp.values) {
+        if (isErrorValue(v)) return { ok: true, value: v }
+      }
       const nums = exp.values.filter((v): v is number => typeof v === 'number')
       if (nums.length === 0) return { ok: true, value: 0 }
       return { ok: true, value: nums.reduce((acc, n) => acc * n, 1) }
@@ -544,28 +723,23 @@ function evalFormulaText(
     if (fn === 'ROUND' || fn === 'ROUNDUP' || fn === 'ROUNDDOWN') {
       if (args.length < 1 || args.length > 2) return { ok: false }
       const numRes = toScalar(args[0]!)
-      const digRes = args[1] ? toScalar(args[1]) : { ok: true as const, value: 0 }
+      const digRes = args[1] !== undefined ? toScalar(args[1]) : { ok: true as const, value: 0 }
       if (!numRes.ok || !digRes.ok) return { ok: false }
+      if (isErrorValue(numRes.value)) return { ok: true, value: numRes.value }
+      if (isErrorValue(digRes.value)) return { ok: true, value: digRes.value }
       const n = toNumber(numRes.value)
       const d = toNumber(digRes.value)
-      if (n === null || d === null) return { ok: false }
-      const factor = 10 ** Math.trunc(d)
-      if (fn === 'ROUND') return { ok: true, value: Math.round(n * factor) / factor }
-      if (fn === 'ROUNDUP') {
-        const scaled = n * factor
-        return {
-          ok: true,
-          value: (scaled >= 0 ? Math.ceil(scaled) : Math.floor(scaled)) / factor,
-        }
-      }
-      return { ok: true, value: Math.trunc(n * factor) / factor }
+      if (n === null || d === null) return { ok: true, value: '#VALUE!' }
+      const mode = fn === 'ROUND' ? 'nearest' : fn === 'ROUNDUP' ? 'up' : 'down'
+      return { ok: true, value: excelRound(n, d, mode) }
     }
     if (fn === 'ABS' || fn === 'INT' || fn === 'SQRT') {
       if (args.length !== 1) return { ok: false }
       const res = toScalar(args[0]!)
       if (!res.ok) return { ok: false }
+      if (isErrorValue(res.value)) return { ok: true, value: res.value }
       const n = toNumber(res.value)
-      if (n === null) return { ok: false }
+      if (n === null) return { ok: true, value: '#VALUE!' }
       if (fn === 'ABS') return { ok: true, value: Math.abs(n) }
       if (fn === 'INT') return { ok: true, value: Math.floor(n) }
       return n < 0 ? { ok: true, value: '#NUM!' } : { ok: true, value: Math.sqrt(n) }
@@ -575,9 +749,11 @@ function evalFormulaText(
       const a = toScalar(args[0]!)
       const b = toScalar(args[1]!)
       if (!a.ok || !b.ok) return { ok: false }
+      if (isErrorValue(a.value)) return { ok: true, value: a.value }
+      if (isErrorValue(b.value)) return { ok: true, value: b.value }
       const na = toNumber(a.value)
       const nb = toNumber(b.value)
-      if (na === null || nb === null) return { ok: false }
+      if (na === null || nb === null) return { ok: true, value: '#VALUE!' }
       if (fn === 'POWER') return { ok: true, value: na ** nb }
       return nb === 0
         ? { ok: true, value: '#DIV/0!' }
@@ -588,6 +764,7 @@ function evalFormulaText(
       if (!exp.ok) return { ok: false }
       const flags: boolean[] = []
       for (const v of exp.values) {
+        if (isErrorValue(v)) return { ok: true, value: v }
         if (v === null || v === '') continue
         const b = toBoolean(v)
         if (b !== null) flags.push(b)
@@ -599,14 +776,16 @@ function evalFormulaText(
       if (args.length !== 1) return { ok: false }
       const res = toScalar(args[0]!)
       if (!res.ok) return { ok: false }
+      if (isErrorValue(res.value)) return { ok: true, value: res.value }
       const b = toBoolean(res.value)
-      return b === null ? { ok: false } : { ok: true, value: !b }
+      return b === null ? { ok: true, value: '#VALUE!' } : { ok: true, value: !b }
     }
     if (fn === 'SUMIF' || fn === 'COUNTIF' || fn === 'AVERAGEIF') {
       if (args.length < 2 || !isRef(args[0]!)) return { ok: false }
       const rangeVals = expandArgs([args[0]!])
       const critRes = toScalar(args[1]!)
       if (!rangeVals.ok || !critRes.ok) return { ok: false }
+      if (isErrorValue(critRes.value)) return { ok: true, value: critRes.value }
       const sumVals =
         fn !== 'COUNTIF' && args[2] && isRef(args[2]) ? expandArgs([args[2]]) : rangeVals
       if (!sumVals.ok) return { ok: false }
@@ -630,6 +809,7 @@ function evalFormulaText(
           count++
         } else {
           const val = sumVals.values[i]
+          if (val !== undefined && isErrorValue(val)) return { ok: true, value: val }
           if (typeof val === 'number') {
             total += val
             count++
@@ -643,12 +823,16 @@ function evalFormulaText(
     if (fn === 'CONCAT' || fn === 'CONCATENATE') {
       const exp = expandArgs(args)
       if (!exp.ok) return { ok: false }
+      for (const v of exp.values) {
+        if (isErrorValue(v)) return { ok: true, value: v }
+      }
       return { ok: true, value: exp.values.map(toText).join('') }
     }
     if (fn === 'LEN' || fn === 'TRIM' || fn === 'UPPER' || fn === 'LOWER') {
       if (args.length !== 1) return { ok: false }
       const res = toScalar(args[0]!)
       if (!res.ok) return { ok: false }
+      if (isErrorValue(res.value)) return { ok: true, value: res.value }
       const text = toText(res.value)
       if (fn === 'LEN') return { ok: true, value: text.length }
       if (fn === 'TRIM') return { ok: true, value: text.replace(/\s+/g, ' ').trim() }
@@ -658,10 +842,16 @@ function evalFormulaText(
     if (fn === 'LEFT' || fn === 'RIGHT') {
       if (args.length < 1 || args.length > 2) return { ok: false }
       const sRes = toScalar(args[0]!)
-      const nRes = args[1] ? toScalar(args[1]) : { ok: true as const, value: 1 }
+      const nRes = args[1] !== undefined ? toScalar(args[1]) : { ok: true as const, value: 1 }
       if (!sRes.ok || !nRes.ok) return { ok: false }
+      if (isErrorValue(sRes.value)) return { ok: true, value: sRes.value }
+      if (isErrorValue(nRes.value)) return { ok: true, value: nRes.value }
       const text = toText(sRes.value)
-      const count = Math.max(0, Math.trunc(toNumber(nRes.value) ?? 0))
+      const rawCount = toNumber(nRes.value)
+      if (rawCount === null) return { ok: true, value: '#VALUE!' }
+      const count = Math.trunc(rawCount)
+      if (count < 0) return { ok: true, value: '#VALUE!' }
+      if (count === 0) return { ok: true, value: '' }
       return { ok: true, value: fn === 'LEFT' ? text.slice(0, count) : text.slice(-count) }
     }
     if (fn === 'TEXT') {
@@ -713,34 +903,64 @@ function evalFormulaText(
       if (args.length < 3 || args.length > 4 || !isRef(args[1]!)) return { ok: false }
       const needleRes = toScalar(args[0]!)
       const colIdxRes = toScalar(args[2]!)
-      const exactRes = args[3] ? toScalar(args[3]) : { ok: true as const, value: true }
-      if (!needleRes.ok || !colIdxRes.ok || !exactRes.ok) return { ok: false }
-      const colOffset = Math.trunc(toNumber(colIdxRes.value) ?? 0) - 1
+      const approxRes =
+        args[3] !== undefined ? toScalar(args[3]) : { ok: true as const, value: true }
+      if (!needleRes.ok || !colIdxRes.ok || !approxRes.ok) return { ok: false }
+      if (isErrorValue(needleRes.value)) return { ok: true, value: needleRes.value }
+      if (isErrorValue(colIdxRes.value)) return { ok: true, value: colIdxRes.value }
+      if (isErrorValue(approxRes.value)) return { ok: true, value: approxRes.value }
+      const colNum = toNumber(colIdxRes.value)
+      if (colNum === null) return { ok: true, value: '#VALUE!' }
+      const colOffset = Math.trunc(colNum) - 1
+      const approx = toBoolean(approxRes.value)
+      if (approx === null) return { ok: true, value: '#VALUE!' }
       const range = args[1]!
       const bounds = evaluator.sheetBounds[range.sheetIdx] ?? { maxRow: -1, maxCol: -1 }
       const rMin = Math.min(range.r1, range.r2)
       const rawRMax = Math.max(range.r1, range.r2)
       const cMin = Math.min(range.c1, range.c2)
       const rawCMax = Math.max(range.c1, range.c2)
-      if (colOffset < 0 || cMin + colOffset > rawCMax) return { ok: true, value: '#REF!' }
+      if (colOffset < 0) return { ok: true, value: '#VALUE!' }
+      if (cMin + colOffset > rawCMax) return { ok: true, value: '#REF!' }
       const rMax = rawRMax - rMin + 1 > MAX_RANGE_CELLS ? Math.min(rawRMax, bounds.maxRow) : rawRMax
       const clampedRows = rMax < rawRMax
       if (rMax >= rMin && rMax - rMin + 1 > MAX_RANGE_CELLS) return { ok: false }
+
+      if (!approx) {
+        for (let r = rMin; r <= rMax; r++) {
+          const keyCell = evaluator.evalCell(range.sheetIdx, r, cMin)
+          if (!keyCell.ok) return { ok: false }
+          if (matchesExactExcelValue(keyCell.value, needleRes.value)) {
+            return evaluator.evalCell(range.sheetIdx, r, cMin + colOffset)
+          }
+        }
+        if (clampedRows && matchesExactExcelValue(null, needleRes.value)) return { ok: false }
+        return { ok: true, value: '#N/A' }
+      }
+
+      // Approximate match (sorted ascending): largest same-type key <= needle.
+      // Fail closed if the same-type keys are not monotonically non-decreasing.
+      let bestRow = -1
+      let prevKey: Exclude<CellValue, null> | undefined
       for (let r = rMin; r <= rMax; r++) {
         const keyCell = evaluator.evalCell(range.sheetIdx, r, cMin)
         if (!keyCell.ok) return { ok: false }
-        if (compareValues(keyCell.value, needleRes.value) === 0) {
-          return evaluator.evalCell(range.sheetIdx, r, cMin + colOffset)
-        }
+        const key = keyCell.value
+        if (key === null || typeof key !== typeof needleRes.value) continue
+        if (prevKey !== undefined && compareValues(key, prevKey) < 0) return { ok: false }
+        prevKey = key
+        if (compareValues(key, needleRes.value) <= 0) bestRow = r
       }
-      if (clampedRows && compareValues(null, needleRes.value) === 0) return { ok: false }
+      if (bestRow >= 0) return evaluator.evalCell(range.sheetIdx, bestRow, cMin + colOffset)
       return { ok: true, value: '#N/A' }
     }
     if (fn === 'INDEX') {
       if (args.length < 2 || args.length > 3 || !isRef(args[0]!)) return { ok: false }
       const rRes = toScalar(args[1]!)
-      const cRes = args[2] ? toScalar(args[2]) : { ok: true as const, value: 1 }
+      const cRes = args[2] !== undefined ? toScalar(args[2]) : { ok: true as const, value: 1 }
       if (!rRes.ok || !cRes.ok) return { ok: false }
+      if (isErrorValue(rRes.value)) return { ok: true, value: rRes.value }
+      if (isErrorValue(cRes.value)) return { ok: true, value: cRes.value }
       const rOff = Math.trunc(toNumber(rRes.value) ?? 0) - 1
       const cOff = Math.trunc(toNumber(cRes.value) ?? 0) - 1
       const range = args[0]!
@@ -751,13 +971,39 @@ function evalFormulaText(
     if (fn === 'MATCH') {
       if (args.length < 2 || args.length > 3 || !isRef(args[1]!)) return { ok: false }
       const needleRes = toScalar(args[0]!)
-      if (!needleRes.ok) return { ok: false }
-      const vals = expandArgs([args[1]!])
+      const mtRes = args[2] !== undefined ? toScalar(args[2]) : { ok: true as const, value: 1 }
+      if (!needleRes.ok || !mtRes.ok) return { ok: false }
+      if (isErrorValue(needleRes.value)) return { ok: true, value: needleRes.value }
+      if (isErrorValue(mtRes.value)) return { ok: true, value: mtRes.value }
+      const matchType = toNumber(mtRes.value)
+      if (matchType === null) return { ok: true, value: '#VALUE!' }
+      const ref = args[1]!
+      if (ref.r1 !== ref.r2 && ref.c1 !== ref.c2) return { ok: true, value: '#N/A' }
+      const vals = expandArgs([ref])
       if (!vals.ok) return { ok: false }
-      const idx = vals.values.findIndex((v) => compareValues(v, needleRes.value) === 0)
-      if (idx >= 0) return { ok: true, value: idx + 1 }
-      if (vals.clamped && compareValues(null, needleRes.value) === 0) return { ok: false }
-      return { ok: true, value: '#N/A' }
+
+      if (matchType === 0) {
+        const idx = vals.values.findIndex((v) => matchesExactExcelValue(v, needleRes.value))
+        if (idx >= 0) return { ok: true, value: idx + 1 }
+        if (vals.clamped && matchesExactExcelValue(null, needleRes.value)) return { ok: false }
+        return { ok: true, value: '#N/A' }
+      }
+
+      const ascending = matchType > 0
+      let bestIdx = -1
+      let prevKey: Exclude<CellValue, null> | undefined
+      for (let i = 0; i < vals.values.length; i++) {
+        const v = vals.values[i]!
+        if (v === null || typeof v !== typeof needleRes.value) continue
+        if (prevKey !== undefined) {
+          const orderCmp = compareValues(v, prevKey)
+          if (ascending ? orderCmp < 0 : orderCmp > 0) return { ok: false }
+        }
+        prevKey = v
+        const cmp = compareValues(v, needleRes.value)
+        if (ascending ? cmp <= 0 : cmp >= 0) bestIdx = i
+      }
+      return bestIdx >= 0 ? { ok: true, value: bestIdx + 1 } : { ok: true, value: '#N/A' }
     }
     return { ok: false }
   }
@@ -782,6 +1028,8 @@ function evalFormulaText(
       const lv = toScalar(left.value)
       const rv = toScalar(right.value)
       if (!lv.ok || !rv.ok) return { ok: false }
+      if (isErrorValue(lv.value)) return { ok: true, value: lv.value }
+      if (isErrorValue(rv.value)) return { ok: true, value: rv.value }
       const cmp = compareValues(lv.value, rv.value)
       const bool =
         op === '='
@@ -810,6 +1058,8 @@ function evalFormulaText(
       const lv = toScalar(left.value)
       const rv = toScalar(right.value)
       if (!lv.ok || !rv.ok) return { ok: false }
+      if (isErrorValue(lv.value)) return { ok: true, value: lv.value }
+      if (isErrorValue(rv.value)) return { ok: true, value: rv.value }
       left = { ok: true, value: toText(lv.value) + toText(rv.value) }
     }
     return left
@@ -825,9 +1075,11 @@ function evalFormulaText(
       const lv = toScalar(left.value)
       const rv = toScalar(right.value)
       if (!lv.ok || !rv.ok) return { ok: false }
+      if (isErrorValue(lv.value)) return { ok: true, value: lv.value }
+      if (isErrorValue(rv.value)) return { ok: true, value: rv.value }
       const ln = toNumber(lv.value)
       const rn = toNumber(rv.value)
-      if (ln === null || rn === null) return { ok: false }
+      if (ln === null || rn === null) return { ok: true, value: '#VALUE!' }
       left = { ok: true, value: op === '+' ? ln + rn : ln - rn }
     }
     return left
@@ -843,9 +1095,11 @@ function evalFormulaText(
       const lv = toScalar(left.value)
       const rv = toScalar(right.value)
       if (!lv.ok || !rv.ok) return { ok: false }
+      if (isErrorValue(lv.value)) return { ok: true, value: lv.value }
+      if (isErrorValue(rv.value)) return { ok: true, value: rv.value }
       const ln = toNumber(lv.value)
       const rn = toNumber(rv.value)
-      if (ln === null || rn === null) return { ok: false }
+      if (ln === null || rn === null) return { ok: true, value: '#VALUE!' }
       if (op === '/' && rn === 0) return { ok: true, value: '#DIV/0!' }
       left = { ok: true, value: op === '*' ? ln * rn : ln / rn }
     }
@@ -855,16 +1109,19 @@ function evalFormulaText(
   const parsePow = (): { ok: true; value: ExprValue } | { ok: false } => {
     let left = parseUnary()
     if (!left.ok) return left
-    if (peek()?.kind === 'op' && (peek() as { value: string }).value === '^') {
+    // Excel evaluates `^` left-associatively: `2^3^2` === `(2^3)^2` === `64`.
+    while (peek()?.kind === 'op' && (peek() as { value: string }).value === '^') {
       consume()
-      const right = parsePow()
+      const right = parseUnary()
       if (!right.ok) return right
       const lv = toScalar(left.value)
       const rv = toScalar(right.value)
       if (!lv.ok || !rv.ok) return { ok: false }
+      if (isErrorValue(lv.value)) return { ok: true, value: lv.value }
+      if (isErrorValue(rv.value)) return { ok: true, value: rv.value }
       const ln = toNumber(lv.value)
       const rn = toNumber(rv.value)
-      if (ln === null || rn === null) return { ok: false }
+      if (ln === null || rn === null) return { ok: true, value: '#VALUE!' }
       left = { ok: true, value: ln ** rn }
     }
     return left
@@ -877,8 +1134,9 @@ function evalFormulaText(
       if (!inner.ok) return inner
       const scalar = toScalar(inner.value)
       if (!scalar.ok) return scalar
+      if (isErrorValue(scalar.value)) return { ok: true, value: scalar.value }
       const n = toNumber(scalar.value)
-      if (n === null) return { ok: false }
+      if (n === null) return { ok: true, value: '#VALUE!' }
       return { ok: true, value: op === '-' ? -n : n }
     }
     let val = parsePrimary()
@@ -887,8 +1145,9 @@ function evalFormulaText(
       consume()
       const scalar = toScalar(val.value)
       if (!scalar.ok) return scalar
+      if (isErrorValue(scalar.value)) return { ok: true, value: scalar.value }
       const n = toNumber(scalar.value)
-      if (n === null) return { ok: false }
+      if (n === null) return { ok: true, value: '#VALUE!' }
       val = { ok: true, value: n / 100 }
     }
     return val
@@ -955,8 +1214,31 @@ function evalFormulaText(
         return { ok: true, value: false }
       }
 
+      const parseColumnToken = (token: string): number | null => {
+        const clean = token.replace(/\$/g, '')
+        if (!/^[A-Za-z]{1,3}$/.test(clean)) return null
+        const idx = columnIndex(clean.toUpperCase())
+        return idx >= 0 && idx < 16_384 ? idx : null
+      }
+
       const start = parseCellToken(refIdent)
-      if (!start) return { ok: false }
+      if (!start) {
+        // Whole-column range such as `B:B`, `A:D`, `$B:$C`, or `Detail!B:B`.
+        const c1 = parseColumnToken(refIdent)
+        if (c1 !== null && peek()?.kind === 'colon') {
+          consume()
+          const endTok = peek()
+          if (endTok?.kind !== 'ident') return { ok: false }
+          consume()
+          const c2 = parseColumnToken(endTok.value)
+          if (c2 === null) return { ok: false }
+          return {
+            ok: true,
+            value: { kind: 'range', sheetIdx, r1: 0, c1, r2: 1_048_575, c2 },
+          }
+        }
+        return { ok: false }
+      }
       if (peek()?.kind === 'colon') {
         consume()
         const endTok = peek()
@@ -1007,6 +1289,10 @@ export function evaluateProxiedSheet(book: Workbook, sheetIndex: number): Evalua
     return {
       maxRow: 0,
       maxCol: 0,
+      totalRows: 0,
+      totalCols: 0,
+      truncatedRows: false,
+      truncatedCols: false,
       cellMap: new Map(),
       merges: new Map(),
       covered: new Set(),
@@ -1021,11 +1307,15 @@ export function evaluateProxiedSheet(book: Workbook, sheetIndex: number): Evalua
   const cellMap = new Map<string, EvaluatedProxiedCell>()
   let maxRow = 0
   let maxCol = 0
+  let totalRows = 0
+  let totalCols = 0
   let hasUncalculatedFormulas = false
 
   for (const cell of resolved) {
     const row1 = cell.row + 1
     const col0 = cell.col
+    totalRows = Math.max(totalRows, row1)
+    totalCols = Math.max(totalCols, col0 + 1)
     if (row1 > MAX_ROWS || col0 >= MAX_COLS) continue
     maxRow = Math.max(maxRow, row1)
     maxCol = Math.max(maxCol, col0 + 1)
@@ -1098,6 +1388,10 @@ export function evaluateProxiedSheet(book: Workbook, sheetIndex: number): Evalua
   return {
     maxRow,
     maxCol,
+    totalRows,
+    totalCols,
+    truncatedRows: totalRows > MAX_ROWS,
+    truncatedCols: totalCols > MAX_COLS,
     cellMap,
     merges,
     covered,

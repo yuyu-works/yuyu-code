@@ -1068,7 +1068,7 @@ export function BotTopBar({
               onClick={newChat.open}
             >
               <Glyph icon={Add01Icon} size={15} />
-              <span className="@max-[520px]/top-bar:hidden">{t('newChat')}</span>
+              <span className="@max-[640px]/top-bar:hidden">{t('newChat')}</span>
             </Button>
           </>
         )}
@@ -1175,7 +1175,7 @@ function BotTopBarBrowserButton({
         ) : (
           <Glyph icon={Globe02Icon} size={14} />
         )}
-        <span className="@max-[520px]/top-bar:hidden">{label}</span>
+        <span className="@max-[640px]/top-bar:hidden">{label}</span>
         {state.tabCount > 1 && <span className="kbw-bar-count">{state.tabCount}</span>}
         {state.unseen && <span className="kbw-bar-dot" aria-hidden />}
       </TooltipTrigger>

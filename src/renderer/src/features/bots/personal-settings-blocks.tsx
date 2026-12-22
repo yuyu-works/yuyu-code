@@ -384,17 +384,15 @@ export function BotAutoRoutingSettingsBlock({
 
       <div className="k-row">
         <div className="kpa-tags-field">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-ui font-medium text-(--text-primary)">
-              {t('personalAgent.settings.specialtiesLabel')}
-            </span>
-            <span className="text-small text-(--text-tertiary)">
+          <span className="ui-sg-label">
+            <b>{t('personalAgent.settings.specialtiesLabel')}</b>
+            <small>
               {t('personalAgent.settings.specialtiesHint', {
                 count: routing.specialties.length,
                 max: BOT_ROUTING_MAX_SPECIALTIES,
               })}
-            </span>
-          </div>
+            </small>
+          </span>
 
           {routing.specialties.length > 0 ? (
             <div className="kbm-chips">
@@ -455,18 +453,16 @@ export function BotAutoRoutingSettingsBlock({
 
       <div className="k-row">
         <div className="kpa-tags-field">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-ui font-medium text-(--text-primary)">
-              {t('personalAgent.settings.examplesLabel')}
-            </span>
-            <span className="text-small text-(--text-tertiary)">
+          <span className="ui-sg-label">
+            <b>{t('personalAgent.settings.examplesLabel')}</b>
+            <small>
               {t('personalAgent.settings.examplesHint', {
                 name: bot.name,
                 count: routing.examples.length,
                 max: BOT_ROUTING_MAX_EXAMPLES,
               })}
-            </span>
-          </div>
+            </small>
+          </span>
 
           {routing.examples.length > 0 && (
             <div className="kpa-examples-list">

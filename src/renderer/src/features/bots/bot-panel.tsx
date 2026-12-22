@@ -154,6 +154,7 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+import { formatPersonalActionError } from './personal-agent'
 import { revealBotRequest } from './reveal-request'
 
 type T = TFunction<'bots'>
@@ -838,7 +839,9 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const act = (id: string, run: () => Promise<unknown>) => {
     setBusy(id)
     run()
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      .catch((error: unknown) =>
+        toast(formatPersonalActionError(error), undefined, { tone: 'warning' }),
+      )
       .finally(() => setBusy(null))
   }
   const showDismissUndoToast = (ids: string[], kind: DismissUndoKind) => {

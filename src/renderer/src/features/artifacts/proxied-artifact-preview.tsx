@@ -21,7 +21,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Markdown } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
-import { columnName, evaluateProxiedSheet } from './proxied-sheet-eval'
+import { columnName, evaluateProxiedSheet, fillContrastColor } from './proxied-sheet-eval'
 import { callArtifactFile, type ArtifactReadProxy } from './proxy'
 import { readArtifactFailure, type ShownVersion, type ViewerError } from './use-artifact'
 
@@ -214,14 +214,35 @@ function ProxiedSheetPreview({
           ))}
         </div>
       )}
-      {evaluated.hasUncalculatedFormulas && (
+      {(evaluated.hasUncalculatedFormulas ||
+        evaluated.truncatedRows ||
+        evaluated.truncatedCols) && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-subtle) px-3.5 py-2 text-small text-(--text-secondary)"
           role="status"
         >
-          <span className="flex items-center gap-1.5">
+          <span className="flex flex-wrap items-center gap-1.5">
             <Glyph icon={InformationCircleIcon} size={14} className="shrink-0 text-(--warning)" />
-            <span>{t('personalAgent.deliverables.sheetFormulaFallback')}</span>
+            <span>
+              {[
+                evaluated.truncatedRows
+                  ? t('personalAgent.deliverables.sheetRowsTruncated', {
+                      shown: evaluated.maxRow,
+                      total: evaluated.totalRows,
+                    })
+                  : evaluated.truncatedCols
+                    ? t('personalAgent.deliverables.sheetColsTruncated', {
+                        shown: evaluated.maxCol,
+                        total: evaluated.totalCols,
+                      })
+                    : null,
+                evaluated.hasUncalculatedFormulas
+                  ? t('personalAgent.deliverables.sheetFormulaFallback')
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+            </span>
           </span>
           {onExportXlsx && (
             <Button type="button" variant="outline" size="xs" onClick={onExportXlsx}>
@@ -272,11 +293,12 @@ function ProxiedSheetPreview({
                         : cell?.kind === 'signal'
                           ? 'center'
                           : 'left')
+                    const textColor = cell?.style.color ?? fillContrastColor(cell?.style.fill)
                     const cellStyle: CSSProperties = {
                       textAlign: align,
                       ...(cell?.style.bold ? { fontWeight: 600 } : {}),
                       ...(cell?.style.italic ? { fontStyle: 'italic' } : {}),
-                      ...(cell?.style.color ? { color: cell.style.color } : {}),
+                      ...(textColor ? { color: textColor } : {}),
                       ...(cell?.style.fill ? { backgroundColor: cell.style.fill } : {}),
                       ...(cell?.style.wrap ? { whiteSpace: 'pre-wrap' } : { whiteSpace: 'nowrap' }),
                     }

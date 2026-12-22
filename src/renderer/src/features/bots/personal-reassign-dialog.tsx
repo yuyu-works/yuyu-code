@@ -370,65 +370,89 @@ export function PersonalReassignDialog({
                 {t('personalAgent.reassign.noTargets')}
               </p>
             ) : (
-              candidates.map(({ bot, selectable, disabledReason }) => {
-                const selected = activeSelection?.kind === 'bot' && activeSelection.botId === bot.id
-                const tag =
-                  disabledReason === 'current'
-                    ? t('personalAgent.reassign.currentTag')
-                    : disabledReason === 'paused'
-                      ? t('personalAgent.reassign.pausedTag')
-                      : disabledReason === 'no_handoffs'
-                        ? t('personalAgent.reassign.noHandoffTag')
-                        : null
-                return (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-selected={selected ? '' : undefined}
-                    className="kpa-option"
-                    disabled={!selectable || busy}
-                    onClick={() => {
-                      setSelection({ kind: 'bot', botId: bot.id })
-                      setError(null)
-                    }}
-                  >
-                    <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={22} />
-                    <span className="kpa-option__main">
-                      <span className="kpa-option__title">
-                        <span className="truncate">{bot.name}</span>
-                        {tag && (
-                          <span
-                            className="kpa-option__badge"
-                            data-tone={disabledReason === 'paused' ? 'warning' : undefined}
-                          >
-                            {tag}
+              (() => {
+                const firstSelectableId = candidates.find((c) => c.selectable)?.bot.id ?? null
+                return candidates.map(({ bot, selectable, disabledReason }) => {
+                  const selected =
+                    activeSelection?.kind === 'bot' && activeSelection.botId === bot.id
+                  const isTabStop =
+                    activeSelection !== null
+                      ? selected
+                      : firstSelectableId !== null && bot.id === firstSelectableId
+                  const tag =
+                    disabledReason === 'current'
+                      ? t('personalAgent.reassign.currentTag')
+                      : disabledReason === 'paused'
+                        ? t('personalAgent.reassign.pausedTag')
+                        : disabledReason === 'no_handoffs'
+                          ? t('personalAgent.reassign.noHandoffTag')
+                          : null
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selectable ? (isTabStop ? 0 : -1) : -1}
+                      data-selected={selected ? '' : undefined}
+                      className="kpa-option"
+                      disabled={!selectable || busy}
+                      onClick={() => {
+                        setSelection({ kind: 'bot', botId: bot.id })
+                        setError(null)
+                      }}
+                    >
+                      <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={22} />
+                      <span className="kpa-option__main">
+                        <span className="kpa-option__title">
+                          <span className="truncate">{bot.name}</span>
+                          {tag && (
+                            <span
+                              className="kpa-option__badge"
+                              data-tone={disabledReason === 'paused' ? 'warning' : undefined}
+                            >
+                              {tag}
+                            </span>
+                          )}
+                        </span>
+                        {(bot.routing?.specialties?.length || bot.description) && (
+                          <span className="kpa-option__desc">
+                            {bot.routing?.specialties?.length
+                              ? bot.routing.specialties.slice(0, 4).join(' · ')
+                              : bot.description}
                           </span>
                         )}
                       </span>
-                      {(bot.routing?.specialties?.length || bot.description) && (
-                        <span className="kpa-option__desc">
-                          {bot.routing?.specialties?.length
-                            ? bot.routing.specialties.slice(0, 4).join(' · ')
-                            : bot.description}
-                        </span>
+                      {selected && (
+                        <Glyph
+                          icon={Tick02Icon}
+                          size={15}
+                          className="shrink-0 text-(--control-on)"
+                        />
                       )}
-                    </span>
-                    {selected && (
-                      <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-(--control-on)" />
-                    )}
-                  </button>
-                )
-              })
+                    </button>
+                  )
+                })
+              })()
             )}
+
+            <div className="my-1 border-t border-(--border-subtle)" role="separator" />
 
             <button
               type="button"
               role="radio"
               aria-checked={activeSelection?.kind === 'self'}
+              tabIndex={
+                activeSelection !== null
+                  ? activeSelection.kind === 'self'
+                    ? 0
+                    : -1
+                  : candidates.some((c) => c.selectable)
+                    ? -1
+                    : 0
+              }
               data-selected={activeSelection?.kind === 'self' ? '' : undefined}
-              className="kpa-option mt-1 border-t border-(--border-subtle) pt-2.5"
+              className="kpa-option"
               disabled={busy}
               onClick={() => {
                 setSelection({ kind: 'self' })
