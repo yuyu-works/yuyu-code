@@ -48,6 +48,7 @@ import {
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
   findInLoadedEntries,
+  goneWorktreeHidesComposer,
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -113,7 +114,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { agentAccountLabel } from '../components/LimitReachedNotice';
 import { NoticeCard } from '../components/NoticeCard';
 import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
-import { WorktreeGoneBar } from '../components/WorktreeGoneBar';
+import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
@@ -1687,7 +1688,7 @@ export struct SessionDetailPage {
 
   private shouldShowRequestDock(): boolean {
     if (this.hideComposer || this.isSubAgentSession()) return false;
-    if (this.store.activeSummary !== undefined && isWorktreeGone(this.store.activeSummary.worktree)) return false;
+    if (goneWorktreeHidesComposer(this.store.activeSummary)) return false;
     if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
     if (this.store.activeHost?.signal === 'offline') return false;
     if (this.pendingDockRequests().length === 0) return false;
@@ -2751,6 +2752,17 @@ export struct SessionDetailPage {
                 onRetryWithBackup: (): void => { void this.handleRetryWithBackup(); },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
+              });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+          }
+          if (isWorktreeGone(this.store.activeSummary.worktree)) {
+            Column() {
+              WorktreeGoneNote({
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
               });
             }
             .width('100%')

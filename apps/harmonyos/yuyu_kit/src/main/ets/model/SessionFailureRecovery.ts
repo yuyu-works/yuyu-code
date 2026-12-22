@@ -17,7 +17,7 @@ import type {
 } from './DomainModels';
 import type { AgentProvidersConfig, HostModelProvider, SessionProviderView } from './HostAdminModels';
 import { defaultProviderViewFor, isOfficialDisabledFor } from './AgentProviderModels';
-import { isWorktreeGone, isWorktreeUnreadable } from './SessionMenuModel';
+import { goneWorktreeHidesComposer, isWorktreeUnreadable } from './SessionMenuModel';
 import { noticeMessageText, wordedText } from '../yuyu/HostMessage';
 
 export interface NoticeCausesMap {
@@ -597,7 +597,7 @@ export function resolveNoticeCardActionsMap(input: NoticeCardActionsInput): Reco
 }
 
 /**
- * Resolves the bottom bar state when a session's worktree and branch were removed (#418).
+ * Resolves the bar in the composer's place once a session's worktree and branch were removed (#418).
  * Mirrors iOS `WorktreeGoneBar`: when a failed `bot_work` turn still offers Retry on a readable
  * worktree record, explains that Retry runs the request again in a new worktree.
  */
@@ -606,7 +606,7 @@ export function resolveWorktreeGoneBarState(
   noticeActionsById: Record<string, NoticeCardActions>,
   botWorkFailure: BotWorkFailureState | null,
 ): WorktreeGoneBarState {
-  if (summary === undefined || !isWorktreeGone(summary.worktree)) {
+  if (summary === undefined || !goneWorktreeHidesComposer(summary)) {
     return { showBar: false, canRetryInNewWorktree: false, canArchive: false };
   }
   const unreadable = isWorktreeUnreadable(summary.worktree);
