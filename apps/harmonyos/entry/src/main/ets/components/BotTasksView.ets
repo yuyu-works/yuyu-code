@@ -1395,6 +1395,15 @@ export struct BotTasksView {
     }
   }
 
+  /** Who has the job and since when; only when, for a Bot that is no longer there. */
+  private handoffLine(ho: BotHandoffView): string {
+    const time = relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang);
+    const bot = this.store.botById(this.hostId, ho.toBotId);
+    return bot === undefined
+      ? time
+      : botV2Strings(this.lang).handedTo.replace('{name}', bot.name).replace('{time}', time);
+  }
+
   /** Opens the chat of this Bot that asks for the job, or else the Bot doing it. */
   private openHandoff(ho: BotHandoffView): void {
     const chat = botHandoffAskedIn(this.bot, ho, this.store.botRequests);
@@ -1600,9 +1609,11 @@ export struct BotTasksView {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .maxLines(1);
-        Text(relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
+        Text(this.handoffLine(ho))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3);
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
