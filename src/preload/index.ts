@@ -323,6 +323,7 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
 
 const api: YuyuApi = {
   platform: process.platform,
+  ...(process.platform === 'darwin' && { macVersion: process.getSystemVersion() }),
   client: 'desktop',
   hostPlatform: () => process.platform,
   systemLocale: systemLocale(),
