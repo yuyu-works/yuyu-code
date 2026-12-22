@@ -2330,7 +2330,6 @@ export class LiveSessions {
   private sessionListRev: number | undefined;
   private sessionsNeedsBaselineSync: boolean = true;
   private sessionsSyncEpoch: number = 0;
-  private pendingListRevisions: Set<number> = new Set();
   private deviceId: string = '';
   private optimistic: Map<string, OptimisticSend> = new Map();
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
@@ -2344,26 +2343,20 @@ export class LiveSessions {
     return this.sessionListRev;
   }
 
-  get hasSessionsSyncGap(): boolean {
-    return this.sessionsNeedsBaselineSync || this.pendingListRevisions.size > 0;
+  get needsSessionsSync(): boolean {
+    return this.sessionsNeedsBaselineSync;
   }
 
   markSessionsNeedSync(resetRevision: boolean = false): void {
     this.sessionsSyncEpoch++;
     this.sessionsNeedsBaselineSync = true;
-    this.pendingListRevisions.clear();
     if (resetRevision) this.sessionListRev = undefined;
   }
 
   private advanceSessionListRev(evRev: number | undefined): void {
     if (this.sessionsNeedsBaselineSync || evRev === undefined || !Number.isSafeInteger(evRev) || evRev < 0) return;
-    if (this.sessionListRev === undefined || evRev <= this.sessionListRev) return;
-    if (evRev === this.sessionListRev + 1) {
-      let next = evRev;
-      while (this.pendingListRevisions.delete(next + 1)) next++;
-      this.sessionListRev = next;
-    } else if (this.pendingListRevisions.size < 256) {
-      this.pendingListRevisions.add(evRev);
+    if (this.sessionListRev === undefined || evRev > this.sessionListRev) {
+      this.sessionListRev = evRev;
     }
   }
 
@@ -4264,7 +4257,6 @@ export class LiveSessions {
     this.sessionListRev = undefined;
     this.sessionsNeedsBaselineSync = true;
     this.sessionsSyncEpoch++;
-    this.pendingListRevisions.clear();
   }
 
   failRequest(requestId: number, message: string): LiveSessionUpdate | null {
@@ -5335,7 +5327,6 @@ export class LiveSessions {
         if (syncEpochUnchanged) {
           this.sessionListRev = undefined;
           this.sessionsNeedsBaselineSync = false;
-          this.pendingListRevisions.clear();
         }
       } else {
         const delta = object(result);
@@ -5347,7 +5338,6 @@ export class LiveSessions {
         }
         if (syncEpochUnchanged) {
           this.sessionsNeedsBaselineSync = false;
-          this.pendingListRevisions.clear();
         }
         summaries = delta.full ? new Map() : new Map(this.summaries);
         if (delta.full) {

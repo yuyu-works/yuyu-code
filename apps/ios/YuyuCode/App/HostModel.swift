@@ -2384,7 +2384,7 @@ final class HostModel: Identifiable {
       forceFull: !hasLiveSessionSync || !cache.loaded
     )
     do {
-      // When the host supports `session-list-delta`, send the last contiguous revision once we have
+      // When the host supports `session-list-delta`, send the last synced revision once we have
       // a live baseline; otherwise pass since=0 to obtain the initial full list and revision.
       async let sessions = client.sessionsSync(since: syncToken.since)
       async let projects = client.projects()

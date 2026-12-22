@@ -936,11 +936,8 @@ class HostModel(
     private var conflictRetryAttempt = 0
     private var refreshCycleHasSuccess = false
     /** 已同步到的主机 `sessions.list` 修订号（支持 `session-list-delta` 时用于增量拉取；清空/移除时重置为 null）。 */
-    @Volatile
     internal var sessionsRevision: Long? = null
         private set
-    /** Out-of-order session-list revisions seen ahead of the contiguous [sessionsRevision] watermark. */
-    private val pendingListRevisions = HashSet<Long>()
     private var hasLiveLists = false
     private var hasLiveTasks = false
     @Volatile
@@ -1228,7 +1225,6 @@ class HostModel(
         val stale = forceRefresh ||
             !hasLiveLists ||
             !stayedOnlineSinceSync ||
-            synchronized(listRevisionLock) { pendingListRevisions.isNotEmpty() } ||
             nowMs() - lastListsSyncAtMs >= foregroundRefreshIntervalMs
         if (stale) {
             scheduleRefresh()
@@ -1624,10 +1620,7 @@ class HostModel(
             }
             is ChannelMessage.Features -> {
                 if (SESSION_LIST_DELTA_FEATURE !in msg.features) {
-                    synchronized(listRevisionLock) {
-                        sessionsRevision = null
-                        pendingListRevisions.clear()
-                    }
+                    sessionsRevision = null
                 }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
@@ -1653,10 +1646,7 @@ class HostModel(
                     clearActiveEventBuffer()
                     resetSessionSummaryMutationTracking()
                     cancelConflictRetryJob()
-                    synchronized(listRevisionLock) {
-                        sessionsRevision = null
-                        pendingListRevisions.clear()
-                    }
+                    sessionsRevision = null
                     hasLiveLists = false
                     hasLiveTasks = false
                     hasLiveAgents = false
@@ -1689,9 +1679,6 @@ class HostModel(
                 stayedOnlineSinceSync = false
                 sessionsNeedsBaselineSync = true
                 sessionsSyncEpoch.incrementAndGet()
-                synchronized(listRevisionLock) {
-                    pendingListRevisions.clear()
-                }
                 sessionOutputsCache.invalidateStamps()
                 _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
                 scheduleRefresh()
@@ -1832,11 +1819,21 @@ class HostModel(
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
-                    advanceSessionsRevision(parsed.rev)
+                    val eventRev = parsed.rev
+                    val currentRev = sessionsRevision
+                    // Only advance sessionsRevision from live events once baseline sync is caught up;
+                    // advancing it before reconnect/Resync catch-up would skip missed transitions for other sessions.
+                    if (eventRev != null && currentRev != null && !sessionsNeedsBaselineSync) {
+                        sessionsRevision = maxOf(currentRev, eventRev)
+                    }
                     app?.notifications?.sessionChanged(id, parsed.summary)
                 }
                 if (parsed is HostEventMessage.SessionRemoved) {
-                    advanceSessionsRevision(parsed.rev)
+                    val eventRev = parsed.rev
+                    val currentRev = sessionsRevision
+                    if (eventRev != null && currentRev != null && !sessionsNeedsBaselineSync) {
+                        sessionsRevision = maxOf(currentRev, eventRev)
+                    }
                     sessionWatches.onSessionRemoved(parsed.sessionId)
                     removeSessionModel(parsed.sessionId)
                     sessionOutputsCache.remove(parsed.sessionId)
@@ -1923,27 +1920,6 @@ class HostModel(
             sessionSummaryChangeSeq += 1L
             sessionsBaselineChangeSeq = sessionSummaryChangeSeq
             sessionSummaryMutationSeqById.clear()
-        }
-    }
-
-    /**
-     * Advances [sessionsRevision] only across contiguous revisions once baseline sync is caught up,
-     * so out-of-order live events never skip missed transitions for other sessions on delta sync.
-     */
-    private fun advanceSessionsRevision(eventRev: Long?) {
-        if (eventRev == null || sessionsNeedsBaselineSync) return
-        synchronized(listRevisionLock) {
-            val current = sessionsRevision ?: return
-            if (eventRev <= current) return
-            if (eventRev == current + 1L) {
-                var next = eventRev
-                while (pendingListRevisions.remove(next + 1L)) {
-                    next += 1L
-                }
-                sessionsRevision = next
-            } else if (pendingListRevisions.size < 256) {
-                pendingListRevisions.add(eventRev)
-            }
         }
     }
 
@@ -2486,37 +2462,20 @@ class HostModel(
                     sessionOutputsCache.retainAll(hostCache.summaries.keys)
                 }
                 // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
-                // When a Resync or reconnect arrived mid-fetch, cap at delta.revision (never replayed events)
+                // When a Resync or reconnect arrived mid-fetch, cap at delta.revision (never maxReplayedRev)
                 // so the follow-up refresh still fetches any revisions dropped between delta and replay.
-                synchronized(listRevisionLock) {
-                    pendingListRevisions.clear()
-                    val baseRev = if (delta.full) {
-                        deltaRev ?: maxReplayedRev.takeIf { it > 0L && syncEpochUnchanged }
+                sessionsRevision = if (delta.full) {
+                    val baseRev = deltaRev ?: maxReplayedRev.takeIf { it > 0L && syncEpochUnchanged }
+                    if (syncEpochUnchanged) {
+                        baseRev?.let { maxOf(it, maxReplayedRev) }
+                    } else {
+                        deltaRev
+                    }
+                } else {
+                    if (syncEpochUnchanged) {
+                        maxOf(sessionsRevision ?: 0L, delta.revision, maxReplayedRev)
                     } else {
                         maxOf(sessionsRevision ?: 0L, delta.revision)
-                    }
-                    sessionsRevision = baseRev
-                    if (syncEpochUnchanged && baseRev != null) {
-                        var next: Long = baseRev
-                        val replayedAhead = HashSet<Long>()
-                        for (event in concurrentEvents) {
-                            val evRev = when (event) {
-                                is HostEventMessage.SessionSummaryUpdated -> event.rev
-                                is HostEventMessage.SessionRemoved -> event.rev
-                                else -> null
-                            } ?: continue
-                            if (evRev <= next) continue
-                            if (evRev == next + 1L) {
-                                next = evRev
-                                while (replayedAhead.remove(next + 1L)) {
-                                    next += 1L
-                                }
-                            } else if (replayedAhead.size < 256) {
-                                replayedAhead.add(evRev)
-                            }
-                        }
-                        sessionsRevision = next
-                        pendingListRevisions.addAll(replayedAhead)
                     }
                 }
             }
@@ -2528,10 +2487,7 @@ class HostModel(
                     deltaRemovedIds = emptySet(),
                 )
                 sessionOutputsCache.retainAll(hostCache.summaries.keys)
-                synchronized(listRevisionLock) {
-                    sessionsRevision = null
-                    pendingListRevisions.clear()
-                }
+                sessionsRevision = null
             }
         }
         synchronized(listRevisionLock) {
@@ -4688,10 +4644,7 @@ class HostModel(
         clearActiveEventBuffer()
         resetSessionSummaryMutationTracking()
         cancelConflictRetryJob()
-        synchronized(listRevisionLock) {
-            sessionsRevision = null
-            pendingListRevisions.clear()
-        }
+        sessionsRevision = null
         loadRenewJob?.cancel()
         refreshJob?.cancel()
         updateAdminRefreshJob?.cancel()

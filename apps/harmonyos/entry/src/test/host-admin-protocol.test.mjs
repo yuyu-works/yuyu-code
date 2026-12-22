@@ -142,7 +142,7 @@ test('LiveSessions tracks session-list-delta revisions across listSessions(since
   assert.equal(wire.listRevision, undefined);
 });
 
-test('LiveSessions does not skip missed session transitions when a higher rev arrives out of order or before reconnect sync', () => {
+test('LiveSessions freezes delta cursor across reconnect until sessions.list completes and advances across coalesced rev jumps once synced', () => {
   const wire = new LiveSessions('h1', 'Mac');
   const fullReq = wire.listSessions();
   wire.receive({
@@ -156,8 +156,13 @@ test('LiveSessions does not skip missed session transitions when a higher rev ar
     },
   });
   assert.equal(wire.listRevision, 10);
+  assert.equal(wire.needsSessionsSync, false);
 
-  // s1 finished at rev 11 (missed), while s2 update at rev 12 arrives first.
+  // Non-resumed reconnect marks baseline sync needed; s1 finished at rev 11 while offline.
+  wire.identify('dev-1', false);
+  assert.equal(wire.needsSessionsSync, true);
+
+  // Live event for s2 (rev 12) arriving before sessions.list must NOT advance listRevision.
   wire.receive({
     type: 'event',
     event: {
@@ -166,7 +171,6 @@ test('LiveSessions does not skip missed session transitions when a higher rev ar
       summary: { id: 's2', agentId: 'codex', status: 'running', updatedAt: 200 },
     },
   });
-  // Cursor must stay at 10 so the next sessions.list(since: 10) recovers rev 11.
   assert.equal(wire.listRevision, 10);
 
   // Reconnect delta using since: 10 brings s1 back to closed (idle).
@@ -183,7 +187,19 @@ test('LiveSessions does not skip missed session transitions when a higher rev ar
     },
   });
   assert.equal(wire.listRevision, 12);
+  assert.equal(wire.needsSessionsSync, false);
   assert.equal(deltaRes.sessions.find(s => s.id === 's1')?.phase, 'idle');
+
+  // Once synced, coalesced revision jumps (e.g. rev 13 coalesced into rev 14) advance normally.
+  wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      rev: 14,
+      summary: { id: 's2', agentId: 'codex', status: 'ready', updatedAt: 300 },
+    },
+  });
+  assert.equal(wire.listRevision, 14);
 });
 
 test('LiveSessions decodes diagnostics, report, computer, updates, host.load, sharing, plugins, remote, notifications, agents, and repo folders', () => {

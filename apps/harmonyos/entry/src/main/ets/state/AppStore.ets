@@ -7431,7 +7431,7 @@ export class AppStore {
       this.notifyHostAvailabilityChanged('');
       const toReload: Set<string> = new Set(this.failedListHosts);
       for (const [id, client] of this.clients.entries()) {
-        if (client.wire.hasSessionsSyncGap === true) toReload.add(id);
+        if (client.wire.needsSessionsSync === true) toReload.add(id);
       }
       for (const id of toReload) {
         const client = this.clients.get(id);
@@ -9834,7 +9834,7 @@ export class AppStore {
       }
     }
     if (!resumed || (!wasOnline && !this.listRequests.has(host.id)) ||
-        (client.wire.hasSessionsSyncGap === true && (this.listRequests.get(host.id) ?? 0) === 0)) {
+        (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0)) {
       void this.loadHostList(host.id, client);
     }
     void this.refreshTasks(host.id);

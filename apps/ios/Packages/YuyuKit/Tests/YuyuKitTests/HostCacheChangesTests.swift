@@ -83,7 +83,7 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     #expect(cache.changedSessions(since: start) == nil)
   }
 
-  @Test func doesNotAdvanceSessionsRevisionAcrossMissedUpdates() throws {
+  @Test func resetSessionsRevisionFreezesCursorUntilNextSync() throws {
     let runningA: SessionSummary = try JSONValue.object([
       "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "A",
       "status": "running", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 2,
@@ -111,17 +111,25 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     #expect(cache.sessionsRevision == 50)
     #expect(cache.summaries["a"]?.working == true)
 
-    // Session A finished at rev 51, which was missed or delayed; rev 52 for session B arrives first.
-    cache.apply(.sessionSummary(runningB, rev: 52))
-    // The UI shows B right away, but the delta cursor must stay at 50 so reconnect/foreground sync fetches rev 51.
+    // After a reset (for example global resync), a live event arriving before sessions.list
+    // must update UI state without poisoning sessionsRevision to 53.
+    cache.resetSessionsRevision()
+    cache.apply(.sessionSummary(runningB, rev: 53))
     #expect(cache.summaries["b"]?.status == .running)
-    #expect(cache.sessionsRevision == 50)
+    #expect(cache.sessionsRevision == nil)
 
-    // Once the missing rev 51 arrives (or is returned by sessions.list(since: 50)), A turns idle and the cursor catches up.
-    cache.apply(.sessionSummary(closedA, rev: 51))
+    // Once sessions.list completes, A turns idle and subsequent live events (including coalesced
+    // revision jumps) advance sessionsRevision normally.
+    cache.load(
+      sessions: SessionListDelta(revision: 53, full: true, changed: [closedA, runningB], removed: []),
+      projects: [], agents: [], agentOptions: []
+    )
     #expect(cache.summaries["a"]?.status == .closed)
     #expect(cache.summaries["a"]?.working == false)
-    #expect(cache.sessionsRevision == 52)
+    #expect(cache.sessionsRevision == 53)
+
+    cache.apply(.sessionSummary(runningB, rev: 55))
+    #expect(cache.sessionsRevision == 55)
   }
 
   @Test func reconnectLiveEventBeforeSyncDoesNotSkipFinishedSessions() throws {
@@ -198,11 +206,11 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     let token = cache.beginSessionsSync(supportsDelta: true)
     #expect(token.since == 50)
 
-    // Before reload finishes awaiting all base lists, session A completes at rev 61.
-    cache.apply(.sessionSummary(try makeSummary("a", status: "ready", updatedAt: 30), rev: 61))
+    // Before reload finishes awaiting all base lists, session A completes at rev 62 (after a coalesced rev 61).
+    cache.apply(.sessionSummary(try makeSummary("a", status: "ready", updatedAt: 30), rev: 62))
     #expect(cache.summaries["a"]?.status == .ready)
 
-    // Stale delta (rev 60, A still running) now completes. Replaying buffered rev 61 keeps A idle.
+    // Stale delta (rev 60, A still running) now completes. Replaying buffered rev 62 keeps A idle.
     let staleDelta = SessionListDelta(
       revision: 60,
       full: false,
@@ -216,7 +224,7 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     #expect(finished)
     #expect(cache.summaries["a"]?.status == .ready)
     #expect(cache.summaries["a"]?.working == false)
-    #expect(cache.sessionsRevision == 61)
+    #expect(cache.sessionsRevision == 62)
   }
 
   @Test func reconcileSummaryFromOpenedSnapshotClearsStaleRunning() throws {

@@ -33,20 +33,16 @@ public struct HostCache: Sendable {
   public private(set) var prepared: SessionSummary?
   /// The lists have been read at least once, from the host or from what this device saved of it.
   public private(set) var loaded = false
-  /// Host session-list delta revision cursor, updated from `session-list-delta` responses and contiguous live events.
+  /// Host session-list delta revision cursor, updated from `session-list-delta` responses and live events once synced.
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
   public private(set) var needsSessionsBaselineSync = true
-  /// Out-of-order list revisions observed ahead of the contiguous `sessionsRevision` watermark.
-  private var pendingListRevisions: Set<Int> = []
   /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
   private var sessionsSyncEpoch = 0
   /// Active in-flight `sessions.list` sync epoch currently buffering concurrent session events.
   private var activeSessionsSyncEpoch: Int?
   /// Live `session.summary` / `session.removed` events received while a `sessions.list` sync is in flight.
   private var bufferedSessionEvents: [HostEvent] = []
-  /// Whether the session list is waiting for a baseline sync or has observed a revision gap.
-  public var hasSessionsSyncGap: Bool { needsSessionsBaselineSync || !pendingListRevisions.isEmpty }
   /// Sessions archived here that the host has not answered for yet, with when.
   private var archiving: [String: Double] = [:]
   /// Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
@@ -121,7 +117,6 @@ public struct HostCache: Sendable {
   ) {
     replaceSessions(sessions, clearPrepared: true)
     sessionsRevision = nil
-    pendingListRevisions.removeAll()
     needsSessionsBaselineSync = false
     self.projects = projects
     self.agents = agents
@@ -156,7 +151,6 @@ public struct HostCache: Sendable {
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
     needsSessionsBaselineSync = true
-    pendingListRevisions.removeAll()
     if resetRevision { sessionsRevision = nil }
   }
 
@@ -206,7 +200,6 @@ public struct HostCache: Sendable {
     } else {
       replaceSessions(sync.sessions, clearPrepared: clearPrepared)
       sessionsRevision = nil
-      pendingListRevisions.removeAll()
       needsSessionsBaselineSync = false
       for event in buffered {
         switch event {
@@ -272,7 +265,6 @@ public struct HostCache: Sendable {
       if !changedIds.isEmpty { touched(changedIds) }
       sessionsRevision = max(sessionsRevision ?? 0, delta.revision)
     }
-    pendingListRevisions.removeAll()
     needsSessionsBaselineSync = false
   }
 
@@ -310,19 +302,11 @@ public struct HostCache: Sendable {
     return true
   }
 
-  /// Advances `sessionsRevision` only across contiguous live revisions once baseline sync is caught
-  /// up, so out-of-order or missed updates never skip earlier transitions on delta sync.
+  /// Advances `sessionsRevision` from live events only once the baseline `sessions.list` sync has
+  /// caught up, so events arriving before a reconnect/resync reload never skip missed transitions.
   private mutating func advanceSessionsRevision(_ rev: Int?) {
-    guard !needsSessionsBaselineSync, let rev, let current = sessionsRevision, rev > current else { return }
-    if rev == current + 1 {
-      var next = rev
-      while pendingListRevisions.remove(next + 1) != nil {
-        next += 1
-      }
-      sessionsRevision = next
-    } else if pendingListRevisions.count < 256 {
-      pendingListRevisions.insert(rev)
-    }
+    guard !needsSessionsBaselineSync, let rev, rev > (sessionsRevision ?? 0) else { return }
+    sessionsRevision = rev
   }
 
   /// The tasks as the host just listed them, read apart from the other lists since an older host
