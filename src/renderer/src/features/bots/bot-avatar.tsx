@@ -2,7 +2,7 @@
 // (a geometric monster or a plush blob), a monogram in one of eight palettes, or an uploaded
 // square image in a squircle (26% corner radius).
 
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { parseStoredAvatarRig, type AvatarRig } from '@shared/avatar-rig'
 import {
   botAvatarPreset,
@@ -21,6 +21,7 @@ import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
 import { BotRig } from './bot-rig'
 import { watchOnScreen } from './yuyu/seen'
+import { useStage, type Stage } from './yuyu/stage'
 import { useFigureTouch } from './yuyu/touch'
 
 export type BotAvatarSize =
@@ -144,11 +145,13 @@ export interface BotAvatarProps {
   /**
    * Where the avatar is the page's subject, as on a Bot's own page: it reacts to pokes, strokes, a
    * long press and a drag, its eyes follow the pointer, and left alone it dozes off. In a button it
-   * leaves the clicks and the keys to the button.
+   * leaves the clicks and the keys to the button; in a card that opens something, only the keys.
    */
-  interactive?: boolean | 'in-button'
-  /** On a Bot's own page: what the avatar follows there, such as the user typing and sending. */
+  interactive?: boolean | 'in-button' | 'in-card'
+  /** What the avatar follows its Bot's work by, and on the Bot's own page the user as well. */
   scene?: Scene | null
+  /** The avatars it shares a page with, which it notices and which notice it. */
+  stage?: Stage | null
   className?: string
 }
 
@@ -166,6 +169,7 @@ export function BotAvatar({
   surface = 'app',
   interactive = false,
   scene = null,
+  stage = null,
   className,
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
@@ -277,9 +281,14 @@ export function BotAvatar({
   const on = live && !!interactive
   const dozes = figureState === 'idle' || figureState === 'unread'
   useFigureCues(actor, { on, scene, state: figureState, dozes, size })
+  const box = useRef<HTMLSpanElement>(null)
+  useStage(actor, { on, stage, avatar: box, state: figureState })
+  const inCard = interactive === 'in-card'
   const touch = useFigureTouch(actor, {
     on,
-    inButton: interactive === 'in-button',
+    within: inCard ? 'card' : interactive === 'in-button' ? 'button' : null,
+    avatar: box,
+    stage,
     dozes,
     mood,
     set,
@@ -287,7 +296,7 @@ export function BotAvatar({
     palette: avatar.kind === 'preset' ? avatar.palette : null,
     size,
   })
-  const pressable = touch !== undefined && interactive !== 'in-button'
+  const pressable = touch !== undefined && interactive === true
   // Keep the sidebar quiet. Elsewhere the corner mark says what the Bot is doing from 28 px, except
   // on a plush blob from 32 px, whose props say it.
   const marks = !quiet && preset !== null && size >= 28 && (set === 'geo' || size <= 30)
@@ -297,10 +306,12 @@ export function BotAvatar({
   // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
+      ref={box}
       className={cn(
         'relative inline-flex shrink-0 select-none',
-        touch && 'touch-none',
-        pressable && 'cursor-grab active:cursor-grabbing',
+        // A page of cards still scrolls by a finger that lands on one.
+        touch && (inCard ? 'touch-pan-y' : 'touch-none'),
+        touch && interactive !== 'in-button' && 'cursor-grab active:cursor-grabbing',
         className,
       )}
       data-interactive={touch ? '' : undefined}
