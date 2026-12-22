@@ -32,7 +32,6 @@ import {
   type ThemeMode,
 } from '@shared/themes'
 import { resolvePreviewStageColors } from '@shared/theme-style'
-import { isOwnHandle } from '@shared/yuyu/brand'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'

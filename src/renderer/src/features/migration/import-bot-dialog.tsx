@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DetectedSource, MigrationPlanPreview } from '@shared/migration-contract'
+import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
 import { RingSpinner } from '@renderer/components/ui/spinner'
@@ -194,12 +195,12 @@ export function ImportBotDialog({
 
   // Trigger millisecond directory check once opened.
   useEffect(() => {
-    if (!open || disableAutoScan) return
+    if (!open || disableAutoScan || !WORKBENCH_MIGRATION) return
     void detectMigration(hostId)
   }, [disableAutoScan, hostId, open])
 
   const orcaDetected = useMemo(
-    () => detectedSources.some((s) => s.source === 'orca' && s.detected),
+    () => WORKBENCH_MIGRATION && detectedSources.some((s) => s.source === 'orca' && s.detected),
     [detectedSources],
   )
 

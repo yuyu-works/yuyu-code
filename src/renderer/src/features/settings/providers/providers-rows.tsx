@@ -1,7 +1,7 @@
 // Providers page building blocks: compact 4-column library table (no "Used in"),
 // one-line discovered-config notice strip, and inline empty catalog matching the Add dialog.
 
-import { Add01Icon, ArrowRight01Icon, File01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
@@ -265,12 +265,12 @@ export function ProviderListTable({
 // yuyu: a component of its own, since it stays under the list once a provider is added
 export function PartnersGroup({
   presets,
-  addedIds,
+  addedCounts,
   onPickPreset,
 }: {
   presets: readonly ProviderPreset[]
-  /** The presets a provider in the list came from. */
-  addedIds?: ReadonlySet<string | null>
+  /** How many providers in the list came from each preset. */
+  addedCounts?: ReadonlyMap<string, number>
   onPickPreset: (preset: ProviderPreset) => void
 }) {
   const { t } = useTranslation('settings')
@@ -305,10 +305,9 @@ export function PartnersGroup({
               <b>{presetDisplayName(preset)}</b>
               {presetDescription(preset) && <small>{presetDescription(preset)}</small>}
             </span>
-            {addedIds?.has(preset.id) && (
-              <span className="kmp-cat-tile__m kmp-cat-tile__m--ok">
-                <Icon icon={Tick02Icon} size={12} />
-                {t('providers.catalog.added')}
+            {addedCounts?.has(preset.id) && (
+              <span className="kmp-cat-tile__m">
+                {t('providers.catalog.addedCount', { count: addedCounts.get(preset.id) })}
               </span>
             )}
           </button>

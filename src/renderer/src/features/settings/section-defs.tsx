@@ -148,7 +148,6 @@ import {
   SelfRowFromStore,
   ThisComputerNameChoice,
 } from './hosts-section'
-import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
 import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
 import { OfficialNodesOnlySwitch, PlanDetails } from './yuyu-nodes' // yuyu
 import { useSponsorNodes } from './use-sponsor-nodes'

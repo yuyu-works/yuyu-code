@@ -14,6 +14,7 @@ import {
   type MigrationPlanV1,
   type SkippedItem,
 } from '@shared/migration-contract'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export type BotAccessChoice = 'none' | 'read' | 'write'
 
@@ -74,7 +75,7 @@ export function originLabelKey(origin: MigrationBotOrigin) {
 }
 
 export function originDisplayName(origin: MigrationBotOrigin): string {
-  if (origin === 'kettu-zip') return 'Kettu export'
+  if (origin === 'kettu-zip') return `${PRODUCT_NAME} export`
   if (origin === 'folder') return 'folder'
   return MIGRATION_SOURCE_LABELS[origin]
 }

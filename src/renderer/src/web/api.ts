@@ -3,6 +3,7 @@
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
 // page hides it, and a call that comes anyway is refused.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import {
@@ -1247,7 +1248,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     fileAccess: {
       status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',
       startRecovery: async () => null,
-      restart: () => unsupported('restart Kettu'),
+      restart: () => unsupported(`restart ${PRODUCT_NAME}`),
       openSettings: () => unsupported('open System Settings'),
       startAppDrag: async () => false,
     },

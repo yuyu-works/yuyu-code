@@ -680,7 +680,7 @@ function MarketplaceExtensionsGroup() {
                 variant="secondary"
                 size="sm"
                 iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
-                onClick={() => openMarketplace({ tab: 'updates', focusUpdates: true })}
+                onClick={() => openMarketplace({ tab: 'updates' })}
               >
                 {t('extensions.viewInMarketplace')}
               </SetButton>

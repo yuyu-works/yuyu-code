@@ -11,6 +11,7 @@ import {
   type DetectedSource,
   type MigrationSourceId,
 } from '@shared/migration-contract'
+import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { detectMigration, migrationHostKey, useMigrationStore } from '@renderer/stores/migration'
 import { useViewStore } from '@renderer/stores/view'
@@ -39,7 +40,7 @@ export function useMigrationSection(): SectionDef {
   const state = useMigrationStore((s) => s.byHost[hostKey])
 
   useEffect(() => {
-    if (!active) return
+    if (!active || !WORKBENCH_MIGRATION) return
     void detectMigration(hostId)
   }, [active, hostId])
 
@@ -82,7 +83,7 @@ export function useMigrationSection(): SectionDef {
     description: t('pages.migration'),
     icon: ArrowDataTransferHorizontalIcon,
     rows: [
-      ...sourceRows,
+      ...(WORKBENCH_MIGRATION ? sourceRows : []),
       {
         id: 'migration-offline',
         setting: 'migration.offline',
@@ -104,13 +105,17 @@ export function useMigrationSection(): SectionDef {
         layout: 'custom',
         render: () => <OtherSettingsNavRow hostId={hostId} />,
       },
-      {
-        id: 'migration-cache',
-        setting: 'migration.cache',
-        group: cacheGroup,
-        layout: 'custom',
-        render: () => <MigratorCacheRow hostId={hostId} />,
-      },
+      ...(WORKBENCH_MIGRATION
+        ? ([
+            {
+              id: 'migration-cache',
+              setting: 'migration.cache',
+              group: cacheGroup,
+              layout: 'custom',
+              render: () => <MigratorCacheRow hostId={hostId} />,
+            },
+          ] satisfies RowDef[])
+        : []),
     ],
   }
 }

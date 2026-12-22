@@ -1387,27 +1387,6 @@ export function AgentInstallLocation({ text }: { text: ReactNode }) {
   )
 }
 
-export function SidebarBots({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
-  const value = useSettings().appearance.sidebarBots
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <Segmented<SidebarBotsMode>
-        label={label}
-        size="md"
-        value={value}
-        options={SIDEBAR_BOTS_MODES.map((mode) => ({
-          value: mode,
-          label: t(`appearance.sidebarBots.${mode}`),
-        }))}
-        onChange={(next) => apply({ appearance: { sidebarBots: next } })}
-      />
-    </>
-  )
-}
-
 // ---- Terminal
 
 export function ShellPicker() {

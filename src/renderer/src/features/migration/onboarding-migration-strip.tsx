@@ -6,6 +6,7 @@ import { useEffect, useMemo } from 'react'
 import { ArrowDataTransferHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { MIGRATION_SOURCE_LABELS, type DetectedSource } from '@shared/migration-contract'
+import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -35,13 +36,13 @@ export function OnboardingMigrationStrip() {
   const sources = useMigrationStore((s) => s.byHost[localKey]?.sources)
 
   useEffect(() => {
-    if (dismissed) return
+    if (dismissed || !WORKBENCH_MIGRATION) return
     void detectMigration(null)
   }, [dismissed])
 
   const detected = useMemo(() => (sources ?? []).filter((item) => item.detected), [sources])
 
-  if (dismissed || detected.length === 0) return null
+  if (!WORKBENCH_MIGRATION || dismissed || detected.length === 0) return null
 
   const tools = joinToolLabels(detected, t('migrationStrip.conjunction'))
   const primary = detected[0]!
