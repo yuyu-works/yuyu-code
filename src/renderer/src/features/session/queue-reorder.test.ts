@@ -55,6 +55,7 @@ vi.mock('@renderer/lib/platform', () => ({
   formatShortcut: (shortcut: string) => shortcut,
   isMod: () => false,
   fileManagerName: () => 'Finder',
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/features/shell/narrow', () => ({

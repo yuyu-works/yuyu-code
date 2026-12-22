@@ -21384,16 +21384,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const updatePartsMod = await import('@renderer/features/updates/update-parts')
       const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
       const updatesSectionMod = await import('@renderer/features/settings/updates-section')
-      const renderOverview = () => {
-        const overview = updatesSectionMod.UpdatesOverview()
-        // The shallow harness does not render the nested settings group.
-        const [group] = collectElements(
-          overview,
-          (el) => typeof el.props.onConfirmNow === 'function',
-        )
-        const rows = group && typeof group.type === 'function' ? group.type(group.props) : null
-        return [overview, rows]
-      }
+      const renderOverview = () => updatesSectionMod.UpdatesOverview()
       const fleetCardMod = await import('@renderer/features/updates/fleet-update-card')
 
       const remoteHostId = 'a'.repeat(32)
@@ -21629,8 +21620,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         }
       }
 
-      await verifySurface('UpdatesOverview', renderOverview, 'harness.now', 'local')
-      await verifySurface('UpdatesOverview', renderOverview, 'harness.now', 'remote')
+      await verifySurface('UpdatesOverview', renderOverview, 'updates:harness.now', 'local')
+      await verifySurface('UpdatesOverview', renderOverview, 'updates:harness.now', 'remote')
       await verifySurface(
         'FleetUpdateCard',
         () => fleetCardMod.FleetUpdateCard(),

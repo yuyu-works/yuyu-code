@@ -81,6 +81,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isMod: () => false,
   hostPlatform: () => 'darwin',
   formatShortcut: (shortcut: string) => shortcut,
+  TITLE_ROW: 44,
 }))
 vi.mock('@renderer/components/refresh', () => ({
   useRefresh: () => ({

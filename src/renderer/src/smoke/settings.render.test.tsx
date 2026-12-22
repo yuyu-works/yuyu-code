@@ -8,6 +8,7 @@ import {
   type CatalogContext,
   type SettingId,
 } from '@shared/settings-catalog'
+import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
@@ -56,12 +57,14 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       for (const [alias, expectedSection, expectedRow] of [
         ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
-        ['migration', 'storage', 'migration-orca'],
+        // The alias's row shows only while other workbenches can be imported.
+        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : null],
       ] as const) {
         act(() => openSettings(alias))
         await settle()
         guard.expectNoCrash(`Settings alias › ${alias}`)
         expect(useViewStore.getState().settings.section).toBe(expectedSection)
+        if (expectedRow === null) continue
         expect(document.querySelector(`[data-setting-row="${expectedRow}"]`)).not.toBeNull()
       }
       act(() => openSettingsRow('workflows', null, 'workflow-auto'))

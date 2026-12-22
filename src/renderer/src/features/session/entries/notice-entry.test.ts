@@ -50,6 +50,7 @@ vi.mock('@renderer/lib/platform', () => ({
   modLabel: '⌘',
   hostPlatform: () => 'darwin',
   formatShortcut: (shortcut: string) => shortcut,
+  TITLE_ROW: 44,
 }))
 vi.mock('../markdown', () => ({ Markdown: () => null }))
 vi.mock('../turn-dots', () => ({ TurnDots: () => null }))

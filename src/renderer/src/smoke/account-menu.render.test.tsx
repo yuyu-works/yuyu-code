@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SIGNED_OUT, type AccountStatus } from '@shared/account'
+import { ACCOUNT_POINTS } from '@shared/yuyu/features'
 import { AccountMenu } from '@renderer/features/account/account-menu'
 import { identityOf } from '@renderer/features/account/model'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -23,10 +24,18 @@ const SIGNED_IN: Extract<AccountStatus, { state: 'signed-in' }> = {
   plainText: false,
 }
 
+// The Points row shows only while accounts have points.
+const SIGNED_IN_ROWS = ACCOUNT_POINTS ? 8 : 7
+
 // Each state with how many rows the arrow keys walk.
 const STATES: [string, AccountStatus, boolean, number][] = [
-  ['signed in', SIGNED_IN, true, 8],
-  ['signed in, not read yet', { ...SIGNED_IN, plan: null, usage: null, points: null }, true, 8],
+  ['signed in', SIGNED_IN, true, SIGNED_IN_ROWS],
+  [
+    'signed in, not read yet',
+    { ...SIGNED_IN, plan: null, usage: null, points: null },
+    true,
+    SIGNED_IN_ROWS,
+  ],
   ['signed out', SIGNED_OUT, true, 5],
   ['signing in', { state: 'signing-in' }, true, 5],
   ['Local mode', SIGNED_IN, false, 4],
@@ -76,7 +85,7 @@ describe('Account menu rows', () => {
       for (const [label, row] of [
         ['Devices, 3 of 5', 'devices'],
         ['Cloud storage, 312 MB of 1 GB', 'storage'],
-        ['Points, 36', 'points'],
+        ...(ACCOUNT_POINTS ? ([['Points, 36', 'points']] as const) : []),
       ] as const) {
         close.mockClear()
         fireEvent.click(screen.getByRole('menuitem', { name: label }))

@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SIGNED_OUT } from '@shared/account'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { AccountRow } from '@renderer/features/settings/account-section'
 import { SyncFreeHeroCard } from '@renderer/features/settings/sync-section'
 import * as platform from '@renderer/lib/platform'
@@ -24,11 +25,13 @@ describe.each([
     useAccountStore.setState({ status: SIGNED_OUT })
     render(view)
   }
-  const sentToHost = () => screen.queryByText(/kettu login/) !== null
+  const sentToHost = () => screen.queryByText(/yuyu login/) !== null
 
   it('is offered on the Cloud Sync card only where it can work', () => {
     mount(<SyncFreeHeroCard />)
-    expect(screen.queryByRole('button', { name: 'Sign in to Kettu' }) !== null).toBe(offered)
+    expect(screen.queryByRole('button', { name: `Sign in to ${PRODUCT_NAME}` }) !== null).toBe(
+      offered,
+    )
     expect(sentToHost()).toBe(!offered)
   })
 

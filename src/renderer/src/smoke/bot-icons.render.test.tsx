@@ -102,7 +102,7 @@ describe('Bot profile avatar', () => {
     const panel = await mount(<Profile offlineHost={null} />)
     const states = () =>
       ['.kbp-id', '.kbp-mini'].map((at) =>
-        panel.querySelector(`${at} .kbf`)?.getAttribute('data-state'),
+        panel.querySelector(`${at} .ym-figure`)?.getAttribute('data-state'),
       )
     expect(states()).toEqual(['idle', 'idle'])
 
@@ -127,6 +127,6 @@ describe('Bot profile avatar', () => {
     patchBot({ chats: [chat('main', 'bot-main', 'main')], status: 'running' })
     patchSession('bot-main', { status: 'running' })
     const panel = await mount(<Profile offlineHost="Build box" />)
-    expect(panel.querySelector('.kbp-id .kbf')?.getAttribute('data-state')).toBe('idle')
+    expect(panel.querySelector('.kbp-id .ym-figure')?.getAttribute('data-state')).toBe('idle')
   })
 })
