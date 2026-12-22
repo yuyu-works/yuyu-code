@@ -31,6 +31,27 @@ import {
 } from '../yuyu/YuyuInstanceText';
 import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
+/** Where the user stands with the company server in use, in the same words on every page. */
+export function companyAccountView(
+  state: InstanceViewSnapshot,
+  account: AccountViewState,
+  language: string,
+): CompanyAccountPageView {
+  const active = state.activeInstance;
+  return resolveCompanyAccountPageState({
+    serverName: active.name,
+    loginHost: displayHostOfOrigin(active.oidcIssuer.length > 0 ? active.oidcIssuer : active.origin),
+    hasCertAlert: state.certAlert !== null && state.certAlert.recordId === active.id,
+    clientUpgradeRequired: state.policy.clientUpgradeRequired,
+    policyBlocked: state.policy.policyBlocked,
+    accountStatus: account.status,
+    accountError: account.error,
+    hasProfile: (account.reading?.account ?? null) !== null,
+    minimumVersion: state.policy.minimumClientVersion,
+    currentVersion: getAppVersionName(),
+  }, language);
+}
+
 @Component
 export struct AccountPage {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('onAccountChange') account: AccountViewState = initialAccountState();
@@ -78,22 +99,7 @@ export struct AccountPage {
   }
 
   private companyAccountView(): CompanyAccountPageView {
-    const active = this.instanceState.activeInstance;
-    const loginHost = active.oidcIssuer.length > 0
-      ? displayHostOfOrigin(active.oidcIssuer)
-      : displayHostOfOrigin(active.origin);
-    return resolveCompanyAccountPageState({
-      serverName: active.name,
-      loginHost,
-      hasCertAlert: this.instanceState.certAlert !== null && this.instanceState.certAlert.recordId === active.id,
-      clientUpgradeRequired: this.instanceState.policy.clientUpgradeRequired,
-      policyBlocked: this.instanceState.policy.policyBlocked,
-      accountStatus: this.account.status,
-      accountError: this.account.error,
-      hasProfile: this.profile() !== null,
-      minimumVersion: this.instanceState.policy.minimumClientVersion,
-      currentVersion: getAppVersionName(),
-    }, this.strings.language);
+    return companyAccountView(this.instanceState, this.account, this.strings.language);
   }
 
   private companyAccountDisplayName(): string {
@@ -338,25 +344,25 @@ export struct AccountPage {
                   .fontColor(this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Row({ space: 6 }) {
-                  Text(
-                    formatInstanceTemplate(
-                      this.instanceCopy().accountCompanyHeaderSubtitle,
-                      'server',
-                      this.instanceState.activeInstance.name,
-                    ),
-                  )
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                  if (this.profile()?.instanceAdmin === true) {
-                    Text(this.instanceCopy().accountCompanyAdminBadge)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.control)
-                      .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
-                      .borderRadius(999)
-                      .backgroundColor(this.palette.controlTint);
-                  }
+                Text(
+                  formatInstanceTemplate(
+                    this.instanceCopy().accountCompanyHeaderSubtitle,
+                    'server',
+                    this.instanceState.activeInstance.name,
+                  ),
+                )
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .textAlign(TextAlign.Center)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                // On a line of its own, where no name is long enough to push it off the screen.
+                if (this.profile()?.instanceAdmin === true) {
+                  AccountPill({
+                    label: this.instanceCopy().accountCompanyAdminBadge,
+                    palette: this.palette,
+                    textSizeIndex: this.store.textSizeIndex,
+                  });
                 }
               }
               .width('100%')
@@ -416,11 +422,13 @@ export struct AccountPage {
                 Text(this.instanceCopy().addressFieldLabel)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
-                Blank();
                 Text(displayHostOfOrigin(this.instanceState.activeInstance.origin))
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.ink);
+                  .fontColor(this.palette.ink)
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .textAlign(TextAlign.End)
+                  .layoutWeight(1);
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 12, bottom: 12 });

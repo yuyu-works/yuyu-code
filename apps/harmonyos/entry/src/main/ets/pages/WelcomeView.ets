@@ -12,6 +12,7 @@ import {
   AccountViewState,
   COMPACT_HEIGHT_MAX_VP,
   initialAccountState,
+  OFFICIAL_INSTANCE_ID,
   TEAM_INSTANCES,
   yuyuSiteUrl,
 } from '@yuyu/kit';
@@ -308,6 +309,10 @@ export struct WelcomeView {
   }
 
   private handleChooseContinue(): void {
+    // Both ways in are the official service's, and a company server stays in use when its sign-in was put off.
+    if (instanceStore.activePolicy().isPrivateInstance) {
+      instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+    }
     if (this.chosenWay === 'account') {
       instanceStore.markServerChosen();
       this.pushStep(this.account.status === 'signedIn' ? 'computers' : 'signIn');
@@ -844,16 +849,17 @@ export struct WelcomeView {
 
           // Company server link row below the two main cards (behind TEAM_INSTANCES default-off gate)
           if (TEAM_INSTANCES) {
-            Row({ space: 6 }) {
+            Row() {
               Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle)
                 .fontSize(this.ts(13.5))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink3);
-              YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 });
+                .fontColor(this.palette.ink3)
+                .textAlign(TextAlign.Center);
             }
             .width('100%')
+            .constraintSize({ minHeight: 44 })
             .justifyContent(FlexAlign.Center)
-            .padding({ top: 10, bottom: 6 })
+            .alignItems(VerticalAlign.Center)
             .accessibilityGroup(true)
             .onClick((): void => {
               this.onOpenAddCompanyServer();

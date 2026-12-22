@@ -35,15 +35,15 @@ import type {
   RecordedSpan,
   Routine,
   RoutineExample,
-  SavedInstanceRecord,
   SessionSummary,
   SwarmPendingApproval,
   TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
-import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage } from './InstanceServerVerifyPage';
+import { InstanceGatePage } from './InstanceGatePage';
+import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
 import {
   BOTTOM_INSET_KEY,
   DEMO_LAUNCH_KEY,
@@ -722,6 +722,9 @@ struct Index {
       this.certOverlayOpen = false;
       return true;
     }
+    if (this.isGated()) {
+      return false;
+    }
     if (this.teamUnsupportedTarget !== null) {
       this.teamUnsupportedTarget = null;
       return true;
@@ -825,6 +828,19 @@ struct Index {
   private openSettings(subPage: YouSubPage = 'none'): void {
     this.settingsSubPage = subPage;
     this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
+  }
+
+  /** No server may be used until the user, or IT, did something about it. */
+  private isGated(): boolean {
+    return TEAM_INSTANCES && this.instanceState.gate.length > 0;
+  }
+
+  /** Looks for a new version. From a company server this goes back to the official service first. */
+  private openUpdates(): void {
+    instanceStore.prepareUpdateCheck();
+    this.store.finishOnboarding();
+    this.openSettings('about');
+    void appUpdateStore.checkForUpdates(true, true);
   }
 
   private openHosts(): void {
@@ -1442,7 +1458,22 @@ struct Index {
     this.store.isOfficialRelayAllowedByPolicy = (): boolean => {
       return instanceStore.activePolicy().allowOfficialRelay;
     };
+    // Computers belong to the user's own service. From a company server, show the way back to it.
+    this.store.onAddComputerRefused = (): boolean => {
+      if (this.isGated()) {
+        return true;
+      }
+      if (!instanceStore.activePolicy().isPrivateInstance) {
+        return false;
+      }
+      this.computerPickerOpen = true;
+      return true;
+    };
     instanceStore.onInstanceSwitched = (): void => {
+      // The next server may have no computers, which must not bring the first run back.
+      if (!this.store.showsOnboarding) {
+        this.store.finishOnboarding();
+      }
       // Clear stale host/session/bot routes belonging to the previous server instance.
       const keepSettings = this.topRoute()?.kind === 'settings';
       this.navStack = keepSettings ? this.navStack.filter((r: NavRoute): boolean => r.kind === 'settings') : [];
@@ -1452,7 +1483,12 @@ struct Index {
       this.workbenchTarget = null;
       this.hostsRemoteAccessHostId = '';
       this.store.handleInstanceSwitched(deviceCache() ?? null);
+      this.consumePairingLink();
     };
+    if (instanceStore.activePolicy().isPrivateInstance) {
+      this.store.finishOnboarding();
+    }
+    this.onInstanceStateChanged();
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
     this.syncHostForeground();
@@ -1484,6 +1520,7 @@ struct Index {
     this.store.onTurnCompleted = null;
     this.store.onServerChosen = null;
     this.store.isOfficialRelayAllowedByPolicy = null;
+    this.store.onAddComputerRefused = null;
     instanceStore.onInstanceSwitched = null;
     this.store.closeConnections();
   }
@@ -1532,6 +1569,10 @@ struct Index {
   onInstanceStateChanged(): void {
     if (!TEAM_INSTANCES) {
       return;
+    }
+    if (this.isGated()) {
+      // Whatever server comes next, the first run is not what this device was in.
+      this.store.finishOnboarding();
     }
     const alert = this.instanceState.certAlert;
     if (alert === null) {
@@ -1711,6 +1752,8 @@ struct Index {
 
   consumePairingLink(): void {
     if (this.security.locked) return;
+    // A link opened while in a company server waits until the user is back in the official service.
+    if (this.isGated() || instanceStore.activePolicy().isPrivateInstance) return;
     if (this.pendingPairingLink.length > 0) {
       const link = this.pendingPairingLink;
       this.pendingPairingLink = '';
@@ -2625,6 +2668,8 @@ struct Index {
         onOpenHosts: (): void => this.openHosts(),
         onOpenHost: (hId: string): void => this.openHostView(hId),
         onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenHome: (): void => this.selectSectionFromSidebar(0),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenBots: (): void => this.openBotsList(),
         onOpenWorkflows: (): void => this.openWorkflowLibrary(),
         onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
@@ -2814,7 +2859,16 @@ struct Index {
     // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
     Stack({ alignContent: Alignment.Center }) {
       Stack({ alignContent: Alignment.Bottom }) {
-        if (this.store.showsOnboarding) {
+        if (this.isGated()) {
+          InstanceGatePage({
+            store: this.store,
+            isDark: this.isDark(),
+            strings: this.strings(),
+            topInset: this.topInset,
+            bottomInset: this.bottomInset,
+            onOpenServer: (origin: string): void => this.openCertVerifyOverlay(origin, origin.length > 0, false),
+          });
+        } else if (this.store.showsOnboarding) {
           WelcomeView({
             store: this.store,
             palette: this.protectedPalette(),
@@ -2823,12 +2877,7 @@ struct Index {
             topInset: this.topInset,
             bottomInset: this.bottomInset,
             initialStep: this.demoOnboardingStep,
-            onOpenAddCompanyServer: (): void => {
-              this.certOverlayOrigin = '';
-              this.certOverlayAutoProbe = false;
-              this.certOverlayReverify = false;
-              this.certOverlayOpen = true;
-            },
+            onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
           });
         } else if (!this.shellReady) {
           Column()
@@ -3045,7 +3094,7 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding(this.store.showsOnboarding ? 0 : { top: this.topInset })
+      .padding(this.store.showsOnboarding || this.isGated() ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
         if (typeof newArea.width === 'number' && newArea.width > 0) {
@@ -3107,15 +3156,14 @@ struct Index {
             },
             onOpenUpdates: (): void => {
               this.certOverlayOpen = false;
-              this.openSettings('about');
+              this.openUpdates();
             },
-            onTrusted: (_record: SavedInstanceRecord, shouldSignIn: boolean): void => {
+            onFinished: (end: InstanceFlowEnd): void => {
               this.dismissedCertAlertAtMs = 0;
               this.certOverlayOpen = false;
-              this.store.finishOnboarding();
-              if (shouldSignIn) {
-                const lang = this.strings().language === 'zh-CN' ? 'zh-CN' : 'en';
-                void signInAccount(this.getUIContext().getHostContext(), lang, this.store.chosenDeviceName);
+              // Otherwise the first run goes on at the step it was left at.
+              if (end === 'server') {
+                this.store.finishOnboarding();
               }
             },
           });
@@ -3185,6 +3233,8 @@ struct Index {
         onOpenHosts: (): void => { this.openHosts(); },
         onOpenHost: (hId: string): void => { this.openHostView(hId); },
         onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenHome: (): void => this.selectSectionFromSidebar(0),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenBots: (): void => { this.openBotsList(); },
         onOpenWorkflows: (): void => { this.openWorkflowLibrary(); },
         onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
@@ -3463,7 +3513,7 @@ struct Index {
           },
           onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
           onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
-          onOpenUpdates: (): void => this.openSettings('about'),
+          onOpenUpdates: (): void => this.openUpdates(),
           onDockScroll: (_delta: number, _atTop: boolean): void => {},
           onScrollStateChange: (scrolled: boolean): void => {
             this.tabScrolled = scrolled;
@@ -3869,7 +3919,7 @@ struct Index {
                 },
                 onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
                 onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
-                onOpenUpdates: (): void => this.openSettings('about'),
+                onOpenUpdates: (): void => this.openUpdates(),
                 onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
                 onScrollStateChange: (scrolled: boolean): void => {
                   if (this.currentTab === 0) this.tabScrolled = scrolled;

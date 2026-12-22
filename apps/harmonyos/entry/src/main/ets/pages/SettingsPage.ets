@@ -18,7 +18,6 @@ import {
   KETTU_THEME_BUILTIN_ID,
   OFFICIAL_INSTANCE_ID,
   parseMarkdown,
-  SavedInstanceRecord,
   TEAM_INSTANCES,
   YUYU_HOST,
   YUYU_LICENSE_NOTICE_URL,
@@ -46,7 +45,7 @@ import {
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
-import { AccountPage } from './AccountPage';
+import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
@@ -74,7 +73,7 @@ import {
 } from '../state/ThemeStore';
 import { ConnectionSettings } from './ConnectionSettings';
 import { InstanceServerPage } from './InstanceServerPage';
-import { InstanceCertVerifyPage } from './InstanceServerVerifyPage';
+import { InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
 import { SecuritySettings } from './SecuritySettings';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
@@ -82,7 +81,6 @@ import {
   emptyInstanceVerifyTarget,
   INSTANCE_STATE_KEY,
   INSTANCE_VERIFY_TARGET_KEY,
-  instanceStore,
   InstanceVerifyTarget,
   InstanceViewSnapshot,
   setInstanceVerifyTarget,
@@ -423,6 +421,8 @@ export struct SettingsPage {
   onOpenHosts: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
+  onOpenHome: () => void = () => {};
+  onOpenUpdates: () => void = () => {};
   onOpenBots?: () => void;
   onOpenWorkflows?: () => void;
   onOpenMarketplace?: (space: MarketplaceSpace, category: MarketplaceCategory) => void;
@@ -808,13 +808,11 @@ export struct SettingsPage {
         onBack: (): void => {
           this.subPage = 'server';
         },
-        onOpenUpdates: (): void => {
-          this.subPage = 'about';
-        },
-        onTrusted: (_record: SavedInstanceRecord, shouldSignIn: boolean): void => {
-          this.subPage = 'none';
-          if (shouldSignIn) {
-            void signInAccount(this.getUIContext().getHostContext(), this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+        onOpenUpdates: (): void => this.onOpenUpdates(),
+        onFinished: (end: InstanceFlowEnd): void => {
+          this.subPage = end === 'later' ? 'server' : 'none';
+          if (end !== 'later') {
+            this.onOpenHome();
           }
         },
       });
@@ -896,6 +894,7 @@ export struct SettingsPage {
             },
             onSwitched: (): void => {
               this.subPage = 'none';
+              this.onOpenHome();
             },
           });
         } else if (this.effectiveSubPage() === 'connection') {
@@ -2211,6 +2210,24 @@ export struct SettingsPage {
     return computeAccountLimits(this.account.reading?.plan, this.account.reading?.usage, this.isZh());
   }
 
+  /** The card's second line already tells how the sign-in at the company server is going. */
+  private saysCompanyAccountState(): boolean {
+    return this.instanceState.policy.isPrivateInstance &&
+      companyAccountView(this.instanceState, this.account, this.strings.language).tone !== 'normal';
+  }
+
+  private hasCompanyAccountProblem(): boolean {
+    return this.saysCompanyAccountState() && this.account.status !== 'signingIn';
+  }
+
+  private signInCardText(): string {
+    if (!this.instanceState.policy.isPrivateInstance) {
+      return this.strings.youSignInBody;
+    }
+    const view = companyAccountView(this.instanceState, this.account, this.strings.language);
+    return view.tone === 'normal' ? view.body : view.title;
+  }
+
   @Builder
   private SignInCard() {
     if (this.account.status === 'signedIn' && this.account.reading !== null) {
@@ -2236,18 +2253,13 @@ export struct SettingsPage {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: this.account.reading.plan ? '72%' : '100%' });
+                .constraintSize({
+                  maxWidth: this.account.reading.plan && !this.instanceState.policy.isPrivateInstance ? '72%' : '100%',
+                });
               if (!this.instanceState.policy.isPrivateInstance &&
                 this.account.reading.plan !== null && this.account.reading.plan !== undefined) {
                 AccountPill({
                   label: this.account.reading.plan.name,
-                  palette: this.palette,
-                  textSizeIndex: this.store.textSizeIndex,
-                });
-              } else if (this.instanceState.policy.isPrivateInstance &&
-                this.account.reading.account.instanceAdmin === true) {
-                AccountPill({
-                  label: yuyuInstanceCopy(this.strings.language).accountCompanyAdminBadge,
                   palette: this.palette,
                   textSizeIndex: this.store.textSizeIndex,
                 });
@@ -2268,6 +2280,14 @@ export struct SettingsPage {
                 .fontColor(this.palette.ink3)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
+              if (this.account.reading.account.instanceAdmin === true) {
+                AccountPill({
+                  label: yuyuInstanceCopy(this.strings.language).accountCompanyAdminBadge,
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                })
+                  .margin({ top: 4 });
+              }
             } else if (accountHasDistinctName(this.account.reading.account)) {
               Text(this.account.reading.account.email)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2364,42 +2384,10 @@ export struct SettingsPage {
               .fontColor(this.palette.ink)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text(
-              this.instanceState.policy.isPrivateInstance
-                ? (this.instanceState.certAlert !== null
-                  ? yuyuInstanceCopy(this.strings.language).serverStatusCertChanged
-                  : (this.instanceState.policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required'
-                    ? yuyuInstanceCopy(this.strings.language).serverStatusUpgradeRequired
-                    : (this.instanceState.policy.policyBlocked
-                      ? yuyuInstanceCopy(this.strings.language).serverStatusSettingsPaused
-                      : (this.account.status === 'signingIn'
-                        ? yuyuInstanceCopy(this.strings.language).signInBrowserTitle
-                        : (this.account.error === 'account_disabled'
-                          ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyDisabledTitle, 'server', this.instanceState.activeInstance.name)
-                          : (this.account.error === 'group_not_allowed'
-                            ? yuyuInstanceCopy(this.strings.language).accountCompanyGroupNotAllowedTitle
-                            : (this.account.error === 'provider_failed' || this.account.error === 'service'
-                              ? yuyuInstanceCopy(this.strings.language).signInFailedTitle
-                              : (this.account.error === 'expired' || this.account.error === 'invalid_token'
-                                ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyExpiredTitle, 'server', this.instanceState.activeInstance.name)
-                                : yuyuInstanceCopy(this.strings.language).accountCompanySignInPrompt))))))))
-                : this.strings.youSignInBody,
-            )
+            Text(this.signInCardText())
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .lineHeight(scaledFont(19.5, this.store.textSizeIndex))
-              .fontColor(
-                this.instanceState.certAlert !== null || this.instanceState.policy.policyBlocked ||
-                  (this.instanceState.policy.isPrivateInstance &&
-                    (this.account.error === 'account_disabled' ||
-                      this.account.error === 'group_not_allowed' ||
-                      this.account.error === 'provider_failed' ||
-                      this.account.error === 'service' ||
-                      this.account.error === 'client_upgrade_required' ||
-                      this.account.error === 'expired' ||
-                      this.account.error === 'invalid_token'))
-                  ? this.palette.danger
-                  : this.palette.ink3,
-              );
+              .fontColor(this.hasCompanyAccountProblem() ? this.palette.danger : this.palette.ink3);
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
@@ -2409,7 +2397,7 @@ export struct SettingsPage {
         .width('100%')
         .alignItems(VerticalAlign.Center);
 
-        if (accountMessage(this.account, this.isZh()).length > 0) {
+        if (!this.saysCompanyAccountState() && accountMessage(this.account, this.isZh()).length > 0) {
           Text(accountMessage(this.account, this.isZh()))
             .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
             .fontColor(this.account.error.length > 0 ? this.palette.dangerStrong : this.palette.ink2)
