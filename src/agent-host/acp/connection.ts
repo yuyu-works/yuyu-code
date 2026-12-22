@@ -585,6 +585,12 @@ export type AcpHooks = ConnectionHooks & AcpOptions
 
 const AUTH_REQUIRED = -32000
 
+/** Whether Doubao CLI refused to load a session because its process still has it open. */
+function isAlreadyOpen(error: unknown): boolean {
+  const data = error instanceof AgentRequestError ? error.data : null
+  return (data as { reason?: unknown } | null | undefined)?.reason === 'session_already_open'
+}
+
 const CLIENT_CAPABILITIES = {
   fs: { readTextFile: false, writeTextFile: false },
   terminal: false,
@@ -1083,6 +1089,11 @@ export class AcpConnection implements AgentConnection {
   private readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
   private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
+  /**
+   * What each session Doubao CLI has open is set to. It closes none before its process ends and
+   * refuses to load one again, so a session Kettu let go goes on with these.
+   */
+  private readonly doubaoOpen = new Map<string, ConfigOption[]>()
   /** Latest Hermes `config.yaml` model option read for this connection. */
   private hermesConfigOption: ConfigOption | null = null
   /** Per-session serialization tail for config mutations and agy access restarts. */
@@ -2225,6 +2236,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'antigravity'
   }
 
+  private get doubao(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'doubao'
+  }
+
   private get goose(): boolean {
     return this.hooks.agentId === 'goose'
   }
@@ -2712,6 +2727,12 @@ export class AcpConnection implements AgentConnection {
       sessionId,
       this.map(sessionId, effectiveUpdate, target.context()),
     )
+    if (this.doubao) {
+      for (const patch of mapped.patches) {
+        if (patch.op !== 'session.update' || !patch.changes.config) continue
+        this.doubaoOpen.set(sessionId, patch.changes.config)
+      }
+    }
     target.apply(mapped)
     if (
       !replaying &&
@@ -3063,6 +3084,7 @@ export class AcpConnection implements AgentConnection {
     this.cursorBooleanSelects.clear()
     this.legacyModelSessions.clear()
     this.sessionModelConfigs.clear()
+    this.doubaoOpen.clear()
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
     this.hermesConfigOption = null
@@ -3798,6 +3820,7 @@ export class AcpConnection implements AgentConnection {
       options,
     )
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    if (this.doubao) this.doubaoOpen.set(response.sessionId, config)
     return {
       sessionId: response.sessionId,
       config,
@@ -3851,6 +3874,8 @@ export class AcpConnection implements AgentConnection {
       response = await sendLoad()
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
+      const open = options.quiet && isAlreadyOpen(error) ? this.doubaoOpen.get(sessionId) : null
+      if (open) return { config: open }
       const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
       if (!missingModel) {
         if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
@@ -3907,6 +3932,7 @@ export class AcpConnection implements AgentConnection {
       options,
     )
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    if (this.doubao) this.doubaoOpen.set(sessionId, config)
     return {
       config,
       ...(modelFallback ? { modelFallback } : {}),

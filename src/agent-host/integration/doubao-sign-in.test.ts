@@ -1,5 +1,6 @@
 // Doubao CLI reads its sign-in once, as a process starts: a session one process refused goes on in
-// the next after `doubao login`, and so do the agent's other sessions, none cut off in a turn.
+// the next after `doubao login`, and so do the agent's other sessions, none cut off in a turn. A
+// process keeps the sessions it opened until it ends, so one the app let go goes on in it.
 
 import { agent, methods, RequestError, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -21,7 +22,14 @@ interface DoubaoProcess {
   signedIn: boolean
   /** The sessions it was asked to load. */
   loaded: string[]
+  /** The mode of each session it has open, which it closes only as it ends. */
+  open: Map<string, string>
 }
+
+const MODES = [
+  { id: 'default', name: 'Always ask' },
+  { id: 'auto', name: 'Ask when risky' },
+]
 
 class DoubaoCli {
   /** What `doubao login` left for the next process to read. */
@@ -35,7 +43,7 @@ class DoubaoCli {
 
   readonly launcher: AgentLauncher = {
     launch: (def) => {
-      const process: DoubaoProcess = { signedIn: this.signedIn, loaded: [] }
+      const process: DoubaoProcess = { signedIn: this.signedIn, loaded: [], open: new Map() }
       // The host starts the fake agent as well, for titles.
       if (def.id === 'doubao') this.processes.push(process)
       const transport = inProcessTransport(this.serve(process))
@@ -67,6 +75,10 @@ class DoubaoCli {
     const checkSignIn = (): void => {
       if (!process.signedIn) throw RequestError.authRequired({})
     }
+    const open = (sessionId: string) => {
+      process.open.set(sessionId, 'default')
+      return { modes: { currentModeId: 'default', availableModes: MODES } }
+    }
     return agent({ name: 'scripted-doubao' })
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
@@ -76,13 +88,27 @@ class DoubaoCli {
       }))
       .onRequest(methods.agent.session.new, () => {
         checkSignIn()
-        return { sessionId: `doubao-${++this.sessions}` }
+        const sessionId = `doubao-${++this.sessions}`
+        return { sessionId, ...open(sessionId) }
       })
       .onRequest(methods.agent.session.load, (ctx) => {
         checkSignIn()
         const { sessionId } = ctx.params
+        if (process.open.has(sessionId)) {
+          const data = { reason: 'session_already_open' }
+          throw new RequestError(-32901, 'The session is busy.', data)
+        }
         if (!this.kept.has(sessionId)) throw RequestError.resourceNotFound(sessionId)
         process.loaded.push(sessionId)
+        return open(sessionId)
+      })
+      .onRequest(methods.agent.session.setMode, (ctx) => {
+        const { sessionId, modeId } = ctx.params
+        process.open.set(sessionId, modeId)
+        ctx.client.notify(methods.client.session.update, {
+          sessionId,
+          update: { sessionUpdate: 'current_mode_update', currentModeId: modeId },
+        })
         return {}
       })
       .onRequest(methods.agent.session.prompt, async (ctx) => {
@@ -208,4 +234,25 @@ it('keeps the process while another session is busy in it', async () => {
   await window.request('sessions.retry', { sessionId: waiting })
   await window.untilStatus(waiting, 'ready')
   expect(cli.processes).toHaveLength(2)
+})
+
+it('goes on with a session the app let go while its process still has it open', async () => {
+  const { cli, window, create } = await start(true)
+  const id = await create()
+  await send(window, id, 'first')
+  await answered(window, id, 'first')
+  const mode = () => window.thread(id).session.config.find((option) => option.category === 'mode')!
+  await window.request('sessions.setConfigOption', {
+    sessionId: id,
+    optionId: mode().id,
+    value: 'auto',
+  })
+
+  await window.request('sessions.close', { sessionId: id })
+  await window.open(id)
+  await send(window, id, 'second')
+  await answered(window, id, 'second')
+  expect(mode().value).toBe('auto')
+  expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toEqual([])
+  expect(cli.processes.map((process) => [...process.open])).toEqual([[['doubao-1', 'auto']]])
 })
