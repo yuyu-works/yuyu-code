@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -48,9 +50,9 @@ class RelayPreferenceOrderTest {
                 scope.launch(InlineDispatcher) { regions.setPreference(RelayPreference.Official("sg-1")) }
             }
             try {
-                channel.start()
-                withTimeout(5_000L) { while (computer.told(1).size < 2) delay(10L) }
-                assertEquals(newer, computer.told(1).last())
+                computer.start(channel)
+                withTimeoutOrNull(5_000L) { while (computer.told(1).size < 2) delay(10L) }
+                assertEquals(listOf(older, newer), computer.told(1))
             } finally {
                 channel.stop()
             }
@@ -75,10 +77,10 @@ class RelayPreferenceOrderTest {
                 }
             }
             try {
-                channel.start()
+                computer.start(channel)
                 assertTrue(held.await(5, TimeUnit.SECONDS))
                 regions.setPreference(RelayPreference.Official("sg-1"))
-                otherChannel.start()
+                other.start(otherChannel)
                 withTimeout(5_000L) { while (other.told(1).isEmpty()) delay(10L) }
                 computer.hangUp()
                 withTimeout(5_000L) {
@@ -150,6 +152,7 @@ class RelayPreferenceOrderTest {
     /** A computer on the same network. It keeps what each connection to it was told. */
     private inner class Computer(private val regions: RelayRegionService, private val scope: CoroutineScope) {
         private val key = NoiseKeyPair.generate()
+        private val ready = CompletableDeferred<Unit>()
         private val answered = CopyOnWriteArrayList<Connection>()
 
         val connections: Int get() = answered.size
@@ -157,6 +160,12 @@ class RelayPreferenceOrderTest {
         fun told(connection: Int): List<List<String>> = answered.getOrNull(connection - 1)?.told.orEmpty().toList()
 
         fun hangUp() = answered.last().end.close()
+
+        /** A channel dials first and follows changes a moment later, so the computer answers once it does both. */
+        fun start(channel: RemoteChannel) {
+            channel.start()
+            ready.complete(Unit)
+        }
 
         fun channel(dispatcher: CoroutineDispatcher = Dispatchers.Default): RemoteChannel {
             val deviceKey = NoiseKeyPair.generate()
@@ -176,6 +185,7 @@ class RelayPreferenceOrderTest {
             val connection = Connection(end).also { answered.add(it) }
             scope.launch {
                 runCatching {
+                    ready.await()
                     val wire = peer.acceptHostHandshake(end, key)
                     wire.open(end.receive())
                     peer.sendJson(end, wire, peer.welcomeJson(features = listOf(RelayRegions.CHANNEL_FEATURE)))
