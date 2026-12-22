@@ -1813,6 +1813,9 @@ private struct MoveSetup: Sendable {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches == [Self.region])
+    // The host answers the ping that the connection begins with before this, so no answer is still on
+    // its way when a test ends the connection.
+    #expect(try await channel.request("echo", 0) == 0)
     return (setup, channel, recorder)
   }
 
