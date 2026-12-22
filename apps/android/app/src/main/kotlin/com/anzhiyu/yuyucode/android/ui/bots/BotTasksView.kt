@@ -880,7 +880,7 @@ private fun BotTaskRequestRow(
                     }
                     val detailLine = when {
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
-                        !req.oneLineError.isNullOrBlank() -> req.oneLineError!!
+                        !req.shownError.isNullOrBlank() -> req.shownError!!
                         !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
                         else -> null
                     }
@@ -888,7 +888,7 @@ private fun BotTaskRequestRow(
                         Text(
                             text = detailLine,
                             style = YuyuType.tag,
-                            color = if (!req.oneLineError.isNullOrBlank()) colors.dangerStrong else colors.ink2,
+                            color = if (!req.shownError.isNullOrBlank()) colors.dangerStrong else colors.ink2,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -901,6 +901,10 @@ private fun BotTaskRequestRow(
         }
     }
 }
+
+/** What went wrong, on one line: in the app's own words where it has them, else in the computer's. */
+private val BotRequest.shownError: String?
+    get() = if (status == BotRequestStatus.Expired) expiredJobReason(this) else oneLineError
 
 @Composable
 private fun BotNotDoneFloatingDock(
@@ -944,7 +948,7 @@ private fun BotNotDoneFloatingDock(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val reason = single.oneLineError ?: BotV2Labels.requestStatusLabel(single.status)
+                        val reason = single.shownError ?: BotV2Labels.requestStatusLabel(single.status)
                         Text(
                             text = reason,
                             style = YuyuType.tag,
