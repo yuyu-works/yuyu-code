@@ -55,10 +55,6 @@ const ALLOWED = new Map([
 
 // Known to fail, by the issue that tracks them. Remove a method here once its requests are right.
 const KNOWN_GAPS = new Map(Object.entries({
-  671: [
-    'remote.renameHost', 'remote.checkOwnRelay', 'remote.useOwnRelay', 'remote.closePairing',
-    'remote.answerPairing', 'remote.activity',
-  ],
 }).flatMap(([issue, methods]) => methods.map((method) => [method, `#${issue}`])));
 
 // Requests the host does not take yet. The pages offer them only to a host that announces their feature.
