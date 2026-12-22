@@ -10,7 +10,9 @@ import {
   permissionAllows,
   permissionRiskOf,
   permissionSubject,
+  permissionTitle,
   permissionWasAllowed,
+  wordedText,
 } from '@yuyu/kit';
 import type { DiffFile, PermissionOption, PermissionRequest, PermissionRisk } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
@@ -101,7 +103,7 @@ export struct ApprovalCard {
       case 'move': return s.moveFile;
       case 'read': return s.readFile;
       case 'fetch': return s.fetchUrl;
-      default: return this.request.title.length > 0 ? this.request.title : s.runAction;
+      default: return this.request.title.length > 0 ? permissionTitle(this.request, this.strings.language) : s.runAction;
     }
   }
 
@@ -112,7 +114,7 @@ export struct ApprovalCard {
   }
 
   private subjectText(): string {
-    return permissionSubject(this.request, this.folder);
+    return permissionSubject(this.request, this.folder, this.strings.language);
   }
 
   private riskLevel(): PermissionRisk {
@@ -204,7 +206,9 @@ export struct ApprovalCard {
     else if (this.request.resolvedOptionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) prefix = s.alwaysAllowForBot;
     else if (isSessionApproval(this.request.resolvedOptionId, this.request.resultKind)) prefix = s.allowForSession;
     else if (this.request.resultKind === 'allow_always') prefix = s.alwaysAllow;
-    else if (this.request.resultLabel !== undefined && this.request.resultLabel.length > 0) prefix = this.request.resultLabel;
+    else if (this.request.resultLabel !== undefined && this.request.resultLabel.length > 0) {
+      prefix = wordedText(this.request.resultMessage, this.request.resultLabel, this.strings.language);
+    }
     const subj = this.subjectText();
     const tail = allowed && this.request.toolStatus === 'error' ? ` · ${s.failed}` : '';
     return subj.length > 0 ? `${prefix} · ${subj}${tail}` : `${prefix}${tail}`;

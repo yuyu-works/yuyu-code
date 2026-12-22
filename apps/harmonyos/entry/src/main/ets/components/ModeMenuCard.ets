@@ -1,9 +1,10 @@
 // The permission mode menu, ported from Kettu for iOS ComposerMenus.swift: a heading, then each
 // mode's icon, name and what it allows, the current one checked. Full access comes last in red.
 
-import { isBotPermissionModeAllowed } from '@yuyu/kit';
+import { isBotPermissionModeAllowed, wordedText } from '@yuyu/kit';
 import type { BotGrantLevel, ConfigChoice, SessionConfig } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { MenuRule } from './ComposerParts';
@@ -28,6 +29,7 @@ export function isFullAccessMode(value: string, name: string): boolean {
 export struct ModeMenuCard {
   @Prop option: SessionConfig;
   @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop cardMaxHeight: number = 320;
   @Prop heading: string = '';
@@ -116,14 +118,14 @@ export struct ModeMenuCard {
         .alignSelf(ItemAlign.Start)
         .margin({ top: 2 });
       Column({ space: 2 }) {
-        Text(choice.name)
+        Text(wordedText(choice.nameMessage, choice.name, this.lang))
           .fontSize(scaledFont(16, this.textSizeIndex))
           .fontWeight(this.option.value === choice.value ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(full ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
         if (choice.description !== undefined && choice.description.length > 0) {
-          Text(choice.description)
+          Text(wordedText(choice.descriptionMessage, choice.description, this.lang))
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(full ? this.palette.dangerStrong : this.palette.ink3)
             .opacity(full ? 0.85 : 1);

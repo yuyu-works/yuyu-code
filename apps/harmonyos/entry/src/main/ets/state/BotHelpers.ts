@@ -21,6 +21,7 @@ import type {
   BotTargetAccessEntry,
   BotView,
   BotWorkRequestEntry,
+  HostMessage,
   HostSummary,
   PermissionOption,
   PermissionRequest,
@@ -78,12 +79,12 @@ export interface PendingBotAsk {
   sessionId: string;
   fullSessionId: string;
   headline: string;
+  headlineMessage?: HostMessage;
   requestId: string;
   approveOptionId?: string;
-  approveLabel?: string;
+  approve?: PermissionOption;
   botMcpOptionId?: string;
   declineOptionId?: string;
-  declineLabel?: string;
   botChange?: BotChangeEntry;
   botTargetAccess?: BotTargetAccessEntry;
   botSshAccess?: BotSshAccessEntry;
@@ -116,18 +117,20 @@ export function extractPendingAsk(
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
       const detail = perm.command ?? perm.filePath ?? perm.summary;
       const headline = detail.length > 0 ? `${perm.title}: ${detail}` : perm.title;
+      const title = perm.titleMessage;
       return {
         kind: 'permission',
         hostId,
         sessionId,
         fullSessionId,
         headline,
+        headlineMessage: title !== undefined && detail.length > 0
+          ? { key: 'joined.detail', params: { title, detail } } : title,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
-        approveLabel: approve?.label,
+        approve,
         botMcpOptionId: botMcp?.optionId,
         declineOptionId: decline?.optionId,
-        declineLabel: decline?.label,
       };
     }
     if (entry.kind === 'bot_change' && entry.botChange !== undefined && entry.botChange.outcome === undefined) {
@@ -202,12 +205,12 @@ export function extractPendingAsk(
         sessionId,
         fullSessionId,
         headline: wr.toolTitle.length > 0 ? wr.toolTitle : wr.workSessionTitle,
+        headlineMessage: wr.toolTitleMessage,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
-        approveLabel: approve?.label,
+        approve,
         botMcpOptionId: botMcp?.optionId,
         declineOptionId: decline?.optionId,
-        declineLabel: decline?.label,
         botWorkRequest: wr,
       };
     }

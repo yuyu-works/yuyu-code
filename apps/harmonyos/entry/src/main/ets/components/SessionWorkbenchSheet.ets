@@ -271,7 +271,8 @@ export struct SessionWorkbenchGrid {
     // 1. Conditional Swarm tile (blue highlight border when present)
     const activeSwarm = this.swarmSnapshot ?? (hasSession ? this.store.swarmSnapshotFor(this.sessionId) : null);
     if (hasSession && (activeSwarm !== null || this.store.hasSwarmFor(this.sessionId))) {
-      const pending = this.store.swarmApprovalsFor(this.sessionId, c.swarmApprovalFallbackTitle);
+      const pending = this.store.swarmApprovalsFor(
+        this.sessionId, c.swarmApprovalFallbackTitle, this.strings.language);
       const counts = countSwarmActivity(activeSwarm, pending, this.store.swarmBadgeFor(this.sessionId));
       const workingText = c.swarmHeaderWorking.replace('{count}', `${counts.workingCount}`);
       const needsText = (counts.needsYouCount === 1 ? c.swarmHeaderNeedsYouOne : c.swarmHeaderNeedsYouOther)

@@ -43,8 +43,8 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parseNoticeMessages, parsePermissionRisk,
-  parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
+  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
@@ -1947,6 +1947,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
           sessionId,
           toolKind: category,
           title: text(raw.title),
+          titleMessage: parseHostMessage(raw.titleTemplate),
           summary: pendingPlan?.markdown || text(raw.question) || text(raw.description),
           risk: parsePermissionRisk(permission?.risk),
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
@@ -1978,11 +1979,14 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
               tone: kind.startsWith('reject') ? 'danger' : kind === 'allow_once' || option.preferred === true ? 'primary' : 'secondary',
               takesNote: option.note === true,
               ruleMeta: parsePermissionRuleMeta(option.ruleMeta),
+              labelMessage: parseHostMessage(option.nameTemplate),
+              descriptionMessage: parseHostMessage(option.descriptionTemplate),
             };
           }),
           resolvedOptionId,
           resultKind,
           resultLabel: text(answered?.name) || undefined,
+          resultMessage: parseHostMessage(answered?.nameTemplate),
           answeredNote,
           answeredDevice,
           answeredFields,
@@ -2286,7 +2290,8 @@ function configOptions(value: unknown): SessionConfig[] {
       choices: array(option.choices ?? []).map((choice: unknown): ConfigChoice => {
         const item = object(choice);
         return { value: text(item.value), name: text(item.name), group: text(item.group) || undefined,
-          description: text(item.description) || undefined, modelId: text(item.modelId) || undefined };
+          description: text(item.description) || undefined, modelId: text(item.modelId) || undefined,
+          nameMessage: parseHostMessage(item.nameTemplate), descriptionMessage: parseHostMessage(item.descriptionTemplate) };
       }) };
   });
 }

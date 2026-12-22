@@ -143,7 +143,7 @@ test('OpenRequests classifies risky commands, plan modes, inline vs dock, and wo
   assert.equal(planFeedbackOption(planOpts)?.optionId, 'keep');
 
   assert.equal(
-    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app'),
+    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app', 'en'),
     'src/a.ts',
   );
   assert.equal(isValidPublisherHandle('@kettu-dev'), true);
@@ -663,7 +663,7 @@ test('Overview Inbox request fan-out, filter counts, titles, last agent message,
   assert.deepEqual(countInboxFilterCategories(cats), { all: 3, permissions: 1, questions: 1, plans: 1 });
   assert.equal(inboxFilterMatches('permissions', 'all'), true);
   assert.equal(inboxFilterMatches('questions', 'permissions'), false);
-  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app'), 'pnpm vitest run src/main/relay');
+  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app', 'en'), 'pnpm vitest run src/main/relay');
   assert.equal(extractQuestionPrompt(qEntry), 'Which database should we target?');
   assert.equal(extractPlanTitle(planEntry.permission.plan.markdown, 'Fallback'), 'Migrate inbox rows');
   assert.equal(formatWaitingDuration(1000, 1000 + 45_000, false), 'now');

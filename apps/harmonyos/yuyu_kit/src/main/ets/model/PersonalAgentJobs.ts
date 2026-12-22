@@ -176,6 +176,7 @@ export interface BotJob {
   sessionHostId: string;
   /** What it waits for the user for, in the agent's words. */
   waitingTitle: string;
+  waitingTitleMessage?: HostMessage;
   /** The Bot whose work it is that waits, and its chat to answer in; empty when that is this chat. */
   requestBotId: string;
   answerChatId: string;
@@ -306,6 +307,7 @@ function describeHandoff(
     sessionId: firstText([workSession, entry.botSessionId]),
     sessionHostId: workSession.length > 0 ? (request?.targetHostId ?? '') : '',
     waitingTitle: firstText([request?.waitingTitle]),
+    waitingTitleMessage: request?.waitingTitleMessage,
     requestBotId: request?.botId ?? '',
     answerChatId: answerChatIdOf(state.status, request, context),
     failures: failuresOf(state.status, request, said),
@@ -378,6 +380,7 @@ export function botJobOfReceipt(job: BotReceiptJob, originBotId: string, context
     sessionId: firstText([request?.sessionId, job.sessionId]),
     sessionHostId: targetHostId,
     waitingTitle: firstText([request?.waitingTitle]),
+    waitingTitleMessage: request?.waitingTitleMessage,
     requestBotId: request?.botId ?? originBotId,
     answerChatId: answerChatIdOf(status, request, context),
     failures: failuresOf(status, request, ''),
