@@ -26,34 +26,39 @@ struct RateLimitCard: View {
   @State private var spendError: String?
 
   /// Resolves the exhausted plan window holding back this session's current model, checking live
-  /// `PlanLimit` readings first and falling back to `summary.lastTurn.limit`.
+  /// `PlanLimit` readings first (excluding extra-usage overflow) and falling back to
+  /// `summary.lastTurn.limit` unless a fresher live reading or extra-usage window cleared it.
   @MainActor
   static func resolve(_ model: SessionModel, _ session: SessionView) -> Resolved? {
-    guard model.switchingTo == nil, model.effectiveProvider == nil, session.origin != .subagent,
-      session.origin != .botWork
-    else { return nil }
     let now = Date.now.timeIntervalSince1970 * 1000
     let agent = model.host.agents.first { $0.id == session.agentId }
-    if let live = LimitReachedNotice.limit(model, session) {
-      let account = agent?.account?.label ?? model.host.agentName(session.agentId)
-      return Resolved(
-        window: live.window,
-        label: live.label,
-        account: account,
-        resetsAt: live.resetsAt.flatMap { $0 > now ? $0 : nil })
-    }
-    if let lastTurn = model.summary?.lastTurn, lastTurn.reason == .limit, let turnLimit = lastTurn.limit {
-      if let resetsAt = turnLimit.resetsAt, resetsAt <= now { return nil }
-      let account =
-        agent?.account?.label
-        ?? (turnLimit.account.isEmpty ? model.host.agentName(session.agentId) : turnLimit.account)
-      return Resolved(
-        window: turnLimit.window,
-        label: turnLimit.label,
-        account: account,
-        resetsAt: turnLimit.resetsAt)
-    }
-    return nil
+    let limits = agent.map(model.host.planLimits) ?? []
+    let config = model.config.isEmpty ? session.config : model.config
+    let lastTurn = model.summary?.agentId == session.agentId ? model.summary?.lastTurn : nil
+    guard
+      let notice = resolveSessionLimitNotice(
+        status: session.status,
+        waitingBackground: session.isWaitingBackground,
+        origin: session.origin,
+        config: config,
+        summaryModel: model.summary?.model,
+        limits: limits,
+        lastTurn: lastTurn,
+        accountLabel: agent?.account?.label,
+        agentName: model.host.agentName(session.agentId),
+        hasPendingSwitch: model.switchingTo != nil,
+        hasEffectiveProvider: model.effectiveProvider != nil,
+        archived: model.host.isArchived(model.id) || model.summary?.archivedAt != nil,
+        heldOutside: session.heldOutside == true,
+        worktree: model.summary?.worktree,
+        now: now
+      )
+    else { return nil }
+    return Resolved(
+      window: notice.window,
+      label: notice.label,
+      account: notice.account,
+      resetsAt: notice.resetsAt)
   }
 
   private var agent: AgentStatus? {
@@ -167,7 +172,18 @@ struct RateLimitCard: View {
     return parts.joined(separator: " · ")
   }
 
+  private var backupAccount: SelectedLimitBackupAccount? {
+    guard model.hasRetryableFailureForAgentSwitch else { return nil }
+    return model.limitBackupAccount
+  }
+
   private var guidanceText: Text {
+    if let backup = backupAccount {
+      if let percent = backup.remainingPercent {
+        return Text("Same-model account \(backup.name) is ready (\(percent)% left).", tableName: "Yuyu")
+      }
+      return Text("Same-model account \(backup.name) is ready.", tableName: "Yuyu")
+    }
     if let resets, resets.spendable {
       if resets.count == 1 {
         return Text("You hold 1 reset, or another agent can carry on in this session.")
@@ -180,7 +196,10 @@ struct RateLimitCard: View {
   @ViewBuilder
   private func actionRows(hasAutoContinue: Bool) -> some View {
     let canReset = resets?.spendable == true && soonestCredit != nil
+    let backup = backupAccount
     let connected = model.host.state.isConnected
+    let canSwitch = connected && model.hasAlternativeSwitchAgent
+    let hasPrimary = canReset || backup != nil
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
         if canReset {
@@ -200,10 +219,30 @@ struct RateLimitCard: View {
           }
           .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
           .disabled(spendingReset || !connected)
+        } else if let backup {
+          Button {
+            model.retrySwitching(to: backup.agentId, options: backup.options, provider: .official)
+          } label: {
+            if model.retrying {
+              ProgressView().controlSize(.mini)
+            } else {
+              Label {
+                Text("Retry with \(backup.name)")
+              } icon: {
+                Image(icon: .refresh)
+              }
+            }
+          }
+          .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
+          .disabled(model.retrying || !connected)
         }
 
         Button {
-          model.choosingAgent = true
+          if model.hasRetryableFailureForAgentSwitch {
+            model.choosingAgentForRetry = true
+          } else {
+            model.choosingAgent = true
+          }
         } label: {
           Label {
             Text("Switch agent")
@@ -211,10 +250,10 @@ struct RateLimitCard: View {
             Image(icon: .swap)
           }
         }
-        .buttonStyle(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small))
-        .disabled(!connected)
+        .buttonStyle(YuyuButtonStyle(kind: hasPrimary ? .secondary : .primary, size: .small))
+        .disabled(!canSwitch || model.retrying)
 
-        if !canReset && !hasAutoContinue {
+        if !hasPrimary && !hasAutoContinue {
           Button {
             app.open(.usage(hostId: model.host.id))
           } label: {
@@ -228,7 +267,21 @@ struct RateLimitCard: View {
         }
       }
 
-      if canReset || hasAutoContinue {
+      if canReset, let backup {
+        Button {
+          model.retrySwitching(to: backup.agentId, options: backup.options, provider: .official)
+        } label: {
+          Label {
+            Text("Retry with \(backup.name)")
+          } icon: {
+            Image(icon: .refresh)
+          }
+        }
+        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+        .disabled(model.retrying || !connected)
+      }
+
+      if hasPrimary || hasAutoContinue {
         HStack(spacing: 8) {
           if hasAutoContinue {
             Button {

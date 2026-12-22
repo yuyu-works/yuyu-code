@@ -62,6 +62,7 @@ struct ModelMenu: View {
   var canPickAgent: ((AgentStatus) -> Bool)?
   var agentTitle: LocalizedStringKey = "Switch agent"
   var agentNote: LocalizedStringKey?
+  var agentNoteText: Text? = nil
   /// Opens on the agents, with nothing before them to go back to.
   var startsOnAgents = false
   var choose: ((String, [String: ConfigValue]) -> Void)?
@@ -846,12 +847,12 @@ struct ModelMenu: View {
             MenuAdaptiveScroll(scrollToID: scrollTarget) {
               agentList(shown)
             }
-            foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+            foot(agentNoteText ?? agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
           } else {
             MenuAdaptiveScroll(scrollToID: scrollTarget) {
               backRow(Text(agentTitle)) { EmptyView() }
               agentList(shown)
-              foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+              foot(agentNoteText ?? agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
             }
           }
         }
@@ -876,7 +877,7 @@ struct ModelMenu: View {
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+        foot(agentNoteText ?? agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
       }
       .padding(.top, 12)
       .padding(.horizontal, 6)

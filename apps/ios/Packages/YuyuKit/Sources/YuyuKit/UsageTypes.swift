@@ -580,10 +580,13 @@ extension PlanLimit {
   /// Its reset has passed, so the window has started again.
   public func isStale(now: Double) -> Bool { resetsAt.map { $0 <= now } ?? false }
 
-  /// Used up and not yet reset.
+  /// Used up and not yet reset (extra-usage overflow never blocks a session; untimed quota pools
+  /// without `resetsAt` are still reached when `state == .reached` or `usedPercent >= 100`).
   public func isReached(now: Double) -> Bool {
-    guard resetsAt != nil, !isStale(now: now) else { return false }
-    return state == .reached || (usedPercent ?? 0).rounded() >= 100
+    guard extraUsage != true, !isStale(now: now) else { return false }
+    if state == .reached { return true }
+    guard let usedPercent else { return false }
+    return usedPercent.rounded() >= 100
   }
 
   /// How long the window runs in milliseconds, which orders a card's windows; nil when its id

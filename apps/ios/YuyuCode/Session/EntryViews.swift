@@ -813,6 +813,7 @@ struct NoticeCard: View {
   private var offersAgentSwitch: Bool {
     entry.cause == "turn_failed" && model.summary?.canSwitchAgent(after: entry.id) == true
       && model.session?.heldOutside != true && model.switchingTo == nil
+      && model.hasAlternativeSwitchAgent
   }
 
   /// The agent's exit can be picked up while it ends the latest turn and the session is free.
@@ -946,11 +947,21 @@ struct NoticeCard: View {
       }
       if offersAgentSwitch {
         Button {
-          model.choosingAgent = true
+          model.choosingAgentForRetry = true
         } label: {
           Label("Switch agent", image: .swap)
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+        .disabled(model.retrying)
+        if model.summary?.lastTurn?.reason == .limit, let backup = model.limitBackupAccount {
+          Button {
+            model.retrySwitching(to: backup.agentId, options: backup.options, provider: .official)
+          } label: {
+            Text("Retry with \(backup.name)")
+          }
+          .buttonStyle(.asking(.primary(.small)))
+          .disabled(model.retrying)
+        }
       }
       details
     }
