@@ -604,18 +604,20 @@ function scopeRepoPath(containerPath: string, repoPath: string, file: string): s
   return prefix ? `${prefix}/${file}` : file
 }
 
-/** 列出目标 worktree 与来源 worktree 需要逐仓执行合并的子仓库工作树路径。 */
+/** 列出目标 worktree 与来源 worktree 需要逐仓执行合并的子仓库工作树路径，`source` 为来源一侧的对应路径。 */
 function mergeTargetsFor(
   into: WorktreeRecord,
   source: WorktreeRecord,
-): { path: string; label: string }[] {
-  if (!isMultiRepoWorktree(into)) return [{ path: into.path, label: '' }]
-  const sourceRepos = isMultiRepoWorktree(source)
-    ? new Set(source.repositories.map((entry) => repoKey(entry.repo)))
+): { path: string; source: string; label: string }[] {
+  if (!isMultiRepoWorktree(into)) return [{ path: into.path, source: source.path, label: '' }]
+  const sourcePaths = isMultiRepoWorktree(source)
+    ? new Map(source.repositories.map((entry) => [repoKey(entry.repo), entry.path]))
     : null
-  return into.repositories
-    .filter((entry) => sourceRepos === null || sourceRepos.has(repoKey(entry.repo)))
-    .map((entry) => ({ path: entry.path, label: repoLabel(into.path, entry.path) }))
+  return into.repositories.flatMap((entry) => {
+    const from = sourcePaths === null ? source.path : sourcePaths.get(repoKey(entry.repo))
+    if (from === undefined) return []
+    return [{ path: entry.path, source: from, label: repoLabel(into.path, entry.path) }]
+  })
 }
 
 interface WorktreePathMapping {
@@ -3267,7 +3269,10 @@ export class TaskEngine implements TaskSessionHooks {
     return { merging, conflicts }
   }
 
-  /** Merges the source lane's branch repo by repo into the target worktree. */
+  /**
+   * Merges the source lane's work repo by repo into the target worktree: its branch, and what its
+   * worktree has checked out when the agent moved it to another branch or a detached HEAD.
+   */
   private async mergeWorktreeBranch(
     into: WorktreeRecord,
     source: WorktreeRecord,
@@ -3275,36 +3280,37 @@ export class TaskEngine implements TaskSessionHooks {
     signal?: AbortSignal,
   ): Promise<MergeResult> {
     const opts = signal ? { signal } : undefined
-    const targets = mergeTargetsFor(into, source)
-    const branch = source.branch
-    for (let i = 0; i < targets.length; i++) {
-      if (signal?.aborted) {
-        return {
-          merged: false,
-          conflicts: [],
-          errorCode: 'command_aborted' as const,
-          error: 'The command was aborted',
-        }
+    const aborted = (): MergeResult => ({
+      merged: false,
+      conflicts: [],
+      errorCode: 'command_aborted' as const,
+      error: 'The command was aborted',
+    })
+    for (const target of mergeTargetsFor(into, source)) {
+      if (signal?.aborted) return aborted()
+      const prefix = target.label
+      const tips = [source.branch]
+      try {
+        const checkedOut = await this.deps.git.checkedOut(target.path, target.source, opts)
+        if (checkedOut && checkedOut.branch !== source.branch) tips.push(checkedOut.oid)
+      } catch (error) {
+        if (signal?.aborted) return aborted()
+        const detail = (error as Error).message
+        return { merged: false, conflicts: [], error: prefix ? `${prefix}: ${detail}` : detail }
       }
-      const target = targets[i]!
-      if (await this.deps.git.contains(target.path, branch, opts)) continue
-      if (signal?.aborted) {
-        return {
-          merged: false,
-          conflicts: [],
-          errorCode: 'command_aborted' as const,
-          error: 'The command was aborted',
-        }
-      }
-      const result = await this.deps.git.merge(target.path, branch, message, opts)
-      if (!result.merged) {
-        const prefix = target.label
-        return {
-          merged: false,
-          conflicts: prefix
-            ? result.conflicts.map((file) => `${prefix}/${file}`)
-            : result.conflicts,
-          error: result.error !== null && prefix ? `${prefix}: ${result.error}` : result.error,
+      for (const tip of tips) {
+        if (signal?.aborted) return aborted()
+        if (await this.deps.git.contains(target.path, tip, opts)) continue
+        if (signal?.aborted) return aborted()
+        const result = await this.deps.git.merge(target.path, tip, message, opts)
+        if (!result.merged) {
+          return {
+            merged: false,
+            conflicts: prefix
+              ? result.conflicts.map((file) => `${prefix}/${file}`)
+              : result.conflicts,
+            error: result.error !== null && prefix ? `${prefix}: ${result.error}` : result.error,
+          }
         }
       }
     }
