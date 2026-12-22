@@ -24,6 +24,7 @@ import {
   type BinaryInstalls,
   type PlanContext,
 } from './binary-install'
+import { buildCatalog } from './catalog'
 import { installOffer } from './install-offer'
 
 function planContext(
@@ -124,7 +125,9 @@ describe('installPlans for CLAUDE_CODE', () => {
     expect(macPlans.map((plan) => plan.id)).toEqual(['script', 'brew', 'npm'])
     expect(macPlans[0]?.command).toBe('curl -fsSL https://claude.ai/install.sh | bash')
     expect(macPlans[1]?.command).toBe('brew install --cask claude-code')
-    expect(macPlans[2]?.command).toBe('npm install -g @anthropic-ai/claude-code')
+    expect(macPlans[2]?.command).toBe(
+      'npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code',
+    )
 
     const linuxPlans = await installPlans(
       CLAUDE_CODE.installs!,
@@ -135,7 +138,9 @@ describe('installPlans for CLAUDE_CODE', () => {
     )
     expect(linuxPlans.map((plan) => plan.id)).toEqual(['script', 'npm'])
     expect(linuxPlans[0]?.command).toBe('curl -fsSL https://claude.ai/install.sh | bash')
-    expect(linuxPlans[1]?.command).toBe('npm install -g @anthropic-ai/claude-code')
+    expect(linuxPlans[1]?.command).toBe(
+      'npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code',
+    )
   })
 
   it('still offers npm on Windows for harnesses without npmUnsupportedOnWindows', async () => {
@@ -237,7 +242,7 @@ describe('CLAUDE_CODE install metadata, routeFolder and updatePlan on Windows', 
       npmPrefix: '/opt/homebrew',
     })
     expect(macNpmUpdate?.command).toBe(
-      'npm install -g --prefix /opt/homebrew @anthropic-ai/claude-code@latest',
+      'npm install -g --prefix /opt/homebrew --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@latest',
     )
   })
 })
@@ -1256,7 +1261,8 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
       globalDir: '/home/alice/.local/share/pnpm/global',
     })
     expect(linuxUpdateWithPnpm).toEqual({
-      command: 'pnpm add -g --global-dir /home/alice/.local/share/pnpm/global @opencode/cli@latest',
+      command:
+        'pnpm add -g --global-dir /home/alice/.local/share/pnpm/global --allow-build=@opencode/cli @opencode/cli@latest',
       run: {
         program: '/home/alice/.local/share/pnpm/pnpm',
         args: [
@@ -1264,6 +1270,7 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
           '-g',
           '--global-dir',
           '/home/alice/.local/share/pnpm/global',
+          '--allow-build=@opencode/cli',
           '@opencode/cli@latest',
         ],
       },
@@ -1279,7 +1286,8 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
       globalDir: '/home/alice/.local/share/pnpm/global',
     })
     expect(linuxUpdateManualOnly).toEqual({
-      command: 'pnpm add -g --global-dir /home/alice/.local/share/pnpm/global @opencode/cli@latest',
+      command:
+        'pnpm add -g --global-dir /home/alice/.local/share/pnpm/global --allow-build=@opencode/cli @opencode/cli@latest',
       run: null,
     })
 
@@ -1297,7 +1305,7 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
     })
     expect(winUpdate).toEqual({
       command:
-        "pnpm add -g --global-dir C:\\Users\\alice\\AppData\\Local\\pnpm\\global '@opencode/cli@latest'",
+        "pnpm add -g --global-dir C:\\Users\\alice\\AppData\\Local\\pnpm\\global '--allow-build=@opencode/cli' '@opencode/cli@latest'",
       run: {
         program: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\pnpm.exe',
         args: [
@@ -1305,6 +1313,7 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
           '-g',
           '--global-dir',
           'C:\\Users\\alice\\AppData\\Local\\pnpm\\global',
+          '--allow-build=@opencode/cli',
           '@opencode/cli@latest',
         ],
       },
@@ -1322,6 +1331,72 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
         '/home/alice/.local/share/pnpm/global',
         '@opencode/cli',
       ],
+    })
+  })
+})
+
+describe('install scripts that package managers skip unless named (#687)', () => {
+  const NEED_THEIRS: Record<string, string> = {
+    'claude-code': '@anthropic-ai/claude-code',
+    opencode: '@opencode/cli',
+    deveco: '@deveco/deveco-code',
+    doubao: '@bytedance/doubao-cli',
+  }
+
+  it.each(['darwin', 'win32', 'linux'] as const)(
+    'lets npm run the script of the package it installs, and of no other, on %s',
+    async (platform) => {
+      const arch = platform === 'darwin' ? 'arm64' : 'x64'
+      const found: Record<string, string> = {}
+      for (const { id, installs } of buildCatalog(null, platform, arch)) {
+        if (!installs?.npm) continue
+        const ctx = planContext({ platform })
+        const install = (await installPlans(installs, ctx)).find((plan) => plan.id === 'npm')
+        const update = await updatePlan(installs, 'npm', { ...ctx, program: id })
+        for (const plan of [install, update]) {
+          const allowed = plan?.run?.args.filter((arg) => /allow|trust/.test(arg)) ?? []
+          if (allowed.length > 0) found[id] = installs.npm
+          expect(allowed, id).toEqual(
+            plan && id in NEED_THEIRS ? [`--allow-scripts=${installs.npm}`] : [],
+          )
+        }
+      }
+      // On Windows Claude Code does not come from npm, and DevEco Code has no Linux build.
+      const { 'claude-code': claude, deveco, ...everywhere } = NEED_THEIRS
+      expect(found).toEqual({
+        ...everywhere,
+        ...(platform !== 'win32' && { 'claude-code': claude }),
+        ...(platform !== 'linux' && { deveco }),
+      })
+    },
+  )
+
+  it('names the package to pnpm, except to one known to run every script', async () => {
+    const pnpm = '/usr/bin/pnpm'
+    const update = async (method: 'pnpm' | 'bun' | 'yarn', version: string | null) => {
+      const asked: string[] = []
+      const plan = await updatePlan(OPENCODE.installs!, method, {
+        ...planContext({ platform: 'linux', executables: [`/usr/bin/${method}`] }),
+        program: '/home/alice/bin/opencode',
+        versionOf: async (program) => {
+          asked.push(program)
+          return version
+        },
+      })
+      return { args: plan?.run?.args, asked }
+    }
+    const named = ['add', '-g', '--allow-build=@opencode/cli', '@opencode/cli@latest']
+    const plain = ['add', '-g', '@opencode/cli@latest']
+    for (const version of ['10.0.0', '10.34.10', '11.29.1', '12.30.1', null]) {
+      expect(await update('pnpm', version), `${version}`).toEqual({ args: named, asked: [pnpm] })
+    }
+    for (const version of ['8.15.9', '9.15.9']) {
+      expect(await update('pnpm', version), version).toEqual({ args: plain, asked: [pnpm] })
+    }
+    expect(await update('bun', null)).toEqual({ args: plain, asked: [] })
+    expect(await update('yarn', null)).toEqual({
+      args: ['global', 'add', '@opencode/cli@latest'],
+      asked: [],
     })
   })
 })

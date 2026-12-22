@@ -1836,6 +1836,18 @@ class SessionModel(
         }
     }
 
+    /** Adds one file and waits for it: null once the computer has it, otherwise the reason. */
+    suspend fun attachNow(load: suspend () -> Triple<ByteArray, String, String>): String? {
+        val cur = _state.value
+        planAttachmentBatch(listOf(load), cur.attachments.size, cur.uploading).limitMessage?.let { return it }
+        _state.update { it.copy(uploading = it.uploading + 1) }
+        try {
+            return uploadReturningError(ComposerAttachmentUploadRequest(load = load))
+        } finally {
+            _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+        }
+    }
+
     /** Uploads one attachment on the host; returns null on success or a user-facing error message. */
     private suspend fun uploadReturningError(request: ComposerAttachmentUploadRequest): String? =
         try {

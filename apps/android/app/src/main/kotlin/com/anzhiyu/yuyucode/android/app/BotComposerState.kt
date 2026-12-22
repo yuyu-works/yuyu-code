@@ -291,6 +291,15 @@ class BotComposerController(
         _state.update { it.copy(draft = text) }
     }
 
+    /** Appends [text] after any existing unsent pre-session draft without erasing what the user typed. */
+    fun appendToDraft(text: String) {
+        if (text.isBlank()) return
+        _state.update { cur ->
+            val next = if (cur.draft.isBlank()) text else cur.draft.trimEnd() + "\n" + text
+            cur.copy(draft = next)
+        }
+    }
+
     /**
      * Moves any pre-session draft text, uploaded attachments, and failed unsent items into
      * [sessionModel], clearing them from pre-session state so [dispose] will not delete
@@ -541,6 +550,24 @@ class BotComposerController(
                 val distinctErrors = errors.distinct()
                 _state.update { it.copy(attachmentErrors = distinctErrors) }
                 host.reportActionError(formatAttachmentBatchError(distinctErrors))
+            }
+        }
+    }
+
+    /** Adds one file and waits for it: null once the computer has it, otherwise the reason. */
+    suspend fun attachNow(load: suspend () -> Triple<ByteArray, String, String>): String? {
+        val cur = _state.value
+        planAttachmentBatch(listOf(load), cur.attachments.size, cur.uploading).limitMessage?.let { return it }
+        synchronized(uploadHandoffLock) {
+            if (_state.value.uploading == 0) uploadHandoffSessionId = null
+            _state.update { it.copy(uploading = it.uploading + 1) }
+        }
+        try {
+            return uploadSingle(ComposerAttachmentUploadRequest(load = load))
+        } finally {
+            synchronized(uploadHandoffLock) {
+                val left = _state.updateAndGet { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }.uploading
+                if (left == 0) uploadHandoffSessionId = null
             }
         }
     }

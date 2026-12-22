@@ -123,6 +123,8 @@ import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { showAppToast } from '../components/ToastOverlay';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
+import { ThirdPartyNotices } from '../yuyu/ThirdPartyNotices';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 export type YouSubPage =
   'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'whatsNew'
@@ -431,6 +433,7 @@ export struct SettingsPage {
   @State editingDeviceName: boolean = false;
   @State deviceNameDraft: string = '';
   @State showingLicenses: boolean = false;
+  @State showingNotices: boolean = false;
   @State starred: boolean = false;
   @State storageSizes: StorageSizes = { sessions: -1, artifacts: -1, icons: -1 };
   @State storageClearing: string = '';
@@ -1800,7 +1803,7 @@ export struct SettingsPage {
         });
       }
       .groupCard();
-      this.GroupFooter('© 2026 Kettu');
+      this.GroupFooter(`© 2026 ${yuyuShownName(this.isZh())}`);
     }
     .width('100%');
 
@@ -2153,6 +2156,20 @@ export struct SettingsPage {
                 }
               });
             }, (entry: LicenseEntry) => entry.name);
+            Text(yuyuUiCopy(this.strings.language).thirdPartyNotices)
+              .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .width('100%')
+              .onClick(() => {
+                this.showingNotices = true;
+              })
+              .bindSheet($$this.showingNotices, this.NoticesSheet, {
+                height: SheetSize.LARGE,
+                dragBar: true,
+                showClose: false,
+                backgroundColor: this.palette.desk,
+              });
           }
           .width('100%');
         }
@@ -2189,6 +2206,18 @@ export struct SettingsPage {
     }
     .width('100%')
     .height('100%');
+  }
+
+  @Builder
+  private NoticesSheet() {
+    ThirdPartyNotices({
+      palette: this.palette,
+      strings: this.strings,
+      textSizeIndex: this.store.textSizeIndex,
+      onClose: (): void => {
+        this.showingNotices = false;
+      },
+    });
   }
 
   private licenseEntries(): LicenseEntry[] {
