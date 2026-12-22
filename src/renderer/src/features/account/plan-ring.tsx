@@ -671,6 +671,7 @@ export function PlanRing({
     requests: t('usage:limits.units.premiumRequests'),
   }
   const apiText = ringCard.api ? apiReadingText(ringCard.api.reading, view) : null
+  const apiAmount = inBar ? null : (apiText?.amount ?? null)
   let label: string
   if (apiText) {
     const reading = apiText.ring
@@ -753,7 +754,8 @@ export function PlanRing({
                 inBar
                   ? 'kettu-ab-btn kettu-ab-ring'
                   : 'ui-as-icon-btn ui-as-user-action kettu-plan-ring__button',
-                balance && (inBar ? 'kettu-ab-ring--amount' : 'kettu-plan-ring__button--amount'),
+                (balance || apiAmount !== null) &&
+                  (inBar ? 'kettu-ab-ring--amount' : 'kettu-plan-ring__button--amount'),
               )}
             />
           }
@@ -767,8 +769,8 @@ export function PlanRing({
                 track="neutral"
                 className="size-5"
               />
-              {apiText.amount !== null && (
-                <span className="tabular text-small text-secondary">{apiText.amount}</span>
+              {apiAmount !== null && (
+                <span className="tabular text-small text-secondary">{apiAmount}</span>
               )}
             </>
           ) : balance ? (
