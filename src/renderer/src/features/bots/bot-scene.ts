@@ -19,7 +19,7 @@ const TYPING_MS = 2200
 const OPENS =
   /(?:^|[,.!?;:~\n，。！？；：～])[^\S\n]*(?:(?:thanks|thank you|thx)\b|谢谢|謝謝|多谢|多謝|谢啦|谢了|感谢(?!信)|感謝(?!信))/iu
 const CLOSES =
-  /(?:thanks|thank you|谢谢|謝謝)[你您啦了哦呀]*[\s.!~。！～…\p{Extended_Pictographic}]*$/iu
+  /(?:thanks|thank you|谢谢|謝謝)[你您啦了哦呀]*[\s.!~。！～…\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}]*$/iu
 
 const isThanks = (content: readonly UserContent[]) =>
   content.some((part) => part.type === 'text' && (OPENS.test(part.text) || CLOSES.test(part.text)))
