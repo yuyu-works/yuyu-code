@@ -101,7 +101,9 @@ describe('plugin host port failures', () => {
       (message) => message.type === 'answer' && message.requestId === 2 && 'result' in message,
     )
     const unhandled: unknown[] = []
-    const onUnhandled = (error: unknown): void => unhandled.push(error)
+    const onUnhandled = (error: unknown): void => {
+      unhandled.push(error)
+    }
     process.on('unhandledRejection', onUnhandled)
     service.connect(port)
 
