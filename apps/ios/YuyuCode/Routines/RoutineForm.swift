@@ -253,7 +253,7 @@ struct RoutineScopeRows: View {
   static var fullConfirmWarning: String {
     String(
       localized:
-        "When enabled, scheduled runs for this Bot can edit files and run commands without asking. Requests that require your approval still wait for you.",
+        "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.",
       table: "Yuyu")
   }
 

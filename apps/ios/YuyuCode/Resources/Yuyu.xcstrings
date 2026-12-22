@@ -4565,19 +4565,19 @@
         }
       }
     },
-    "When enabled, scheduled runs for this Bot can edit files and run commands without asking. Requests that require your approval still wait for you.": {
+    "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When enabled, scheduled runs for this Bot can edit files and run commands without asking. Requests that require your approval still wait for you."
+            "value": "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开后，这个 Bot 定时运行时不再询问就能改文件、跑命令。需要你本人确认的请求仍会等待你审批。"
+            "value": "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。"
           }
         }
       }
