@@ -92,7 +92,7 @@ export struct JobAvatar {
 
 // MARK: - Receipt
 
-type HoldUp = 'none' | 'answer' | 'computer' | 'failure';
+type HoldUp = 'none' | 'answer' | 'interrupted' | 'computer' | 'failure';
 type JobDetail = 'where' | 'why' | 'sees';
 
 /** Every job of a `bot_receipt` or `bot_handoff` entry. */
@@ -209,6 +209,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private stateText(): string {
+    if (this.job.cutOff) return this.copy().statusInterrupted;
     return botJobStateText(this.job.status, this.job.stopped, this.lang) ?? '';
   }
 
@@ -247,6 +248,7 @@ struct PersonalAgentReceiptRow {
 
   private holdUp(): HoldUp {
     if (this.isReassigned()) return 'none';
+    if (this.job.cutOff) return 'interrupted';
     if (this.job.answerChatId.length > 0) return 'answer';
     if (this.job.status === 'waiting_host') return 'computer';
     const failed = !this.hasResult() && (this.job.status === 'failed' || this.job.status === 'expired');
@@ -255,6 +257,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private holdUpText(): string {
+    if (this.job.cutOff) return this.copy().interruptedNote;
     if (this.job.status === 'waiting_user') {
       return this.job.waitingTitle.length > 0
         ? wordedText(this.job.waitingTitleMessage, this.job.waitingTitle, this.lang) : this.copy().waitingForAnswer;
@@ -285,6 +288,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private holdUpIcon(): string {
+    if (this.job.cutOff) return 'pause';
     switch (this.job.status) {
       case 'waiting_user': return 'bell';
       case 'waiting_host': return 'wifi-off';
@@ -294,7 +298,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private holdUpActs(): boolean {
-    return this.holdUp() !== 'computer' || this.job.requestId.length > 0;
+    return (this.holdUp() !== 'computer' && this.holdUp() !== 'interrupted') || this.job.requestId.length > 0;
   }
 
   private canAct(): boolean {
@@ -553,6 +557,8 @@ struct PersonalAgentReceiptRow {
           if (this.holdUp() === 'answer') {
             this.Action(this.copy().respondAction, true, true, (): void =>
               this.onOpenBotChat(this.job.hostId, this.job.requestBotId, this.job.answerChatId));
+          } else if (this.holdUp() === 'interrupted') {
+            this.Action(this.copy().resumeAction, true, false, (): void => this.retry());
           } else if (this.holdUp() === 'computer') {
             if (this.onOpenSheet !== undefined) {
               this.Action(this.copy().switchComputerAction, false, false,

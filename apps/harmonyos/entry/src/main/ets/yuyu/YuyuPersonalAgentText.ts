@@ -35,6 +35,7 @@ export interface YuyuPersonalAgentCopy {
   statusQueued: string;
   statusWaitingHost: string;
   statusWaitingUser: string;
+  statusInterrupted: string;
   statusReturned: string;
   statusFailed: string;
   statusExpired: string;
@@ -50,6 +51,8 @@ export interface YuyuPersonalAgentCopy {
   retryTaskAction: string;
   handToSomeoneElse: string;
   waitingForAnswer: string;
+  interruptedNote: string;
+  resumeAction: string;
   respondAction: string;
   waitingHostNote: string;
   switchComputerAction: string;
@@ -243,6 +246,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   statusQueued: '排队',
   statusWaitingHost: '等电脑',
   statusWaitingUser: '等你',
+  statusInterrupted: '已中断',
   statusReturned: '交回了',
   statusFailed: '没做成',
   statusExpired: '过期了',
@@ -258,6 +262,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   retryTaskAction: '再试一次',
   handToSomeoneElse: '交给别人',
   waitingForAnswer: '在等你答复',
+  interruptedNote: '做过的都还在，可以接着做',
+  resumeAction: '继续',
   respondAction: '去处理',
   waitingHostNote: '{host} 上线后自动开始',
   switchComputerAction: '换台电脑',
@@ -443,6 +449,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   statusQueued: 'Queued',
   statusWaitingHost: 'Waiting for computer',
   statusWaitingUser: 'Needs you',
+  statusInterrupted: 'Interrupted',
   statusReturned: 'Returned',
   statusFailed: 'Couldn’t finish',
   statusExpired: 'Expired',
@@ -458,6 +465,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   retryTaskAction: 'Try again',
   handToSomeoneElse: 'Hand to another Bot',
   waitingForAnswer: 'Waiting for your answer',
+  interruptedNote: 'What it did so far is kept',
+  resumeAction: 'Resume',
   respondAction: 'Respond',
   waitingHostNote: 'Starts automatically when {host} comes online',
   switchComputerAction: 'Switch computer',
