@@ -547,7 +547,7 @@ object InstanceEgressGuard {
     private val PUBLIC_FALLBACK_HOSTS: Set<String> = (
         YuyuBrand.SERVICE_DOMAINS +
             YuyuBrand.DOWNLOAD_REDIRECT_HOSTS +
-            listOf("kettu.sh", "kettu.page", "google.com", "www.google.com")
+            listOf("google.com", "www.google.com")
         ).map { it.lowercase(Locale.ROOT) }.toSet()
 
     fun isOfficialOrPublicFallbackHost(rawHost: String): Boolean {

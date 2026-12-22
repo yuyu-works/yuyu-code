@@ -372,9 +372,8 @@ sealed class DiscoveryParseResult {
 
 /** Canonicalization and validation utilities for server instance origins. */
 object InstanceOrigin {
-    private val OFFICIAL_HOSTS: Set<String> = (
-        YuyuBrand.SERVICE_DOMAINS + listOf("kettu.sh", "kettu.page")
-        ).map { it.lowercase(Locale.ROOT) }.toSet()
+    private val OFFICIAL_HOSTS: Set<String> =
+        YuyuBrand.SERVICE_DOMAINS.map { it.lowercase(Locale.ROOT) }.toSet()
 
     /**
      * Normalizes user-typed server input (adding `https://` when scheme is omitted) and validates
