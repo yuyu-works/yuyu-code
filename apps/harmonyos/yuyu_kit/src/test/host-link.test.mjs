@@ -624,7 +624,11 @@ test('a slow multi-frame event keeps the same connection alive while a request w
     deliver(queued.shift());
     await delay(1);
   }
-  await until(() => f.received.length === 1);
+  await until(() => {
+    // Run the decoder's zero-delay yields without advancing the simulated network clock.
+    t.mock.timers.tick(0);
+    return f.received.length === 1;
+  });
   assert.deepEqual(f.received[0], event);
   round.deliver = deliver;
   for (const frame of queued) deliver(frame);

@@ -256,10 +256,45 @@ extension NotificationsModel {
       app.openExternalRoutines(hostId: host.id)
       return
     }
+    let revealRequestId: String? =
+      (notice.kind == .turnEnded || notice.kind == .error) ? notice.requestId : nil
     app.openExternalSession(
       hostId: host.id,
       sessionId: sessionId,
       regular: app.usesSplitSelection,
-      hintRoutine: notice.kind == .routineEnded)
+      hintRoutine: notice.kind == .routineEnded,
+      revealRequestId: revealRequestId)
+  }
+
+  /// Opens the Bot deliverable conversation scrolled to the deliverable card, and pushes the
+  /// primary artifact viewer directly on top when triggered by the "View artifact" action.
+  func openDeliverableArtifact(_ notice: PushNotice) async {
+    let app = await attachedApp()
+    guard let host = host(signedAs: notice.host) else { return }
+    if let sessionId = notice.sessionId {
+      app.openExternalSession(
+        hostId: host.id,
+        sessionId: sessionId,
+        regular: app.usesSplitSelection,
+        hintRoutine: false,
+        revealRequestId: notice.requestId)
+    }
+    if let primary = notice.primaryDeliverable,
+      primary.kind == .artifact,
+      let artifactId = primary.artifactId, !artifactId.isEmpty
+    {
+      let context: DeliverableArtifactContext? =
+        host.supportsPersonalAgent
+        ? DeliverableArtifactContext(
+          sourceHostId: nil,
+          sessionId: notice.sessionId,
+          assistantBotId: notice.botId ?? host.personalBotId,
+          title: primary.title,
+          version: nil,
+          kind: nil
+        )
+        : nil
+      app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil, place: nil, deliverable: context))
+    }
   }
 }

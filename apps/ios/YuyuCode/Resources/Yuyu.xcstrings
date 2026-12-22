@@ -4479,6 +4479,1480 @@
         }
       }
     },
+    "%@ is now your Personal Assistant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 设为个人助理"
+          }
+        }
+      }
+    },
+    "%@ is offline. Reassign once it reconnects.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 当前离线，恢复连接后才能改派。"
+          }
+        }
+      }
+    },
+    "%@ is offline. This will send once it’s online and Yuyu Code is open.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 当前离线，等它上线且鱼鱼 Code 打开时会自动发出。"
+          }
+        }
+      }
+    },
+    "%@ is offline. Try again once it’s back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已离线，等它上线后再试。"
+          }
+        }
+      }
+    },
+    "%@ returned": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 交回了"
+          }
+        }
+      }
+    },
+    "%@ stayed offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 一直没上线"
+          }
+        }
+      }
+    },
+    "%lld items waiting for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 项等待 %@ 上线发出"
+          }
+        }
+      }
+    },
+    "%lld items waiting for computers": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 项等待电脑上线发出"
+          }
+        }
+      }
+    },
+    "1 item waiting for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 1 项等待 %@ 上线发出"
+          }
+        }
+      }
+    },
+    "Ask before handing off": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派前先问我"
+          }
+        }
+      }
+    },
+    "Ask for changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让它再改改"
+          }
+        }
+      }
+    },
+    "Assistant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助理"
+          }
+        }
+      }
+    },
+    "Bot not found": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到该 Bot"
+          }
+        }
+      }
+    },
+    "Can hand off to": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可自动交给"
+          }
+        }
+      }
+    },
+    "Can see": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它能看到"
+          }
+        }
+      }
+    },
+    "Canvas": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画布"
+          }
+        }
+      }
+    },
+    "Check the conversation before you send it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再发之前，先看看对话里有没有这条。"
+          }
+        }
+      }
+    },
+    "Code changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码改动"
+          }
+        }
+      }
+    },
+    "Connect %@ to export this deliverable.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 %@ 后即可导出这份产物。"
+          }
+        }
+      }
+    },
+    "Copied summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制总结"
+          }
+        }
+      }
+    },
+    "Copy summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy summary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制总结"
+          }
+        }
+      }
+    },
+    "Could not undo reassignment — the current job was kept running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能撤销改派，当前任务仍在继续运行。"
+          }
+        }
+      }
+    },
+    "Couldn’t finish": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没做成"
+          }
+        }
+      }
+    },
+    "Couldn’t prepare file for sharing": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能准备好要转发的文件"
+          }
+        }
+      }
+    },
+    "Couldn’t reach %@. Check its connection, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时连不上 %@，请检查连接后再试。"
+          }
+        }
+      }
+    },
+    "Couldn’t reassign this task. Try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t reassign this task. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法改派该任务，请重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t send shared files to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法将分享的文件发送到 %@"
+          }
+        }
+      }
+    },
+    "Couldn’t send this to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能发给 %@"
+          }
+        }
+      }
+    },
+    "Create another Bot when you want your Personal Assistant to hand off specialized tasks.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建别的 Bot 后，个人助理就能把专门的活转给它们。"
+          }
+        }
+      }
+    },
+    "Current": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在是它"
+          }
+        }
+      }
+    },
+    "Describe the task to hand off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe the task to hand off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说明要交给对方做什么"
+          }
+        }
+      }
+    },
+    "Details": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "详情"
+          }
+        }
+      }
+    },
+    "Dispatch style": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派活方式"
+          }
+        }
+      }
+    },
+    "Document": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档"
+          }
+        }
+      }
+    },
+    "Drop anything here — chats, screenshots, or files. I’ll hand it to the right Bot or do it myself.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把聊天记录、截图或文件直接丢给我，我会交给合适的 Bot，没有就自己做。"
+          }
+        }
+      }
+    },
+    "Drop in a chat, screenshot, or file": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发点什么给我：聊天记录、截图或文件都行"
+          }
+        }
+      }
+    },
+    "Expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过期了"
+          }
+        }
+      }
+    },
+    "Forward": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转发到其他 App"
+          }
+        }
+      }
+    },
+    "Hand off automatically": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有把握就直接派"
+          }
+        }
+      }
+    },
+    "Hand to another Bot": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交给别人"
+          }
+        }
+      }
+    },
+    "Handed over to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已交给 %@"
+          }
+        }
+      }
+    },
+    "Handed to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交给 %@"
+          }
+        }
+      }
+    },
+    "Handling myself": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自己做"
+          }
+        }
+      }
+    },
+    "Hide details": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起详情"
+          }
+        }
+      }
+    },
+    "It stopped at its %@-minute time limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到了 %@ 分钟的时限，已停下。"
+          }
+        }
+      }
+    },
+    "Its chat was cleared before it answered.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它还没回复，对话就被清空了。"
+          }
+        }
+      }
+    },
+    "Its work chat closed before the job was done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的工作会话没做完就关了。"
+          }
+        }
+      }
+    },
+    "Its work chat is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的工作会话已经不在了。"
+          }
+        }
+      }
+    },
+    "Jump to result": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看结果"
+          }
+        }
+      }
+    },
+    "Let %@ handle it directly": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由「%@」自己做"
+          }
+        }
+      }
+    },
+    "May have already been sent. Check the conversation before retrying.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May have already been sent. Check the conversation before retrying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能已经发出，请先确认对话后再决定是否重试。"
+          }
+        }
+      }
+    },
+    "Messages and files in this request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次发来的消息和文件"
+          }
+        }
+      }
+    },
+    "Needs you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你"
+          }
+        }
+      }
+    },
+    "No one answered within %@ hours.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 小时内没人回应。"
+          }
+        }
+      }
+    },
+    "No other Bots yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有别的 Bot"
+          }
+        }
+      }
+    },
+    "No other online computers": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无其他在线电脑"
+          }
+        }
+      }
+    },
+    "Nothing to export yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可导出的文件"
+          }
+        }
+      }
+    },
+    "Open work chat": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看工作过程"
+          }
+        }
+      }
+    },
+    "Organize a table or report": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理一份表格或汇报材料"
+          }
+        }
+      }
+    },
+    "Page": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页"
+          }
+        }
+      }
+    },
+    "Paused": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停"
+          }
+        }
+      }
+    },
+    "Personal Assistant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人助理"
+          }
+        }
+      }
+    },
+    "Personal Assistant role removed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消个人助理设置"
+          }
+        }
+      }
+    },
+    "Pick another computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择另一台电脑"
+          }
+        }
+      }
+    },
+    "Pick who should handle “%@” instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换一个去向来重新处理「%@」。"
+          }
+        }
+      }
+    },
+    "Pick who should handle “%@” instead. Active work on the previous pick only stops once the new one starts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换一个去向来接手「%@」，新任务启动后才会停掉原来的会话。"
+          }
+        }
+      }
+    },
+    "Preparing result…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在整理结果…"
+          }
+        }
+      }
+    },
+    "Queued": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排队"
+          }
+        }
+      }
+    },
+    "Read-only deliverable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读交付产物"
+          }
+        }
+      }
+    },
+    "Reassign": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改派"
+          }
+        }
+      }
+    },
+    "Reassign this job": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改派这件事"
+          }
+        }
+      }
+    },
+    "Reassigned by you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由你改派到这里"
+          }
+        }
+      }
+    },
+    "Reassigned to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已改派给 %@"
+          }
+        }
+      }
+    },
+    "Reassigned to %@ and remembered for similar tasks": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已改派给 %@，并记住以后类似的活也这样派"
+          }
+        }
+      }
+    },
+    "Remove Personal Assistant role": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消个人助理身份"
+          }
+        }
+      }
+    },
+    "Respond": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去处理"
+          }
+        }
+      }
+    },
+    "Restored previous assignment.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销改派。"
+          }
+        }
+      }
+    },
+    "Returned": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交回了"
+          }
+        }
+      }
+    },
+    "Route similar jobs this way next time": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后类似的活也这样派"
+          }
+        }
+      }
+    },
+    "Send PDF only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只发 PDF 版本"
+          }
+        }
+      }
+    },
+    "Send back": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发回去"
+          }
+        }
+      }
+    },
+    "Send now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即发出"
+          }
+        }
+      }
+    },
+    "Sending queued item…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending queued item…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发出待发事项…"
+          }
+        }
+      }
+    },
+    "Sent queued item to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已把暂存内容发给 %@"
+          }
+        }
+      }
+    },
+    "Set as Personal Assistant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为个人助理"
+          }
+        }
+      }
+    },
+    "Share files…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转发文件到其他 App…"
+          }
+        }
+      }
+    },
+    "Slides": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "演示文稿"
+          }
+        }
+      }
+    },
+    "Some items are on another computer that is currently offline and can’t be exported right now.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some items are on another computer that is currently offline and can’t be exported right now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分内容位于当前离线的另一台电脑，暂无法导出。"
+          }
+        }
+      }
+    },
+    "Some of these may already have been sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有几条可能已经发出去了"
+          }
+        }
+      }
+    },
+    "Some of these weren’t sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有内容没发出去"
+          }
+        }
+      }
+    },
+    "Source computer is offline. You can open it once it reconnects.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源电脑当前离线，恢复在线后即可打开。"
+          }
+        }
+      }
+    },
+    "Source computer offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所在电脑离线"
+          }
+        }
+      }
+    },
+    "Spreadsheet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表格"
+          }
+        }
+      }
+    },
+    "Starts a fresh session and brings the result back here": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开一个独立新会话，干完把结果带回来"
+          }
+        }
+      }
+    },
+    "Starts automatically when %@ comes online": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上线后自动开始"
+          }
+        }
+      }
+    },
+    "Summarize a chat or screenshot": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理一段聊天记录或截图"
+          }
+        }
+      }
+    },
+    "Switch computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换台电脑"
+          }
+        }
+      }
+    },
+    "Task instructions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task instructions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务说明"
+          }
+        }
+      }
+    },
+    "That computer is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到那台电脑。"
+          }
+        }
+      }
+    },
+    "The computer restarted before the job was done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没做完电脑就重启了。"
+          }
+        }
+      }
+    },
+    "The job it waited for, “%@”, wasn’t done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它等的那件事「%@」没做成。"
+          }
+        }
+      }
+    },
+    "The last run is still stopping. Try again in a moment.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一次还在停止中，请稍后再试。"
+          }
+        }
+      }
+    },
+    "The original task instructions are no longer available. Describe what to do to reassign.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original task instructions are no longer available. Describe what to do to reassign."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原任务说明已不可用，请补充任务内容后再改派。"
+          }
+        }
+      }
+    },
+    "The record of this job is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事的记录已经不在了。"
+          }
+        }
+      }
+    },
+    "The work did not start.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事没有开始。"
+          }
+        }
+      }
+    },
+    "This job is already running there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事已经在那里运行了。"
+          }
+        }
+      }
+    },
+    "This job is no longer there.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到这件事，可能已被移除。"
+          }
+        }
+      }
+    },
+    "This job is no longer waiting for its computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事已不再等电脑上线。"
+          }
+        }
+      }
+    },
+    "This job was already reassigned.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事已经改派过了。"
+          }
+        }
+      }
+    },
+    "This job’s status just changed. Check it, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事的状态刚变了，看一下再试。"
+          }
+        }
+      }
+    },
+    "This may already have been sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能已经发出去了"
+          }
+        }
+      }
+    },
+    "Turn notes into a polished document": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把零散笔记整理成正式文档"
+          }
+        }
+      }
+    },
+    "View artifact": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看产物"
+          }
+        }
+      }
+    },
+    "Waiting for computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等电脑"
+          }
+        }
+      }
+    },
+    "Waiting for your answer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在等你答复"
+          }
+        }
+      }
+    },
+    "When confident, your Personal Assistant dispatches right away and shows a card you can reassign.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "判断明确时直接派出任务，并给你一张可随时改派的回执卡。"
+          }
+        }
+      }
+    },
+    "Where": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在哪做"
+          }
+        }
+      }
+    },
+    "Why this pick": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为什么交给它"
+          }
+        }
+      }
+    },
+    "Working": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在做"
+          }
+        }
+      }
+    },
+    "Your Personal Assistant always confirms who should take the job before starting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次派活前都会先向你确认交给谁处理。"
+          }
+        }
+      }
+    },
+    "Your Personal Assistant appears first in Bots and the iPhone Share Sheet, and can hand tasks off to your other Bots.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为个人助理后，它会排在 Bot 列表和手机分享页的第一位，并能把活自动转给别的 Bot。"
+          }
+        }
+      }
+    },
+    "“%@” already has this job.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这件事已经交给「%@」了。"
+          }
+        }
+      }
+    },
+    "“%@” couldn’t start this job.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」没能开始这件事。"
+          }
+        }
+      }
+    },
+    "“%@” couldn’t start this job: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」没能开始这件事：%2$@"
+          }
+        }
+      }
+    },
+    "“%@” doesn’t take work from other Bots.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」没有开启接别的 Bot 交来的活。"
+          }
+        }
+      }
+    },
+    "“%@” is paused. Resume it, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」已暂停，先恢复它再试一次。"
+          }
+        }
+      }
+    },
+    "“%@” is private and takes no work from here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」是私密的，不接这里派的活。"
+          }
+        }
+      }
+    },
+    "“%@” moved to another computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」已迁移到另一台电脑。"
+          }
+        }
+      }
+    },
+    "“%@” reached its daily limit (%@).": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」今天已达到派发上限（%2$@ 次）。"
+          }
+        }
+      }
+    },
     "Relay node approval timed out": {
       "extractionState": "manual",
       "localizations": {
@@ -4561,6 +6035,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "戳一戳"
+          }
+        }
+      }
+    },
+    "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。"
+          }
+        }
+      }
+    },
+    "The routine was modified. Please confirm again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The routine was modified. Please confirm again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务已被修改，请重新确认"
+          }
+        }
+      }
+    },
+    "Computer offline, status unknown.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer offline, status unknown."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑离线，状态未知"
+          }
+        }
+      }
+    },
+    "Turn off Full access verification": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off Full access verification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭选择完全访问前验证"
           }
         }
       }

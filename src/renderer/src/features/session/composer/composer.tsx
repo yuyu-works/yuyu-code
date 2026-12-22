@@ -65,6 +65,7 @@ import { hostPlatform, isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
 import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
 import { usePane } from '@renderer/features/split/pane-context'
+import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
 import { useAccountStore } from '@renderer/stores/account'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { reloadHostProvidersList, useAgentProviderConfig } from '@renderer/stores/agent-providers'
@@ -2644,6 +2645,7 @@ function ComposerInner({
     else if (now.holds) blockedEnter.enter()
   }
 
+  const isPersonalBot = useIsPersonalBot(ownBot?.id)
   // The idle line, which the agent's guess at the next message takes the place of.
   const idleLine = swarmWorker
     ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
@@ -2653,7 +2655,9 @@ function ComposerInner({
         ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
             title: botChat.title || sessionTitle(session),
           })
-        : tBots('page.placeholder', { name: botName })
+        : isPersonalBot
+          ? own('personalAgent.empty.placeholder')
+          : tBots('page.placeholder', { name: botName })
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })
     : activeDelegate && delegateName

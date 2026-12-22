@@ -3170,4 +3170,134 @@ describe('persisted noticeCopy validation and patch updates', () => {
     expect(coalesced).toHaveLength(1)
     expect(coalesced[0]?.op === 'entry.update' && 'noticeCopy' in coalesced[0].changes).toBe(false)
   })
+
+  it('replays legacy bot_handoff and bot_receipt entries and restricts workspace: boolean strictly to bot_handoff', () => {
+    const session = {
+      id: 'sess-legacy-replay',
+      title: 'Legacy Replay',
+      agentId: 'claude-code',
+      projectPath: '/work/app',
+      status: 'ready',
+      createdAt: 1,
+      updatedAt: 1,
+    } as unknown as SessionView
+
+    // Legacy bot_handoff entry written before personal-agent-v1 (no handoffId, routingReason,
+    // target location, workspace, deliverables, or reassign pointers).
+    const legacyHandoff: ThreadEntry = {
+      kind: 'bot_handoff',
+      id: 'ho-entry-1',
+      botId: 'bot-legacy1',
+      botName: 'Ops Bot',
+      botHandle: 'ops',
+      botSessionId: 'main-ops',
+      prompt: 'Check disk alerts.',
+      status: 'sent',
+      summary: null,
+      after: null,
+    }
+    expect(isThreadEntry(legacyHandoff)).toBe(true)
+
+    // Legacy bot_receipt entry written before personal-agent-v1 (omits v1 job fields; workspace
+    // may only be omitted or true).
+    const legacyReceipt: ThreadEntry = {
+      kind: 'bot_receipt',
+      id: 'rc-entry-1',
+      botId: 'bot-legacy1',
+      jobs: [
+        {
+          requestId: 'req-1',
+          title: 'Check disk',
+          agentId: 'claude-code',
+          targetHostId: null,
+          targetHostName: 'Studio Mac',
+          projectPath: '/work/app',
+          projectName: 'App',
+          branch: null,
+          sessionId: 'work-1',
+          status: 'running',
+        },
+        {
+          requestId: 'req-2',
+          title: 'Workspace note',
+          agentId: 'claude-code',
+          targetHostId: null,
+          targetHostName: 'Studio Mac',
+          projectPath: '',
+          projectName: 'Ops Bot',
+          workspace: true,
+          branch: null,
+          sessionId: 'work-2',
+          status: 'delivered',
+        },
+      ],
+      after: null,
+    }
+    expect(isThreadEntry(legacyReceipt)).toBe(true)
+
+    // Replay legacy status/summary update on bot_handoff across JSON serialization.
+    const state = threadFromSnapshot({
+      session,
+      entries: [legacyHandoff, legacyReceipt],
+      seq: 1,
+    })
+    const legacyPatch = JSON.parse(
+      JSON.stringify({
+        op: 'entry.update',
+        id: 'ho-entry-1',
+        changes: { status: 'completed', summary: 'All clear.', endedAt: 42 },
+      }),
+    ) as Patch
+    const replayedLegacy = applyPatches(state, [legacyPatch])
+    const updatedLegacy = replayedLegacy.byId['ho-entry-1']
+    expect(isThreadEntry(updatedLegacy)).toBe(true)
+    expect(updatedLegacy).toMatchObject({
+      kind: 'bot_handoff',
+      status: 'completed',
+      summary: 'All clear.',
+      endedAt: 42,
+    })
+    expect('workspace' in (updatedLegacy as Record<string, unknown>)).toBe(false)
+
+    // bot_handoff accepts workspace omitted, true, or false (used to clear workspace over JSON),
+    // and rejects non-boolean values.
+    const wsHandoff: ThreadEntry = { ...legacyHandoff, id: 'ho-entry-2', workspace: true }
+    expect(isThreadEntry(wsHandoff)).toBe(true)
+    const wsState = threadFromSnapshot({ session, entries: [wsHandoff], seq: 1 })
+    const clearPatch = JSON.parse(
+      JSON.stringify({
+        op: 'entry.update',
+        id: 'ho-entry-2',
+        changes: { projectPath: '/work/app', projectName: 'App', workspace: false },
+      }),
+    ) as Patch
+    const cleared = applyPatches(wsState, [clearPatch]).byId['ho-entry-2']
+    expect(isThreadEntry(cleared)).toBe(true)
+    expect(cleared).toMatchObject({ projectPath: '/work/app', workspace: false })
+    expect(isThreadEntry({ ...wsHandoff, workspace: 'true' })).toBe(false)
+    expect(isThreadEntry({ ...wsHandoff, workspace: 0 })).toBe(false)
+    expect(isThreadEntry({ ...wsHandoff, workspace: null })).toBe(false)
+
+    // BotReceiptJob strictly forbids workspace: false (only omitted or true is valid).
+    expect(
+      isThreadEntry({
+        ...legacyReceipt,
+        jobs: [
+          {
+            requestId: 'req-3',
+            title: 'Invalid false workspace',
+            agentId: 'claude-code',
+            targetHostId: null,
+            targetHostName: 'Studio Mac',
+            projectPath: '/work/app',
+            projectName: 'App',
+            workspace: false,
+            branch: null,
+            sessionId: 'work-3',
+            status: 'running',
+          },
+        ],
+      }),
+    ).toBe(false)
+  })
 })

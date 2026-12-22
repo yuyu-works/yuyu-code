@@ -1046,6 +1046,33 @@ test('a list lost while offline is fetched on resume and stale failures cannot u
   assert.deepEqual(f.store.failedListHosts, []);
 });
 
+test('global resync reloads the session list even while on Home with no open session', async () => {
+  const f = storeFixture();
+  const h = listHost(f, 'one', async () => {});
+  h.client.receive = () => {};
+  h.link.callbacks.onConnected(h.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 1);
+  f.store.activeSessionId = null;
+  h.link.callbacks.onReceive(JSON.stringify({ type: 'resync' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 2);
+});
+
+test('returning to foreground reloads the session list when baseline sync is pending', async () => {
+  const f = storeFixture();
+  const h = listHost(f, 'one', async () => {});
+  h.client.wire.needsSessionsSync = false;
+  h.link.callbacks.onConnected(h.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 1);
+  h.client.wire.needsSessionsSync = true;
+  f.store.setForeground(false);
+  f.store.setForeground(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 2);
+});
+
 test('host region adoption notifies the current connection after completion and ignores a replaced link', async () => {
   const f = storeFixture();
   const link = f.store.newLink('host');

@@ -67,6 +67,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var message: String
   /// The host's `data.reason`, where it gives one.
   public var reason: String?
+  /// What the reason names, such as a Bot or a limit: the host's `data.params`.
+  public var params: [String: String]
   /// Optional localization/error key (`remoteDesktop.officialRelayRestricted`, `remoteDesktop.mainRelayRestricted`).
   public var key: String?
   /// True when an operation was blocked by the official relay restriction policy.
@@ -84,6 +86,7 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     code: String,
     message: String,
     reason: String? = nil,
+    params: [String: String] = [:],
     key: String? = nil,
     officialRelayRestricted: Bool = false,
     p2pReason: P2pFailureReason? = nil,
@@ -93,6 +96,7 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     self.code = code
     self.message = message
     self.reason = reason
+    self.params = params
     self.key = key
     self.officialRelayRestricted =
       officialRelayRestricted
@@ -138,6 +142,9 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
       code: code,
       message: message,
       reason: data?["reason"]?.stringValue,
+      params: (data?["params"]?.objectValue ?? [:]).compactMapValues {
+        $0.stringValue ?? $0.intValue.map(String.init)
+      },
       key: key,
       officialRelayRestricted: officialFlag,
       p2pReason: p2pReason,
