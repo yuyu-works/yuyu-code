@@ -1,4 +1,4 @@
-import { ACCOUNT_URL } from '@shared/yuyu/brand'
+import { siteUrl } from '@shared/yuyu/brand'
 // The Publish sheet: pick what to publish by clicking its card, from this computer, a folder or
 // archive, a GitHub repo, or an agent. Kettu checks it, and the review page opens with the result.
 
@@ -40,8 +40,6 @@ import { FlowError, PickCard } from './publish-parts'
 import { ItemTile } from './tiles'
 import './publish-flow.css'
 
-const DOCS_PUBLISH_URL = ACCOUNT_URL + '/docs/marketplace/publishing'
-
 type Source = 'folder' | 'github'
 
 type GithubState =
@@ -58,7 +56,7 @@ function listedAs(mine: MineListing[], item: PublishCandidate): MineListing | nu
 }
 
 export function PublishSheet({ github, onClose }: { github: string | null; onClose: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const pickFolder = usePickFolder()
   const kindName = useKindName()
@@ -404,7 +402,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                 {t('marketplace:publishFlow.sheet.manifests')}{' '}
                 <a
                   className="pf-link"
-                  href={DOCS_PUBLISH_URL}
+                  href={siteUrl('/docs/publish/', i18n.language)}
                   target="_blank"
                   rel="noreferrer noopener"
                 >
