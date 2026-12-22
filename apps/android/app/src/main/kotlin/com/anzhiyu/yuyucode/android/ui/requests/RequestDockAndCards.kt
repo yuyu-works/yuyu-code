@@ -68,7 +68,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -3039,12 +3041,14 @@ private fun RequestResourceRow(
     }
 }
 
+/** A command or path, folded to [maxLines]; opened, it scrolls past [openHeight] where one is given. */
 @Composable
-internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
+internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4, openHeight: Dp = Dp.Unspecified) {
     val colors = Palette.colors
     val trimmed = remember(text) { text.trim() }
-    val expandable = remember(trimmed, maxLines) {
-        shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines)
+    // The estimate alone misses a text that large type folds.
+    var folded by remember(trimmed, maxLines) {
+        mutableStateOf(shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines))
     }
     var expanded by remember(trimmed) { mutableStateOf(false) }
 
@@ -3059,7 +3063,14 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
     ) {
         // Avoid nested verticalScroll inside RequestDock / RequestSheetPage so scrolling down to
         // approval actions is never intercepted by the expanded preview box.
-        Box(modifier = Modifier.fillMaxWidth()) {
+        val scrolls = expanded && openHeight.isSpecified
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (scrolls) Modifier.heightIn(max = openHeight).verticalScroll(rememberScrollState()) else Modifier,
+                ),
+        ) {
             SelectionContainer {
                 Text(
                     text = trimmed,
@@ -3068,11 +3079,12 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
                     softWrap = true,
                     maxLines = if (expanded) Int.MAX_VALUE else maxLines,
                     overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    onTextLayout = { if (it.hasVisualOverflow) folded = true },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
-        if (expandable) {
+        if (folded) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -3097,7 +3109,7 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
 }
 
 @Composable
-private fun RequestReasonQuote(reason: String) {
+internal fun RequestReasonQuote(reason: String) {
     val colors = Palette.colors
     val trimmed = remember(reason) { reason.trim() }
     val collapsedLines = 4
