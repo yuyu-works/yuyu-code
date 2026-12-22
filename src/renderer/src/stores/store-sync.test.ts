@@ -21642,7 +21642,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const row = collectElements(overview.current, (el) => el.key === `harness:${remoteKey}`)[0]!
         const nowBtn = collectElements(
           row,
-          (el) => el.props.children === 'harness.now' && typeof el.props.onClick === 'function',
+          (el) =>
+            el.props.children === 'updates:harness.now' && typeof el.props.onClick === 'function',
         )[0]!
         ;(nowBtn.props.onClick as () => void)()
         expect(
