@@ -273,4 +273,20 @@ describe('per-instance TLS certificate inspection and pinning', () => {
       await expServer.close()
     }
   })
+
+  it('waits longer for an answer only when one request asks for it', async () => {
+    const pair = generateSelfSignedCert({ cn: '127.0.0.1', san: 'IP:127.0.0.1' })
+    const server = await startTlsServer(pair, (_req, res) => {
+      setTimeout(() => res.end('{}'), 600)
+    })
+    try {
+      const info = await inspectServerCertificate(server.origin)
+      const trust = { ...info, trustedAt: Date.now(), trustedBy: 'user-pin' as const }
+      const fetcher = createInstanceFetch(server.origin, trust, { timeoutMs: 200 })
+      await expect(fetcher(`${server.origin}/poll`)).rejects.toThrow('timed out')
+      expect((await fetcher(`${server.origin}/poll`, { idleTimeoutMs: 5_000 })).ok).toBe(true)
+    } finally {
+      await server.close()
+    }
+  })
 })

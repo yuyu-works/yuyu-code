@@ -325,7 +325,11 @@ function connectVerifiedTlsSocket(
   })
 }
 
-export type InstanceFetch = (url: string, init?: RequestInit) => Promise<Response>
+export type InstanceFetch = (
+  url: string,
+  /** `idleTimeoutMs`: how long the server may stay silent, for a request that waits on purpose. */
+  init?: RequestInit & { idleTimeoutMs?: number },
+) => Promise<Response>
 
 /**
  * Builds an isolated fetch bound strictly to `origin` and `trust`.
@@ -343,7 +347,8 @@ export function createInstanceFetch(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const tlsOpts = options ?? {}
 
-  return async (rawUrl: string, init?: RequestInit): Promise<Response> => {
+  return async (rawUrl, init): Promise<Response> => {
+    const idleTimeoutMs = init?.idleTimeoutMs ?? timeoutMs
     const parsed = URL.parse(rawUrl)
     if (!parsed) throw new Error(`Invalid URL: ${rawUrl}`)
     if (parsed.origin !== base.origin) {
@@ -460,14 +465,14 @@ export function createInstanceFetch(
                 method,
                 headers,
                 agent: tlsAgent!,
-                timeout: timeoutMs,
+                timeout: idleTimeoutMs,
               },
               onResponse,
             )
-          : http.request(parsed, { method, headers, timeout: timeoutMs }, onResponse)
+          : http.request(parsed, { method, headers, timeout: idleTimeoutMs }, onResponse)
 
       req.on('timeout', () => {
-        req.destroy(new Error(`Instance request timed out after ${timeoutMs}ms`))
+        req.destroy(new Error(`Instance request timed out after ${idleTimeoutMs}ms`))
       })
       req.on('error', settleReject)
 
