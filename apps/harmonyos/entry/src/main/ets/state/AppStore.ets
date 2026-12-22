@@ -193,6 +193,7 @@ import {
   GitPanelStatus,
   HarmonyTransportDialer,
   healPairedHostRelay,
+  shownHostName,
   HOST_LOAD_RENEW_MS,
   HOME_DISPLAY_STORAGE_KEYS,
   homeBotOrderId,
@@ -222,6 +223,7 @@ import {
   ImportableSessions,
   InstalledYuyuPlugin,
   isOwnRelayDiscoveredHost,
+  keepDeviceLocalState,
   KnownHostRef,
   LightAgentChoice,
   LiveLoadState,
@@ -854,6 +856,9 @@ interface RemoteSettingsUpdateParams {
 interface RemoteDeviceIdParams {
   id: string;
 }
+
+/** Who took a computer's new name: the computer itself, or only this device while it is not connected. */
+export type HostRename = 'computer' | 'this_device';
 
 interface RemoteRenameDeviceParams {
   id: string;
@@ -9768,7 +9773,7 @@ export class AppStore {
     const summary = this.hostById(hostId);
     const meta: PairingHostMeta = {
       hostId,
-      hostName: saved?.name ?? summary?.name ?? hostId,
+      hostName: saved !== undefined ? shownHostName(saved) : summary?.name ?? hostId,
       platform: saved?.platform ?? summary?.platform ?? '',
     };
     if (saved?.relay?.id !== undefined && saved.relay.id.length > 0) {
@@ -9981,6 +9986,7 @@ export class AppStore {
 
   private async finishAccountPairing(host: PairedHost, privateKey: Uint8Array, generation: number): Promise<void> {
     const hostGeneration = this.hostGeneration;
+    keepDeviceLocalState(host, this.savedHosts.get(host.id));
     try {
       await LiveHost.savePairedHost(host, privateKey);
     } catch {
@@ -10017,6 +10023,9 @@ export class AppStore {
       };
       if (host.account !== undefined) {
         ref.account = host.account;
+      }
+      if (host.localName !== undefined) {
+        ref.shownName = host.localName;
       }
       known.push(ref);
     }
@@ -10306,6 +10315,10 @@ export class AppStore {
     if (await this.requestHost(hostId, 'remote.renameDevice', payload) === 'not_renamed') {
       throw new Error(this.fallbackError('request_failed'));
     }
+    // The name a sign-in tells the account, unless the user already chose one here.
+    if (deviceId.length > 0 && deviceId === this.deviceIdForHost(hostId) && this.chosenDeviceName === null) {
+      this.setChosenDeviceName(name);
+    }
     await this.loadHostRemoteAccess(hostId).catch((): void => {});
   }
 
@@ -10343,6 +10356,9 @@ export class AppStore {
     }
     if (stored !== undefined) {
       updated.relayPreference = stored;
+    }
+    if (host.localName !== undefined) {
+      updated.localName = host.localName;
     }
     this.savedHosts.set(hostId, updated);
     relayRegions.setHostRoutePreference(hostId, normalized);
@@ -10393,7 +10409,7 @@ export class AppStore {
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
     const link = this.connections.get(host.id);
     const summary: HostSummary = {
-      id: host.id, name: host.name, version: host.version,
+      id: host.id, name: shownHostName(host), version: host.version,
       platform: host.platform === 'darwin' ? 'darwin' : host.platform === 'win32' ? 'win32' : 'linux',
       connection, signal, connectionReason: reason, latencyMs: null, addresses: host.addresses.map((address) => address.host),
       activeSessions: 0, needsYouCount: 0, pairedAt: previous?.pairedAt ?? Date.now(),
@@ -10520,6 +10536,7 @@ export class AppStore {
               lastRelay: savedHost.lastRelay,
               lastRelayOwn: savedHost.lastRelayOwn,
               relayPreference: savedHost.relayPreference,
+              localName: savedHost.localName,
             };
             this.savedHosts.set(id, updatedHost);
             this.refreshHostRelayLabels();
@@ -10684,6 +10701,8 @@ export class AppStore {
     if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
       this.clearLegacyBotAvatarHost(host.id);
     }
+    // The link still has the name from when it was dialed; it stores this same object next.
+    host.localName = this.savedHosts.get(host.id)?.localName;
     this.savedHosts.set(host.id, host);
     const liveLink = this.connections.get(host.id);
     if (liveLink !== undefined) {
@@ -10700,7 +10719,7 @@ export class AppStore {
     if (deviceId.length > 0) {
       this.hostDeviceIds.set(host.id, deviceId);
     }
-    client.wire.identify(host.name, deviceId, resumed);
+    client.wire.identify(shownHostName(host), deviceId, resumed);
     client.setConnected(true);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
@@ -10927,7 +10946,7 @@ export class AppStore {
     this.sshLeasesInFlight.delete(id);
     this.clients.set(id, new HostSessions(
       id,
-      host.name,
+      shownHostName(host),
       (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
@@ -11065,7 +11084,7 @@ export class AppStore {
     this.pendingPair = link;
     this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     try {
-      const host = await link.pair(resolvedLink);
+      const host = await link.pair(resolvedLink, this.savedHosts.get(id));
       if (this.pendingPair !== link) { return false; }
       if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
       const previous = this.savedHosts.get(id);
@@ -11532,36 +11551,61 @@ export class AppStore {
     ]);
   }
 
-  async renameHost(hostId: string, name: string): Promise<void> {
+  /**
+   * Renames a computer. A connected one takes the name itself, so a refusal throws and changes nothing.
+   * One that is not connected keeps its own name, and only this device shows the new one.
+   */
+  async renameHost(hostId: string, name: string): Promise<HostRename> {
+    if (!this.hostOnline(hostId)) {
+      const saved = this.savedHosts.get(hostId);
+      if (saved === undefined) throw new Error('offline');
+      const updated = this.copyOfHost(saved, saved.name, name === saved.name ? undefined : name);
+      // Said to be saved only once it is.
+      await LiveHost.updatePairedHost(updated);
+      this.showRenamedHost(updated);
+      return 'this_device';
+    }
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.updateHostSettings({ remote: { name } }));
+    const reply = await client.call(client.wire.updateHostSettings({ remote: { name } }));
+    const taken = reply.hostSettings?.remote.name ?? '';
     const saved = this.savedHosts.get(hostId);
+    const shown = taken.length > 0 ? taken : name;
     if (saved !== undefined) {
-      const updated: PairedHost = {
-        id: saved.id,
-        hostKey: saved.hostKey,
-        name,
-        platform: saved.platform,
-        version: saved.version,
-        route: saved.route,
-        addresses: saved.addresses,
-        relay: saved.relay,
-        account: saved.account,
-        lastRelay: saved.lastRelay,
-        lastRelayOwn: saved.lastRelayOwn,
-        relayPreference: saved.relayPreference,
-      };
-      this.savedHosts.set(hostId, updated);
+      const updated = this.copyOfHost(saved, shown, undefined);
+      this.showRenamedHost(updated);
       void LiveHost.updatePairedHost(updated).catch((): void => {});
-      const summary = this.hostById(hostId);
-      if (summary !== undefined) this.showHost(updated, this.signal(summary), summary.connectionReason);
     }
     const details = this.hostDetailsByHost[hostId];
     if (details !== undefined) {
-      details.name = name;
+      details.name = shown;
       this.hostDetailsByHost = recordSet(this.hostDetailsByHost, hostId, details);
       this.hostAdminRevision++;
     }
+    return 'computer';
+  }
+
+  private copyOfHost(saved: PairedHost, name: string, localName: string | undefined): PairedHost {
+    return {
+      id: saved.id,
+      hostKey: saved.hostKey,
+      name,
+      platform: saved.platform,
+      version: saved.version,
+      route: saved.route,
+      addresses: saved.addresses,
+      relay: saved.relay,
+      account: saved.account,
+      lastRelay: saved.lastRelay,
+      lastRelayOwn: saved.lastRelayOwn,
+      relayPreference: saved.relayPreference,
+      localName,
+    };
+  }
+
+  private showRenamedHost(host: PairedHost): void {
+    this.savedHosts.set(host.id, host);
+    const summary = this.hostById(host.id);
+    if (summary !== undefined) this.showHost(host, this.signal(summary), summary.connectionReason);
   }
 
   async updateHostSettingsPatch(hostId: string, patch: HostSettingsPatch): Promise<HostSettings | undefined> {
