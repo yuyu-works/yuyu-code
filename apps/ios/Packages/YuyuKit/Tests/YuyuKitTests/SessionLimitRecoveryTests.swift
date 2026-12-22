@@ -58,7 +58,7 @@ private func effort(_ value: String, _ levels: [String]) -> ConfigOption {
   }
 
   @Test func extraUsageHoldsNothingBack() throws {
-    let covered = limit("quota", resetsAt: nil, observedAt: now - 120_000, extraUsage: true)
+    let covered = limit("quota", observedAt: now - 120_000, extraUsage: true)
     #expect(!covered.isReached(now: now))
     #expect(notice(limits: [covered]) == nil)
     let turn = try stopped(resetsAt: nil)
