@@ -11,24 +11,32 @@ import {
   type TeamResourceWithdrawalReason,
 } from '@shared/teams'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stores/teams'
 import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
+import { TeamPausedNotice } from './team-notices'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { emptyText } from './team-status-format'
 import { isTeamAway, needsTeamDevice } from './team-ui-model'
 import {
   Button,
+  GroupNote,
   Head,
   Pill,
+  SetInput,
+  SettingSelect,
   TeamCard,
   TeamCardSkeleton,
+  TeamFacts,
   TeamIcon,
   TeamItem,
   TeamLine,
   TeamMono,
   TeamPageLayout,
+  TeamQuiet,
 } from './team-parts'
 
 const MAX_PLAIN_TEXT_BYTES = 256 * 1024
@@ -42,15 +50,12 @@ function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length
 }
 
-function formatKiB(bytes: number): string {
-  return `${(bytes / 1024).toFixed(1)} KiB`
-}
-
 export default function TeamResourcesPage({ teamId, initialProjectId }: TeamResourcesPageProps) {
   const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const detail = useTeamDetail(teamId)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
+  const now = useNow()
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     initialProjectId ?? null,
@@ -117,7 +122,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       <TeamPageLayout
         glyph={StackStarIcon}
         title={`${detail.summary.name} · ${t('teamWorkspace.resources.title')}`}
-        notice={<TeamConnectionNotice summary={detail.summary} />}
+        notice={<TeamConnectionNotice summary={detail.summary} showsSaved={false} />}
         wide
       >
         {isWebShrinkOnly ? (
@@ -128,7 +133,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
             />
           </TeamCard>
         ) : (
-          <OwnDeviceGate summary={detail.summary} />
+          <OwnDeviceGate detail={detail} />
         )}
       </TeamPageLayout>
     )
@@ -156,13 +161,17 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
   const canManageResourceItem = (res: DecryptedResourceVersion): boolean =>
     res.scope === 'team' ? isTeamManager : isProjectLead
 
-  const away = isTeamAway(detail.summary)
+  // A paused scope refuses all that signs for it, and nothing in it counts as on meanwhile.
+  const paused =
+    detail.summary.lockState.level !== 'none' ||
+    (selectedProject !== null && selectedProject.lockState.level !== 'none')
+  const blocked = paused || isTeamAway(detail.summary)
   const usedBytes = utf8Bytes(body)
   const overLimit = usedBytes > MAX_PLAIN_TEXT_BYTES
   const hasNul = body.includes('\0')
   const canSubmitPublish =
     canPublishInScope &&
-    !away &&
+    !blocked &&
     name.trim().length > 0 &&
     body.trim().length > 0 &&
     !overLimit &&
@@ -319,23 +328,26 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
   )
 
   const withdrawForm = (
-    <div className="px-4 pb-3">
-      <label className="grid justify-items-start gap-1.5">
+    <div className="grid gap-3 pr-3 pb-3 pl-4">
+      <div className="grid justify-items-start gap-1.5">
         <span className="yy-team-status-hero__sub">
           {t('teamWorkspace.resources.withdrawReasonLabel')}
         </span>
-        <select
-          className="yy-team-select"
+        <SettingSelect
+          align="start"
+          className="k-select--wide"
+          label={t('teamWorkspace.resources.withdrawReasonLabel')}
           value={withdrawReason}
-          onChange={(e) => setWithdrawReason(e.target.value as TeamResourceWithdrawalReason)}
-        >
-          <option value="superseded">{t('teamWorkspace.common.reasonSuperseded')}</option>
-          <option value="security">{t('teamWorkspace.common.reasonSecurity')}</option>
-          <option value="policy">{t('teamWorkspace.common.reasonPolicy')}</option>
-          <option value="other">{t('teamWorkspace.common.reasonOther')}</option>
-        </select>
-      </label>
-      <div className="yy-team-radio-group px-0" role="radiogroup">
+          options={[
+            { value: 'superseded', label: t('teamWorkspace.common.reasonSuperseded') },
+            { value: 'security', label: t('teamWorkspace.common.reasonSecurity') },
+            { value: 'policy', label: t('teamWorkspace.common.reasonPolicy') },
+            { value: 'other', label: t('teamWorkspace.common.reasonOther') },
+          ]}
+          onChange={setWithdrawReason}
+        />
+      </div>
+      <div className="yy-team-radio-group p-0!" role="radiogroup">
         {(['block-new', 'security-stop'] as const).map((mode) => (
           <label key={mode} className="yy-team-radio-option" data-checked={withdrawMode === mode}>
             <input
@@ -353,12 +365,12 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           </label>
         ))}
       </div>
-      <div className="yy-team-buttons">
-        <Button size="sm" disabled={away || busy !== null} onClick={() => void handleWithdraw()}>
-          {t('teamWorkspace.resources.withdrawConfirm')}
-        </Button>
+      <div className="yy-team-buttons justify-end">
         <Button size="sm" variant="secondary" onClick={() => setWithdrawing(null)}>
           {t('teamWorkspace.common.cancel')}
+        </Button>
+        <Button size="sm" disabled={blocked || busy !== null} onClick={() => void handleWithdraw()}>
+          {t('teamWorkspace.resources.withdrawConfirm')}
         </Button>
       </div>
     </div>
@@ -370,27 +382,27 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       title={`${detail.summary.name} · ${t('teamWorkspace.resources.title')}`}
       actions={
         <>
-          <select
-            className="yy-team-select"
-            aria-label={t('teamWorkspace.resources.scopeLabel')}
+          <SettingSelect
+            label={t('teamWorkspace.resources.scopeLabel')}
             value={selectedProjectId ?? ''}
-            onChange={(e) => {
-              setSelectedProjectId(e.target.value || null)
+            options={[
+              { value: '', label: t('teamWorkspace.resources.scopeTeam') },
+              ...detail.projects.map((p) => ({
+                value: p.projectId,
+                label: t('teamWorkspace.resources.scopeProject', { name: p.name ?? p.code }),
+              })),
+            ]}
+            onChange={(value) => {
+              setSelectedProjectId(value || null)
               setInspecting(null)
               setWithdrawing(null)
               setComposing(false)
             }}
-          >
-            <option value="">{t('teamWorkspace.resources.scopeTeam')}</option>
-            {detail.projects.map((p) => (
-              <option key={p.projectId} value={p.projectId}>
-                {t('teamWorkspace.resources.scopeProject', { name: p.name ?? p.code })}
-              </option>
-            ))}
-          </select>
+          />
           {canPublishInScope && !composing && (
             <Button
               size="sm"
+              disabled={blocked}
               icon={<TeamIcon icon={PencilEdit02Icon} size={14} />}
               onClick={() => compose(null)}
             >
@@ -402,6 +414,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       notice={
         <>
           <TeamConnectionNotice summary={detail.summary} />
+          <TeamPausedNotice summary={detail.summary} />
           {hasSecurityStopped && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
@@ -443,21 +456,29 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           {/* A new form for each resource, so that the field to fill in takes the focus. */}
           <TeamCard key={editingResourceId ?? 'new'} className="mb-4">
             <TeamLine title={t('teamWorkspace.resources.kindLabel')}>
-              <select
-                className="yy-team-select"
-                aria-label={t('teamWorkspace.resources.kindLabel')}
-                value={kind}
-                onChange={(e) => setKind(e.target.value as TeamResourceKind)}
-              >
-                <option value="skill">{t('teamWorkspace.resources.kindSkill')}</option>
-                <option value="prompt">{t('teamWorkspace.resources.kindPrompt')}</option>
-              </select>
+              {editingResourceId ? (
+                // The server keeps the kind of the first version.
+                <span className="yy-team-val">
+                  {kind === 'skill'
+                    ? t('teamWorkspace.resources.kindSkill')
+                    : t('teamWorkspace.resources.kindPrompt')}
+                </span>
+              ) : (
+                <SettingSelect
+                  label={t('teamWorkspace.resources.kindLabel')}
+                  value={kind}
+                  options={[
+                    { value: 'skill', label: t('teamWorkspace.resources.kindSkill') },
+                    { value: 'prompt', label: t('teamWorkspace.resources.kindPrompt') },
+                  ]}
+                  onChange={setKind}
+                />
+              )}
             </TeamLine>
             <TeamLine title={t('teamWorkspace.resources.nameLabel')}>
-              <input
+              <SetInput
                 type="text"
                 autoFocus={!editingResourceId}
-                className="yy-team-input"
                 aria-label={t('teamWorkspace.resources.nameLabel')}
                 placeholder={t('teamWorkspace.resources.namePlaceholder')}
                 value={name}
@@ -465,9 +486,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
               />
             </TeamLine>
             <TeamLine title={t('teamWorkspace.resources.summaryLabel')}>
-              <input
+              <SetInput
                 type="text"
-                className="yy-team-input"
                 aria-label={t('teamWorkspace.resources.summaryLabel')}
                 placeholder={t('teamWorkspace.resources.summaryPlaceholder')}
                 value={summary}
@@ -476,7 +496,10 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
             </TeamLine>
             <TeamLine
               title={t('teamWorkspace.resources.bodyLabel')}
-              note={t('teamWorkspace.resources.sizeMeter', { used: formatKiB(usedBytes) })}
+              note={t('teamWorkspace.resources.sizeMeter', {
+                used: storageBytes(usedBytes),
+                limit: storageBytes(MAX_PLAIN_TEXT_BYTES),
+              })}
             >
               <div className="yy-team-tabs" role="tablist">
                 {tabButton('edit', t('teamWorkspace.resources.editTab'))}
@@ -519,29 +542,23 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
 
             {(overLimit || hasNul) && (
               <div className="yy-team-inline-error" role="alert">
-                {t('teamWorkspace.resources.errPublishFailed')}
+                {t('teamWorkspace.resources.errPublishFailed', {
+                  limit: storageBytes(MAX_PLAIN_TEXT_BYTES),
+                })}
               </div>
             )}
 
-            <div className="k-row">
-              <div className="ui-sg-row justify-end">
-                <div className="yy-team-buttons">
-                  <Button size="sm" variant="secondary" onClick={() => setComposing(false)}>
-                    {t('teamWorkspace.common.cancel')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={!canSubmitPublish}
-                    onClick={() => void handlePublish()}
-                  >
-                    {busy === 'publish' ? (
-                      <Spinner className="size-3.5" />
-                    ) : (
-                      t('teamWorkspace.resources.publishBtn')
-                    )}
-                  </Button>
-                </div>
-              </div>
+            <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
+              <Button size="sm" variant="secondary" onClick={() => setComposing(false)}>
+                {t('teamWorkspace.common.cancel')}
+              </Button>
+              <Button size="sm" disabled={!canSubmitPublish} onClick={() => void handlePublish()}>
+                {busy === 'publish' ? (
+                  <Spinner className="size-3.5" />
+                ) : (
+                  t('teamWorkspace.resources.publishBtn')
+                )}
+              </Button>
             </div>
           </TeamCard>
         </>
@@ -550,7 +567,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       <Head title={t('teamWorkspace.resources.listHeading')} />
       <TeamCard>
         {scopedResources.length === 0 ? (
-          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.resources.listEmpty')} />
+          <TeamQuiet text={emptyText(t, detail.summary, 'teamWorkspace.resources.listEmpty')} />
         ) : (
           scopedResources.map((res) => {
             const activeHere = isActiveInSelectedProject(res)
@@ -592,16 +609,22 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       ) : activeHere ? (
                         <Pill tone="success">{t('teamWorkspace.resources.badgeActive')}</Pill>
                       ) : (
-                        <Pill tone="neutral">{t('teamWorkspace.resources.badgeDraft')}</Pill>
+                        !paused && (
+                          <Pill tone="neutral">{t('teamWorkspace.resources.badgeDraft')}</Pill>
+                        )
                       )}
                     </span>
                   }
                   lines={
-                    <span>
-                      {res.summary ? `${res.summary} · ` : ''}
-                      {formatKiB(utf8Bytes(res.body))}
-                      {withdrawReasonText ? ` · ${withdrawReasonText}` : ''}
-                    </span>
+                    <TeamFacts
+                      items={[
+                        res.summary,
+                        t('teamWorkspace.resources.publishedAgo', {
+                          ago: mediumAgo(Date.parse(res.createdAt), now),
+                        }),
+                        withdrawReasonText,
+                      ]}
+                    />
                   }
                 >
                   <div className="yy-team-buttons">
@@ -619,7 +642,12 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       {t('teamWorkspace.resources.previewTab')}
                     </Button>
                     {canEditOrWithdraw && !res.withdrawn && (
-                      <Button size="sm" variant="secondary" onClick={() => compose(res)}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={blocked}
+                        onClick={() => compose(res)}
+                      >
                         {t('teamWorkspace.resources.editTab')}
                       </Button>
                     )}
@@ -627,7 +655,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       <Button
                         size="sm"
                         variant={activeHere ? 'secondary' : 'primary'}
-                        disabled={away || busy !== null}
+                        disabled={blocked || busy !== null}
                         onClick={() =>
                           void (activeHere
                             ? handleDeactivate(res, selectedProjectId)
@@ -643,6 +671,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       <Button
                         size="sm"
                         variant="secondary"
+                        disabled={blocked}
                         onClick={() => {
                           setWithdrawing(res)
                           setWithdrawReason('superseded')
@@ -682,17 +711,15 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         )}
       </TeamCard>
       {!canPublishInScope ? (
-        <p className="yy-team-status-hero__sub mt-3">
+        <GroupNote>
           {selectedProjectId
             ? t('teamWorkspace.resources.askLead')
             : t('teamWorkspace.resources.askManager')}
-        </p>
+        </GroupNote>
       ) : (
         !selectedProjectId &&
         detail.projects.some((p) => p.myRole === 'lead') && (
-          <p className="yy-team-status-hero__sub mt-3">
-            {t('teamWorkspace.resources.activateHint')}
-          </p>
+          <GroupNote>{t('teamWorkspace.resources.activateHint')}</GroupNote>
         )
       )}
     </TeamPageLayout>

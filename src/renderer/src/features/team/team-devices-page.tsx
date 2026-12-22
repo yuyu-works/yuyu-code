@@ -23,6 +23,7 @@ import { monthDayTime } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import {
   selectActiveTeam,
+  syncAllTeams,
   syncSingleTeam,
   useIsWebShrinkOnly,
   useTeamDetail,
@@ -35,8 +36,14 @@ import { OwnDeviceCard } from './own-device-card'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
-import { TeamPeopleNotices } from './team-notices'
-import { deviceKindText, emptyText, ownDeviceText, personName } from './team-status-format'
+import { TeamPeopleNotices, TeamWebNotice } from './team-notices'
+import {
+  deviceKindText,
+  emptyText,
+  keyringHelpText,
+  ownDeviceText,
+  personName,
+} from './team-status-format'
 import {
   buildConfirmedGroups,
   isTeamAway,
@@ -46,8 +53,11 @@ import {
 } from './team-ui-model'
 import {
   Button,
+  ControlError,
   Head,
   Pill,
+  SetInput,
+  SettingSelect,
   TeamCard,
   TeamCardSkeleton,
   TeamIcon,
@@ -55,6 +65,7 @@ import {
   TeamLine,
   TeamMono,
   TeamPageLayout,
+  TeamQuiet,
 } from './team-parts'
 
 const DEVICE_ICON: Record<TeamDeviceRecord['kind'], typeof ComputerIcon> = {
@@ -173,6 +184,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isAlarm = detail.summary.lockState.level === 'alarm'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
+  const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
+  const canReplay = !isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode
   const blocked = busy !== null || isTeamAway(detail.summary)
   const isYcrsInput = isYcrsShareInput(recoverCode)
   const others = otherOwnDevices(detail)
@@ -249,11 +262,13 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           title={t('teamWorkspace.devices.recoverCodeLabel')}
           note={recoverNewDraft ? undefined : t('teamWorkspace.devices.recoverTeamHint')}
         />
-        <div className="px-4 pb-3">
-          <div className="yy-team-input-row max-w-none">
-            <input
+        <div className="pr-3 pb-4 pl-4">
+          <div className="yy-team-input-row">
+            <SetInput
               type="text"
-              className="yy-team-input max-w-none"
+              spellCheck={false}
+              autoComplete="off"
+              aria-invalid={isYcrsInput || undefined}
               aria-label={t('teamWorkspace.devices.recoverCodeLabel')}
               placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
               value={recoverCode}
@@ -280,62 +295,63 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             )}
           </div>
           {isYcrsInput && (
-            <div className="yy-team-inline-error px-0 pt-2" role="alert">
-              {t('teamWorkspace.devices.ycrsBlocked')}
-            </div>
-          )}
-          {recoverNewDraft && (
             <div className="mt-2">
-              <RecoveryCodeConfirmPanel
-                prepared={recoverNewDraft}
-                answers={recoverNewAnswers}
-                onAnswerChange={(idx, val) =>
-                  setRecoverNewAnswers((prev) => ({ ...prev, [idx]: val }))
-                }
-              />
-              <div className="yy-team-buttons mt-3 justify-end">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
-                    setRecoverNewDraft(null)
-                  }}
-                >
-                  {t('teamWorkspace.common.cancel')}
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={
-                    !recoverCode.trim() ||
-                    isYcrsInput ||
-                    !recoveryAnswersMatch(recoverNewDraft, recoverNewAnswers) ||
-                    blocked ||
-                    isLocked
-                  }
-                  onClick={() =>
-                    void runAction('recover-team', async () => {
-                      const res = await window.kettu?.teams?.recoverTeamWithCode({
-                        teamId,
-                        recoveryCode: recoverCode.trim(),
-                        newRecoveryDraftToken: recoverNewDraft.draftToken,
-                        confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
-                      })
-                      if (res?.ok) {
-                        setRecoverCode('')
-                        setRecoverNewDraft(null)
-                      } else if (res) {
-                        setError(formatTeamError(t, res.code))
-                      }
-                    })
-                  }
-                >
-                  {t('teamWorkspace.devices.recoverTeamBtn')}
-                </Button>
-              </div>
+              <ControlError wrap error={t('teamWorkspace.devices.ycrsBlocked')} />
             </div>
           )}
         </div>
+        {recoverNewDraft && (
+          <>
+            <RecoveryCodeConfirmPanel
+              inCard
+              prepared={recoverNewDraft}
+              answers={recoverNewAnswers}
+              onAnswerChange={(idx, val) =>
+                setRecoverNewAnswers((prev) => ({ ...prev, [idx]: val }))
+              }
+            />
+            <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
+                  setRecoverNewDraft(null)
+                }}
+              >
+                {t('teamWorkspace.common.cancel')}
+              </Button>
+              <Button
+                size="sm"
+                disabled={
+                  !recoverCode.trim() ||
+                  isYcrsInput ||
+                  !recoveryAnswersMatch(recoverNewDraft, recoverNewAnswers) ||
+                  blocked ||
+                  isLocked
+                }
+                onClick={() =>
+                  void runAction('recover-team', async () => {
+                    const res = await window.kettu?.teams?.recoverTeamWithCode({
+                      teamId,
+                      recoveryCode: recoverCode.trim(),
+                      newRecoveryDraftToken: recoverNewDraft.draftToken,
+                      confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
+                    })
+                    if (res?.ok) {
+                      setRecoverCode('')
+                      setRecoverNewDraft(null)
+                    } else if (res) {
+                      setError(formatTeamError(t, res.code))
+                    }
+                  })
+                }
+              >
+                {t('teamWorkspace.devices.recoverTeamBtn')}
+              </Button>
+            </div>
+          </>
+        )}
       </TeamCard>
     </>
   )
@@ -351,7 +367,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               ? t('teamWorkspace.common.statusLocked')
               : isApproved
                 ? t('teamWorkspace.devices.thisDeviceApproved')
-                : ownDeviceText(t, detail.summary)}
+                : ownDeviceText(t, detail.summary, asked)}
           </span>
         )
       }
@@ -370,21 +386,24 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       notice={
         <>
           <TeamConnectionNotice summary={detail.summary} waiting={!isApproved && waits} />
-          {isWebShrinkOnly && (
-            <div className="yy-team-banner mb-4" data-tone="warn">
-              <TeamIcon icon={Shield01Icon} size={16} />
-              <div className="yy-team-banner__content">
-                {t('teamWorkspace.common.webShrinkBanner')}
-              </div>
-            </div>
-          )}
+          {isWebShrinkOnly && <TeamWebNotice />}
           {!isWebShrinkOnly && detail.summary.myDeviceStatus === 'keyring-unavailable' && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
                 <b>{t('teamWorkspace.common.keyringUnavailableTitle')}</b>
-                <span>{t('teamWorkspace.common.keyringUnavailableBody')}</span>
+                <span>{keyringHelpText(t)}</span>
               </div>
+              {/* Only a sync of everything looks at the keyring again. */}
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={syncing}
+                icon={<TeamIcon icon={RefreshIcon} size={14} />}
+                onClick={() => void syncAllTeams()}
+              >
+                {t('teamWorkspace.common.retry')}
+              </Button>
             </div>
           )}
           <TeamPeopleNotices detail={detail} />
@@ -395,18 +414,21 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                 <b>{t('teamWorkspace.devices.lockedTitle')}</b>
                 <span>
                   {badKey
-                    ? t('teamWorkspace.devices.lockedKeyBody')
+                    ? canRekey
+                      ? t('teamWorkspace.devices.lockedKeyRenew')
+                      : t('teamWorkspace.devices.lockedKeyBody')
                     : isAlarm
                       ? t('teamWorkspace.devices.lockedAlarmBody')
                       : t('teamWorkspace.devices.lockedBody')}
                 </span>
-                {!isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode && (
-                  <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>
-                )}
-                <div className="yy-team-buttons mt-1">
+                {canReplay && <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>}
+              </div>
+              {(!isAlarm || canReplay) && (
+                <div className="yy-team-buttons">
                   {!isAlarm && (
                     <Button
                       size="sm"
+                      variant="secondary"
                       disabled={blocked}
                       onClick={() =>
                         void runAction('resync', async () => {
@@ -418,7 +440,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       {t('teamWorkspace.devices.resyncBtn')}
                     </Button>
                   )}
-                  {!isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode && (
+                  {canReplay && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -434,7 +456,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     </Button>
                   )}
                 </div>
-              </div>
+              )}
             </div>
           )}
         </>
@@ -497,8 +519,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           <Head title={t('teamWorkspace.devices.devicesHeading')} />
           <TeamCard>
             {devices.length === 0 ? (
-              <TeamLine
-                title={emptyText(t, detail.summary, 'teamWorkspace.devices.devicesEmpty')}
+              <TeamQuiet
+                text={emptyText(t, detail.summary, 'teamWorkspace.devices.devicesEmpty')}
               />
             ) : (
               devices.map((dev) => (
@@ -551,7 +573,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       : t('teamWorkspace.devices.rekeyHealthy')
               }
             >
-              {!isWebShrinkOnly && isManager && (!isLocked || badKey) && (
+              {canRekey && (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -581,13 +603,13 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           <TeamCard>
             {!rotateYtrkDraft && (
               <TeamLine
-                title={t('teamWorkspace.devices.rotateYtrkBtn')}
+                title={t('teamWorkspace.common.deviceTeamRecovery')}
                 note={t('teamWorkspace.devices.rotateYtrkHint')}
               >
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={blocked}
+                  disabled={blocked || isLocked}
                   icon={<TeamIcon icon={Key01Icon} size={14} />}
                   onClick={() =>
                     void runAction('prep-ytrk-rot', async () => {
@@ -607,15 +629,16 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             )}
 
             {rotateYtrkDraft && (
-              <div className="px-4 pb-4">
+              <>
                 <RecoveryCodeConfirmPanel
+                  inCard
                   prepared={rotateYtrkDraft}
                   answers={rotateYtrkAnswers}
                   onAnswerChange={(idx, val) =>
                     setRotateYtrkAnswers((prev) => ({ ...prev, [idx]: val }))
                   }
                 />
-                <div className="yy-team-buttons mt-2 justify-end">
+                <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
                   <Button
                     size="sm"
                     variant="secondary"
@@ -628,7 +651,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   </Button>
                   <Button
                     size="sm"
-                    disabled={!recoveryAnswersMatch(rotateYtrkDraft, rotateYtrkAnswers) || blocked}
+                    disabled={
+                      !recoveryAnswersMatch(rotateYtrkDraft, rotateYtrkAnswers) ||
+                      blocked ||
+                      isLocked
+                    }
                     onClick={() =>
                       void runAction('commit-ytrk-rot', async () => {
                         const res = await window.kettu?.teams?.rotateTeamRecoveryCode({
@@ -644,47 +671,42 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     {t('teamWorkspace.common.save')}
                   </Button>
                 </div>
-              </div>
+              </>
             )}
 
             {emptyProjects.length > 0 && (
               <>
                 <TeamLine title={t('teamWorkspace.devices.recoverProjectHeading')} />
-                <div className="grid gap-2 px-4 pb-4">
-                  <div className="yy-team-input-row max-w-none">
-                    <select
-                      className="yy-team-select"
-                      aria-label={t('teamWorkspace.devices.recoverProjectSelect')}
-                      value={recoverProjId}
-                      onChange={(e) => setRecoverProjId(e.target.value)}
-                    >
-                      <option value="">{t('teamWorkspace.devices.recoverProjectSelect')}</option>
-                      {emptyProjects.map((p) => (
-                        <option key={p.projectId} value={p.projectId}>
-                          {p.name ?? p.code}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="yy-team-select"
-                      aria-label={t('teamWorkspace.devices.recoverProjectLead')}
-                      value={recoverProjLead}
-                      onChange={(e) => setRecoverProjLead(e.target.value)}
-                    >
-                      <option value="">{t('teamWorkspace.devices.recoverProjectLead')}</option>
-                      {detail.members
-                        .filter((m) => m.status === 'active')
-                        .map((m) => (
-                          <option key={m.accountId} value={m.accountId}>
-                            {personName(t, detail, m.accountId)}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                  <div className="yy-team-input-row max-w-none">
-                    <input
+                <div className="yy-team-fields">
+                  <SettingSelect
+                    fullWidth
+                    label={t('teamWorkspace.devices.recoverProjectSelect')}
+                    placeholder={t('teamWorkspace.devices.recoverProjectSelect')}
+                    value={recoverProjId}
+                    options={emptyProjects.map((p) => ({
+                      value: p.projectId,
+                      label: p.name ?? p.code,
+                    }))}
+                    onChange={setRecoverProjId}
+                  />
+                  <SettingSelect
+                    fullWidth
+                    label={t('teamWorkspace.devices.recoverProjectLead')}
+                    placeholder={t('teamWorkspace.devices.recoverProjectLead')}
+                    value={recoverProjLead}
+                    options={detail.members
+                      .filter((m) => m.status === 'active')
+                      .map((m) => ({
+                        value: m.accountId,
+                        label: personName(t, detail, m.accountId),
+                      }))}
+                    onChange={setRecoverProjLead}
+                  />
+                  <div className="yy-team-input-row">
+                    <SetInput
                       type="text"
-                      className="yy-team-input max-w-none"
+                      spellCheck={false}
+                      autoComplete="off"
                       aria-label={t('teamWorkspace.devices.recoverProjectCodeLabel')}
                       placeholder={t('teamWorkspace.devices.recoverProjectCode')}
                       value={recoverProjCode}
@@ -693,7 +715,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     <Button
                       size="sm"
                       disabled={
-                        !recoverProjId || !recoverProjLead || !recoverProjCode.trim() || blocked
+                        !recoverProjId ||
+                        !recoverProjLead ||
+                        !recoverProjCode.trim() ||
+                        blocked ||
+                        isLocked
                       }
                       onClick={() =>
                         void runAction('recover-proj', async () => {
@@ -724,175 +750,171 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
 
       {isApproved && (
         <>
-          <Head title={t('teamWorkspace.devices.transferHeading')} />
+          <Head
+            title={
+              isOwner
+                ? t('teamWorkspace.devices.transferHeading')
+                : t('teamWorkspace.devices.transferAcceptHeading')
+            }
+          />
           <TeamCard>
             {!isOwner ? (
-              <div className="px-4 py-3">
-                {myTransferAccept ? (
-                  <div className="grid gap-2">
-                    <p className="yy-team-status-hero__body">
-                      {t('teamWorkspace.devices.transferAcceptActive', {
-                        expires: monthDayTime(Date.parse(myTransferAccept.expiresAt)),
-                      })}
-                    </p>
-                    <div>
+              myTransferAccept ? (
+                <TeamLine
+                  title={t('teamWorkspace.devices.transferAcceptActive', {
+                    expires: monthDayTime(Date.parse(myTransferAccept.expiresAt)),
+                  })}
+                >
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={blocked}
+                    onClick={() =>
+                      void runAction('revoke-ta', async () => {
+                        await window.kettu?.teams?.revokeTransferAccept(teamId)
+                      })
+                    }
+                  >
+                    {t('teamWorkspace.devices.transferAcceptCancel')}
+                  </Button>
+                </TeamLine>
+              ) : (
+                <>
+                  <TeamQuiet text={t('teamWorkspace.devices.transferAcceptHint')}>
+                    {!transferAcceptDraft && (
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked}
+                        disabled={blocked || isLocked}
                         onClick={() =>
-                          void runAction('revoke-ta', async () => {
-                            await window.kettu?.teams?.revokeTransferAccept(teamId)
-                          })
-                        }
-                      >
-                        {t('teamWorkspace.devices.transferAcceptCancel')}
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid gap-2">
-                    <p className="yy-team-status-hero__sub">
-                      {t('teamWorkspace.devices.transferAcceptHint')}
-                    </p>
-                    {!transferAcceptDraft ? (
-                      <div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={blocked || isLocked}
-                          onClick={() =>
-                            void runAction('prep-ta', async () => {
-                              const res = await window.kettu?.teams?.prepareRecoveryCode(3)
-                              if (res?.ok && res.data) {
-                                setTransferAcceptDraft(res.data)
-                                setTransferAcceptAnswers({})
-                              } else if (res && !res.ok) {
-                                setError(formatTeamError(t, res.code))
-                              }
-                            })
-                          }
-                        >
-                          {t('teamWorkspace.devices.transferAcceptBtn')}
-                        </Button>
-                      </div>
-                    ) : (
-                      <>
-                        <RecoveryCodeConfirmPanel
-                          prepared={transferAcceptDraft}
-                          answers={transferAcceptAnswers}
-                          onAnswerChange={(idx, val) =>
-                            setTransferAcceptAnswers((prev) => ({ ...prev, [idx]: val }))
-                          }
-                        />
-                        <div className="yy-team-buttons justify-end">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              void window.kettu?.teams?.cancelRecoveryDraft(
-                                transferAcceptDraft.draftToken,
-                              )
-                              setTransferAcceptDraft(null)
-                            }}
-                          >
-                            {t('teamWorkspace.common.cancel')}
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={
-                              !recoveryAnswersMatch(transferAcceptDraft, transferAcceptAnswers) ||
-                              blocked
-                            }
-                            onClick={() =>
-                              void runAction('commit-ta', async () => {
-                                const res = await window.kettu?.teams?.prepareTransferAccept({
-                                  teamId,
-                                  recoveryDraftToken: transferAcceptDraft.draftToken,
-                                  confirmedGroups: buildConfirmedGroups(
-                                    transferAcceptDraft,
-                                    transferAcceptAnswers,
-                                  ),
-                                })
-                                if (res?.ok) setTransferAcceptDraft(null)
-                                else if (res && !res.ok) setError(formatTeamError(t, res.code))
-                              })
-                            }
-                          >
-                            {t('teamWorkspace.common.confirm')}
-                          </Button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="grid gap-3 px-4 py-3">
-                <p className="yy-team-status-hero__sub">
-                  {t('teamWorkspace.devices.transferExecuteHint')}
-                </p>
-                {detail.transferAccepts.length === 0 ? (
-                  <p className="yy-team-status-hero__body">
-                    {t('teamWorkspace.devices.transferNoCandidates')}
-                  </p>
-                ) : (
-                  <>
-                    <select
-                      className="yy-team-select"
-                      aria-label={t('teamWorkspace.devices.transferTargetLabel')}
-                      value={transferTargetId}
-                      onChange={(e) => setTransferTargetId(e.target.value)}
-                    >
-                      <option value="">{t('teamWorkspace.devices.transferTargetLabel')}</option>
-                      {detail.transferAccepts.map((cand) => (
-                        <option key={cand.accountId} value={cand.accountId}>
-                          {personName(t, detail, cand.accountId, cand.accountName)}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      className="yy-team-input max-w-none"
-                      aria-label={t('teamWorkspace.devices.transferOldCodeLabel')}
-                      placeholder={t('teamWorkspace.devices.transferOldCodeLabel')}
-                      value={transferOldCode}
-                      onChange={(e) => setTransferOldCode(e.target.value)}
-                    />
-                    {!transferOldCode.trim() && (
-                      <span className="yy-team-status-hero__sub">
-                        {t('teamWorkspace.devices.transferNoOldCodeWarn')}
-                      </span>
-                    )}
-                    <div>
-                      <Button
-                        size="sm"
-                        disabled={!transferTargetId || blocked || isLocked}
-                        onClick={() =>
-                          void runAction('exec-transfer', async () => {
-                            const res = await window.kettu?.teams?.executeOwnerTransfer({
-                              teamId,
-                              newOwnerAccountId: transferTargetId,
-                              ...(transferOldCode.trim()
-                                ? { oldRecoveryCode: transferOldCode.trim() }
-                                : {}),
-                            })
-                            if (res?.ok) {
-                              setTransferTargetId('')
-                              setTransferOldCode('')
-                              setInfoNotice(t('teamWorkspace.members.checklistDone'))
+                          void runAction('prep-ta', async () => {
+                            const res = await window.kettu?.teams?.prepareRecoveryCode(3)
+                            if (res?.ok && res.data) {
+                              setTransferAcceptDraft(res.data)
+                              setTransferAcceptAnswers({})
                             } else if (res && !res.ok) {
                               setError(formatTeamError(t, res.code))
                             }
                           })
                         }
                       >
-                        {t('teamWorkspace.devices.transferExecuteBtn')}
+                        {t('teamWorkspace.devices.transferAcceptBtn')}
                       </Button>
-                    </div>
-                  </>
-                )}
-              </div>
+                    )}
+                  </TeamQuiet>
+                  {transferAcceptDraft && (
+                    <>
+                      <RecoveryCodeConfirmPanel
+                        inCard
+                        prepared={transferAcceptDraft}
+                        answers={transferAcceptAnswers}
+                        onAnswerChange={(idx, val) =>
+                          setTransferAcceptAnswers((prev) => ({ ...prev, [idx]: val }))
+                        }
+                      />
+                      <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            void window.kettu?.teams?.cancelRecoveryDraft(
+                              transferAcceptDraft.draftToken,
+                            )
+                            setTransferAcceptDraft(null)
+                          }}
+                        >
+                          {t('teamWorkspace.common.cancel')}
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={
+                            !recoveryAnswersMatch(transferAcceptDraft, transferAcceptAnswers) ||
+                            blocked ||
+                            isLocked
+                          }
+                          onClick={() =>
+                            void runAction('commit-ta', async () => {
+                              const res = await window.kettu?.teams?.prepareTransferAccept({
+                                teamId,
+                                recoveryDraftToken: transferAcceptDraft.draftToken,
+                                confirmedGroups: buildConfirmedGroups(
+                                  transferAcceptDraft,
+                                  transferAcceptAnswers,
+                                ),
+                              })
+                              if (res?.ok) setTransferAcceptDraft(null)
+                              else if (res && !res.ok) setError(formatTeamError(t, res.code))
+                            })
+                          }
+                        >
+                          {t('teamWorkspace.common.confirm')}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </>
+              )
+            ) : detail.transferAccepts.length === 0 ? (
+              <TeamQuiet text={t('teamWorkspace.devices.transferNoCandidates')} />
+            ) : (
+              <>
+                <TeamLine
+                  title={t('teamWorkspace.devices.transferTargetLabel')}
+                  note={t('teamWorkspace.devices.transferExecuteHint')}
+                >
+                  <SettingSelect
+                    label={t('teamWorkspace.devices.transferTargetLabel')}
+                    placeholder={t('teamWorkspace.project.membersPick')}
+                    value={transferTargetId}
+                    options={detail.transferAccepts.map((cand) => ({
+                      value: cand.accountId,
+                      label: personName(t, detail, cand.accountId, cand.accountName),
+                    }))}
+                    onChange={setTransferTargetId}
+                  />
+                </TeamLine>
+                <TeamLine
+                  title={t('teamWorkspace.devices.transferOldCodeLabel')}
+                  note={t('teamWorkspace.devices.transferNoOldCodeWarn')}
+                />
+                <div className="pr-3 pb-4 pl-4">
+                  <div className="yy-team-input-row">
+                    <SetInput
+                      type="text"
+                      spellCheck={false}
+                      autoComplete="off"
+                      aria-label={t('teamWorkspace.devices.transferOldCodeLabel')}
+                      placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
+                      value={transferOldCode}
+                      onChange={(e) => setTransferOldCode(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      disabled={!transferTargetId || blocked || isLocked}
+                      onClick={() =>
+                        void runAction('exec-transfer', async () => {
+                          const res = await window.kettu?.teams?.executeOwnerTransfer({
+                            teamId,
+                            newOwnerAccountId: transferTargetId,
+                            ...(transferOldCode.trim()
+                              ? { oldRecoveryCode: transferOldCode.trim() }
+                              : {}),
+                          })
+                          if (res?.ok) {
+                            setTransferTargetId('')
+                            setTransferOldCode('')
+                            setInfoNotice(t('teamWorkspace.members.checklistDone'))
+                          } else if (res && !res.ok) {
+                            setError(formatTeamError(t, res.code))
+                          }
+                        })
+                      }
+                    >
+                      {t('teamWorkspace.devices.transferExecuteBtn')}
+                    </Button>
+                  </div>
+                </div>
+              </>
             )}
           </TeamCard>
         </>
@@ -928,7 +950,7 @@ function ConfirmTeamCard({
         </div>
         <p className="yy-team-status-hero__body">{t('teamWorkspace.devices.method4Body')}</p>
       </div>
-      <TeamLine title={ty('teamInstances.switcher.teamsTitle')}>
+      <TeamLine title={t('teamWorkspace.common.team')}>
         <span className="yy-team-val">{summary.name}</span>
       </TeamLine>
       <TeamLine title={ty('teamInstances.invite.serverLabel')}>
@@ -957,7 +979,7 @@ function ConfirmTeamCard({
           <TeamMono>{joined.verifiedCompanyFingerprint}</TeamMono>
         </TeamLine>
       )}
-      <div className="yy-team-buttons px-5 py-4">
+      <div className="yy-team-buttons px-4 py-4">
         <Button size="md" disabled={disabled} onClick={onKeep}>
           {t('teamWorkspace.devices.method4Keep')}
         </Button>

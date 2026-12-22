@@ -35,11 +35,32 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { Head, Notice, SettingsStyles } from '@renderer/features/routines/kit'
-import { Pill, Skel } from '@renderer/features/settings/controls'
-import { RowFrame, RowText, Thing } from '@renderer/features/settings/rows'
+import {
+  ControlError,
+  Pill,
+  SetInput,
+  SettingSelect,
+  Skel,
+} from '@renderer/features/settings/controls'
+import { GroupNote, RowFrame, RowText, Thing } from '@renderer/features/settings/rows'
 import './team-pages.css'
 
-export { Button, Head, Icon, Notice, Pill, RowFrame, RowText, SettingsStyles, Skel, Thing }
+export {
+  Button,
+  ControlError,
+  GroupNote,
+  Head,
+  Icon,
+  Notice,
+  Pill,
+  RowFrame,
+  RowText,
+  SetInput,
+  SettingSelect,
+  SettingsStyles,
+  Skel,
+  Thing,
+}
 
 export function TeamIcon({ icon, size = 14 }: { icon: IconSvgElement; size?: number }) {
   return <Icon icon={icon} size={size} />
@@ -102,7 +123,8 @@ export function TeamPageLayout({
             {actions && <span className="k-routine__acts">{actions}</span>}
           </header>
           <div className="k-routine__body ui-ss kettu-settings">
-            {notice}
+            {/* As wide as what it stands over. */}
+            {aside || wide || !notice ? notice : <div className="yy-team-narrow">{notice}</div>}
             {aside ? (
               <div className="k-routine__grid">
                 <div className="k-routine__form">{children}</div>
@@ -139,6 +161,21 @@ export function TeamLine({
   children?: ReactNode
 }) {
   return <RowFrame text={<RowText name={title} description={note} />}>{children}</RowFrame>
+}
+
+/** A row in small gray type: nothing to list yet, or a hint beside its button. */
+export function TeamQuiet({ text, children }: { text: ReactNode; children?: ReactNode }) {
+  return (
+    <RowFrame
+      text={
+        <span className="ui-sg-label">
+          <small>{text}</small>
+        </span>
+      }
+    >
+      {children}
+    </RowFrame>
+  )
 }
 
 export function TeamItem({

@@ -527,20 +527,23 @@ export function SidebarList() {
         >
           {summary.myDeviceStatus !== 'removed' && (
             <div className="ui-as-side__group">
-              <div className="flex items-center justify-between pr-1">
-                <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
-                  {tw('teamWorkspace.nav.projects')}
-                </span>
+              <div
+                data-kettu-slot="sidebar-group"
+                className="ui-as-side__label kettu-projects-label"
+              >
+                <span>{tw('teamWorkspace.nav.projects')}</span>
                 {canCreateProject && (
-                  <button
-                    type="button"
-                    aria-label={tw('teamWorkspace.nav.newProject')}
-                    title={tw('teamWorkspace.nav.newProject')}
-                    className="ui-as-chat-row__tool"
-                    onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
-                  >
-                    <Glyph icon={PlusSignIcon} size={13} />
-                  </button>
+                  <span className="kettu-projects-tools">
+                    <button
+                      type="button"
+                      aria-label={tw('teamWorkspace.nav.newProject')}
+                      title={tw('teamWorkspace.nav.newProject')}
+                      className="ui-as-chat-row__tool kettu-add-project"
+                      onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
+                    >
+                      <Glyph icon={PlusSignIcon} size={15} />
+                    </button>
+                  </span>
                 )}
               </div>
               {projectsNote ? (
@@ -553,7 +556,7 @@ export function SidebarList() {
                     key={proj.projectId}
                     type="button"
                     data-sidebar-row=""
-                    data-active={activeProjectId === proj.projectId ? '' : undefined}
+                    aria-current={activeProjectId === proj.projectId ? 'page' : undefined}
                     className="ui-as-side__item"
                     onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
                   >

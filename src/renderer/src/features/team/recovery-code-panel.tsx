@@ -2,7 +2,7 @@
 // Never offers a skip option: callers keep their primary action disabled until all 4 groups match.
 
 import { useState } from 'react'
-import { Copy01Icon, Key01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { PreparedRecoveryCode } from '@shared/teams'
 import { useTeamWorkspaceText } from './team-i18n'
 import { Button, Pill, TeamCard, TeamIcon, TeamLine } from './team-parts'
@@ -13,6 +13,8 @@ export interface RecoveryCodeConfirmPanelProps {
   answers: Record<number, string>
   onAnswerChange: (index: number, value: string) => void
   onSubmitReady?: () => void
+  /** Drawn without a card, inside the one it is part of. */
+  inCard?: boolean
 }
 
 export function RecoveryCodeConfirmPanel({
@@ -20,6 +22,7 @@ export function RecoveryCodeConfirmPanel({
   answers,
   onAnswerChange,
   onSubmitReady,
+  inCard = false,
 }: RecoveryCodeConfirmPanelProps) {
   const { t } = useTeamWorkspaceText()
   const [copiedToken, setCopiedToken] = useState<string | null>(null)
@@ -40,16 +43,13 @@ export function RecoveryCodeConfirmPanel({
     }
   }
 
-  return (
-    <TeamCard className="mt-4">
+  const content = (
+    <>
       <TeamLine
         title={
-          <span className="inline-flex items-center gap-2">
-            <TeamIcon icon={Key01Icon} size={15} />
-            {forProject
-              ? t('teamWorkspace.project.recoveryCodeTitle')
-              : t('teamWorkspace.create.recoveryCodeTitle')}
-          </span>
+          forProject
+            ? t('teamWorkspace.project.recoveryCodeTitle')
+            : t('teamWorkspace.create.recoveryCodeTitle')
         }
         note={
           forProject
@@ -104,6 +104,7 @@ export function RecoveryCodeConfirmPanel({
           {t('teamWorkspace.create.verifyMismatch')}
         </div>
       )}
-    </TeamCard>
+    </>
   )
+  return inCard ? content : <TeamCard className="mt-4">{content}</TeamCard>
 }

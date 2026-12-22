@@ -5,11 +5,11 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import {
   Alert02Icon,
   CheckmarkCircle02Icon,
-  Link01Icon,
   Tick02Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { formatTeamError, useTeamText, useTeamWorkspaceText, type TeamTranslate } from './team-i18n'
+import { keyringHelpText } from './team-status-format'
 import {
   OFFICIAL_INSTANCE_ID,
   parseNativeTeamInviteDeepLink,
@@ -50,6 +50,7 @@ import {
   Button,
   Head,
   Pill,
+  SettingSelect,
   TeamCard,
   TeamCardSkeleton,
   TeamFace,
@@ -58,6 +59,7 @@ import {
   TeamMarks,
   TeamMono,
   TeamPageLayout,
+  TeamQuiet,
 } from './team-parts'
 
 export interface InvitePageProps {
@@ -543,8 +545,8 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     }
     if (err.teamErrorCode === 'keyring_unavailable') {
       return {
-        title: tw('teamWorkspace.inviteExtra.errKeyringTitle'),
-        body: tw('teamWorkspace.inviteExtra.errKeyringBody'),
+        title: tw('teamWorkspace.common.keyringUnavailableTitle'),
+        body: keyringHelpText(tw),
         primary: (
           <Button size="md" onClick={() => void loadPreview()}>
             {t('teamInstances.common.retry')}
@@ -757,59 +759,48 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
       dock={dock}
     >
       {flow.kind === 'empty' && (
-        <>
-          <Head title={t('teamInstances.invite.linkSection')} />
-          <TeamCard>
-            <TeamLine
-              title={t('teamInstances.invite.linkLabel')}
-              note={tw('teamWorkspace.inviteExtra.nativeCodeHint')}
-            >
-              <div className="yy-team-input-row">
-                <input
-                  ref={linkInputRef}
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="ui-sg-input k-input"
-                  placeholder={t('teamInstances.invite.linkPlaceholder')}
-                  aria-label={t('teamInstances.invite.linkLabel')}
-                  value={link}
-                  onChange={(e) => setLink(e.target.value)}
-                  onKeyDown={onLinkKeyDown}
-                />
-                <Button size="md" disabled={!link.trim()} onClick={() => void loadPreview()}>
-                  {t('teamInstances.invite.inspectAction')}
-                </Button>
-              </div>
-            </TeamLine>
-            {isBare4PartCode(link) && (snapshot?.instances.length ?? 0) > 0 && (
-              <TeamLine title={tw('teamWorkspace.inviteExtra.serverSelectLabel')}>
-                <select
-                  className="yy-team-select"
-                  aria-label={tw('teamWorkspace.inviteExtra.serverSelectLabel')}
-                  value={explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID}
-                  onChange={(e) => setExplicitServerId(e.target.value)}
-                >
-                  <option value={OFFICIAL_INSTANCE_ID}>{PRODUCT_NAME}</option>
-                  {(snapshot?.instances ?? []).map((inst) => (
-                    <option key={inst.id} value={inst.id}>
-                      {inst.name}
-                    </option>
-                  ))}
-                </select>
-              </TeamLine>
-            )}
-          </TeamCard>
-          <TeamCard className="mt-4">
-            <div className="yy-team-status-hero">
-              <div className="yy-team-status-hero__head">
-                <TeamIcon icon={Link01Icon} size={18} />
-                <h1>{t('teamInstances.invite.emptyTitle')}</h1>
-              </div>
-              <p className="yy-team-status-hero__body">{t('teamInstances.invite.emptyBody')}</p>
+        <TeamCard>
+          <TeamLine
+            title={t('teamInstances.invite.emptyTitle')}
+            note={tw('teamWorkspace.inviteExtra.nativeCodeHint')}
+          />
+          <div className="pr-3 pb-4 pl-4">
+            <div className="yy-team-input-row">
+              <input
+                ref={linkInputRef}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                className="ui-sg-input k-input"
+                placeholder={t('teamInstances.invite.linkPlaceholder')}
+                aria-label={t('teamInstances.invite.linkLabel')}
+                value={link}
+                onChange={(e) => setLink(e.target.value)}
+                onKeyDown={onLinkKeyDown}
+              />
+              <Button size="md" disabled={!link.trim()} onClick={() => void loadPreview()}>
+                {t('teamInstances.invite.inspectAction')}
+              </Button>
             </div>
-          </TeamCard>
-        </>
+          </div>
+          {isBare4PartCode(link) && (snapshot?.instances.length ?? 0) > 0 && (
+            <TeamLine title={tw('teamWorkspace.inviteExtra.serverSelectLabel')}>
+              <SettingSelect
+                label={tw('teamWorkspace.inviteExtra.serverSelectLabel')}
+                value={explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID}
+                options={[
+                  { value: OFFICIAL_INSTANCE_ID, label: PRODUCT_NAME },
+                  ...(snapshot?.instances ?? []).map((inst) => ({
+                    value: inst.id,
+                    label: inst.name,
+                  })),
+                ]}
+                onChange={setExplicitServerId}
+              />
+            </TeamLine>
+          )}
+          <TeamQuiet text={t('teamInstances.invite.emptyBody')} />
+        </TeamCard>
       )}
 
       {flow.kind === 'loading' && (

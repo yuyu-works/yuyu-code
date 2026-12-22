@@ -17,13 +17,18 @@ import { syncSingleTeam, useTeamsStore } from '@renderer/stores/teams'
 import { useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamIcon } from './team-parts'
 
-/** `waiting`: this computer has asked to be let in, so there is no saved content to speak of. */
+/**
+ * `waiting`: this computer has asked to be let in. `showsSaved`: whether the page under the notice
+ * shows any of what was saved.
+ */
 export function TeamConnectionNotice({
   summary,
   waiting = false,
+  showsSaved = true,
 }: {
   summary: TeamSummary
   waiting?: boolean
+  showsSaved?: boolean
 }) {
   const { t } = useTeamWorkspaceText()
   const { t: ty } = useTeamText()
@@ -41,13 +46,15 @@ export function TeamConnectionNotice({
 
   const signedOut = connection === 'signed-out'
   const body = ((): string | null => {
-    if (connection === 'partial') return t('teamWorkspace.common.partlyRead')
+    if (connection === 'partial') return showsSaved ? t('teamWorkspace.common.partlyRead') : null
     if (waiting) {
       return signedOut
         ? t('teamWorkspace.common.signedOutWaiting')
         : t('teamWorkspace.common.awayWaiting', { server })
     }
-    if (syncedAt === null) return signedOut ? null : t('teamWorkspace.common.away', { server })
+    if (syncedAt === null || !showsSaved) {
+      return signedOut ? null : t('teamWorkspace.common.away', { server })
+    }
     const today = daysBefore(syncedAt, now) === 0
     const time = today ? clockTime(syncedAt) : monthDayTime(syncedAt)
     if (signedOut) {
@@ -100,7 +107,11 @@ export function TeamConnectionNotice({
         </Button>
       ) : (
         (official || !isWeb) && (
-          <Button size="sm" onClick={() => void (official ? signIn() : signInInstance(instanceId))}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void (official ? signIn() : signInInstance(instanceId))}
+          >
             {ty('teamInstances.common.signIn')}
           </Button>
         )

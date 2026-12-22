@@ -6,6 +6,7 @@ import type {
   SavedInstanceRecord,
 } from '@shared/instances'
 import type { TeamDetailSnapshot, TeamDeviceKind, TeamSummary } from '@shared/teams'
+import { platform } from '@renderer/lib/platform'
 import type { TeamTranslate, TeamWorkspaceKey, TeamWorkspaceTranslate } from './team-i18n'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
@@ -67,12 +68,24 @@ const DEVICE_STATUS_TEXT: Partial<Record<TeamSummary['myDeviceStatus'], TeamWork
   removed: 'teamWorkspace.common.statusRemoved',
 }
 
-/** Where this computer stands with a team that has not let it in, or not all the way. */
+/**
+ * Where this computer stands with a team that has not let it in, or not all the way. Nobody can
+ * approve a `request` that ran out, so that one is not waited for.
+ */
 export function ownDeviceText(
   t: TeamWorkspaceTranslate,
   { myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>,
+  request?: TeamDetailSnapshot['myPendingEnrollment'],
 ): string {
-  return t(DEVICE_STATUS_TEXT[myDeviceStatus] ?? 'teamWorkspace.common.statusComputerPending')
+  const text = request?.expired || request?.sasTimedOut ? null : DEVICE_STATUS_TEXT[myDeviceStatus]
+  return t(text ?? 'teamWorkspace.common.statusComputerPending')
+}
+
+/** How to get a keyring that does not open to do so. */
+export function keyringHelpText(t: TeamWorkspaceTranslate): string {
+  return platform === 'linux'
+    ? t('teamWorkspace.common.keyringUnavailableLinux')
+    : t('teamWorkspace.common.keyringUnavailableBody')
 }
 
 /** What a team's row says about it. */
@@ -80,6 +93,7 @@ export function teamStatusText(
   team: TeamSummary,
   t: TeamWorkspaceTranslate,
   ty: TeamTranslate,
+  request?: TeamDetailSnapshot['myPendingEnrollment'],
 ): string {
   switch (teamSwitcherStatusKind(team)) {
     case 'offline':
@@ -91,7 +105,7 @@ export function teamStatusText(
     case 'locked':
       return t('teamWorkspace.common.statusLocked')
     case 'pending-device':
-      return ownDeviceText(t, team)
+      return ownDeviceText(t, team, request)
     case 'pending-approvals':
       return t('teamWorkspace.nav.pendingApprovals', { count: team.pendingApprovalsCount })
     default:
@@ -110,23 +124,6 @@ export function formatShortDate(iso: string | number, locale: string): string {
     }).format(new Date(ts))
   } catch {
     return new Date(ts).toISOString().slice(0, 10)
-  }
-}
-
-export function formatRelativeAgo(timestampMs: number, nowMs: number, locale: string): string {
-  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000))
-  try {
-    const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
-    if (diffSec < 60) return rtf.format(0, 'minute')
-    const mins = Math.floor(diffSec / 60)
-    if (mins < 60) return rtf.format(-mins, 'minute')
-    const hours = Math.floor(mins / 60)
-    if (hours < 24) return rtf.format(-hours, 'hour')
-    const days = Math.floor(hours / 24)
-    return rtf.format(-days, 'day')
-  } catch {
-    const mins = Math.max(1, Math.floor(diffSec / 60))
-    return `${mins}m`
   }
 }
 

@@ -53,11 +53,10 @@ export function otherOwnDevices({ summary, devices }: TeamDetailSnapshot) {
 /** Counts pending attention items shown as badges in the team sidebar navigation. */
 export function teamDevicesAttentionCount(detail: TeamDetailSnapshot | null): number {
   if (!detail) return 0
-  let count = 0
-  if (needsTeamDevice(detail.summary)) count += 1
-  if (detail.summary.method4Confirmation !== null) count += 1
-  if (detail.summary.lockState.level !== 'none') count += 1
-  return count
+  const { summary } = detail
+  // A team to confirm is one of the reasons this computer is not in yet, so it counts once.
+  const ownDevice = needsTeamDevice(summary) || summary.method4Confirmation !== null
+  return Number(ownDevice) + Number(summary.lockState.level !== 'none')
 }
 
 /** Whether the server gives no answer now, so what shows was saved and nothing can be changed. */

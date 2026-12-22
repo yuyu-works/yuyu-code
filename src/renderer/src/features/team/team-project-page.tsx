@@ -33,6 +33,7 @@ import {
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
+import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { useConfirmDialog } from './confirm-dialog'
 import { emptyText, personName } from './team-status-format'
@@ -44,16 +45,21 @@ import {
 } from './team-ui-model'
 import {
   Button,
+  GroupNote,
   Head,
   Pill,
+  SetInput,
+  SettingSelect,
   TeamCard,
   TeamCardSkeleton,
   TeamFace,
   TeamIcon,
   TeamItem,
   TeamLine,
+  TeamMarks,
   TeamMono,
   TeamPageLayout,
+  TeamQuiet,
   TeamSideCard,
 } from './team-parts'
 
@@ -139,15 +145,16 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
   const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
   const away = isTeamAway(detail.summary)
+  const teamPaused = detail.summary.lockState.level !== 'none'
 
   if (needsTeamDevice(detail.summary)) {
     return (
       <TeamPageLayout
         glyph={GitBranchIcon}
         title={t('teamWorkspace.project.titleFallback')}
-        notice={<TeamConnectionNotice summary={detail.summary} />}
+        notice={<TeamConnectionNotice summary={detail.summary} showsSaved={false} />}
       >
-        <OwnDeviceGate summary={detail.summary} />
+        <OwnDeviceGate detail={detail} />
       </TeamPageLayout>
     )
   }
@@ -202,6 +209,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
     const canSubmitCreate =
       !away &&
+      !teamPaused &&
       projName.trim().length > 0 &&
       (!enableRecovery || (prepared !== null && recoveryAnswersMatch(prepared, answers))) &&
       busy === null
@@ -259,7 +267,12 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         onBack={leave}
         glyph={FolderAddIcon}
         title={t('teamWorkspace.project.titleNew')}
-        notice={<TeamConnectionNotice summary={detail.summary} />}
+        notice={
+          <>
+            <TeamConnectionNotice summary={detail.summary} showsSaved={false} />
+            <TeamPausedNotice summary={detail.summary} />
+          </>
+        }
         dock={
           <>
             <span className="yy-team-dock-note" role="status">
@@ -292,10 +305,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       >
         <TeamCard>
           <TeamLine title={t('teamWorkspace.project.nameLabel')}>
-            <input
+            <SetInput
               ref={nameRef}
               type="text"
-              className="yy-team-input"
               aria-label={t('teamWorkspace.project.nameLabel')}
               placeholder={t('teamWorkspace.project.namePlaceholder')}
               value={projName}
@@ -303,9 +315,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             />
           </TeamLine>
           <TeamLine title={t('teamWorkspace.project.descLabel')}>
-            <input
+            <SetInput
               type="text"
-              className="yy-team-input"
               aria-label={t('teamWorkspace.project.descLabel')}
               placeholder={t('teamWorkspace.project.descPlaceholder')}
               value={projDesc}
@@ -313,11 +324,11 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             />
           </TeamLine>
           <TeamLine
-            title={t('teamWorkspace.project.enableRecovery')}
+            title={t('teamWorkspace.project.asideRecoveryTitle')}
             note={t('teamWorkspace.project.enableRecoveryHint')}
           >
             <Switch
-              aria-label={t('teamWorkspace.project.enableRecovery')}
+              aria-label={t('teamWorkspace.project.asideRecoveryTitle')}
               checked={enableRecovery}
               onCheckedChange={(checked) => {
                 setEnableRecovery(checked)
@@ -328,25 +339,19 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               }}
             />
           </TeamLine>
-        </TeamCard>
-
-        {enableRecovery && !prepared && (
-          <TeamCard className="mt-4">
-            <TeamLine
-              title={t('teamWorkspace.project.asideRecoveryTitle')}
-              note={t('teamWorkspace.project.recoveryCodeBody')}
-            >
+          {enableRecovery && !prepared && (
+            <TeamQuiet text={t('teamWorkspace.project.recoveryCodeOnce')}>
               <Button
                 size="md"
-                disabled={busy === 'prepare-yprk'}
+                disabled={teamPaused || busy === 'prepare-yprk'}
                 icon={<TeamIcon icon={Key01Icon} size={14} />}
                 onClick={() => void handlePrepareYprk()}
               >
                 {t('teamWorkspace.create.generateCode')}
               </Button>
-            </TeamLine>
-          </TeamCard>
-        )}
+            </TeamQuiet>
+          )}
+        </TeamCard>
 
         {enableRecovery && prepared && (
           <RecoveryCodeConfirmPanel
@@ -389,7 +394,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
   const isLocked = project.lockState.level !== 'none'
   const isAlarm = project.lockState.level === 'alarm'
-  const readOnly = away || isLocked
+  const paused = teamPaused || isLocked
+  const readOnly = away || paused
   const projectMembers = project.members
   const isLead = project.myRole === 'lead'
   const leads = projectMembers
@@ -400,6 +406,15 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const canManageProjectDesktop =
     !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && isLead
   const canShrinkProjectMember = isLead
+  // With nobody left, only the project's own code opens it again, and only the owner may use it.
+  const canRecover =
+    !isWebShrinkOnly && project.hasProjectRecovery && detail.summary.myRole === 'owner'
+  const nobodyText =
+    canRecover || isWebShrinkOnly
+      ? 'teamWorkspace.project.membersEmpty'
+      : project.hasProjectRecovery
+        ? 'teamWorkspace.project.membersEmptyAskOwner'
+        : 'teamWorkspace.project.membersEmptyNoCode'
 
   const primaryRepo = project.repo
   const currentBinding = inspectedBinding ?? project.localBinding ?? null
@@ -601,32 +616,32 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         title={t('teamWorkspace.project.asideResourcesTitle')}
         badge={<Pill tone="neutral">{activeProjectResources.length}</Pill>}
       >
-        <div className="px-4 pb-2">
-          {activeProjectResources.length === 0 ? (
+        {activeProjectResources.length > 0 && (
+          <TeamMarks
+            items={activeProjectResources.map((r) => ({
+              kind: 'info',
+              glyph: StackStarIcon,
+              text: `${r.name} ${t('teamWorkspace.resources.versionTag', { version: r.version })}`,
+            }))}
+          />
+        )}
+        <div className="grid justify-items-start gap-2 px-4 pt-1 pb-2">
+          {activeProjectResources.length === 0 && (
             <p className="yy-team-status-hero__sub">
-              {emptyText(t, detail.summary, 'teamWorkspace.project.asideResourcesEmpty')}
+              {paused
+                ? t('teamWorkspace.project.asideResourcesPaused')
+                : emptyText(t, detail.summary, 'teamWorkspace.project.asideResourcesEmpty')}
             </p>
-          ) : (
-            <ul className="yy-team-checklist px-0 py-1">
-              {activeProjectResources.map((r) => (
-                <li key={`${r.resourceId}:${r.version}`}>
-                  <TeamIcon icon={StackStarIcon} size={14} />
-                  <span>
-                    {r.name} <small>v{r.version}</small>
-                  </span>
-                </li>
-              ))}
-            </ul>
           )}
-          <div className="mt-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => openTeamResources(teamId, project.projectId)}
-            >
-              {t('teamWorkspace.project.openResources')}
-            </Button>
-          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => openTeamResources(teamId, project.projectId)}
+          >
+            {isLead
+              ? t('teamWorkspace.project.openResources')
+              : t('teamWorkspace.project.viewResources')}
+          </Button>
         </div>
       </TeamSideCard>
 
@@ -645,7 +660,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               variant="secondary"
-              disabled={readOnly || busy === 'rot-prep'}
+              disabled={readOnly || busy === 'rot-prep' || rotatePrepared !== null}
               onClick={() => void handleRotateProjectRecovery()}
             >
               {t('teamWorkspace.project.rotateProjectRecovery')}
@@ -661,10 +676,12 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       glyph={GitBranchIcon}
       title={project.name ?? project.code}
       state={project.description ? <span>{project.description}</span> : undefined}
-      aside={aside}
+      aside={isWebShrinkOnly ? undefined : aside}
+      wide
       notice={
         <>
           <TeamConnectionNotice summary={detail.summary} />
+          <TeamPausedNotice summary={detail.summary} />
           {isLocked && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
@@ -679,6 +696,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               {!isAlarm && (
                 <Button
                   size="sm"
+                  variant="secondary"
                   disabled={away || busy !== null}
                   onClick={() => void handleResync()}
                 >
@@ -688,12 +706,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             </div>
           )}
           {isWebShrinkOnly ? (
-            <div className="yy-team-banner mb-4" data-tone="warn">
-              <TeamIcon icon={Shield01Icon} size={16} />
-              <div className="yy-team-banner__content">
-                {t('teamWorkspace.common.webShrinkBanner')}
-              </div>
-            </div>
+            <TeamWebNotice text={t('teamWorkspace.project.webNote')} />
           ) : isOwnerLeaderless ? (
             <div className="yy-team-banner mb-4" data-tone="warn">
               <TeamIcon icon={Alert02Icon} size={16} />
@@ -713,14 +726,15 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       )}
 
       {rotatePrepared && (
-        <div className="mb-4">
+        <TeamCard className="mb-4">
           <RecoveryCodeConfirmPanel
+            inCard
             prepared={rotatePrepared}
             answers={rotateAnswers}
             onAnswerChange={(idx, val) => setRotateAnswers((prev) => ({ ...prev, [idx]: val }))}
             onSubmitReady={() => void handleRotateProjectRecovery()}
           />
-          <div className="yy-team-buttons mt-2 justify-end">
+          <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
             <Button
               size="sm"
               variant="secondary"
@@ -743,218 +757,233 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               {t('teamWorkspace.common.save')}
             </Button>
           </div>
-        </div>
+        </TeamCard>
       )}
 
-      <Head title={t('teamWorkspace.project.repoHeading')} />
-      <TeamCard>
-        {primaryRepo ? (
-          <TeamLine
-            title={primaryRepo.displayName ?? primaryRepo.canonicalUrl}
-            note={
-              <>
-                <TeamMono>{primaryRepo.canonicalUrl}</TeamMono>
-                {primaryRepo.defaultBranch && (
+      {!isWebShrinkOnly && (
+        <>
+          <Head title={t('teamWorkspace.project.repoHeading')} />
+          <TeamCard>
+            {primaryRepo ? (
+              <TeamLine
+                title={primaryRepo.displayName ?? primaryRepo.canonicalUrl}
+                note={
                   <>
-                    {` · ${t('teamWorkspace.project.repoBranch')} `}
-                    <TeamMono>{primaryRepo.defaultBranch}</TeamMono>
+                    <TeamMono>{primaryRepo.canonicalUrl}</TeamMono>
+                    {primaryRepo.defaultBranch && (
+                      <>
+                        {` · ${t('teamWorkspace.project.repoBranch')} `}
+                        <TeamMono>{primaryRepo.defaultBranch}</TeamMono>
+                      </>
+                    )}
                   </>
-                )}
-              </>
-            }
-          >
-            {canManageProjectDesktop && !repoOpen && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={readOnly}
-                onClick={() => setRepoOpen(true)}
+                }
               >
-                {t('teamWorkspace.project.repoChange')}
-              </Button>
-            )}
-          </TeamLine>
-        ) : (
-          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.project.repoEmpty')} />
-        )}
-
-        {canManageProjectDesktop && (!primaryRepo || repoOpen) && (
-          <div className="k-row">
-            <div className="grid gap-2 px-4 py-3">
-              <input
-                type="text"
-                className="yy-team-input max-w-none"
-                aria-label={t('teamWorkspace.project.repoUrlLabel')}
-                placeholder={t('teamWorkspace.project.repoUrlPlaceholder')}
-                value={repoUrl}
-                onChange={(e) => setRepoUrl(e.target.value)}
-              />
-              <div className="yy-team-input-row max-w-none">
-                <input
-                  type="text"
-                  className="yy-team-input"
-                  aria-label={t('teamWorkspace.project.repoNameLabel')}
-                  placeholder={t('teamWorkspace.project.repoNameLabel')}
-                  value={repoDisplayName}
-                  onChange={(e) => setRepoDisplayName(e.target.value)}
-                />
-                <input
-                  type="text"
-                  className="yy-team-input"
-                  aria-label={t('teamWorkspace.project.repoBaselineLabel')}
-                  placeholder={t('teamWorkspace.project.repoBaselineLabel')}
-                  value={repoDefaultBranch}
-                  onChange={(e) => setRepoDefaultBranch(e.target.value)}
-                />
-                <Button
-                  size="sm"
-                  disabled={readOnly || !repoUrl.trim() || busy === 'register-repo'}
-                  onClick={() => void handleRegisterRepo()}
-                >
-                  {t('teamWorkspace.project.repoRegisterBtn')}
-                </Button>
-              </div>
-              <span className="yy-team-status-hero__sub">
-                {t('teamWorkspace.project.repoUrlHint')}
-              </span>
-            </div>
-          </div>
-        )}
-      </TeamCard>
-
-      <Head title={t('teamWorkspace.project.bindHeading')} />
-      <TeamCard>
-        <TeamLine
-          title={
-            currentBinding ? (
-              <TeamMono>{currentBinding.localPath}</TeamMono>
-            ) : (
-              t('teamWorkspace.project.bindNotBound')
-            )
-          }
-          note={
-            currentBinding?.status === 'needs-sync'
-              ? t('teamWorkspace.project.bindFetchHint')
-              : t('teamWorkspace.project.bindHint')
-          }
-        >
-          {currentBinding && (
-            <Pill tone={bindingStatusMeta(currentBinding).tone}>
-              {bindingStatusMeta(currentBinding).text}
-            </Pill>
-          )}
-        </TeamLine>
-
-        {currentBinding?.status === 'fork-mismatch' && primaryRepo && (
-          <div className="px-4 pb-3">
-            <div className="yy-team-banner" data-tone="bad" role="alert">
-              <TeamIcon icon={Alert02Icon} size={16} />
-              <div className="yy-team-banner__content">
-                {currentBinding.detectedRemoteUrl
-                  ? t('teamWorkspace.project.bindForkWarning', {
-                      remote: currentBinding.detectedRemoteUrl,
-                      expected: primaryRepo.canonicalUrl,
-                    })
-                  : t('teamWorkspace.project.bindNoRemoteWarning', {
-                      expected: primaryRepo.canonicalUrl,
-                    })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="k-row">
-          <div className="ui-sg-row">
-            {isWebShrinkOnly ? (
-              <span className="yy-team-status-hero__sub">
-                {t('teamWorkspace.common.desktopOnlyTitle')}
-              </span>
-            ) : (
-              <div className="yy-team-buttons">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!primaryRepo || busy === 'inspect-folder'}
-                  icon={<TeamIcon icon={FolderAddIcon} size={14} />}
-                  onClick={() => void handleChooseAndInspect()}
-                >
-                  {t('teamWorkspace.project.bindChoose')}
-                </Button>
-                {inspectedBinding &&
-                  (inspectedBinding.status === 'bound' ||
-                    inspectedBinding.status === 'needs-sync') && (
-                    <Button
-                      size="sm"
-                      disabled={busy === 'bind-folder'}
-                      onClick={() => void handleBindFolder(inspectedBinding.localPath)}
-                    >
-                      {t('teamWorkspace.project.bindConfirm')}
-                    </Button>
-                  )}
-                {project.localBinding && (
+                {canManageProjectDesktop && !repoOpen && (
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={busy === 'unbind-folder'}
-                    onClick={() => void handleUnbindFolder()}
+                    disabled={readOnly}
+                    onClick={() => setRepoOpen(true)}
                   >
-                    {t('teamWorkspace.project.bindUnbind')}
+                    {t('teamWorkspace.project.repoChange')}
                   </Button>
                 )}
+              </TeamLine>
+            ) : (
+              <TeamQuiet text={emptyText(t, detail.summary, 'teamWorkspace.project.repoEmpty')} />
+            )}
+
+            {canManageProjectDesktop && (!primaryRepo || repoOpen) && (
+              <div className="k-row">
+                <div className="grid gap-2 py-3 pr-3 pl-4">
+                  <SetInput
+                    type="text"
+                    className="k-input--full"
+                    spellCheck={false}
+                    aria-label={t('teamWorkspace.project.repoUrlLabel')}
+                    placeholder={t('teamWorkspace.project.repoUrlPlaceholder')}
+                    value={repoUrl}
+                    onChange={(e) => setRepoUrl(e.target.value)}
+                  />
+                  <div className="yy-team-input-row">
+                    <SetInput
+                      type="text"
+                      className="k-input--full"
+                      aria-label={t('teamWorkspace.project.repoNameLabel')}
+                      placeholder={t('teamWorkspace.project.repoNameLabel')}
+                      value={repoDisplayName}
+                      onChange={(e) => setRepoDisplayName(e.target.value)}
+                    />
+                    <SetInput
+                      type="text"
+                      className="k-input--full"
+                      spellCheck={false}
+                      aria-label={t('teamWorkspace.project.repoBaselineLabel')}
+                      placeholder={t('teamWorkspace.project.repoBaselineLabel')}
+                      value={repoDefaultBranch}
+                      onChange={(e) => setRepoDefaultBranch(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <span className="yy-team-status-hero__sub">
+                      {t('teamWorkspace.project.repoUrlHint')}
+                    </span>
+                    <div className="yy-team-buttons ml-auto">
+                      {repoOpen && (
+                        <Button size="sm" variant="secondary" onClick={() => setRepoOpen(false)}>
+                          {t('teamWorkspace.common.cancel')}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        disabled={readOnly || !repoUrl.trim() || busy === 'register-repo'}
+                        onClick={() => void handleRegisterRepo()}
+                      >
+                        {t('teamWorkspace.project.repoRegisterBtn')}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
-          </div>
-        </div>
-      </TeamCard>
+          </TeamCard>
+
+          <Head title={t('teamWorkspace.project.bindHeading')} />
+          <TeamCard>
+            <TeamLine
+              title={
+                currentBinding ? (
+                  <TeamMono>{currentBinding.localPath}</TeamMono>
+                ) : (
+                  t('teamWorkspace.project.bindNotBound')
+                )
+              }
+              note={
+                currentBinding?.status === 'needs-sync'
+                  ? t('teamWorkspace.project.bindFetchHint')
+                  : primaryRepo
+                    ? t('teamWorkspace.project.bindHint')
+                    : t('teamWorkspace.project.bindNeedsRepo')
+              }
+            >
+              {currentBinding && (
+                <Pill tone={bindingStatusMeta(currentBinding).tone}>
+                  {bindingStatusMeta(currentBinding).text}
+                </Pill>
+              )}
+            </TeamLine>
+
+            {currentBinding?.status === 'fork-mismatch' && primaryRepo && (
+              <div className="pr-3 pb-3 pl-4">
+                <div className="yy-team-banner" data-tone="bad" role="alert">
+                  <TeamIcon icon={Alert02Icon} size={16} />
+                  <div className="yy-team-banner__content">
+                    {currentBinding.detectedRemoteUrl
+                      ? t('teamWorkspace.project.bindForkWarning', {
+                          remote: currentBinding.detectedRemoteUrl,
+                          expected: primaryRepo.canonicalUrl,
+                        })
+                      : t('teamWorkspace.project.bindNoRemoteWarning', {
+                          expected: primaryRepo.canonicalUrl,
+                        })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(primaryRepo || project.localBinding) && (
+              <div className="k-row">
+                <div className="ui-sg-row">
+                  <div className="yy-team-buttons">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!primaryRepo || busy === 'inspect-folder'}
+                      icon={<TeamIcon icon={FolderAddIcon} size={14} />}
+                      onClick={() => void handleChooseAndInspect()}
+                    >
+                      {t('teamWorkspace.project.bindChoose')}
+                    </Button>
+                    {inspectedBinding &&
+                      (inspectedBinding.status === 'bound' ||
+                        inspectedBinding.status === 'needs-sync') && (
+                        <Button
+                          size="sm"
+                          disabled={busy === 'bind-folder'}
+                          onClick={() => void handleBindFolder(inspectedBinding.localPath)}
+                        >
+                          {t('teamWorkspace.project.bindConfirm')}
+                        </Button>
+                      )}
+                    {project.localBinding && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy === 'unbind-folder'}
+                        onClick={() => void handleUnbindFolder()}
+                      >
+                        {t('teamWorkspace.project.bindUnbind')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </TeamCard>
+        </>
+      )}
 
       <Head title={t('teamWorkspace.project.membersHeading')} />
       <TeamCard>
         {canManageProjectDesktop && nonProjectTeamMembers.length > 0 && (
-          <div className="k-row">
-            <div className="ui-sg-row flex-wrap gap-2">
-              <select
-                className="yy-team-select"
-                aria-label={t('teamWorkspace.project.membersAddLabel')}
-                value={addAccountId}
-                onChange={(e) => setAddAccountId(e.target.value)}
-              >
-                <option value="">{t('teamWorkspace.project.membersAddLabel')}</option>
-                {nonProjectTeamMembers.map((m) => (
-                  <option key={m.accountId} value={m.accountId}>
-                    {personName(t, detail, m.accountId)}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="yy-team-select"
-                aria-label={t('teamWorkspace.project.membersRoleLabel')}
-                value={addRole}
-                onChange={(e) => setAddRole(e.target.value as 'lead' | 'member')}
-              >
-                <option value="member">{t('teamWorkspace.common.roleMember')}</option>
-                <option value="lead">{t('teamWorkspace.common.roleLead')}</option>
-              </select>
-              <Button
-                size="sm"
-                disabled={readOnly || !addAccountId || busy !== null}
-                onClick={() => void handleSetMemberRole(addAccountId, addRole)}
-              >
-                {t('teamWorkspace.project.membersAddBtn')}
-              </Button>
-            </div>
-          </div>
+          <TeamLine title={t('teamWorkspace.project.membersAddLabel')}>
+            <SettingSelect
+              label={t('teamWorkspace.project.membersAddLabel')}
+              placeholder={t('teamWorkspace.project.membersPick')}
+              className="w-40!"
+              value={addAccountId}
+              options={nonProjectTeamMembers.map((m) => ({
+                value: m.accountId,
+                label: personName(t, detail, m.accountId),
+              }))}
+              onChange={setAddAccountId}
+            />
+            <SettingSelect
+              label={t('teamWorkspace.project.membersRoleLabel')}
+              className="w-28!"
+              value={addRole}
+              options={[
+                { value: 'member', label: t('teamWorkspace.common.roleMember') },
+                { value: 'lead', label: t('teamWorkspace.common.roleLead') },
+              ]}
+              onChange={setAddRole}
+            />
+            <Button
+              size="sm"
+              disabled={readOnly || !addAccountId || busy !== null}
+              onClick={() => void handleSetMemberRole(addAccountId, addRole)}
+            >
+              {t('teamWorkspace.project.membersAddBtn')}
+            </Button>
+          </TeamLine>
         )}
 
         {projectMembers.length === 0 ? (
-          <TeamLine title={emptyText(t, detail.summary, 'teamWorkspace.project.membersEmpty')}>
-            {!isWebShrinkOnly &&
-              detail.summary.connection === 'online' &&
-              detail.summary.myRole === 'owner' && (
-                <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
-                  {t('teamWorkspace.project.membersEmptyRecoverBtn')}
-                </Button>
-              )}
-          </TeamLine>
+          // A project that was not read lists nobody either.
+          <TeamQuiet
+            text={
+              project.empty
+                ? emptyText(t, detail.summary, nobodyText)
+                : t('teamWorkspace.common.notRead')
+            }
+          >
+            {project.empty && canRecover && detail.summary.connection === 'online' && (
+              <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
+                {t('teamWorkspace.project.membersEmptyRecoverBtn')}
+              </Button>
+            )}
+          </TeamQuiet>
         ) : (
           projectMembers.map((pm) => {
             const labelName = personName(t, detail, pm.accountId, pm.displayName)
@@ -1024,11 +1053,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         )}
       </TeamCard>
       {!isLead && leads.length > 0 && (
-        <p className="yy-team-status-hero__sub mt-3">
+        <GroupNote>
           {t('teamWorkspace.project.askLead', {
             names: leads.join(t('teamWorkspace.common.comma')),
           })}
-        </p>
+        </GroupNote>
+      )}
+      {project.leaderless && detail.summary.myRole !== 'owner' && (
+        <GroupNote>{t('teamWorkspace.project.leaderlessAskOwner')}</GroupNote>
       )}
       {dialog}
     </TeamPageLayout>

@@ -20,6 +20,7 @@ import {
   type ServerProbeResult,
 } from '@shared/instances'
 import type { TeamSummary } from '@shared/teams'
+import { mediumAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -59,14 +60,15 @@ import {
   TeamMono,
   TeamPageLayout,
 } from './team-parts'
-import { formatRelativeAgo, teamStatusText } from './team-status-format'
+import { teamStatusText } from './team-status-format'
 import { openTeam } from './team-landing'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
 /** The teams of a server, each with a way in. What was saved of them opens without the server too. */
-function TeamRows({ teams }: { teams: readonly TeamSummary[] }) {
+function TeamRows({ teams, saved = false }: { teams: readonly TeamSummary[]; saved?: boolean }) {
   const { t: ty } = useTeamText()
   const { t } = useTeamWorkspaceText()
+  const details = useTeamsStore((s) => s.snapshot?.byTeamId)
   return teams.map((team) => (
     <TeamItem
       key={team.teamId}
@@ -74,11 +76,15 @@ function TeamRows({ teams }: { teams: readonly TeamSummary[] }) {
       name={team.name}
       badge={
         <Pill tone={teamSwitcherStatusKind(team) === 'ready' ? 'success' : 'attention'}>
-          {teamStatusText(team, t, ty)}
+          {teamStatusText(team, t, ty, details?.[team.teamId]?.myPendingEnrollment)}
         </Pill>
       }
     >
-      <Button size="sm" onClick={() => void openTeam(team.teamId)}>
+      <Button
+        size="sm"
+        variant={saved ? 'secondary' : 'primary'}
+        onClick={() => void openTeam(team.teamId)}
+      >
         {t('teamWorkspace.nav.openTeam')}
       </Button>
     </TeamItem>
@@ -86,7 +92,7 @@ function TeamRows({ teams }: { teams: readonly TeamSummary[] }) {
 }
 
 export default function CompanyHomePage() {
-  const { t, i18n } = useTeamText()
+  const { t } = useTeamText()
   const { t: tw } = useTeamWorkspaceText()
   const snapshot = useInstancesStore((s) => s.snapshot)
   const loaded = useInstancesStore((s) => s.loaded)
@@ -187,7 +193,7 @@ export default function CompanyHomePage() {
 
   const savedTeams = serverTeams.length > 0 && (
     <TeamCard className="mt-4">
-      <TeamRows teams={serverTeams} />
+      <TeamRows teams={serverTeams} saved />
     </TeamCard>
   )
 
@@ -527,7 +533,7 @@ export default function CompanyHomePage() {
             <p className="yy-team-status-hero__body">
               {session.lastConnectedAt
                 ? t('teamInstances.home.unreachableBodyAgo', {
-                    ago: formatRelativeAgo(session.lastConnectedAt, now, i18n.language),
+                    ago: mediumAgo(session.lastConnectedAt, now),
                   })
                 : t('teamInstances.home.unreachableBody')}
             </p>
@@ -713,6 +719,7 @@ export default function CompanyHomePage() {
                 {!isWebShrinkOnly && (
                   <Button
                     size="sm"
+                    variant="secondary"
                     icon={<TeamIcon icon={PlusSignIcon} size={14} />}
                     onClick={() => openTeamCreate(instance.id)}
                   >

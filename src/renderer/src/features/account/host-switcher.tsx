@@ -34,10 +34,10 @@ import {
 import { openTeam } from '@renderer/features/team/team-landing'
 import { teamSwitcherStatusKind } from '@renderer/features/team/team-ui-model'
 import {
-  formatRelativeAgo,
   resolveServerDisplayStatus,
   teamStatusText,
 } from '@renderer/features/team/team-status-format'
+import { mediumAgo } from '@renderer/lib/format'
 import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
@@ -132,7 +132,7 @@ function WebSpaceSwitcher() {
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
-  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, tw, ty) : undefined
+  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, teamsSnapshot, tw, ty) : undefined
   const hostNote = noteTextOf(ts, badge.indicator.noteKind)
   const topName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : badge.name
   const topNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
@@ -148,6 +148,7 @@ function WebSpaceSwitcher() {
     <span
       className="ui-as-anchor kettu-host-switcher"
       data-away={!activeTeam && !activeCompany && badge.indicator.away ? '' : undefined}
+      data-team={activeTeam || activeCompany ? '' : undefined}
       onKeyDown={onKeyDown}
     >
       <button
@@ -157,9 +158,9 @@ function WebSpaceSwitcher() {
         aria-expanded={open}
         title={
           activeTeam
-            ? `${activeTeam.name} · ${activeTeam.instanceName}`
+            ? `${activeTeam.name} · ${activeTeam.instanceName}${teamNote ? ` · ${teamNote}` : ''}`
             : activeCompany
-              ? `${activeCompany.name} · ${activeCompany.origin}`
+              ? `${activeCompany.name} · ${activeCompany.origin}${companyNote ? ` · ${companyNote}` : ''}`
               : badge.title
         }
         onClick={() => setOpen((o) => !o)}
@@ -214,7 +215,7 @@ function WebSpaceMenu({
   computerOffline: boolean
   close: () => void
 }) {
-  const { t: ty, i18n } = useTeamText()
+  const { t: ty } = useTeamText()
   const { t: tw } = useTeamWorkspaceText()
   const snapshot = useInstancesStore((s) => s.snapshot)
   const teamsSnapshot = useTeamsStore((s) => s.snapshot)
@@ -257,7 +258,6 @@ function WebSpaceMenu({
     computerOffline,
     isWebClient: true,
     now,
-    locale: i18n.language,
     ty,
     tw,
   })
@@ -370,7 +370,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
-  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, tw, ty) : undefined
+  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, teamsSnapshot, tw, ty) : undefined
   const hostNote = noteTextOf(ts, indicator.noteKind)
   const displayName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : state.name
   const displayNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
@@ -422,6 +422,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
     <span
       className="ui-as-anchor kettu-host-switcher"
       data-away={!activeTeam && !activeCompany && indicator.away ? '' : undefined}
+      data-team={activeTeam || activeCompany ? '' : undefined}
       onKeyDown={onKeyDown}
     >
       <button
@@ -462,7 +463,7 @@ function HostMenu({
 }) {
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
-  const { t: ty, i18n } = useTeamText()
+  const { t: ty } = useTeamText()
   const { t: tw } = useTeamWorkspaceText()
   const selfName = useThisComputerName()
   const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
@@ -606,7 +607,6 @@ function HostMenu({
         computerOffline,
         isWebClient: false,
         now,
-        locale: i18n.language,
         ty,
         tw,
       })
@@ -653,7 +653,6 @@ function buildTeamSectionItems(options: {
   computerOffline: boolean
   isWebClient: boolean
   now: number
-  locale: string
   ty: TeamTranslate
   tw: TeamWorkspaceTranslate
 }): MenuItem[] {
@@ -666,7 +665,6 @@ function buildTeamSectionItems(options: {
     computerOffline,
     isWebClient,
     now,
-    locale,
     ty,
     tw,
   } = options
@@ -674,9 +672,10 @@ function buildTeamSectionItems(options: {
   const activeTeamId = teamsSnapshot?.activeTeamId ?? null
 
   const teamRows: MenuItem[] = joinedTeams.map((team) => {
+    const request = teamsSnapshot?.byTeamId[team.teamId]?.myPendingEnrollment
     return {
       label: team.name,
-      description: `${team.instanceName} · ${teamStatusText(team, tw, ty)}`,
+      description: `${team.instanceName} · ${teamStatusText(team, tw, ty, request)}`,
       logo: <TeamTile />,
       checked: activeTeamId === team.teamId,
       onSelect: () => {
@@ -717,7 +716,7 @@ function buildTeamSectionItems(options: {
         case 'unreachable':
           return sess?.lastConnectedAt
             ? ty('teamInstances.switcher.rowUnreachable', {
-                ago: formatRelativeAgo(sess.lastConnectedAt, now, locale),
+                ago: mediumAgo(sess.lastConnectedAt, now),
               })
             : ty('teamInstances.switcher.rowUnreachablePlain')
         case 'expired':
@@ -797,6 +796,7 @@ function buildTeamSectionItems(options: {
 
 function teamTopNoteOf(
   team: NonNullable<ReturnType<typeof useTeamsStore.getState>['snapshot']>['teams'][number],
+  snapshot: ReturnType<typeof useTeamsStore.getState>['snapshot'],
   tw: TeamWorkspaceTranslate,
   ty: TeamTranslate,
 ): string | undefined {
@@ -808,7 +808,7 @@ function teamTopNoteOf(
     case 'ready':
       return team.instanceName
     default:
-      return teamStatusText(team, tw, ty)
+      return teamStatusText(team, tw, ty, snapshot?.byTeamId[team.teamId]?.myPendingEnrollment)
   }
 }
 

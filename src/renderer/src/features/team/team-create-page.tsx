@@ -6,6 +6,7 @@ import {
   Alert02Icon,
   Building03Icon,
   Key01Icon,
+  RefreshIcon,
   Shield01Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
@@ -28,8 +29,11 @@ import {
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
+import { keyringHelpText } from './team-status-format'
 import {
   Button,
+  SetInput,
+  SettingSelect,
   TeamCard,
   TeamCardSkeleton,
   TeamIcon,
@@ -52,6 +56,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   const officialStatus = useAccountStore((s) => s.status)
   const teamsSnap = useTeamsStore((s) => s.snapshot)
   const teamsLoaded = useTeamsStore((s) => s.loaded)
+  const syncing = useTeamsStore((s) => s.syncing)
 
   const signedInServers = useMemo(() => {
     const list: Array<{
@@ -264,10 +269,16 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
               <TeamIcon icon={Alert02Icon} size={18} />
               <h1>{t('teamWorkspace.common.keyringUnavailableTitle')}</h1>
             </div>
-            <p className="yy-team-status-hero__body">
-              {t('teamWorkspace.common.keyringUnavailableBody')}
-            </p>
+            <p className="yy-team-status-hero__body">{keyringHelpText(t)}</p>
             <div className="yy-team-buttons">
+              <Button
+                size="md"
+                disabled={syncing}
+                icon={<TeamIcon icon={RefreshIcon} size={14} />}
+                onClick={() => void syncAllTeams()}
+              >
+                {t('teamWorkspace.common.retry')}
+              </Button>
               <Button size="md" variant="secondary" onClick={leave}>
                 {t('teamWorkspace.common.back')}
               </Button>
@@ -382,10 +393,9 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           title={t('teamWorkspace.create.nameLabel')}
           note={t('teamWorkspace.create.nameHint')}
         >
-          <input
+          <SetInput
             ref={nameInputRef}
             type="text"
-            className="yy-team-input"
             aria-label={t('teamWorkspace.create.nameLabel')}
             placeholder={t('teamWorkspace.create.namePlaceholder')}
             value={name}
@@ -395,20 +405,18 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
 
         <TeamLine
           title={t('teamWorkspace.create.serverLabel')}
-          note={t('teamWorkspace.create.serverHint')}
+          note={signedInServers.length > 1 ? t('teamWorkspace.create.serverHint') : undefined}
         >
-          <select
-            className="yy-team-select"
-            aria-label={t('teamWorkspace.create.serverLabel')}
-            value={currentServer?.id ?? ''}
-            onChange={(e) => setSelectedServerId(e.target.value)}
-          >
-            {signedInServers.map((srv) => (
-              <option key={srv.id} value={srv.id}>
-                {srv.name}
-              </option>
-            ))}
-          </select>
+          {signedInServers.length > 1 ? (
+            <SettingSelect
+              label={t('teamWorkspace.create.serverLabel')}
+              value={currentServer?.id ?? ''}
+              options={signedInServers.map((srv) => ({ value: srv.id, label: srv.name }))}
+              onChange={setSelectedServerId}
+            />
+          ) : (
+            <span className="yy-team-val">{currentServer?.name}</span>
+          )}
         </TeamLine>
 
         <TeamLine title={t('teamWorkspace.create.recoveryLabel')} />

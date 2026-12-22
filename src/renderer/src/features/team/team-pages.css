@@ -38,7 +38,17 @@
   display: grid;
   gap: 12px;
   align-content: start;
-  margin-top: 52px;
+}
+
+/* Beside a form, the cards start level with its first card, which may stand under a heading. */
+@container k-page (min-width: 901px) {
+  .yy-team-aside {
+    margin-top: 12px;
+  }
+
+  .k-routine__form:has(> .ui-sg-head:first-child) + .yy-team-aside {
+    margin-top: 52px;
+  }
 }
 
 .yy-team-aside > .yy-team-side.k-runs {
@@ -114,7 +124,7 @@
   font-family: var(--code-face);
   font-size: calc(12px * var(--type-scale-caption));
   color: var(--ink);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .yy-team-val {
@@ -171,7 +181,6 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  max-width: 420px;
 }
 
 .yy-team-input-row > input {
@@ -179,9 +188,56 @@
   min-width: 0;
 }
 
+.ui-sg-control.yy-team-input-row,
+.ui-sg-control > .yy-team-input-row {
+  max-width: 420px;
+}
+
+/* A row's only field has one width, room for an account ID, so that fields line up down a card. */
+.yy-team-page .ui-sg-control > .k-input.ui-sg-input:only-child,
+.yy-team-page .ui-sg-control > .ui-as-anchor:only-child > .k-select.ui-ss-select {
+  width: 300px;
+  max-width: 100%;
+}
+
+/* A row that only names the block under it stands close to it. */
+.yy-team-page
+  .k-row:has(+ :is(.yy-team-radio-group, .yy-team-checklist, .yy-team-fields))
+  > .ui-sg-row {
+  min-height: 0;
+  padding-block: 14px 8px;
+}
+
+/* Where the kit lays a row's control under its text, a row without one keeps its text in the
+   middle, every row keeps the edges of the blocks between them, and a field takes the whole line. */
+@container ui-as-main (max-width: 600px) {
+  .yy-team-page .ui-sg-row {
+    justify-content: center;
+    padding: 12px 12px 12px 16px;
+  }
+
+  .yy-team-page .ui-sg-control > .k-input.ui-sg-input:only-child,
+  .yy-team-page .ui-sg-control > .ui-as-anchor:only-child,
+  .yy-team-page .ui-sg-control > .ui-as-anchor:only-child > .k-select.ui-ss-select {
+    width: 100%;
+  }
+}
+
+/* Fields under the row that names them: choices share a line, a text field and its button the next. */
+.yy-team-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  padding: 0 12px 16px 16px;
+}
+
+.yy-team-fields > .yy-team-input-row {
+  grid-column: 1 / -1;
+}
+
 .yy-team-paste {
-  width: calc(100% - 32px);
-  margin: 0 16px 14px;
+  width: calc(100% - 28px);
+  margin: 0 12px 14px 16px;
   padding: 8px 12px;
   min-height: 58px;
   resize: vertical;
@@ -298,7 +354,7 @@
 .yy-team-status-hero {
   display: grid;
   gap: 12px;
-  padding: 24px 20px;
+  padding: 24px 16px;
 }
 
 .yy-team-status-hero__head {
@@ -336,7 +392,6 @@
 }
 
 .yy-team-status-hero__sub {
-  margin: 0;
   font-size: var(--text-small);
   line-height: 19px;
   color: var(--muted);
@@ -547,7 +602,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin: 0 16px 14px;
+  margin: 0 12px 14px 16px;
   padding: 12px 14px;
   border-radius: var(--radius);
   background: var(--bg-subtle);
@@ -568,7 +623,7 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
-  padding: 0 16px 14px;
+  padding: 0 12px 14px 16px;
 }
 
 .yy-team-verify-cell {
@@ -605,7 +660,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  padding: 4px 16px 14px;
 }
 
 .yy-team-sas-group {
@@ -648,7 +702,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 16px;
-  padding: 4px 16px 14px;
 }
 
 .yy-team-qr-box {
@@ -749,8 +802,8 @@
 }
 
 .yy-team-editor {
-  width: calc(100% - 32px);
-  margin: 0 16px 12px;
+  width: calc(100% - 28px);
+  margin: 0 12px 12px 16px;
   padding: 10px 12px;
   min-height: 160px;
   resize: vertical;
@@ -770,7 +823,7 @@
 }
 
 .yy-team-preview-box {
-  margin: 0 16px 12px;
+  margin: 0 12px 12px 16px;
   padding: 12px 14px;
   max-height: 280px;
   overflow: auto;
@@ -786,7 +839,7 @@
 }
 
 .yy-team-diff {
-  margin: 0 16px 12px;
+  margin: 0 12px 12px 16px;
   max-height: 280px;
   overflow: auto;
   border-radius: var(--radius);
@@ -821,7 +874,7 @@
 .yy-team-radio-group {
   display: grid;
   gap: 8px;
-  padding: 0 16px 14px;
+  padding: 0 12px 14px 16px;
 }
 
 .yy-team-radio-option {
@@ -865,7 +918,7 @@
 .yy-team-checklist {
   display: grid;
   gap: 6px;
-  padding: 6px 16px 14px;
+  padding: 0 16px 14px;
   list-style: none;
   margin: 0;
 }
@@ -879,41 +932,6 @@
   color: var(--text);
 }
 
-.yy-team-select {
-  min-width: 180px;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  border: calc(var(--border-width) * 0.5) solid var(--line-strong);
-  background: var(--bg-app);
-  font: inherit;
-  font-size: var(--ui-size);
-  color: var(--ink);
-}
-
-.yy-team-select:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.yy-team-input {
-  width: 100%;
-  max-width: 340px;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  border: calc(var(--border-width) * 0.5) solid var(--line-strong);
-  background: var(--bg-app);
-  font: inherit;
-  font-size: var(--ui-size);
-  color: var(--ink);
-}
-
-.yy-team-input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
 .yy-team-page-fade {
   animation: yy-team-fade-in var(--duration-base) ease both;
 }
@@ -924,11 +942,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .yy-team-aside {
-    margin-top: 16px;
-  }
-
-  .yy-team-input-row {
+  .ui-sg-control.yy-team-input-row,
+  .ui-sg-control > .yy-team-input-row {
     max-width: none;
   }
 
