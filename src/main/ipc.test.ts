@@ -52,6 +52,8 @@ vi.mock('electron', () => ({
   nativeTheme: {},
   Notification: class {},
   screen: {},
+  // As in the app, where the windows' session is given a dead proxy (`WINDOW_PROXY`).
+  session: { defaultSession: { resolveProxy: async () => 'PROXY 127.0.0.1:9' } },
   shell: {},
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
@@ -185,6 +187,36 @@ it('checks local focus before and after waiting to save a protected profile', as
   await submit()
   expect(writes).toEqual(['p0123456789ab'])
 })
+
+it.each([
+  ['a computer without a proxy', async () => 'DIRECT', false],
+  ['a computer behind a proxy', async () => 'PROXY proxy.test:8080', true],
+  ['a lookup that fails', async () => Promise.reject(new Error('No answer')), true],
+])(
+  'answers whether a service address can be used for %s',
+  async (_, resolveSystemProxy, answer) => {
+    for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
+      vi.stubEnv(name, '')
+      vi.stubEnv(name.toLowerCase(), '')
+    }
+    const contents = new FakeContents()
+    watch(contents)
+    windows.set(contents, {
+      webContents: contents,
+      isDestroyed: () => false,
+      isFocused: () => true,
+    })
+    registerIpcHandlers({
+      pluginProfiles: {},
+      resolveSystemProxy,
+      settings: { get: () => ({ proxy: { mode: 'environment' } }) },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const check = ipcHandlers.get('plugin-profiles:check-address')!
+    await expect(check(eventFrom(contents), 'https://images.example.com/v1/')).resolves.toEqual({
+      restricted: answer,
+    })
+  },
+)
 
 describe('desktop daemon pair retry', () => {
   function setup(accept = true) {
