@@ -744,7 +744,7 @@ export interface TeamTasksChange {
 }
 
 /**
- * `window.yuyu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
+ * `window.kettu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
  * with the task as it stands after it.
  */
 export interface TeamTasksApi {

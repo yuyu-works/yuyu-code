@@ -4,6 +4,7 @@ import {
   CLOUD_SYNC,
   PERSONAL_AGENT_V1,
   TEAM_INSTANCES,
+  TEAM_TASKS,
 } from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
@@ -97,6 +98,7 @@ import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
 import { TeamManager } from './teams'
+import { TeamTaskDesk } from './team-tasks'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -571,6 +573,7 @@ async function start(): Promise<void> {
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
   let teams: TeamManager | null = null
+  let teamTasks: TeamTaskDesk | null = null
   const instances = await InstanceManager.load({
     userDataPath,
     clientVersion: app.getVersion(),
@@ -617,8 +620,20 @@ async function start(): Promise<void> {
       resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
       listAccounts: () => instances.teamAccounts(),
       changed: (snapshot) => broadcast('teams:changed', snapshot),
+      wiped: (teamId, teamDir) => teamTasks?.leftTeam(teamId, teamDir),
       log: createLogger('teams'),
     })
+    if (TEAM_TASKS) {
+      teamTasks = new TeamTaskDesk({
+        enabled: true,
+        teams,
+        listAccounts: () => instances.teamAccounts(),
+        resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+        connectHost: (events) => agentHost.connectMain(events),
+        tell: broadcast,
+        log: createLogger('team-tasks'),
+      })
+    }
   }
   setExternalLinkGuard((url) => instances.isExternalLinkAllowed(url))
   const avatarsSession = session.fromPartition('kettu-avatars')
@@ -3123,6 +3138,7 @@ async function start(): Promise<void> {
       clockJump?.stop()
       betaVerificationRef?.stop()
       configSync?.stop()
+      await teamTasks?.quit()
       teams?.stop()
       instances.stop()
       account.stop()
@@ -3660,6 +3676,7 @@ async function start(): Promise<void> {
     account,
     instances,
     ...(teams ? { teams } : {}),
+    ...(teamTasks ? { teamTasks } : {}),
     accountBase,
     accountFetch,
     agentFolders,
@@ -3949,6 +3966,7 @@ async function start(): Promise<void> {
     relayToken.resume()
     remoteHost.resume()
     externalBrowser.probeExtensionsOnResume()
+    teamTasks?.resumed()
   }
   clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)

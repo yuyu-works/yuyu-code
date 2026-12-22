@@ -11,9 +11,10 @@ vi.mock('electron', () => ({
   webUtils: {},
 }))
 
-it('gives the page no company servers or teams while the team edition is off', () => {
+it('gives the page no company servers, teams or tasks while the team edition is off', () => {
   const api = exposed.get('kettu')
   expect(api).toHaveProperty('account')
   expect(api).not.toHaveProperty('instances')
   expect(api).not.toHaveProperty('teams')
+  expect(api).not.toHaveProperty('teamTasks')
 })
