@@ -63,6 +63,7 @@ import {
   staleCheckStagingToDiscard,
 } from '@shared/market-publish-flow'
 import type { MarketPublishAsk as Ask } from '@shared/thread'
+import { LISTING_TEXT } from '@shared/yuyu/features'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'

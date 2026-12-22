@@ -148,6 +148,11 @@ export const YUYU_STRINGS: Strings = {
       'redesign.listing.visUnlistedDesc':
         'Hidden from the directory and search. Only you and people who already installed it can open, use and update it.',
       'redesign.you.anyoneWithLink': 'Only you and people who already installed it',
+      // The Marketplace takes no avatar packs, so these leave them out.
+      'publishPage.list.subtitle':
+        'Put the skills, plugins, workflows and themes you made on the Marketplace.',
+      'yourListings.signedOutSubtitle':
+        'Share a Skill, plugin, workflow or theme under your own name.',
     },
     artifacts: CLOUD_SHARING
       ? {
@@ -408,6 +413,8 @@ export const YUYU_STRINGS: Strings = {
       'redesign.listing.visUnlistedDesc':
         '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',
       'redesign.you.anyoneWithLink': '仅你和装过的人可见',
+      'publishPage.list.subtitle': '把你做的技能、插件、工作流和主题发到市场。',
+      'yourListings.signedOutSubtitle': '以你自己的名义分享技能、插件、工作流和主题。',
     },
     onboarding: HOSTED_WEB_APP
       ? {}
