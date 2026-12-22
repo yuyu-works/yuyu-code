@@ -88,9 +88,7 @@ export function useHostSupportsPersonalAgent(hostId: string | null): boolean {
 
 /** Whether a connection says its computer has no Personal Agent; one that is out of reach says nothing. */
 function lacksPersonalAgent(connection: HostConnection | undefined): boolean {
-  return (
-    connection?.state === 'online' && !connection.features?.includes(PERSONAL_AGENT_V1_FEATURE)
-  )
+  return connection?.state === 'online' && !connection.features?.includes(PERSONAL_AGENT_V1_FEATURE)
 }
 
 /**
