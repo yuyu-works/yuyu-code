@@ -4580,6 +4580,7 @@ export class AgentHost {
         },
         deliverReport: (sessionId, text, from) =>
           this.sessions.deliverBotReport(sessionId, text, from),
+        awaitsTurn: (sessionId, text) => this.sessions.awaitsTurn(sessionId, text),
         showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
           this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
