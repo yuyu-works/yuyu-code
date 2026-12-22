@@ -31848,6 +31848,16 @@
         }
       }
     },
+    "Hand off to Bot": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转交给 Bot"
+          }
+        }
+      }
+    },
     "Handed to %@": {
       "localizations": {
         "zh-Hans": {
@@ -92238,16 +92248,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待 %lld 个子智能体"
-          }
-        }
-      }
-    },
-    "Hand off to Bot": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "转交给 Bot"
           }
         }
       }
