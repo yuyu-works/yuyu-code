@@ -17,6 +17,8 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
+import { watchOnScreen } from './yuyu/seen'
+import { useFigureTouch } from './yuyu/touch'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -120,10 +122,11 @@ export interface BotAvatarProps {
    */
   surface?: 'app' | 'sidebar'
   /**
-   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to a click, three
-   * quick clicks and a long press, and its eyes follow the pointer.
+   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to pokes, strokes, a
+   * long press and a drag, its eyes follow the pointer, and left alone it dozes off. In a button it
+   * leaves the clicks and the keys to the button.
    */
-  interactive?: boolean
+  interactive?: boolean | 'in-button'
   className?: string
 }
 
@@ -181,18 +184,27 @@ export function BotAvatar({
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
   const set = botAvatarSet(avatar)
-  const {
-    ref: figureRef,
-    mood,
-    particles,
-    bind,
-  } = useFigureMotion({
+  const { attach, actor, live, mood, particles } = useFigureMotion({
     state: figureState,
     size,
     enabled: preset !== null && size >= 20,
     quiet,
-    interactive,
   })
+  // Not every page passes the avatar its Bot's status, and one at work must not doze off.
+  const atWork = useBotsStore(
+    (s) => !!interactive && !!botId && (s.byId[botId]?.status ?? 'idle') !== 'idle',
+  )
+  const touch = useFigureTouch(actor, {
+    on: live && !!interactive,
+    inButton: interactive === 'in-button',
+    dozes: figureState === 'idle' && !atWork,
+    mood,
+    set,
+    preset: preset ?? 'fox',
+    palette: avatar.kind === 'preset' ? avatar.palette : null,
+    size,
+  })
+  const pressable = touch !== undefined && interactive !== 'in-button'
   // Keep the sidebar quiet. Elsewhere the corner mark says what the Bot is doing from 28 px, except
   // on a plush blob from 32 px, whose props say it.
   const marks = !quiet && preset !== null && size >= 28 && (set === 'geo' || size <= 30)
@@ -202,16 +214,21 @@ export function BotAvatar({
   // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
-      className={cn('relative inline-flex shrink-0 select-none', className)}
-      data-interactive={bind ? '' : undefined}
-      {...(bind && { role: 'button', tabIndex: 0, 'aria-label': name })}
-      {...bind}
+      className={cn(
+        'relative inline-flex shrink-0 select-none',
+        touch && 'touch-none',
+        pressable && 'cursor-grab active:cursor-grabbing',
+        className,
+      )}
+      data-interactive={touch ? '' : undefined}
+      {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
+      {...touch}
       style={
         {
           '--bot-avatar-base': `${size}px`,
           width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
           height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-          ...(bind && { borderRadius: radius }),
+          ...(pressable && { borderRadius: radius }),
         } as CSSProperties
       }
     >
@@ -240,7 +257,7 @@ export function BotAvatar({
         ) : preset ? (
           <span role="img" aria-label={name} className="relative block h-full w-full">
             <BotFigure
-              ref={figureRef}
+              ref={attach}
               preset={preset}
               set={set}
               state={figureState}
@@ -258,6 +275,13 @@ export function BotAvatar({
           </span>
         )}
       </span>
+
+      {mood === 'asleep' && (
+        <span ref={watchOnScreen} aria-hidden className="ym-zz">
+          <i>z</i>
+          <i>z</i>
+        </span>
+      )}
 
       {particles.length > 0 && (
         <span aria-hidden className="ym-burst">

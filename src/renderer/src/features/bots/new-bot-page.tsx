@@ -348,6 +348,7 @@ export default function NewBotPage({
                   name={displayName}
                   imageDataUrl={upload?.previewUrl ?? null}
                   size={56}
+                  interactive="in-button"
                 />
                 <span className="kbn-ident__edit" aria-hidden>
                   <Icon icon={Edit02Icon} size={11} />
