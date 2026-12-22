@@ -49,7 +49,7 @@ extension AppModel {
   /// either handed off right away, queued locally while offline, or loaded into the Bot's draft.
   func receiveShares() {
     #if DEBUG
-      if PersonalAgentGallery.isOn && PersonalAgentGallery.showOfflineQueue { return }
+      if PersonalAgentGallery.isOn && PersonalAgentGallery.queue != nil { return }
     #endif
     guard let store = PendingShareStore.appGroup else { return }
     let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")

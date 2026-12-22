@@ -335,9 +335,9 @@ struct HomeBotsSection: View {
         } label: {
           Label {
             if isPersonal {
-              Text("Remove as assistant", tableName: "Yuyu")
+              Text("Remove Personal Assistant role", tableName: "Yuyu")
             } else {
-              Text("Set as assistant", tableName: "Yuyu")
+              Text("Set as Personal Assistant", tableName: "Yuyu")
             }
           } icon: {
             Image(icon: isPersonal ? .star : .starFill)
@@ -386,8 +386,8 @@ struct HomeBotsSection: View {
         _ = try await item.host.setPersonalBot(removing ? nil : item.bot.id)
         app.toast = Toast(
           message: removing
-            ? String(localized: "Assistant removed", table: "Yuyu")
-            : String(localized: "\(item.bot.name) is now your Assistant", table: "Yuyu"),
+            ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+            : String(localized: "\(item.bot.name) is now your Personal Assistant", table: "Yuyu"),
           action: String(localized: "OK")
         ) {}
       } catch {
@@ -820,8 +820,8 @@ struct BotCompactRow: View {
               _ = try await host.setPersonalBot(isPersonal ? nil : bot.id)
               app.toast = Toast(
                 message: isPersonal
-                  ? String(localized: "Assistant removed", table: "Yuyu")
-                  : String(localized: "\(bot.name) is now your Assistant", table: "Yuyu"),
+                  ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+                  : String(localized: "\(bot.name) is now your Personal Assistant", table: "Yuyu"),
                 action: String(localized: "OK")
               ) {}
             } catch {
@@ -831,9 +831,9 @@ struct BotCompactRow: View {
         } label: {
           Label {
             if isPersonal {
-              Text("Remove as assistant", tableName: "Yuyu")
+              Text("Remove Personal Assistant role", tableName: "Yuyu")
             } else {
-              Text("Set as assistant", tableName: "Yuyu")
+              Text("Set as Personal Assistant", tableName: "Yuyu")
             }
           } icon: {
             Image(icon: isPersonal ? .star : .starFill)

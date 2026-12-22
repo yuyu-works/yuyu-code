@@ -820,7 +820,7 @@ struct BotChatView: View {
         [
           (icon: .chat, text: String(localized: "Summarize a chat or screenshot", table: "Yuyu")),
           (icon: .doc, text: String(localized: "Turn notes into a polished document", table: "Yuyu")),
-          (icon: .table, text: String(localized: "Organize a table or report", table: "Yuyu")),
+          (icon: .chart, text: String(localized: "Organize a table or report", table: "Yuyu")),
         ]
       } else if isDefaultChat {
         BotDisplay.starterSuggestions(for: bot, host: host, channels: channels)
@@ -893,7 +893,7 @@ struct BotChatView: View {
 
         if isPersonal {
           Text(
-            "Drop anything here — chats, screenshots, or files. I’ll hand it to the right helper or handle it myself.",
+            "Drop anything here — chats, screenshots, or files. I’ll hand it to the right Bot or do it myself.",
             tableName: "Yuyu"
           )
           .font(Typography.scaled(13.5, relativeTo: .footnote))
@@ -1254,7 +1254,7 @@ struct BotChatView: View {
     let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected
     let placeholderText: LocalizedStringResource =
       host.isPersonalBot(bot.id)
-      ? LocalizedStringResource("Drop anything to handle: chats, screenshots, or files", table: "Yuyu")
+      ? LocalizedStringResource("Drop in a chat, screenshot, or file", table: "Yuyu")
       : "Give \(bot.name) a job, or ask about its work…"
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)

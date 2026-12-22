@@ -3,16 +3,13 @@ import UIKit
 import UniformTypeIdentifiers
 import YuyuKit
 
-// Personal Agent Phase 1 (#408) views:
-// - PersonalAgentBadgePill: subtle "Assistant" tag for Bot lists, profile headers, and empty states.
-// - BotRoutingReceiptCard: calm 2-line routing receipt with Reassign sheet, Details disclosure,
-//   offline waiting actions, error recovery, and jump-to-deliverable action.
-// - BotReassignSheet: bottom sheet to reassign a job to another Bot or handle directly, with
-//   "Remember for similar tasks" preference toggle.
-// - BotDeliverableCard: returned result card with deliverables list, suggested reply copy,
-//   "Ask to revise", and "Send back" sheet.
-// - BotSendBackSheet: forward deliverables back to other apps (Share files, Copy reply, Send PDF).
-// - OfflineBotSharesBanner: non-intrusive banner for shares queued locally while a computer is offline.
+// Personal Agent (#408) views:
+// - PersonalAgentBadgePill: the "Assistant" tag in Bot lists, profile headers and empty states.
+// - OfflineBotSharesBanner: what was shared to a Bot and still waits on this iPhone.
+// - BotRoutingReceiptCard: who has a job, how it is going and what the user can do about it.
+// - BotReassignSheet: gives a job to another Bot or to the assistant itself, with Undo.
+// - BotDeliverableCard: what a job handed back, or why it did not finish.
+// - BotSendBackSheet: shares a result's files with other apps, or copies its summary.
 
 // MARK: - Assistant Badge Pill
 
@@ -37,6 +34,41 @@ struct PersonalAgentBadgePill: View {
   }
 }
 
+// MARK: - Card Parts
+
+/// A text button in a card: small to look at, 44 points to touch.
+private struct CardLinkStyle: ButtonStyle {
+  var ink: Color = Palette.primaryInk
+  @Environment(\.isEnabled) private var isEnabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+      .foregroundStyle(isEnabled ? ink : Palette.faint)
+      .lineLimit(1)
+      .frame(minHeight: 28)
+      .contentShape(Rectangle().inset(by: -8))
+      .opacity(configuration.isPressed ? 0.6 : 1)
+  }
+}
+
+/// How a job stands, in the words the receipt and the result share; nil for a state this version
+/// does not know.
+private func jobStateWords(_ status: BotRequestStatus, stopped: Bool = false) -> String? {
+  switch status {
+  case .received, .running: String(localized: "Working", table: "Yuyu")
+  case .queued: String(localized: "Queued", table: "Yuyu")
+  case .waitingUser, .approvalTimeout: String(localized: "Needs you", table: "Yuyu")
+  case .waitingHost: String(localized: "Waiting for computer", table: "Yuyu")
+  case .delivered: String(localized: "Returned", table: "Yuyu")
+  case .failed: String(localized: "Couldn’t finish", table: "Yuyu")
+  case .expired: String(localized: "Expired", table: "Yuyu")
+  case .cancelled:
+    stopped ? String(localized: "Stopped") : String(localized: "Cancelled")
+  case .other: nil
+  }
+}
+
 // MARK: - Offline Queued Shares Banner
 
 struct OfflineBotSharesBanner: View {
@@ -46,120 +78,79 @@ struct OfflineBotSharesBanner: View {
   let onRetry: () -> Void
   let onCancel: (UUID) -> Void
 
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var copiedId: UUID?
+
+  private var connecting: Bool {
+    switch host?.state {
+    case .connecting, .reconnecting: true
+    default: false
+    }
+  }
+
   var body: some View {
     if !shares.isEmpty {
-      let hostIds = Set(shares.map(\.destination.hostId))
-      let hostName = host?.displayName ?? YuyuBrand.shownName
-      let count = shares.count
-      let failedShares = shares.filter(\.isFailed)
-      let anyFailed = !failedShares.isEmpty
+      let anyFailed = shares.contains(where: \.isFailed)
       let allSending = shares.allSatisfy(\.isSending)
       let retryEnabled = (canSendNow ?? (host?.state.isConnected == true)) && !allSending
-      let headline: String =
-        if anyFailed {
-          String(localized: "Couldn’t hand off queued item", table: "Yuyu")
-        } else if allSending {
-          String(localized: "Sending queued item…", table: "Yuyu")
-        } else if hostIds.count > 1 {
-          String(localized: "\(count) items waiting for computers", table: "Yuyu")
-        } else if count == 1 {
-          String(localized: "1 item waiting for \(hostName)", table: "Yuyu")
-        } else {
-          String(localized: "\(count) items waiting for \(hostName)", table: "Yuyu")
-        }
-      let primaryDetail: String? =
-        failedShares.first?.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? shares.first?.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+      let tone = anyFailed ? Palette.danger : Palette.warning
 
       VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .top, spacing: 9) {
-          if allSending {
-            ProgressView()
-              .controlSize(.small)
-              .padding(.top, 1)
-          } else {
-            Image(icon: anyFailed ? .alertCircle : .clock)
-              .font(Typography.icon(15, .medium))
-              .foregroundStyle(anyFailed ? Palette.danger : Palette.warning)
-              .padding(.top, 1)
-              .accessibilityHidden(true)
-          }
-
-          VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: headline)
-              .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-            if let primaryDetail {
-              Text(verbatim: primaryDetail)
-                .font(Typography.scaled(12.5, relativeTo: .caption))
-                .foregroundStyle(anyFailed ? Palette.danger : Palette.ink2)
-                .lineLimit(2)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-
-        if shares.count > 1 {
-          VStack(spacing: 6) {
-            ForEach(shares) { share in
-              HStack(spacing: 8) {
-                if share.isSending {
-                  ProgressView().controlSize(.mini)
-                } else if share.isFailed {
-                  Image(icon: .alertCircle)
-                    .font(Typography.icon(12, .medium))
-                    .foregroundStyle(Palette.danger)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                  Text(verbatim: previewLabel(for: share))
-                    .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(1)
-                  if let err = share.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    share.isFailed
-                  {
-                    Text(verbatim: err)
-                      .font(Typography.scaled(11.5, relativeTo: .caption2))
-                      .foregroundStyle(Palette.danger)
-                      .lineLimit(1)
-                  }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !share.isSending {
-                  Button(role: .destructive) {
-                    onCancel(share.id)
-                  } label: {
-                    Text("Cancel")
-                  }
-                  .buttonStyle(.quiet(.small))
-                }
-              }
-            }
-          }
-        }
-
-        HStack(spacing: 8) {
-          if retryEnabled {
-            Button {
-              onRetry()
-            } label: {
-              if anyFailed {
-                Text("Try again", tableName: "Yuyu")
+        // A grid keeps the items' text on the headline's edge, whatever mark a row has.
+        Grid(alignment: .topLeading, horizontalSpacing: 9, verticalSpacing: 8) {
+          GridRow {
+            Group {
+              if allSending || (connecting && !anyFailed) {
+                ProgressView()
+                  .controlSize(.small)
               } else {
-                Text("Send now", tableName: "Yuyu")
+                Image(icon: anyFailed ? .alertCircle : .clock)
+                  .font(Typography.icon(15, .medium))
+                  .foregroundStyle(tone)
+                  .accessibilityHidden(true)
               }
             }
-            .buttonStyle(.primary(.small))
-          }
-          if shares.count == 1, let only = shares.first, !only.isSending {
-            Button(role: .destructive) {
-              onCancel(only.id)
-            } label: {
-              Text("Cancel")
+            .padding(.top, 1)
+            .gridColumnAlignment(.center)
+
+            VStack(alignment: .leading, spacing: 2) {
+              Text(verbatim: headline)
+                .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+              if shares.count == 1, let only = shares.first {
+                item(only)
+              }
             }
-            .buttonStyle(.quiet(.small))
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
-          Spacer(minLength: 0)
+          if shares.count > 1 {
+            ForEach(shares) { share in
+              GridRow(alignment: .firstTextBaseline) { row(share) }
+            }
+          }
+        }
+
+        if retryEnabled || shares.count == 1 {
+          HStack(spacing: 8) {
+            if retryEnabled {
+              Button {
+                onRetry()
+              } label: {
+                if anyFailed {
+                  Text("Try again", tableName: "Yuyu")
+                } else {
+                  Text("Send now", tableName: "Yuyu")
+                }
+              }
+              .buttonStyle(.primary(.small))
+            }
+            if shares.count == 1, let only = shares.first, !only.isSending {
+              if only.isFailed { copyButton(only) }
+              cancelButton(only)
+            }
+            Spacer(minLength: 0)
+          }
         }
       }
       .padding(.horizontal, 13)
@@ -170,9 +161,129 @@ struct OfflineBotSharesBanner: View {
       )
       .overlay {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .strokeBorder((anyFailed ? Palette.danger : Palette.warning).opacity(0.35), lineWidth: 0.7)
+          .strokeBorder(tone.opacity(0.35), lineWidth: 0.7)
       }
     }
+  }
+
+  private var headline: String {
+    let failed = shares.filter(\.isFailed)
+    if !failed.isEmpty {
+      // One that may have arrived is not said to have failed.
+      if failed.allSatisfy(\.mayHaveArrived) {
+        return failed.count == 1
+          ? String(localized: "This may already have been sent", table: "Yuyu")
+          : String(localized: "Some of these may already have been sent", table: "Yuyu")
+      }
+      if shares.count == 1, let botName = botName(of: failed[0]) {
+        return String(localized: "Couldn’t send this to \(botName)", table: "Yuyu")
+      }
+      return String(localized: "Some of these weren’t sent", table: "Yuyu")
+    }
+    if shares.allSatisfy(\.isSending) {
+      return String(localized: "Sending queued item…", table: "Yuyu")
+    }
+    if Set(shares.map(\.destination.hostId)).count > 1 {
+      return String(localized: "\(shares.count) items waiting for computers", table: "Yuyu")
+    }
+    let hostName = host?.displayName ?? YuyuBrand.shownName
+    if connecting {
+      return String(localized: "Connecting to \(hostName)…", table: "Yuyu")
+    }
+    return shares.count == 1
+      ? String(localized: "1 item waiting for \(hostName)", table: "Yuyu")
+      : String(localized: "\(shares.count) items waiting for \(hostName)", table: "Yuyu")
+  }
+
+  /// One of several: its mark, what was shared, and its buttons at the end of the row.
+  @ViewBuilder
+  private func row(_ share: PendingShare) -> some View {
+    if share.isSending {
+      ProgressView().controlSize(.mini)
+    } else if share.isFailed {
+      Image(icon: .alertCircle)
+        .font(Typography.icon(12, .medium))
+        .foregroundStyle(Palette.danger)
+        .accessibilityHidden(true)
+    } else {
+      Color.clear.frame(width: 1, height: 1)
+    }
+
+    let layout =
+      typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+    layout {
+      item(share).frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 8) {
+        if share.isFailed { copyButton(share, compact: true) }
+        if !share.isSending { cancelButton(share) }
+      }
+    }
+  }
+
+  /// What was shared and, where it was not sent, why.
+  private func item(_ share: PendingShare) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(verbatim: previewLabel(for: share))
+        .font(Typography.scaled(12.5, relativeTo: .caption))
+        .foregroundStyle(Palette.ink2)
+        .lineLimit(2)
+        .fixedSize(horizontal: false, vertical: true)
+      if share.isFailed, let reason = reason(for: share) {
+        Text(verbatim: reason)
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.danger)
+          .lineLimit(3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private func reason(for share: PendingShare) -> String? {
+    share.mayHaveArrived
+      ? String(localized: "Check the conversation before you send it again.", table: "Yuyu")
+      : share.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+  }
+
+  @ViewBuilder
+  private func copyButton(_ share: PendingShare, compact: Bool = false) -> some View {
+    if let text = share.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+      Button {
+        UIPasteboard.general.string = text
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        copiedId = share.id
+      } label: {
+        let copied = copiedId == share.id
+        if compact {
+          Label(copied ? "Copied" : "Copy text", image: copied ? .check : .copy).labelStyle(.iconOnly)
+        } else if copied {
+          Text("Copied")
+        } else {
+          Text("Copy text")
+        }
+      }
+      .buttonStyle(.quiet(.small))
+      .task(id: copiedId) {
+        guard copiedId == share.id else { return }
+        try? await Task.sleep(for: .seconds(1.8))
+        if !Task.isCancelled { copiedId = nil }
+      }
+    }
+  }
+
+  private func cancelButton(_ share: PendingShare) -> some View {
+    Button(role: .destructive) {
+      onCancel(share.id)
+    } label: {
+      Text("Cancel")
+    }
+    .buttonStyle(.quiet(.small))
+  }
+
+  private func botName(of share: PendingShare) -> String? {
+    guard case .bot(_, let botId, let name) = share.destination else { return nil }
+    return host?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
   }
 
   private func previewLabel(for share: PendingShare) -> String {
@@ -182,16 +293,14 @@ struct OfflineBotSharesBanner: View {
     if let firstFile = share.files.first?.name.nilIfEmpty {
       return firstFile
     }
-    if case .bot(_, _, let botName) = share.destination, let botName = botName?.nilIfEmpty {
-      return botName
-    }
-    return String(localized: "Assistant", table: "Yuyu")
+    return botName(of: share) ?? String(localized: "Bot")
   }
 }
 
 // MARK: - Routing Receipt Card
 
 struct BotRoutingReceiptCard: View {
+  /// One job on a receipt: who has it, where it runs and how it is going.
   struct JobPresentation: Identifiable {
     let id: String
     let requestId: String?
@@ -202,17 +311,38 @@ struct BotRoutingReceiptCard: View {
     let title: String
     let hostName: String
     let targetHostId: String?
-    let place: String
+    let projectName: String
+    let projectPath: String
     let workspace: Bool
     let status: BotRequestStatus
     let routingReason: String?
     let sessionId: String?
-    let error: String?
+    /// Why it did not finish; nil when there is no more to say than that it did not.
+    let failure: String?
     let reassignedTo: BotReassignRef?
-    let grantLevel: BotGrantLevel?
-    let scope: PermissionScope?
+    let level: BotGrantLevel?
     let summary: String?
     let deliverables: [BotDeliverable]
+    /// The work behind the job, once the computer has told of it.
+    let request: BotRequest?
+    /// The computer lost the job's instructions, so a reassignment has to bring new ones.
+    let needsPrompt: Bool
+
+    /// Another Bot has it, not the assistant itself.
+    var handedOff: Bool { toBotId.map { !$0.isEmpty && $0 != originatingBotId } ?? false }
+
+    var waitsForUser: Bool { status == .waitingUser || status == .approvalTimeout }
+
+    var canRetry: Bool {
+      !handedOff && requestId != nil && request?.supersededBy == nil && (status == .failed || status == .expired)
+    }
+
+    var canReassign: Bool {
+      guard reassignedTo == nil, request?.supersededBy == nil else { return false }
+      return handoffId != nil || (requestId != nil && status != .cancelled)
+    }
+
+    var stateWords: String? { jobStateWords(status, stopped: request?.startedAt != nil) }
   }
 
   let entryId: String
@@ -227,114 +357,19 @@ struct BotRoutingReceiptCard: View {
   @State private var reassignJob: JobPresentation?
   @State private var switchComputerJob: JobPresentation?
   @State private var sendBackJob: JobPresentation?
-  @State private var inlineFilePreview: (bot: BotView, entry: BotWorkspaceEntry)?
   @State private var busyJobIds: Set<String> = []
   @State private var actionError: String?
 
   init(entry: BotReceiptEntry, model: SessionModel) {
     self.entryId = entry.id
     self.model = model
-    self.jobs = entry.jobs.map { job in
-      let jobRequestId = job.requestId.nilIfEmpty
-      let live = jobRequestId.flatMap { reqId in model.host.botRequests.first { $0.id == reqId } }
-      let effectiveStatus = live?.status ?? job.status
-      let effectiveToBotId = job.toBotId ?? (job.handoffId != nil ? live?.botId : nil)
-      let effectiveToBotName =
-        job.toBotName
-        ?? effectiveToBotId.flatMap { model.host.bot($0)?.name }
-      let mergedDeliverables = PersonalAgentHelpers.resolveDeliverables(
-        authoritative: live?.deliverables,
-        fallback: job.deliverables
-      )
-      return JobPresentation(
-        id: job.id,
-        requestId: jobRequestId ?? live?.id,
-        handoffId: job.handoffId ?? live?.source.handoffId,
-        originatingBotId: entry.botId.isEmpty ? (model.session?.bot?.botId ?? "") : entry.botId,
-        toBotId: effectiveToBotId,
-        toBotName: effectiveToBotName,
-        title: job.title.isEmpty ? (live?.title ?? job.projectName) : job.title,
-        hostName: live?.targetHostName.nilIfEmpty ?? job.targetHostName.nilIfEmpty ?? model.host.displayName,
-        targetHostId: live?.targetHostId ?? job.targetHostId,
-        place: live?.projectName.nilIfEmpty ?? job.projectName,
-        workspace: live?.workspace ?? (job.workspace == true),
-        status: effectiveStatus,
-        routingReason: live?.routingReason ?? job.routingReason,
-        sessionId: live?.sessionId ?? job.sessionId,
-        error: live?.error?.nilIfEmpty ?? job.error?.nilIfEmpty,
-        reassignedTo: live?.reassignedTo ?? job.reassignedTo,
-        grantLevel: live?.level,
-        scope: live?.scope,
-        summary: nil,
-        deliverables: mergedDeliverables
-      )
-    }
+    self.jobs = entry.jobs.map { JobPresentation(job: $0, botId: entry.botId, model: model) }
   }
 
   init(handoff entry: BotHandoffEntry, model: SessionModel) {
     self.entryId = entry.id
     self.model = model
-    let originating = model.session?.bot?.botId ?? model.host.personalBotId ?? ""
-    // Match live handoff strictly by `handoffId`, never by (botId, title), so Reassign + Undo
-    // or recurring same-title handoffs never cross-contaminate status or deliverables.
-    let liveHandoff = entry.handoffId.flatMap { hid in
-      model.host.bot(originating)?.handoffs?.first { $0.id == hid }
-    }
-    let effectiveStatus: BotRequestStatus =
-      if let liveStatus = liveHandoff?.status {
-        switch liveStatus {
-        case .running: .running
-        case .completed: .delivered
-        case .failed: .failed
-        }
-      } else {
-        switch entry.status {
-        case .sent: .running
-        case .completed: .delivered
-        case .failed: .failed
-        }
-      }
-    let firstDispatch = entry.dispatches?.first
-    let resolvedTargetHostId = liveHandoff?.targetHostId ?? entry.targetHostId ?? firstDispatch?.targetHostId
-    let resolvedHostName =
-      liveHandoff?.targetHostName?.nilIfEmpty
-      ?? entry.targetHostName?.nilIfEmpty
-      ?? firstDispatch?.targetHostName?.nilIfEmpty
-      ?? model.host.displayName
-    let resolvedPlace =
-      liveHandoff?.projectName?.nilIfEmpty
-      ?? entry.projectName?.nilIfEmpty
-      ?? firstDispatch?.projectName.nilIfEmpty
-      ?? ""
-    let resolvedWorkspace = (liveHandoff?.workspace ?? entry.workspace) == true
-    let resolvedDeliverables = PersonalAgentHelpers.resolveDeliverables(
-      authoritative: liveHandoff?.deliverables,
-      fallback: entry.deliverables
-    )
-    self.jobs = [
-      JobPresentation(
-        id: entry.id,
-        requestId: firstDispatch?.requestId,
-        handoffId: entry.handoffId,
-        originatingBotId: originating,
-        toBotId: entry.botId,
-        toBotName: entry.botName.nilIfEmpty ?? model.host.bot(entry.botId)?.name,
-        title: entry.title?.nilIfEmpty ?? entry.prompt,
-        hostName: resolvedHostName,
-        targetHostId: resolvedTargetHostId,
-        place: resolvedPlace,
-        workspace: resolvedWorkspace,
-        status: effectiveStatus,
-        routingReason: liveHandoff?.routingReason ?? entry.routingReason,
-        sessionId: entry.botSessionId,
-        error: liveHandoff?.error?.nilIfEmpty ?? entry.error?.nilIfEmpty,
-        reassignedTo: liveHandoff?.reassignedTo ?? entry.reassignedTo,
-        grantLevel: nil,
-        scope: nil,
-        summary: liveHandoff?.summary?.nilIfEmpty ?? entry.summary?.nilIfEmpty,
-        deliverables: resolvedDeliverables
-      )
-    ]
+    self.jobs = [JobPresentation(handoff: entry, model: model)]
   }
 
   private var isHighlighted: Bool {
@@ -351,7 +386,8 @@ struct BotRoutingReceiptCard: View {
         jobRow(job)
       }
     }
-    .padding(13)
+    .padding(.horizontal, 13)
+    .padding(.vertical, 12)
     .background(Palette.card, in: shape)
     .overlay {
       shape.strokeBorder(
@@ -361,12 +397,7 @@ struct BotRoutingReceiptCard: View {
     }
     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHighlighted)
     .sheet(item: $reassignJob) { job in
-      BotReassignSheet(host: model.host, job: job) { pickedName in
-        app.toast = Toast(
-          message: String(localized: "Handed to \(pickedName)", table: "Yuyu"),
-          action: String(localized: "OK")
-        ) {}
-      }
+      BotReassignSheet(host: model.host, job: job)
     }
     .sheet(item: $switchComputerJob) { job in
       BotSwitchComputerSheet(host: model.host, job: job)
@@ -381,412 +412,110 @@ struct BotRoutingReceiptCard: View {
         summary: job.summary
       )
     }
-    .sheet(
-      isPresented: Binding(
-        get: { inlineFilePreview != nil },
-        set: { if !$0 { inlineFilePreview = nil } }
-      )
-    ) {
-      if let preview = inlineFilePreview {
-        NavigationStack {
-          BotSpaceFilePreview(host: model.host, bot: preview.bot, entry: preview.entry)
-            .toolbar {
-              ToolbarItem(placement: .cancellationAction) {
-                Button("Close") { inlineFilePreview = nil }
-              }
-            }
-        }
-      }
-    }
     .failureAlert($actionError)
   }
 
   @ViewBuilder
   private func jobRow(_ job: JobPresentation) -> some View {
     let isReassigned = job.reassignedTo != nil
-    let assigneeBot = job.toBotId.flatMap { model.host.bot($0) }
-    let selfBot = model.host.bot(job.originatingBotId)
-    let avatarBot = assigneeBot ?? selfBot
     let expanded = expandedJobIds.contains(job.id)
-    let isBusy = busyJobIds.contains(job.id)
-    let canReassign = !isReassigned && (job.requestId != nil || job.handoffId != nil)
+    // Once the result has its own card, that card tells what came back or why nothing did.
+    let hasResult =
+      job.status.isTerminal
+      && PersonalAgentHelpers.resultEntryId(
+        forRequestId: job.requestId, handoffId: job.handoffId, requests: model.host.botRequests, in: model.entries
+      ) != nil
+    let showsFailure = !hasResult && (job.status == .failed || job.status == .expired)
 
     VStack(alignment: .leading, spacing: 9) {
-      // Compact 2-line primary row
-      HStack(alignment: .top, spacing: 10) {
-        if let avatarBot {
-          BotAvatarView(
-            avatar: avatarBot.avatar,
-            size: 32,
-            status: isReassigned ? .idle : nil,
-            offline: job.status == .waitingHost,
-            host: model.host,
-            botId: avatarBot.id,
-            fallbackName: avatarBot.name,
-            ground: Palette.card,
-            showStatusDot: false
-          )
-          .opacity(isReassigned ? 0.5 : 1)
-        } else {
-          Image(icon: .bot)
-            .font(Typography.icon(15))
-            .foregroundStyle(Palette.ink2)
-            .frame(width: 32, height: 32)
-            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
+      head(job, isReassigned: isReassigned)
 
-        VStack(alignment: .leading, spacing: 2.5) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(verbatim: headlineText(for: job))
-              .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-              .foregroundStyle(isReassigned ? Palette.ink3 : Palette.ink)
-              .lineLimit(1)
-            Spacer(minLength: 4)
-            statusBadge(for: job, isReassigned: isReassigned)
-          }
-
-          if !job.title.isEmpty {
-            Text(verbatim: job.title)
-              .font(Typography.scaled(14, relativeTo: .callout))
-              .foregroundStyle(isReassigned ? Palette.ink3 : Palette.ink2)
-              .strikethrough(isReassigned, color: Palette.ink3)
-              .lineLimit(2)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-      }
-
-      // Offline waiting banner + actions
-      if !isReassigned, job.status == .waitingHost {
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(alignment: .top, spacing: 7) {
-            Image(icon: .wifiOff)
-              .font(Typography.icon(13))
-              .foregroundStyle(Palette.warning)
-              .padding(.top, 1)
-            Text("Waiting for \(job.hostName) to come online", tableName: "Yuyu")
-              .font(Typography.scaled(12.5, relativeTo: .caption))
-              .foregroundStyle(Palette.warning)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          HStack(spacing: 8) {
-            if job.requestId != nil {
-              Button {
-                switchComputerJob = job
-              } label: {
-                Text("Switch computer", tableName: "Yuyu")
-              }
-              .buttonStyle(.secondary(.small))
-              .disabled(!model.host.state.isConnected || isBusy)
-
-              Button(role: .destructive) {
-                cancelJob(job)
-              } label: {
-                Text("Cancel")
-              }
-              .buttonStyle(.quiet(.small))
-              .disabled(!model.host.state.isConnected || isBusy)
-            }
-          }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.warningTint, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-      }
-
-      // Failed banner + actions
-      if !isReassigned, job.status == .failed {
-        VStack(alignment: .leading, spacing: 8) {
-          if let err = job.error, !err.isEmpty {
-            HStack(alignment: .top, spacing: 7) {
-              Image(icon: .alertCircle)
-                .font(Typography.icon(13))
-                .foregroundStyle(Palette.dangerStrong)
-                .padding(.top, 1)
-              Text(verbatim: err)
-                .font(Typography.scaled(12.5, relativeTo: .caption))
-                .foregroundStyle(Palette.danger)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-          }
-          HStack(spacing: 8) {
-            if job.requestId != nil && job.handoffId == nil {
-              Button {
-                retryJob(job)
-              } label: {
-                if isBusy {
-                  ProgressView().controlSize(.mini)
-                } else {
-                  Text("Try again", tableName: "Yuyu")
-                }
-              }
-              .buttonStyle(.secondary(.small))
-              .disabled(!model.host.state.isConnected || isBusy)
-            }
-            if canReassign {
-              Button {
-                reassignJob = job
-              } label: {
-                Text("Hand to another", tableName: "Yuyu")
-              }
-              .buttonStyle(.quiet(.small))
-              .disabled(!model.host.state.isConnected || isBusy)
-            }
-          }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.dangerTint, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-      }
-
-      // Summary & inline deliverables (when host attaches deliverables directly on receipt/handoff)
-      if !isReassigned, let summary = job.summary, !summary.isEmpty {
-        Text(verbatim: summary)
-          .font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink2)
-          .lineLimit(3)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-
-      if !isReassigned, !job.deliverables.isEmpty {
-        inlineDeliverablesView(for: job)
-      }
-
-      // Collapsible plain-language Details disclosure
-      if expanded {
-        VStack(alignment: .leading, spacing: 6) {
-          detailRow(
-            label: String(localized: "Where", table: "Yuyu"),
-            value: whereText(for: job)
-          )
-          if let reason = job.routingReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
-            detailRow(
-              label: String(localized: "Why", table: "Yuyu"),
-              value: reason
-            )
-          }
-          if let access = accessText(for: job) {
-            detailRow(
-              label: String(localized: "Access", table: "Yuyu"),
-              value: access
-            )
-          }
-          if let sid = job.sessionId {
-            Button {
-              openWorkSession(job, sessionId: sid)
-            } label: {
-              HStack(spacing: 4) {
-                Text("Open work chat", tableName: "Yuyu")
-                Image(icon: .external).font(Typography.icon(11))
-              }
-              .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-              .foregroundStyle(Palette.primaryInk)
-              .padding(.top, 2)
-            }
-            .buttonStyle(.plain)
-          }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .transition(.opacity)
-      }
-
-      // Footer action bar (Reassign / Jump to result / Send back / Details)
       if !isReassigned {
-        let hasSeparateDeliverable =
-          PersonalAgentHelpers.deliverableEntryId(
-            forRequestId: job.requestId, handoffId: job.handoffId, in: model.entries
-          ).map { $0 != entryId } ?? false
+        if let route = answerRoute(for: job) {
+          answerStrip(job, route: route)
+        } else if job.status == .waitingHost {
+          waitingStrip(job)
+        } else if showsFailure {
+          failureStrip(job)
+        }
+
+        if !hasResult {
+          if let summary = job.summary {
+            Text(verbatim: MarkdownBlock.plainText(summary))
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if !job.deliverables.isEmpty {
+            DeliverableList(
+              items: job.deliverables, ownerBotId: job.toBotId ?? job.originatingBotId, model: model)
+          }
+        }
+
+        if expanded {
+          details(for: job)
+            .transition(.opacity)
+        }
+
+        footer(job, hasResult: hasResult, offersReassign: job.canReassign && !showsFailure, expanded: expanded)
+      }
+    }
+  }
+
+  private func head(_ job: JobPresentation, isReassigned: Bool) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      if let bot = job.toBotId.flatMap({ model.host.bot($0) }) ?? model.host.bot(job.originatingBotId) {
+        BotAvatarView(
+          avatar: bot.avatar,
+          size: 32,
+          host: model.host,
+          botId: bot.id,
+          fallbackName: bot.name,
+          ground: Palette.card,
+          showStatusDot: false
+        )
+        .opacity(isReassigned ? 0.5 : 1)
+      } else {
+        Image(icon: .bot)
+          .font(Typography.icon(15))
+          .foregroundStyle(Palette.ink2)
+          .frame(width: 32, height: 32)
+          .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      }
+
+      VStack(alignment: .leading, spacing: 2.5) {
         ViewThatFits(in: .horizontal) {
-          HStack(spacing: 12) {
-            receiptPrimaryFooterActions(
-              job: job,
-              canReassign: canReassign,
-              hasSeparateDeliverable: hasSeparateDeliverable
-            )
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            headline(job, isReassigned: isReassigned)
             Spacer(minLength: 4)
-            detailsToggleButton(jobId: job.id, expanded: expanded)
+            if !isReassigned { statusPill(for: job) }
           }
-          VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-              receiptPrimaryFooterActions(
-                job: job,
-                canReassign: canReassign,
-                hasSeparateDeliverable: hasSeparateDeliverable
-              )
-              Spacer(minLength: 0)
-            }
-            detailsToggleButton(jobId: job.id, expanded: expanded)
+          VStack(alignment: .leading, spacing: 4) {
+            headline(job, isReassigned: isReassigned)
+            if !isReassigned { statusPill(for: job) }
           }
         }
-        .padding(.top, 1)
+
+        if !job.title.isEmpty {
+          Text(verbatim: job.title)
+            .font(Typography.scaled(14, relativeTo: .callout))
+            .foregroundStyle(isReassigned ? Palette.ink3 : Palette.ink2)
+            .strikethrough(isReassigned, color: Palette.ink3)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .accessibilityElement(children: .combine)
   }
 
-  @ViewBuilder
-  private func receiptPrimaryFooterActions(
-    job: JobPresentation,
-    canReassign: Bool,
-    hasSeparateDeliverable: Bool
-  ) -> some View {
-    if job.status == .delivered && hasSeparateDeliverable {
-      Button {
-        model.revealDeliverable(requestId: job.requestId, handoffId: job.handoffId)
-      } label: {
-        HStack(spacing: 4) {
-          Text("Jump to result", tableName: "Yuyu")
-          Image(icon: .arrowDown).font(Typography.icon(11, .semibold))
-        }
-        .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.primaryInk)
-        .frame(minHeight: 28)
-      }
-      .buttonStyle(.plain)
-    } else if !job.deliverables.isEmpty {
-      Button {
-        sendBackJob = job
-      } label: {
-        HStack(spacing: 4) {
-          Image(icon: .share).font(Typography.icon(11.5, .semibold))
-          Text("Send back", tableName: "Yuyu")
-        }
-        .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.primaryInk)
-        .frame(minHeight: 28)
-      }
-      .buttonStyle(.plain)
-    }
-
-    if canReassign && job.status != .failed {
-      Button {
-        reassignJob = job
-      } label: {
-        HStack(spacing: 4) {
-          Image(icon: .swap).font(Typography.icon(11.5))
-          Text("Hand to another", tableName: "Yuyu")
-        }
-        .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-        .foregroundStyle(model.host.state.isConnected ? Palette.primaryInk : Palette.faint)
-        .frame(minHeight: 28)
-      }
-      .buttonStyle(.plain)
-      .disabled(!model.host.state.isConnected)
-    }
-  }
-
-  private func detailsToggleButton(jobId: String, expanded: Bool) -> some View {
-    Button {
-      withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-        if expanded {
-          expandedJobIds.remove(jobId)
-        } else {
-          expandedJobIds.insert(jobId)
-        }
-      }
-    } label: {
-      HStack(spacing: 3) {
-        if expanded {
-          Text("Hide details", tableName: "Yuyu")
-        } else {
-          Text("Details", tableName: "Yuyu")
-        }
-        Image(icon: expanded ? .chevronUp : .chevronDown)
-          .font(Typography.icon(10.5, .semibold))
-      }
-      .font(Typography.scaled(12.5, relativeTo: .caption))
-      .foregroundStyle(Palette.ink3)
-      .frame(minHeight: 28)
-    }
-    .buttonStyle(.plain)
-  }
-
-  @ViewBuilder
-  private func inlineDeliverablesView(for job: JobPresentation) -> some View {
-    let previewBot = job.toBotId.flatMap { model.host.bot($0) } ?? model.host.bot(job.originatingBotId)
-    VStack(spacing: 0) {
-      ForEach(Array(job.deliverables.enumerated()), id: \.element.id) { index, item in
-        if index > 0 {
-          Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 38)
-        }
-        switch item {
-        case .artifact(let artifactId, let version, let title, let type, let hostId, _):
-          Button {
-            let normalizedSourceHostId = PersonalAgentHelpers.normalizedDeliverableSourceHostId(
-              hostId, localHostId: model.host.id
-            )
-            let context = DeliverableArtifactContext(
-              sourceHostId: normalizedSourceHostId,
-              sessionId: model.id,
-              assistantBotId: model.session?.bot?.botId ?? model.host.personalBotId ?? job.originatingBotId,
-              title: title,
-              version: version,
-              kind: type.artifactKind
-            )
-            app.open(.artifact(hostId: model.host.id, id: artifactId, sheet: nil, place: nil, deliverable: context))
-          } label: {
-            HStack(spacing: 8) {
-              Image(icon: .doc).font(Typography.icon(14)).foregroundStyle(Palette.primaryInk)
-              Text(verbatim: title.isEmpty ? artifactId : title)
-                .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
-              Spacer(minLength: 4)
-              Text(verbatim: "v\(version)")
-                .font(Typography.scaled(11.5, relativeTo: .caption2))
-                .foregroundStyle(Palette.ink3)
-              Image(icon: .chevronRight).font(Typography.icon(11)).foregroundStyle(Palette.faint)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityElement(children: .combine)
-        case .file(let name, let relativePath, let bytes, _, _):
-          Button {
-            if let previewBot {
-              inlineFilePreview = (
-                previewBot, BotWorkspaceEntry(name: name, path: relativePath, kind: .file, size: bytes)
-              )
-            } else {
-              sendBackJob = job
-            }
-          } label: {
-            HStack(spacing: 8) {
-              Image(icon: .file).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
-              Text(verbatim: name)
-                .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
-              Spacer(minLength: 4)
-              if bytes > 0 {
-                Text(verbatim: bytes.formatted(.byteCount(style: .file)))
-                  .font(Typography.scaled(11.5, relativeTo: .caption2))
-                  .foregroundStyle(Palette.ink3)
-              }
-              Image(icon: .chevronRight).font(Typography.icon(11)).foregroundStyle(Palette.faint)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityElement(children: .combine)
-        case .codeChange, .other:
-          EmptyView()
-        }
-      }
-    }
-    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
-    }
+  private func headline(_ job: JobPresentation, isReassigned: Bool) -> some View {
+    Text(verbatim: headlineText(for: job))
+      .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+      .foregroundStyle(isReassigned ? Palette.ink3 : Palette.ink)
+      .lineLimit(1)
   }
 
   private func headlineText(for job: JobPresentation) -> String {
@@ -794,83 +523,45 @@ struct BotRoutingReceiptCard: View {
       let targetName =
         reassigned.botName?.nilIfEmpty
         ?? model.host.bot(reassigned.botId)?.name
-        ?? String(localized: "Assistant", table: "Yuyu")
+        ?? String(localized: "Bot")
       return String(localized: "Reassigned to \(targetName)", table: "Yuyu")
     }
-    if let toName = job.toBotName, !toName.isEmpty, job.toBotId != job.originatingBotId {
+    if job.handedOff, let toName = job.toBotName, !toName.isEmpty {
       return String(localized: "Handed to \(toName)", table: "Yuyu")
     }
-    return String(localized: "Handling directly", table: "Yuyu")
+    return String(localized: "Handling myself", table: "Yuyu")
   }
 
   @ViewBuilder
-  private func statusBadge(for job: JobPresentation, isReassigned: Bool) -> some View {
-    if isReassigned {
-      pill(text: String(localized: "Reassigned", table: "Yuyu"), ink: Palette.ink3, bg: Palette.subtle, dot: nil)
-    } else {
+  private func statusPill(for job: JobPresentation) -> some View {
+    if let words = job.stateWords {
       switch job.status {
-      case .running, .queued, .received:
+      case .received, .running:
         HStack(spacing: 5) {
           DotMatrix(phase: .chase, size: 10, tint: Palette.online)
-          Text("Working", tableName: "Yuyu")
+          Text(verbatim: words)
             .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
             .foregroundStyle(Palette.success)
         }
         .padding(.horizontal, 7.5)
         .padding(.vertical, 3)
         .background(Palette.online.opacity(0.12), in: Capsule())
+        .fixedSize()
       case .waitingUser, .approvalTimeout:
-        pill(
-          text: String(localized: "Waiting for you", table: "Yuyu"),
-          ink: Palette.att,
-          bg: Palette.att.opacity(0.12),
-          dot: Palette.attDot
-        )
+        pill(words, ink: Palette.att, bg: Palette.att.opacity(0.12), dot: Palette.attDot)
       case .waitingHost:
-        pill(
-          text: String(localized: "Computer offline", table: "Yuyu"),
-          ink: Palette.warning,
-          bg: Palette.warningTint,
-          dot: Palette.warning
-        )
+        pill(words, ink: Palette.warning, bg: Palette.warningTint, dot: Palette.warning)
       case .delivered:
-        Button {
-          model.revealDeliverable(requestId: job.requestId, handoffId: job.handoffId)
-        } label: {
-          pill(
-            text: String(localized: "Returned", table: "Yuyu"),
-            ink: Palette.primaryInk,
-            bg: Palette.primaryBg,
-            dot: nil
-          )
-        }
-        .buttonStyle(.plain)
+        pill(words, ink: Palette.primaryInk, bg: Palette.primaryBg, dot: nil)
       case .failed:
-        pill(
-          text: String(localized: "Didn’t finish", table: "Yuyu"),
-          ink: Palette.danger,
-          bg: Palette.dangerTint,
-          dot: Palette.dangerStrong
-        )
-      case .expired:
-        pill(
-          text: String(localized: "Expired", table: "Yuyu"),
-          ink: Palette.ink3,
-          bg: Palette.subtle,
-          dot: nil
-        )
-      case .cancelled, .other:
-        pill(
-          text: String(localized: "Cancelled", table: "Yuyu"),
-          ink: Palette.ink3,
-          bg: Palette.subtle,
-          dot: nil
-        )
+        pill(words, ink: Palette.danger, bg: Palette.dangerTint, dot: Palette.dangerStrong)
+      case .queued, .expired, .cancelled, .other:
+        pill(words, ink: Palette.ink3, bg: Palette.subtle, dot: nil)
       }
     }
   }
 
-  private func pill(text: String, ink: Color, bg: Color, dot: Color?) -> some View {
+  private func pill(_ text: String, ink: Color, bg: Color, dot: Color?) -> some View {
     HStack(spacing: 4) {
       if let dot {
         Circle().fill(dot).frame(width: 6, height: 6)
@@ -886,51 +577,272 @@ struct BotRoutingReceiptCard: View {
     .fixedSize()
   }
 
-  private func detailRow(label: String, value: String) -> some View {
-    HStack(alignment: .top, spacing: 8) {
-      Text(verbatim: label)
-        .font(Typography.scaled(12, .medium, relativeTo: .caption))
-        .foregroundStyle(Palette.ink3)
-        .frame(minWidth: 52, alignment: .leading)
-      Text(verbatim: value)
+  // MARK: What holds the job up
+
+  private func answerStrip(_ job: JobPresentation, route: BotChatRoute) -> some View {
+    strip(
+      icon: .bell, ink: Palette.att, tint: Palette.attTint,
+      text: job.request?.waitingTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        .map(YuyuBrand.toolTitle)
+        ?? String(localized: "Waiting for your answer", table: "Yuyu")
+    ) {
+      Button {
+        app.open(.botChat(route))
+      } label: {
+        Text("Respond", tableName: "Yuyu")
+      }
+      .buttonStyle(.primary(.small))
+    }
+  }
+
+  private func waitingStrip(_ job: JobPresentation) -> some View {
+    strip(
+      icon: .wifiOff, ink: Palette.warning, tint: Palette.warningTint,
+      text: String(localized: "Starts automatically when \(job.hostName) comes online", table: "Yuyu")
+    ) {
+      if job.requestId != nil {
+        Button {
+          switchComputerJob = job
+        } label: {
+          Text("Switch computer", tableName: "Yuyu")
+        }
+        .buttonStyle(.secondary(.small))
+        .disabled(!canAct(on: job))
+
+        Button(role: .destructive) {
+          cancelJob(job)
+        } label: {
+          Text("Cancel")
+        }
+        .buttonStyle(.quiet(.small))
+        .disabled(!canAct(on: job))
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func failureStrip(_ job: JobPresentation) -> some View {
+    if let failure = job.failure {
+      let failed = job.status == .failed
+      strip(
+        icon: failed ? .alertCircle : .clock,
+        ink: failed ? Palette.danger : Palette.ink2,
+        tint: failed ? Palette.dangerTint : Palette.subtle,
+        text: MarkdownBlock.plainText(failure)
+      ) {
+        failureButtons(job)
+      }
+    } else {
+      HStack(spacing: 8) { failureButtons(job) }
+    }
+  }
+
+  @ViewBuilder
+  private func failureButtons(_ job: JobPresentation) -> some View {
+    if job.canRetry {
+      Button {
+        retryJob(job)
+      } label: {
+        if busyJobIds.contains(job.id) {
+          ProgressView().controlSize(.mini)
+        } else {
+          Text("Try again", tableName: "Yuyu")
+        }
+      }
+      .buttonStyle(.secondary(.small))
+      .disabled(!canAct(on: job))
+    }
+    if job.canReassign {
+      Button {
+        reassignJob = job
+      } label: {
+        Text("Hand to another Bot", tableName: "Yuyu")
+      }
+      .buttonStyle(.secondary(.small))
+      .disabled(!canAct(on: job))
+    }
+  }
+
+  private func strip<Buttons: View>(
+    icon: ImageResource, ink: Color, tint: Color, text: String, @ViewBuilder buttons: () -> Buttons
+  ) -> some View {
+    let label = HStack(alignment: .firstTextBaseline, spacing: 7) {
+      Image(icon: icon)
+        .font(Typography.icon(13))
+        .accessibilityHidden(true)
+      Text(verbatim: text)
         .font(Typography.scaled(12.5, relativeTo: .caption))
-        .foregroundStyle(Palette.ink2)
+        .lineLimit(4)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .foregroundStyle(ink)
+    let row = HStack(spacing: 8) { buttons() }
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) {
+        label
+        Spacer(minLength: 0)
+        row
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        label
+        row
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(tint, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+  }
+
+  // MARK: Details and links
+
+  private func details(for job: JobPresentation) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      detailRow(String(localized: "Where", table: "Yuyu"), whereText(for: job))
+      if let reason = job.routingReason {
+        detailRow(String(localized: "Why this pick", table: "Yuyu"), reason)
+      }
+      if let access = accessText(for: job) {
+        detailRow(String(localized: "Can see", table: "Yuyu"), access)
+      }
+      if let ref = workChat(job.sessionId, on: job.targetHostId, of: model.host, app: app) {
+        Button {
+          app.open(ref, regular: splitCanDockColumns)
+        } label: {
+          HStack(spacing: 4) {
+            Text("Open work chat", tableName: "Yuyu")
+            Image(icon: .external).font(Typography.icon(11))
+          }
+        }
+        .buttonStyle(CardLinkStyle())
+      }
+    }
+    .padding(.horizontal, 11)
+    .padding(.vertical, 9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+  }
+
+  private func detailRow(_ label: String, _ value: String) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        detailLabel(label).frame(width: 84, alignment: .leading)
+        detailValue(value).frame(maxWidth: .infinity, alignment: .leading)
+      }
+      VStack(alignment: .leading, spacing: 1) {
+        detailLabel(label)
+        detailValue(value)
+      }
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func detailLabel(_ label: String) -> some View {
+    Text(verbatim: label)
+      .font(Typography.scaled(12, .medium, relativeTo: .caption))
+      .foregroundStyle(Palette.ink3)
+      .fixedSize()
+  }
+
+  private func detailValue(_ value: String) -> some View {
+    Text(verbatim: value)
+      .font(Typography.scaled(12.5, relativeTo: .caption))
+      .foregroundStyle(Palette.ink2)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func footer(
+    _ job: JobPresentation, hasResult: Bool, offersReassign: Bool, expanded: Bool
+  ) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+      BotChipFlow(spacing: 14) {
+        if hasResult {
+          Button {
+            model.revealDeliverable(requestId: job.requestId, handoffId: job.handoffId)
+          } label: {
+            HStack(spacing: 4) {
+              Text("Jump to result", tableName: "Yuyu")
+              Image(icon: .arrowDown).font(Typography.icon(11, .semibold))
+            }
+          }
+        } else if !job.deliverables.isEmpty {
+          Button {
+            sendBackJob = job
+          } label: {
+            HStack(spacing: 4) {
+              Image(icon: .share).font(Typography.icon(11.5, .semibold))
+              Text("Send back", tableName: "Yuyu")
+            }
+          }
+        }
+        if offersReassign {
+          Button {
+            reassignJob = job
+          } label: {
+            HStack(spacing: 4) {
+              Image(icon: .swap).font(Typography.icon(11.5))
+              Text("Reassign", tableName: "Yuyu")
+            }
+          }
+          .disabled(!canAct(on: job))
+        }
+      }
+      .buttonStyle(CardLinkStyle())
+
+      Button {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+          if expanded {
+            expandedJobIds.remove(job.id)
+          } else {
+            expandedJobIds.insert(job.id)
+          }
+        }
+      } label: {
+        HStack(spacing: 4) {
+          if expanded {
+            Text("Hide details", tableName: "Yuyu")
+          } else {
+            Text("Details", tableName: "Yuyu")
+          }
+          Image(icon: expanded ? .chevronUp : .chevronDown)
+            .font(Typography.icon(10.5, .semibold))
+        }
+      }
+      .buttonStyle(CardLinkStyle(ink: Palette.ink3))
     }
   }
 
   private func whereText(for job: JobPresentation) -> String {
-    let place = job.workspace ? String(localized: "Its own workspace", table: "Yuyu") : job.place
-    if place.isEmpty { return job.hostName }
-    return "\(job.hostName) · \(place)"
+    if job.workspace {
+      let name =
+        (job.handedOff ? job.toBotName?.nilIfEmpty : nil)
+        ?? model.host.bot(job.originatingBotId)?.name
+        ?? String(localized: "Personal Assistant", table: "Yuyu")
+      return String(localized: "\(name)’s workspace")
+    }
+    return job.projectName.isEmpty ? job.hostName : "\(job.projectName) · \(job.hostName)"
   }
 
   private func accessText(for job: JobPresentation) -> String? {
-    if let level = job.grantLevel {
-      switch level {
-      case .read: return String(localized: "Read-only", table: "Yuyu")
-      case .write: return String(localized: "Can edit files", table: "Yuyu")
-      case .commands: return String(localized: "Can edit files & run commands", table: "Yuyu")
-      case .full: return String(localized: "Full access", table: "Yuyu")
-      }
-    }
-    if let scope = job.scope {
-      switch scope.level {
-      case .read: return String(localized: "Read-only", table: "Yuyu")
-      case .edit: return String(localized: "Can edit files", table: "Yuyu")
-      case .commands: return String(localized: "Can edit files & run commands", table: "Yuyu")
-      }
-    }
-    return nil
+    if job.workspace { return String(localized: "Messages and files in this request", table: "Yuyu") }
+    guard !job.projectName.isEmpty else { return nil }
+    guard let level = job.level else { return job.projectName }
+    return "\(job.projectName) · \(BotV2Labels.grantLevelTitle(level))"
   }
 
-  private func openWorkSession(_ job: JobPresentation, sessionId: String) {
-    let targetHost =
-      job.targetHostId.flatMap { app.host($0) }
-      ?? (job.targetHostId == nil ? model.host : nil)
-    guard let targetHost else { return }
-    app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: splitCanDockColumns)
+  // MARK: Where the job leads
+
+  /// The chat where the user answers what the job waits for. A question asked in this chat is at
+  /// its foot already.
+  private func answerRoute(for job: JobPresentation) -> BotChatRoute? {
+    guard job.waitsForUser, let request = job.request, let bot = model.host.bot(request.botId) else { return nil }
+    let target = BotWorkApprovalTarget.resolve(bot: bot, request: request)
+    guard target.chatSessionId != nil, target.chatSessionId != model.id else { return nil }
+    return BotChatRoute(hostId: model.host.id, botId: bot.id, chatId: target.chatId)
+  }
+
+  private func canAct(on job: JobPresentation) -> Bool {
+    model.host.state.isConnected && !busyJobIds.contains(job.id)
   }
 
   private func retryJob(_ job: JobPresentation) {
@@ -941,7 +853,7 @@ struct BotRoutingReceiptCard: View {
       do {
         _ = try await model.host.retryBotRequest(reqId)
       } catch {
-        actionError = model.host.words(for: error)
+        actionError = model.host.botWords(for: error)
       }
     }
   }
@@ -956,6 +868,126 @@ struct BotRoutingReceiptCard: View {
   }
 }
 
+extension BotRoutingReceiptCard.JobPresentation {
+  /// Work the assistant runs itself.
+  init(job: BotReceiptJob, botId: String, model: SessionModel) {
+    let host = model.host
+    let request = job.requestId.nilIfEmpty.flatMap { id in host.botRequests.first { $0.id == id } }
+    let status = request?.status ?? job.status
+    let toBotId = job.toBotId ?? (job.handoffId != nil ? request?.botId : nil)
+    self.init(
+      id: job.id,
+      requestId: job.requestId.nilIfEmpty,
+      handoffId: job.handoffId?.nilIfEmpty,
+      originatingBotId: botId.nilIfEmpty ?? model.session?.bot?.botId ?? "",
+      toBotId: toBotId,
+      toBotName: job.toBotName ?? toBotId.flatMap { host.bot($0)?.name },
+      title: job.title.nilIfEmpty ?? request?.title ?? job.projectName,
+      hostName: request?.targetHostName.nilIfEmpty ?? job.targetHostName.nilIfEmpty ?? host.displayName,
+      targetHostId: request != nil ? request?.targetHostId : job.targetHostId,
+      projectName: request?.projectName.nilIfEmpty ?? job.projectName,
+      projectPath: request?.projectPath.nilIfEmpty ?? job.projectPath,
+      workspace: request?.workspace ?? job.workspace ?? false,
+      status: status,
+      routingReason: Self.reason(
+        request?.routingReason ?? job.routingReason, reassignedFrom: request?.reassignedFrom ?? job.reassignedFrom),
+      sessionId: request?.sessionId?.nilIfEmpty ?? job.sessionId?.nilIfEmpty,
+      failure: status.isTerminal && status != .delivered
+        ? BotJobWords.failure(request?.error?.nilIfEmpty ?? job.error) : nil,
+      reassignedTo: request?.reassignedTo ?? job.reassignedTo,
+      level: request.flatMap { BotWorkApprovalRouting.executionLevel(agentId: $0.agentId, request: $0) } ?? job.level,
+      summary: nil,
+      deliverables: PersonalAgentHelpers.resolveDeliverables(
+        authoritative: request?.deliverables, fallback: job.deliverables
+      ).shown,
+      request: request,
+      needsPrompt: false
+    )
+  }
+
+  /// A job handed to another Bot.
+  init(handoff entry: BotHandoffEntry, model: SessionModel) {
+    let host = model.host
+    let originating = (model.session?.bot ?? model.summary?.bot)?.botId ?? host.personalBotId ?? ""
+    // Matched by its ID alone: a reassigned or recurring job has others with the same Bot and title.
+    let live = entry.handoffId.flatMap { id in host.bot(originating)?.handoffs?.first { $0.id == id } }
+    let stored: BotHandoffStatus =
+      switch entry.status {
+      case .sent: .running
+      case .completed: .completed
+      case .failed: .failed
+      }
+    let summary = live?.summary?.nilIfEmpty ?? entry.summary?.nilIfEmpty
+    let state = PersonalAgentHelpers.handoffState(
+      handoffId: entry.handoffId,
+      // The Bot list and the thread arrive apart; the one that says it ended is the newer.
+      status: live.map { $0.status == .running ? stored : $0.status } ?? stored,
+      summary: summary,
+      dispatches: entry.dispatches,
+      requests: host.botRequests
+    )
+    let request = state.request
+    let dispatch = entry.dispatches?.first
+    let reasons = [request?.error, live?.error, entry.error, summary]
+    self.init(
+      id: entry.id,
+      requestId: request?.id ?? dispatch?.requestId,
+      handoffId: entry.handoffId?.nilIfEmpty,
+      originatingBotId: originating,
+      toBotId: entry.botId,
+      toBotName: entry.botName.nilIfEmpty ?? host.bot(entry.botId)?.name,
+      title: entry.title?.nilIfEmpty ?? entry.prompt,
+      hostName: request?.targetHostName.nilIfEmpty ?? live?.targetHostName?.nilIfEmpty
+        ?? entry.targetHostName?.nilIfEmpty ?? dispatch?.targetHostName?.nilIfEmpty ?? host.displayName,
+      targetHostId: request != nil
+        ? request?.targetHostId : live?.targetHostId ?? entry.targetHostId ?? dispatch?.targetHostId,
+      projectName: request?.projectName.nilIfEmpty ?? live?.projectName?.nilIfEmpty
+        ?? entry.projectName?.nilIfEmpty ?? dispatch?.projectName ?? "",
+      projectPath: request?.projectPath.nilIfEmpty ?? live?.projectPath?.nilIfEmpty
+        ?? entry.projectPath?.nilIfEmpty ?? "",
+      workspace: request?.workspace ?? live?.workspace ?? entry.workspace ?? false,
+      status: state.status,
+      routingReason: Self.reason(
+        live?.routingReason ?? entry.routingReason, reassignedFrom: live?.reassignedFrom ?? entry.reassignedFrom),
+      sessionId: request?.sessionId?.nilIfEmpty ?? entry.botSessionId?.nilIfEmpty,
+      failure: state.status.isTerminal && state.status != .delivered
+        ? reasons.lazy.compactMap { BotJobWords.failure($0) }.first : nil,
+      reassignedTo: live?.reassignedTo ?? entry.reassignedTo,
+      level: request.flatMap { BotWorkApprovalRouting.executionLevel(agentId: $0.agentId, request: $0) },
+      summary: state.status == .delivered && BotJobEnding(summary) == nil ? summary : nil,
+      deliverables: PersonalAgentHelpers.resolveDeliverables(
+        authoritative: live?.deliverables, fallback: entry.deliverables
+      ).shown,
+      request: request,
+      needsPrompt: PersonalAgentHelpers.reassignNeedsPrompt(handoff: live, request: request)
+    )
+  }
+
+  /// The handed-off job a result belongs to. Its receipt may be further up than the thread is read.
+  init(result: FromHandoff, model: SessionModel) {
+    let receipt = model.entries.reversed().lazy.compactMap { entry -> BotHandoffEntry? in
+      if case .botHandoff(let handoff) = entry, handoff.handoffId == result.id { handoff } else { nil }
+    }.first
+    var entry =
+      receipt
+      ?? BotHandoffEntry(
+        id: result.id, handoffId: result.id, botId: result.botId, botName: result.name, botHandle: "",
+        title: result.title)
+    entry.status = result.status == .failed ? .failed : .completed
+    entry.summary = result.result
+    self.init(handoff: entry, model: model)
+  }
+
+  private static func reason(_ reason: String?, reassignedFrom: BotReassignRef?) -> String? {
+    let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    // The computer's own words for a job the user reassigned.
+    if reason == "Reassigned by user." || (reason.isEmpty && reassignedFrom != nil) {
+      return String(localized: "Reassigned by you", table: "Yuyu")
+    }
+    return reason.nilIfEmpty
+  }
+}
+
 // MARK: - Reassign Bottom Sheet
 
 struct BotReassignSheet: View {
@@ -966,29 +998,21 @@ struct BotReassignSheet: View {
 
   let host: HostModel
   let job: BotRoutingReceiptCard.JobPresentation
-  let onReassigned: (String) -> Void
 
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @State private var selection: Selection
+  @State private var selection: Selection?
   @State private var rememberRule = false
-  @State private var needsPrompt = false
+  /// The computer asked for new instructions, though the job did not say they were lost.
+  @State private var askedForPrompt = false
   @State private var recoveryPrompt = ""
   @State private var submitting = false
   @State private var failure: String?
 
-  init(
-    host: HostModel,
-    job: BotRoutingReceiptCard.JobPresentation,
-    onReassigned: @escaping (String) -> Void
-  ) {
+  init(host: HostModel, job: BotRoutingReceiptCard.JobPresentation, selection: Selection? = nil) {
     self.host = host
     self.job = job
-    self.onReassigned = onReassigned
-    if let toId = job.toBotId, toId != job.originatingBotId {
-      _selection = State(initialValue: .bot(toId))
-    } else {
-      _selection = State(initialValue: .selfWork)
-    }
+    _selection = State(initialValue: selection)
   }
 
   private var originatingBot: BotView? {
@@ -996,7 +1020,12 @@ struct BotReassignSheet: View {
   }
 
   private var assistantName: String {
-    originatingBot?.name ?? String(localized: "Assistant", table: "Yuyu")
+    originatingBot?.name ?? String(localized: "Personal Assistant", table: "Yuyu")
+  }
+
+  /// Who has the job now, which cannot be picked again.
+  private var current: Selection {
+    if job.handedOff, let botId = job.toBotId { .bot(botId) } else { .selfWork }
   }
 
   private var candidates: [BotView] {
@@ -1007,68 +1036,59 @@ struct BotReassignSheet: View {
     )
   }
 
-  private var initialSelection: Selection {
-    if let toId = job.toBotId, toId != job.originatingBotId {
-      return .bot(toId)
-    }
-    return .selfWork
-  }
+  private var needsPrompt: Bool { job.needsPrompt || askedForPrompt }
 
-  private var selectedTargetIsPaused: Bool {
-    switch selection {
-    case .bot(let botId):
-      host.bot(botId)?.paused == true
-    case .selfWork:
-      originatingBot?.paused == true
-    }
+  private var trimmedPrompt: String {
+    recoveryPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private var canSubmit: Bool {
-    guard host.state.isConnected, !submitting, selection != initialSelection, !selectedTargetIsPaused else {
-      return false
-    }
-    if needsPrompt {
-      return !recoveryPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    return true
+    let picked: BotView? =
+      switch selection {
+      case .bot(let botId): host.bot(botId)
+      case .selfWork: originatingBot
+      case nil: nil
+      }
+    return canPick(picked) && (!needsPrompt || !trimmedPrompt.isEmpty)
+  }
+
+  /// Anyone but who has the job now or is paused, while the computer is there to ask.
+  private func canPick(_ bot: BotView?) -> Bool {
+    guard let bot else { return false }
+    return PersonalAgentHelpers.canSelectReassignCandidate(
+      bot, currentTargetBotId: job.handedOff ? job.toBotId : originatingBot?.id,
+      hostOnline: host.state.isConnected, busy: submitting)
   }
 
   var body: some View {
     NavigationStack {
       Form {
-        if !host.state.isConnected {
-          Section {
-            Banner(tone: .warn, icon: .wifiOff) {
-              Text("\(host.displayName) is offline. Reassign once it reconnects.", tableName: "Yuyu")
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-          }
-        }
+        Section {
+          VStack(alignment: .leading, spacing: 10) {
+            intro
+              .font(Typography.scaled(14.5, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink2)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, 16)
 
-        if let failure {
-          Section {
-            Banner(tone: .bad, icon: .alertCircle) {
-              Text(verbatim: failure).fixedSize(horizontal: false, vertical: true)
+            if !host.state.isConnected {
+              Banner(tone: .warn, icon: .wifiOff) {
+                Text("\(host.displayName) is offline. Reassign once it reconnects.", tableName: "Yuyu")
+                  .fixedSize(horizontal: false, vertical: true)
+              }
             }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
+            if let failure {
+              Banner(tone: .bad, icon: .alertCircle) {
+                Text(verbatim: failure).fixedSize(horizontal: false, vertical: true)
+              }
+            }
           }
+          .formBareRow()
         }
 
         if needsPrompt {
           Section {
-            Banner(tone: .warn, icon: .alertCircle) {
-              Text(
-                "The original task instructions are no longer available. Describe what to do to reassign.",
-                tableName: "Yuyu"
-              )
-              .fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-
             TextField(
               String(localized: "Describe the task to hand off", table: "Yuyu"),
               text: $recoveryPrompt,
@@ -1077,17 +1097,24 @@ struct BotReassignSheet: View {
             .lineLimit(3...6)
           } header: {
             Text("Task instructions", tableName: "Yuyu")
+          } footer: {
+            FormFootnoteMark {
+              Text(
+                "The original task instructions are no longer available. Describe what to do to reassign.",
+                tableName: "Yuyu"
+              )
+            }
           }
         }
 
         Section {
           if candidates.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-              Text("No other helpers yet", tableName: "Yuyu")
+              Text("No other Bots yet", tableName: "Yuyu")
                 .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
               Text(
-                "Create another Bot when you want your Assistant to hand off specialized tasks.",
+                "Create another Bot when you want your Personal Assistant to hand off specialized tasks.",
                 tableName: "Yuyu"
               )
               .font(Typography.facts)
@@ -1097,163 +1124,30 @@ struct BotReassignSheet: View {
             .padding(.vertical, 4)
           } else {
             ForEach(candidates) { bot in
-              let isPicked = selection == .bot(bot.id)
-              let isCurrent = initialSelection == .bot(bot.id)
-              let canPick = PersonalAgentHelpers.canSelectReassignCandidate(
-                bot,
-                currentTargetBotId: job.toBotId,
-                hostOnline: host.state.isConnected,
-                busy: submitting
-              )
-              Button {
-                guard canPick else { return }
-                selection = .bot(bot.id)
-              } label: {
-                HStack(spacing: 11) {
-                  BotAvatarView(
-                    avatar: bot.avatar,
-                    size: 36,
-                    host: host,
-                    botId: bot.id,
-                    fallbackName: bot.name,
-                    ground: Palette.card,
-                    showStatusDot: false
-                  )
-                  VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                      Text(verbatim: bot.name)
-                        .font(Typography.scaled(15, .semibold, relativeTo: .callout))
-                        .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
-                      if bot.paused {
-                        Text("Paused", tableName: "Yuyu")
-                          .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
-                          .foregroundStyle(Palette.warning)
-                          .padding(.horizontal, 6)
-                          .padding(.vertical, 1.5)
-                          .background(Palette.warningTint, in: Capsule())
-                      }
-                      if isCurrent {
-                        Text("Currently handling", tableName: "Yuyu")
-                          .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
-                          .foregroundStyle(Palette.ink3)
-                          .padding(.horizontal, 6)
-                          .padding(.vertical, 1.5)
-                          .background(Palette.subtle, in: Capsule())
-                      }
-                    }
-                    if let sub = candidateSubtitle(bot), !sub.isEmpty {
-                      Text(verbatim: sub)
-                        .font(Typography.scaled(12.5, relativeTo: .caption))
-                        .foregroundStyle(Palette.ink3)
-                        .lineLimit(1)
-                    }
-                  }
-                  Spacer(minLength: 6)
-                  if isPicked {
-                    Image(icon: .check)
-                      .font(Typography.icon(15, .semibold))
-                      .foregroundStyle(Palette.control)
-                  }
-                }
-                .opacity(bot.paused ? 0.5 : 1)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .disabled(bot.paused || submitting)
-              .accessibilityAddTraits(isPicked ? .isSelected : [])
+              row(.bot(bot.id), bot: bot, title: bot.name, subtitle: candidateSubtitle(bot))
             }
           }
-
-          // Handle directly option
-          let selfPicked = selection == .selfWork
-          let selfCurrent = initialSelection == .selfWork
-          let selfPaused = originatingBot?.paused == true
-          Button {
-            guard !selfPaused else { return }
-            selection = .selfWork
-          } label: {
-            HStack(spacing: 11) {
-              if let originatingBot {
-                BotAvatarView(
-                  avatar: originatingBot.avatar,
-                  size: 36,
-                  host: host,
-                  botId: originatingBot.id,
-                  fallbackName: originatingBot.name,
-                  ground: Palette.card,
-                  showStatusDot: false
-                )
-              } else {
-                Image(icon: .sparkles)
-                  .font(Typography.icon(17))
-                  .foregroundStyle(Palette.primaryInk)
-                  .frame(width: 36, height: 36)
-                  .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-              }
-              VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                  Text("Let \(assistantName) handle directly", tableName: "Yuyu")
-                    .font(Typography.scaled(15, .semibold, relativeTo: .callout))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(1)
-                  if selfPaused {
-                    Text("Paused", tableName: "Yuyu")
-                      .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
-                      .foregroundStyle(Palette.warning)
-                      .padding(.horizontal, 6)
-                      .padding(.vertical, 1.5)
-                      .background(Palette.warningTint, in: Capsule())
-                  }
-                  if selfCurrent {
-                    Text("Currently handling", tableName: "Yuyu")
-                      .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
-                      .foregroundStyle(Palette.ink3)
-                      .padding(.horizontal, 6)
-                      .padding(.vertical, 1.5)
-                      .background(Palette.subtle, in: Capsule())
-                  }
-                }
-                Text("Handle in its own chat without handing off", tableName: "Yuyu")
-                  .font(Typography.scaled(12.5, relativeTo: .caption))
-                  .foregroundStyle(Palette.ink3)
-                  .lineLimit(2)
-              }
-              Spacer(minLength: 6)
-              if selfPicked {
-                Image(icon: .check)
-                  .font(Typography.icon(15, .semibold))
-                  .foregroundStyle(Palette.control)
-              }
-            }
-            .opacity(selfPaused ? 0.5 : 1)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .disabled(selfPaused || submitting)
-          .accessibilityAddTraits(selfPicked ? .isSelected : [])
-        } header: {
-          Text("Choose who handles this", tableName: "Yuyu")
+          row(
+            .selfWork,
+            bot: originatingBot,
+            title: String(localized: "Let \(assistantName) handle it directly", table: "Yuyu"),
+            subtitle: String(localized: "Starts a fresh session and brings the result back here", table: "Yuyu")
+          )
         }
 
         Section {
           Toggle(isOn: $rememberRule) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Remember for similar tasks", tableName: "Yuyu")
-                .font(Typography.scaled(15, relativeTo: .callout))
-              Text("Next time something like this comes up, go straight there.", tableName: "Yuyu")
-                .font(Typography.scaled(12.5, relativeTo: .caption))
-                .foregroundStyle(Palette.ink3)
-            }
+            Text("Route similar jobs this way next time", tableName: "Yuyu")
+              .font(Typography.scaled(15, relativeTo: .callout))
           }
         }
       }
       .deskForm()
-      .navigationTitle(Text("Hand to another", tableName: "Yuyu"))
+      .navigationTitle(Text("Reassign this job", tableName: "Yuyu"))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }
+          Button("Cancel", image: .close) { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
           Button {
@@ -1264,6 +1158,7 @@ struct BotReassignSheet: View {
             } else {
               Text("Reassign", tableName: "Yuyu")
                 .fontWeight(.semibold)
+                .foregroundStyle(canSubmit ? Palette.primaryInk : Palette.faint)
             }
           }
           .disabled(!canSubmit)
@@ -1274,6 +1169,85 @@ struct BotReassignSheet: View {
     .presentationDragIndicator(.visible)
   }
 
+  private var intro: Text {
+    job.status.isTerminal
+      ? Text("Pick who should handle “\(job.title)” instead.", tableName: "Yuyu")
+      : Text(
+        "Pick who should handle “\(job.title)” instead. Active work on the previous pick only stops once the new one starts.",
+        tableName: "Yuyu")
+  }
+
+  private func row(_ choice: Selection, bot: BotView?, title: String, subtitle: String?) -> some View {
+    let isPicked = selection == choice
+    let isCurrent = current == choice
+    let paused = bot?.paused == true
+    return Button {
+      selection = choice
+    } label: {
+      HStack(spacing: 11) {
+        if let bot {
+          BotAvatarView(
+            avatar: bot.avatar,
+            size: 36,
+            host: host,
+            botId: bot.id,
+            fallbackName: bot.name,
+            ground: Palette.card,
+            showStatusDot: false
+          )
+        } else {
+          Image(icon: .sparkles)
+            .font(Typography.icon(17))
+            .foregroundStyle(Palette.primaryInk)
+            .frame(width: 36, height: 36)
+            .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text(verbatim: title)
+              .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+            if isCurrent {
+              tag(Text("Current", tableName: "Yuyu"), ink: Palette.ink3, ground: Palette.subtle)
+            }
+            if paused {
+              tag(Text("Paused", tableName: "Yuyu"), ink: Palette.warning, ground: Palette.warningTint)
+            }
+          }
+          if let subtitle, !subtitle.isEmpty {
+            Text(verbatim: subtitle)
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+          }
+        }
+        Spacer(minLength: 6)
+        if isPicked {
+          Image(icon: .check)
+            .font(Typography.icon(15, .semibold))
+            .foregroundStyle(Palette.control)
+        }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(!canPick(bot))
+    .accessibilityAddTraits(isPicked ? .isSelected : [])
+  }
+
+  private func tag(_ text: Text, ink: Color, ground: Color) -> some View {
+    text
+      .font(Typography.scaled(10.5, .medium, relativeTo: .caption2))
+      .foregroundStyle(ink)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 1.5)
+      .background(ground, in: Capsule())
+      .fixedSize()
+  }
+
   private func candidateSubtitle(_ bot: BotView) -> String? {
     if let specs = bot.routing?.specialties, !specs.isEmpty {
       return specs.prefix(3).joined(separator: " · ")
@@ -1282,25 +1256,25 @@ struct BotReassignSheet: View {
   }
 
   private func submit() {
+    guard let selection, canSubmit else { return }
     submitting = true
     failure = nil
     let target: BotReassignTarget
-    let pickedName: String
+    let name: String
     switch selection {
     case .bot(let botId):
       target = .bot(botId: botId)
-      pickedName = host.bot(botId)?.name ?? botId
+      name = host.bot(botId)?.name ?? botId
     case .selfWork:
       target = .selfWork()
-      pickedName = assistantName
+      name = assistantName
     }
-    let trimmedPrompt = recoveryPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let params = BotReassignParams(
-      requestId: job.requestId,
-      handoffId: job.requestId == nil ? job.handoffId : nil,
+      requestId: job.handoffId == nil ? job.requestId : nil,
+      handoffId: job.handoffId,
       target: target,
-      rememberRule: rememberRule,
-      prompt: (needsPrompt && !trimmedPrompt.isEmpty) ? trimmedPrompt : nil
+      prompt: needsPrompt ? trimmedPrompt : nil,
+      rememberRule: rememberRule
     )
     Task {
       defer { submitting = false }
@@ -1308,17 +1282,69 @@ struct BotReassignSheet: View {
         let result = try await host.reassignBotWork(params)
         switch PersonalAgentHelpers.classifyReassignResult(result) {
         case .succeeded:
-          onReassigned(pickedName)
+          confirm(result, name: name)
           dismiss()
         case .needsPrompt:
-          needsPrompt = true
-          failure = nil
+          askedForPrompt = true
         case .noOpFailed:
           failure = String(localized: "Couldn’t reassign this task. Try again.", table: "Yuyu")
         }
       } catch {
-        failure = host.words(for: error)
+        failure = host.botWords(for: error)
       }
+    }
+  }
+
+  /// Says where the job went, with Undo to give it back to who had it.
+  private func confirm(_ result: BotReassignResult, name: String) {
+    let app = app
+    let message =
+      result.rememberedMemoryId == nil
+      ? String(localized: "Reassigned to \(name)", table: "Yuyu")
+      : String(localized: "Reassigned to \(name) and remembered for similar tasks", table: "Yuyu")
+    let previous: BotReassignTarget =
+      switch current {
+      case .bot(let botId): .bot(botId: botId)
+      case .selfWork:
+        .selfWork(
+          hostId: .some(job.workspace ? nil : job.targetHostId),
+          projectPath: .some(job.workspace ? nil : job.projectPath.nilIfEmpty))
+      }
+    guard let undo = PersonalAgentHelpers.undoReassignParams(result, previous: previous) else {
+      app.toast = Toast(message: message, action: String(localized: "OK")) {}
+      return
+    }
+    let host = host
+    let owner = job.originatingBotId
+    app.toast = Toast(message: message, action: nil) {
+      Task {
+        app.toast = Toast(
+          message: await Self.undo(undo, rememberedId: result.rememberedMemoryId, owner: owner, on: host),
+          action: String(localized: "OK")
+        ) {}
+      }
+    }
+  }
+
+  /// Gives the job back and forgets the rule this reassignment left; returns what to tell the user.
+  private static func undo(
+    _ params: BotReassignParams, rememberedId: String?, owner: String, on host: HostModel
+  ) async -> String {
+    let failed = String(
+      localized: "Could not undo reassignment — the current job was kept running.", table: "Yuyu")
+    do {
+      let result = try await host.reassignBotWork(params)
+      guard PersonalAgentHelpers.classifyReassignResult(result) == .succeeded else { return failed }
+      if let rememberedId {
+        try? await host.client.removeMemory(.bot(owner), id: rememberedId)
+      }
+      return String(localized: "Restored previous assignment.", table: "Yuyu")
+    } catch {
+      guard let error = error as? HostRequestError else { return host.words(for: error) ?? failed }
+      if let refusal = BotRefusal(error) { return refusal.words }
+      // Without an answer nobody knows whether the job went back.
+      return ["offline", "host_restarted", "timeout"].contains(error.code)
+        ? host.words(for: error) ?? failed : failed
     }
   }
 }
@@ -1330,7 +1356,7 @@ private struct BotSwitchComputerSheet: View {
   let job: BotRoutingReceiptCard.JobPresentation
 
   @Environment(\.dismiss) private var dismiss
-  @State private var moving = false
+  @State private var movingTo: BotHostTarget.ID?
   @State private var failure: String?
 
   private var targets: [BotHostTarget] {
@@ -1345,8 +1371,7 @@ private struct BotSwitchComputerSheet: View {
             Banner(tone: .bad, icon: .alertCircle) {
               Text(verbatim: failure).fixedSize(horizontal: false, vertical: true)
             }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
+            .formBareRow()
           }
         }
         Section {
@@ -1356,7 +1381,7 @@ private struct BotSwitchComputerSheet: View {
           } else {
             ForEach(targets) { target in
               Button {
-                move(to: target.hostId)
+                move(to: target)
               } label: {
                 HStack(spacing: 10) {
                   Image(icon: .computer).font(Typography.icon(16)).foregroundStyle(Palette.ink2)
@@ -1364,10 +1389,10 @@ private struct BotSwitchComputerSheet: View {
                     .font(Typography.scaled(15, .medium, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)
                   Spacer()
-                  if moving { ProgressView().controlSize(.small) }
+                  if movingTo == target.id { ProgressView().controlSize(.small) }
                 }
               }
-              .disabled(moving)
+              .disabled(movingTo != nil)
             }
           }
         } header: {
@@ -1379,7 +1404,7 @@ private struct BotSwitchComputerSheet: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }
+          Button("Cancel", image: .close) { dismiss() }
         }
       }
     }
@@ -1390,55 +1415,277 @@ private struct BotSwitchComputerSheet: View {
     }
   }
 
-  private func move(to hostId: String?) {
+  private func move(to target: BotHostTarget) {
     guard let reqId = job.requestId else { return }
-    moving = true
+    movingTo = target.id
     failure = nil
     Task {
-      defer { moving = false }
+      defer { movingTo = nil }
       do {
-        _ = try await host.moveBotRequest(requestId: reqId, hostId: hostId)
+        _ = try await host.moveBotRequest(requestId: reqId, hostId: target.hostId)
         dismiss()
       } catch {
-        failure = host.words(for: error)
+        failure = host.botWords(for: error)
       }
     }
   }
 }
 
-// MARK: - Deliverable Result Card
+// MARK: - What a Job Handed Back
+
+/// Which of a job's results can be reached now: they are on the Bot's computer or, where the job
+/// ran on another one, there.
+private struct DeliverableSource {
+  let host: HostModel
+  let app: AppModel
+
+  /// The other computer an item is on; nil on the Bot's own.
+  func otherHostId(_ hostId: String?) -> String? {
+    PersonalAgentHelpers.normalizedDeliverableSourceHostId(hostId, localHostId: host.id)
+  }
+
+  /// An artifact on another computer comes through the Bot's, so both have to be online.
+  func hasArtifact(on hostId: String?) -> Bool {
+    guard host.state.isConnected else { return false }
+    guard let id = otherHostId(hostId) else { return true }
+    return host.botTargets.first { $0.hostId == id }?.online ?? app.host(id)?.state.isConnected ?? true
+  }
+
+  /// The computer to read a workspace file from; nil while this device does not reach it. Unlike an
+  /// artifact, a file does not come through the Bot's computer.
+  func fileHost(_ hostId: String?) -> HostModel? {
+    let owner: HostModel? = if let id = otherHostId(hostId) { app.host(id) } else { host }
+    return owner?.state.isConnected == true ? owner : nil
+  }
+
+  func reaches(_ item: BotDeliverable) -> Bool {
+    switch item {
+    case .artifact(_, _, _, _, let hostId, _): hasArtifact(on: hostId)
+    case .file(_, _, _, _, let hostId): fileHost(hostId) != nil
+    case .codeChange, .other: false
+    }
+  }
+}
+
+/// The chat a job's work runs in, where this device has its computer.
+private func workChat(_ sessionId: String?, on targetHostId: String?, of host: HostModel, app: AppModel) -> SessionRef?
+{
+  guard let sessionId = sessionId?.nilIfEmpty else { return nil }
+  let target: HostModel? = if let targetHostId, targetHostId != host.id { app.host(targetHostId) } else { host }
+  return target.map { SessionRef(hostId: $0.id, sessionId: sessionId) }
+}
+
+/// A job's artifacts, files and code changes, each opening its viewer.
+private struct DeliverableList: View {
+  let items: [BotDeliverable]
+  /// The Bot whose workspace the files are in.
+  let ownerBotId: String
+  let model: SessionModel
+
+  private struct FilePreview: Identifiable {
+    let host: HostModel
+    let bot: BotView
+    let entry: BotWorkspaceEntry
+    var id: String { entry.path }
+  }
+
+  @Environment(AppModel.self) private var app
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
+  @State private var preview: FilePreview?
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    VStack(spacing: 0) {
+      ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+        if index > 0 {
+          Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 49)
+        }
+        row(item)
+      }
+    }
+    .background(Palette.subtle, in: shape)
+    .overlay { shape.strokeBorder(Palette.line, lineWidth: 0.5) }
+    .sheet(item: $preview) { preview in
+      NavigationStack {
+        BotSpaceFilePreview(host: preview.host, bot: preview.bot, entry: preview.entry)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+              Button("Close", image: .close) { self.preview = nil }
+            }
+          }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func row(_ item: BotDeliverable) -> some View {
+    let source = DeliverableSource(host: model.host, app: app)
+    switch item {
+    case .artifact(let artifactId, let version, let title, let type, let hostId, _):
+      let offline = !source.hasArtifact(on: hostId)
+      row(
+        icon: type.icon, ink: offline ? Palette.ink3 : Palette.primaryInk, name: title.nilIfEmpty ?? artifactId,
+        facts: "\(type.label) · v\(version)", offline: offline
+      ) {
+        let context = DeliverableArtifactContext(
+          sourceHostId: source.otherHostId(hostId),
+          sessionId: model.id,
+          assistantBotId: model.session?.bot?.botId ?? model.host.personalBotId ?? ownerBotId,
+          title: title,
+          version: version,
+          kind: type.artifactKind
+        )
+        app.open(.artifact(hostId: model.host.id, id: artifactId, sheet: nil, place: nil, deliverable: context))
+      }
+
+    case .file(let name, let relativePath, let bytes, _, let hostId):
+      let owner = model.host.bot(ownerBotId)
+      let fileHost = source.fileHost(hostId)
+      row(
+        icon: FileKind.icon(name), ink: fileHost == nil ? Palette.ink3 : Palette.ink2, name: name,
+        facts: bytes > 0 ? bytes.formatted(.byteCount(style: .file)) : nil, offline: fileHost == nil
+      ) {
+        guard let owner, let fileHost else { return }
+        preview = FilePreview(
+          host: fileHost, bot: owner,
+          entry: BotWorkspaceEntry(name: name, path: relativePath, kind: .file, size: bytes))
+      }
+      .disabled(owner == nil || fileHost == nil)
+
+    case .codeChange(let requestId):
+      let request = model.host.botRequests.first { $0.id == requestId }
+      let chat = workChat(request?.sessionId, on: request?.targetHostId, of: model.host, app: app)
+      row(
+        icon: .pr, ink: Palette.primaryInk, name: String(localized: "Code changes", table: "Yuyu"),
+        facts: request?.projectName.nilIfEmpty, offline: false
+      ) {
+        if let chat { app.open(chat, regular: splitCanDockColumns) }
+      }
+      .disabled(chat == nil)
+
+    case .other:
+      EmptyView()
+    }
+  }
+
+  private func row(
+    icon: ImageResource, ink: Color, name: String, facts: String?, offline: Bool, open: @escaping () -> Void
+  ) -> some View {
+    Button(action: open) {
+      HStack(spacing: 10) {
+        Image(icon: icon)
+          .font(Typography.icon(17))
+          .foregroundStyle(ink)
+          .frame(width: 28, height: 28)
+          .background(Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        VStack(alignment: .leading, spacing: 1.5) {
+          Text(verbatim: name)
+            .font(Typography.scaled(14, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .truncationMode(.middle)
+          if facts != nil || offline {
+            HStack(spacing: 5) {
+              if let facts {
+                Text(verbatim: facts).foregroundStyle(Palette.ink3)
+              }
+              if offline {
+                Text("Source computer offline", tableName: "Yuyu").foregroundStyle(Palette.warning)
+              }
+            }
+            .font(Typography.scaled(12, relativeTo: .caption))
+          }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Image(icon: .chevronRight)
+          .font(Typography.icon(12))
+          .foregroundStyle(Palette.faint)
+      }
+      .padding(.horizontal, 11)
+      .padding(.vertical, 7)
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+private enum FileKind {
+  static func icon(_ name: String) -> ImageResource {
+    switch (name as NSString).pathExtension.lowercased() {
+    case "pdf": .pdf
+    case "png", "jpg", "jpeg", "webp", "heic", "gif": .image
+    default: .file
+    }
+  }
+}
+
+private extension BotDeliverable.ArtifactType {
+  var icon: ImageResource {
+    switch self {
+    case .document: .doc
+    case .sheet: .table
+    case .slides: .slides
+    case .canvas: .board
+    case .page, .other: .web
+    }
+  }
+
+  var label: String {
+    switch self {
+    case .document: String(localized: "Document", table: "Yuyu")
+    case .sheet: String(localized: "Spreadsheet", table: "Yuyu")
+    case .slides: String(localized: "Slides", table: "Yuyu")
+    case .canvas: String(localized: "Canvas", table: "Yuyu")
+    case .page, .other: String(localized: "Page", table: "Yuyu")
+    }
+  }
+}
+
+private extension [BotDeliverable] {
+  /// Those this version can show.
+  var shown: [BotDeliverable] {
+    filter { if case .other = $0 { false } else { true } }
+  }
+}
+
+// MARK: - Result Card
 
 struct BotDeliverableCard: View {
   struct DataModel {
     let entryId: String
     let botId: String
-    let requestId: String?
-    let handoffId: String?
-    let fromBotId: String?
-    let fromBotName: String?
-    let fromBotAvatar: BotAvatar?
+    var requestId: String?
+    var handoffId: String?
+    var fromBotId: String?
+    var fromBotName: String?
+    var fromBotAvatar: BotAvatar?
     let title: String
-    let summary: String?
-    let tookMs: Double?
-    let failed: Bool
-    let error: String?
+    /// What it said, in Markdown; nil when it left no words of its own.
+    var summary: String?
+    var tookMs: Double?
+    var status = BotRequestStatus.delivered
+    /// Why it did not finish.
+    var failure: String?
     let deliverables: [BotDeliverable]
-    let loading: Bool
+    var loading = false
+    /// The job, to hand it to someone else when it did not finish.
+    var job: BotRoutingReceiptCard.JobPresentation?
   }
 
   let data: DataModel
   let model: SessionModel
 
-  @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var copiedSummary = false
   @State private var sendBackOpen = false
-  @State private var filePreviewEntry: BotWorkspaceEntry?
-  @State private var filePreviewBot: BotView?
-  @State private var busyRetry = false
+  @State private var reassigning: BotRoutingReceiptCard.JobPresentation?
+  @State private var retrying = false
   @State private var actionError: String?
 
   init(entry: BotDeliverablesEntry, model: SessionModel) {
+    let words = Self.words(entry.summary, failure: entry.failed ? BotJobWords.failure(entry.error) : nil)
     self.model = model
     self.data = DataModel(
       entryId: entry.id,
@@ -1449,44 +1696,43 @@ struct BotDeliverableCard: View {
       fromBotName: entry.fromBotName,
       fromBotAvatar: entry.fromBotAvatar,
       title: entry.title,
-      summary: entry.summary,
+      summary: words.summary,
       tookMs: entry.tookMs,
-      failed: entry.failed,
-      error: entry.error,
-      deliverables: entry.deliverables,
+      status: entry.failed ? .failed : .delivered,
+      failure: words.failure,
+      deliverables: entry.deliverables.shown,
       loading: entry.loading
     )
   }
 
   init(delivery entry: BotDeliveryEntry, model: SessionModel) {
+    let failed = entry.error?.nilIfEmpty != nil
+    let words = Self.words(entry.delivery.summary, failure: BotJobWords.failure(entry.error))
     self.model = model
     self.data = DataModel(
       entryId: entry.id,
       botId: entry.botId,
       requestId: entry.requestId,
-      handoffId: nil,
       fromBotId: entry.fromBotId,
       fromBotName: entry.fromBotName,
-      fromBotAvatar: nil,
       title: entry.title.isEmpty ? entry.projectName : entry.title,
-      summary: entry.delivery.summary.nilIfEmpty,
+      summary: words.summary,
       tookMs: entry.tookMs,
-      failed: entry.error?.nilIfEmpty != nil,
-      error: entry.error,
-      deliverables: entry.deliverables ?? [],
-      loading: false
+      status: failed ? .failed : .delivered,
+      failure: words.failure,
+      deliverables: (entry.deliverables ?? []).shown
     )
   }
 
   init(handoff: FromHandoff, entryId: String, model: SessionModel) {
-    self.model = model
-    let fallbackFiles = handoff.files?.map {
+    let files = handoff.files?.map {
       BotDeliverable.file(name: $0.name, relativePath: $0.path, bytes: Int64($0.bytes), mimeType: nil, hostId: nil)
     }
-    let items = PersonalAgentHelpers.resolveDeliverables(
-      authoritative: handoff.deliverables,
-      fallback: fallbackFiles
-    )
+    // The result only knows that it failed; the job behind it says whether it expired or was stopped.
+    let job =
+      handoff.status == .failed ? BotRoutingReceiptCard.JobPresentation(result: handoff, model: model) : nil
+    let words = Self.words(handoff.result, failure: job?.failure)
+    self.model = model
     self.data = DataModel(
       entryId: entryId,
       botId: model.session?.bot?.botId ?? handoff.botId,
@@ -1496,43 +1742,47 @@ struct BotDeliverableCard: View {
       fromBotName: handoff.name,
       fromBotAvatar: handoff.avatar,
       title: handoff.title,
-      summary: handoff.result,
+      summary: words.summary,
       tookMs: handoff.tookMs > 0 ? handoff.tookMs : nil,
-      failed: handoff.status == .failed,
-      error: handoff.status == .failed ? handoff.result : nil,
-      deliverables: items,
-      loading: false
+      status: job.map { $0.status == .delivered ? .failed : $0.status } ?? .delivered,
+      failure: words.failure,
+      deliverables: PersonalAgentHelpers.resolveDeliverables(
+        authoritative: handoff.deliverables, fallback: files
+      ).shown,
+      job: job
     )
   }
+
+  /// What the Bot said and why it did not finish, each only once. A result without words of the
+  /// Bot's own is a sentence the computer wrote about how the job ended, which the card says itself.
+  private static func words(_ result: String?, failure: String?) -> (summary: String?, failure: String?) {
+    let result = result?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    let own = result.flatMap { BotJobWords.failure($0) == $0 ? $0 : nil }
+    return (own, failure == own ? nil : failure)
+  }
+
+  private var finished: Bool { data.status == .delivered }
+
+  private var isEmpty: Bool { data.summary == nil && data.deliverables.isEmpty }
 
   private var isHighlighted: Bool {
     model.highlightedEntryId == data.entryId
   }
 
-  private var senderBot: BotView? {
-    if let fromId = data.fromBotId, let found = model.host.bot(fromId) { return found }
-    return model.host.bot(data.botId)
-  }
+  private var ownerBotId: String { data.fromBotId ?? data.botId }
+
+  private var sender: BotView? { model.host.bot(ownerBotId) ?? model.host.bot(data.botId) }
 
   private var senderName: String {
-    data.fromBotName?.nilIfEmpty ?? senderBot?.name ?? String(localized: "Assistant", table: "Yuyu")
-  }
-
-  private var senderAvatar: BotAvatar {
-    data.fromBotAvatar ?? senderBot?.avatar ?? .preset(preset: .fox, palette: .fox)
-  }
-
-  private var tookLabel: String? {
-    guard let ms = data.tookMs, ms >= 1000 else { return nil }
-    return String(localized: "took \(Elapsed.text(ms / 1000))", table: "Yuyu")
+    data.fromBotName?.nilIfEmpty ?? sender?.name ?? String(localized: "Bot")
   }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-    let borderColor: Color =
+    let border =
       if isHighlighted {
         Palette.control
-      } else if data.failed {
+      } else if data.status == .failed {
         Palette.dangerBorder
       } else {
         Palette.line
@@ -1542,7 +1792,7 @@ struct BotDeliverableCard: View {
       if data.loading {
         loadingSkeleton
       } else {
-        headerRow
+        header
 
         if !data.title.isEmpty {
           Text(verbatim: data.title)
@@ -1551,74 +1801,61 @@ struct BotDeliverableCard: View {
             .fixedSize(horizontal: false, vertical: true)
         }
 
-        if data.failed {
-          if let err = data.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
-            Text(verbatim: err)
-              .font(Typography.scaled(13.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.danger)
-              .fixedSize(horizontal: false, vertical: true)
+        if let failure = data.failure {
+          Text(verbatim: failure)
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(data.status == .failed ? Palette.danger : Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let summary = data.summary {
+          VStack(alignment: .leading, spacing: 6) {
+            MarkdownText(
+              markdown: summary, font: .system(size: 14.5), projectPath: model.folder, selectsText: false
+            )
+            .foregroundStyle(Palette.prose)
+            .fixedSize(horizontal: false, vertical: true)
+            copyButton(summary)
           }
-          if let reqId = data.requestId, data.handoffId == nil {
-            Button {
-              retry(reqId)
-            } label: {
-              if busyRetry {
-                ProgressView().controlSize(.mini)
-              } else {
-                Text("Try again", tableName: "Yuyu")
-              }
-            }
-            .buttonStyle(.secondary(.small))
-            .disabled(!model.host.state.isConnected || busyRetry)
-          }
+        } else if finished && isEmpty {
+          Text("It left no result.")
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+        }
+
+        if !data.deliverables.isEmpty {
+          DeliverableList(items: data.deliverables, ownerBotId: ownerBotId, model: model)
+        }
+
+        if finished {
+          finishedActions
         } else {
-          if let summary = data.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-              Text(verbatim: summary)
-                .font(Typography.scaled(14, relativeTo: .callout))
-                .foregroundStyle(Palette.ink2)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-              copySummaryButton(summary)
-            }
-          }
-
-          if !data.deliverables.isEmpty {
-            deliverablesList
-          }
-
-          actionBar
+          unfinishedActions
         }
       }
     }
     .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(Palette.card, in: shape)
     .overlay {
-      shape.strokeBorder(borderColor, lineWidth: isHighlighted ? 1.8 : 0.7)
+      shape.strokeBorder(border, lineWidth: isHighlighted ? 1.8 : 0.7)
     }
-    .shadow(color: isHighlighted ? Palette.control.opacity(0.14) : .black.opacity(0.03), radius: isHighlighted ? 10 : 5, y: 2)
+    .shadow(
+      color: isHighlighted ? Palette.control.opacity(0.14) : .black.opacity(0.03), radius: isHighlighted ? 10 : 5, y: 2
+    )
     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHighlighted)
     .sheet(isPresented: $sendBackOpen) {
       BotSendBackSheet(
         host: model.host,
         sessionId: model.id,
-        botId: data.fromBotId ?? data.botId,
+        botId: ownerBotId,
         title: data.title,
         deliverables: data.deliverables,
         summary: data.summary
       )
     }
-    .sheet(item: $filePreviewEntry) { entry in
-      if let previewBot = filePreviewBot ?? senderBot {
-        NavigationStack {
-          BotSpaceFilePreview(host: model.host, bot: previewBot, entry: entry)
-            .toolbar {
-              ToolbarItem(placement: .cancellationAction) {
-                Button("Close") { filePreviewEntry = nil }
-              }
-            }
-        }
-      }
+    .sheet(item: $reassigning) { job in
+      BotReassignSheet(host: model.host, job: job)
     }
     .failureAlert($actionError)
   }
@@ -1640,217 +1877,107 @@ struct BotDeliverableCard: View {
     .accessibilityLabel(Text("Preparing result…", tableName: "Yuyu"))
   }
 
-  private var headerRow: some View {
+  private var header: some View {
     HStack(spacing: 8) {
       BotAvatarView(
-        avatar: senderAvatar,
+        avatar: data.fromBotAvatar ?? sender?.avatar ?? .preset(preset: .fox, palette: .fox),
         size: 26,
         host: model.host,
-        botId: data.fromBotId ?? data.botId,
+        botId: ownerBotId,
         fallbackName: senderName,
         ground: Palette.card,
         showStatusDot: false
       )
       VStack(alignment: .leading, spacing: 1) {
-        HStack(spacing: 5) {
-          if data.failed {
+        if finished {
+          Text("\(senderName) returned", tableName: "Yuyu")
+            .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+        } else {
+          HStack(spacing: 5) {
             Text(verbatim: senderName)
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
-            Text("Didn’t finish", tableName: "Yuyu")
-              .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-              .foregroundStyle(Palette.dangerStrong)
-          } else {
-            Text("\(senderName) returned", tableName: "Yuyu")
-              .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
+            if let words = jobStateWords(data.status, stopped: data.job?.request?.startedAt != nil) {
+              Text(verbatim: words)
+                .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+                .foregroundStyle(data.status == .failed ? Palette.dangerStrong : Palette.ink3)
+                .layoutPriority(1)
+            }
           }
         }
-        .lineLimit(2)
-        if let tookLabel {
-          Text(verbatim: tookLabel)
+        if let ms = data.tookMs, ms >= 1000 {
+          Text("took \(Elapsed.text(ms / 1000))")
             .font(Typography.scaled(11.5, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
         }
       }
+      .lineLimit(1)
       Spacer(minLength: 0)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func copyButton(_ summary: String) -> some View {
+    Button {
+      UIPasteboard.general.string = MarkdownBlock.plainText(summary)
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      copiedSummary = true
+    } label: {
+      HStack(spacing: 4) {
+        Image(icon: copiedSummary ? .check : .copy).font(Typography.icon(12, .semibold))
+        if copiedSummary {
+          Text("Copied")
+        } else {
+          Text("Copy summary", tableName: "Yuyu")
+        }
+      }
+    }
+    .buttonStyle(CardLinkStyle(ink: copiedSummary ? Palette.success : Palette.primaryInk))
+    .task(id: copiedSummary) {
+      guard copiedSummary else { return }
+      try? await Task.sleep(for: .seconds(1.8))
+      if !Task.isCancelled { copiedSummary = false }
     }
   }
 
-  private var deliverablesList: some View {
-    VStack(spacing: 0) {
-      ForEach(Array(data.deliverables.enumerated()), id: \.element.id) { index, item in
-        if index > 0 {
-          Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 44)
-        }
-        deliverableRow(item)
-      }
+  private var finishedActions: some View {
+    AnswerPairLayout {
+      reviseButton
+      if !isEmpty { sendBackButton }
     }
-    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
-    }
+    .padding(.top, 2)
   }
 
   @ViewBuilder
-  private func deliverableRow(_ item: BotDeliverable) -> some View {
-    let sourceOffline = isSourceOffline(hostId: item.hostId)
-    switch item {
-    case .artifact(let artifactId, let version, let title, let artifactType, let hostId, _):
-      Button {
-        openArtifact(
-          artifactId: artifactId,
-          version: version,
-          title: title,
-          artifactType: artifactType,
-          sourceHostId: hostId
-        )
-      } label: {
-        HStack(spacing: 10) {
-          Image(icon: iconForArtifactType(artifactType))
-            .font(Typography.icon(17))
-            .foregroundStyle(sourceOffline ? Palette.ink3 : Palette.primaryInk)
-            .frame(width: 28, height: 28)
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-          VStack(alignment: .leading, spacing: 1.5) {
-            Text(verbatim: title.isEmpty ? artifactId : title)
-              .font(Typography.scaled(14, .medium, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
-            HStack(spacing: 5) {
-              Text(verbatim: "\(labelForArtifactType(artifactType)) · v\(version)")
-                .foregroundStyle(Palette.ink3)
-              if sourceOffline {
-                Text("Source computer offline", tableName: "Yuyu")
-                  .foregroundStyle(Palette.warning)
-              }
+  private var unfinishedActions: some View {
+    // Only work the assistant ran itself can be run again; a handed-off job goes to someone else.
+    let retryId = data.handoffId == nil ? data.requestId?.nilIfEmpty : nil
+    if retryId != nil || data.job?.canReassign == true {
+      AnswerPairLayout {
+        if let retryId {
+          Button {
+            retry(retryId)
+          } label: {
+            if retrying {
+              ProgressView().controlSize(.mini)
+            } else {
+              Text("Try again", tableName: "Yuyu")
             }
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .lineLimit(1)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          Image(icon: .chevronRight)
-            .font(Typography.icon(12))
-            .foregroundStyle(Palette.faint)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityElement(children: .combine)
-
-    case .file(let name, let relativePath, let bytes, _, let hostId):
-      Button {
-        openDeliverableFile(name: name, relativePath: relativePath, bytes: bytes, sourceHostId: hostId)
-      } label: {
-        HStack(spacing: 10) {
-          Image(icon: iconForFileName(name))
-            .font(Typography.icon(17))
-            .foregroundStyle(sourceOffline ? Palette.ink3 : Palette.ink2)
-            .frame(width: 28, height: 28)
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-          VStack(alignment: .leading, spacing: 1.5) {
-            Text(verbatim: name)
-              .font(Typography.scaled(14, .medium, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
-            HStack(spacing: 5) {
-              if bytes > 0 {
-                Text(verbatim: bytes.formatted(.byteCount(style: .file)))
-                  .foregroundStyle(Palette.ink3)
-              }
-              if sourceOffline {
-                Text("Source computer offline", tableName: "Yuyu")
-                  .foregroundStyle(Palette.warning)
-              }
-            }
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .lineLimit(1)
+        if let job = data.job, job.canReassign {
+          Button {
+            reassigning = job
+          } label: {
+            Text("Hand to another Bot", tableName: "Yuyu")
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          Image(icon: .chevronRight)
-            .font(Typography.icon(12))
-            .foregroundStyle(Palette.faint)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
-      .disabled(sourceOffline)
-      .accessibilityElement(children: .combine)
-
-    case .codeChange(let requestId):
-      if let live = model.host.botRequests.first(where: { $0.id == requestId }), let sid = live.sessionId {
-        Button {
-          let targetHost = live.targetHostId.flatMap { app.host($0) } ?? model.host
-          app.open(.session(SessionRef(hostId: targetHost.id, sessionId: sid)))
-        } label: {
-          HStack(spacing: 10) {
-            Image(icon: .pr)
-              .font(Typography.icon(16))
-              .foregroundStyle(Palette.primaryInk)
-              .frame(width: 28, height: 28)
-              .background(Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            Text("Code changes", tableName: "Yuyu")
-              .font(Typography.scaled(14, .medium, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Spacer()
-            Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
-          }
-          .padding(.horizontal, 11)
-          .padding(.vertical, 9)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-      }
-
-    case .other:
-      EmptyView()
+      .buttonStyle(.secondary(.regular, fill: true))
+      .disabled(!model.host.state.isConnected || retrying)
+      .padding(.top, 2)
     }
-  }
-
-  private func copySummaryButton(_ summary: String) -> some View {
-    Button {
-      UIPasteboard.general.string = summary
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
-      copiedSummary = true
-      Task {
-        try? await Task.sleep(for: .seconds(1.8))
-        copiedSummary = false
-      }
-    } label: {
-      HStack(spacing: 4) {
-        Image(icon: copiedSummary ? .check : .copy)
-          .font(Typography.icon(12, .semibold))
-        Group {
-          if copiedSummary {
-            Text("Copied", tableName: "Yuyu")
-          } else {
-            Text("Copy summary", tableName: "Yuyu")
-          }
-        }
-        .font(Typography.scaled(12, .medium, relativeTo: .caption))
-      }
-      .foregroundStyle(copiedSummary ? Palette.success : Palette.primaryInk)
-    }
-    .buttonStyle(.plain)
-  }
-
-  private var actionBar: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        reviseButton
-        sendBackButton
-      }
-      VStack(spacing: 8) {
-        sendBackButton
-        reviseButton
-      }
-    }
-    .padding(.top, 2)
   }
 
   private var reviseButton: some View {
@@ -1865,7 +1992,7 @@ struct BotDeliverableCard: View {
     } label: {
       HStack(spacing: 5) {
         Image(icon: .edit).font(Typography.icon(13))
-        Text("Ask to revise", tableName: "Yuyu").lineLimit(1)
+        Text("Ask for changes", tableName: "Yuyu").lineLimit(1)
       }
     }
     .buttonStyle(.secondary(.regular, fill: true))
@@ -1883,96 +2010,23 @@ struct BotDeliverableCard: View {
     .buttonStyle(.primary(.regular, fill: true))
   }
 
-  private func isSourceOffline(hostId: String?) -> Bool {
-    guard model.host.state.isConnected else { return true }
-    guard let hostId, !hostId.isEmpty, hostId != model.host.id else { return false }
-    if let paired = app.host(hostId) { return !paired.state.isConnected }
-    if let target = model.host.botTargets.first(where: { $0.hostId == hostId }) { return !target.online }
-    return false
-  }
-
-  private func openArtifact(
-    artifactId: String,
-    version: Int,
-    title: String,
-    artifactType: BotDeliverable.ArtifactType,
-    sourceHostId: String?
-  ) {
-    let normalizedSourceHostId = PersonalAgentHelpers.normalizedDeliverableSourceHostId(
-      sourceHostId, localHostId: model.host.id
-    )
-    let context = DeliverableArtifactContext(
-      sourceHostId: normalizedSourceHostId,
-      sessionId: model.id,
-      assistantBotId: model.session?.bot?.botId ?? model.host.personalBotId ?? data.botId,
-      title: title,
-      version: version,
-      kind: artifactType.artifactKind
-    )
-    app.open(
-      .artifact(
-        hostId: model.host.id,
-        id: artifactId,
-        sheet: nil,
-        place: nil,
-        deliverable: context
-      )
-    )
-  }
-
-  private func openDeliverableFile(name: String, relativePath: String, bytes: Int64, sourceHostId: String?) {
-    if let bot = senderBot {
-      filePreviewBot = bot
-      filePreviewEntry = BotWorkspaceEntry(name: name, path: relativePath, kind: .file, size: bytes)
-    } else {
-      sendBackOpen = true
-    }
-  }
-
   private func retry(_ requestId: String) {
-    busyRetry = true
+    retrying = true
     Task {
-      defer { busyRetry = false }
+      defer { retrying = false }
       do {
         _ = try await model.host.retryBotRequest(requestId)
       } catch {
-        actionError = model.host.words(for: error)
+        actionError = model.host.botWords(for: error)
       }
     }
-  }
-
-  private func iconForArtifactType(_ type: BotDeliverable.ArtifactType) -> ImageResource {
-    switch type {
-    case .document: .doc
-    case .sheet: .table
-    case .slides: .slides
-    case .canvas: .board
-    case .page, .other: .web
-    }
-  }
-
-  private func labelForArtifactType(_ type: BotDeliverable.ArtifactType) -> String {
-    switch type {
-    case .document: String(localized: "Document", table: "Yuyu")
-    case .sheet: String(localized: "Spreadsheet", table: "Yuyu")
-    case .slides: String(localized: "Slides", table: "Yuyu")
-    case .canvas: String(localized: "Canvas", table: "Yuyu")
-    case .page, .other: String(localized: "Page", table: "Yuyu")
-    }
-  }
-
-  private func iconForFileName(_ name: String) -> ImageResource {
-    let ext = (name as NSString).pathExtension.lowercased()
-    if ext == "pdf" { return .pdf }
-    if ["png", "jpg", "jpeg", "webp", "heic", "gif"].contains(ext) { return .image }
-    return .file
   }
 }
 
 // MARK: - Deliverable Artifact Context (for ArtifactViewer)
 
 /// Extra context carried on `AppRoute.artifact` when opening an artifact from a Bot deliverable
-/// card or completion push, enabling cross-project read-only loading and "Ask assistant to revise".
+/// card or completion push, enabling cross-project read-only loading and "Ask for changes".
 struct DeliverableArtifactContext: Hashable {
   var sourceHostId: String?
   var sessionId: String?
@@ -1992,38 +2046,35 @@ struct BotSendBackSheet: View {
   let deliverables: [BotDeliverable]
   let summary: String?
 
+  private enum Choice {
+    case files, pdf
+  }
+
+  private struct SharedFiles: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+  }
+
+  /// An artifact and the computer it is on, nil for the Bot's own.
+  private struct ArtifactRef {
+    let id: String
+    let version: Int
+    let title: String
+    let kind: ArtifactKind
+    let hostId: String?
+  }
+
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @State private var exporting = false
-  @State private var shareItems: [Any] = []
-  @State private var showActivitySheet = false
+  @State private var exporting: Choice?
+  @State private var sharing: SharedFiles?
   @State private var failure: String?
 
-  private func normalizedSourceHostId(_ rawHostId: String?) -> String? {
-    PersonalAgentHelpers.normalizedDeliverableSourceHostId(rawHostId, localHostId: host.id)
-  }
+  private var source: DeliverableSource { DeliverableSource(host: host, app: app) }
 
-  private func isSourceHostOffline(_ rawHostId: String?) -> Bool {
-    guard host.state.isConnected else { return true }
-    guard let remoteId = normalizedSourceHostId(rawHostId) else { return false }
-    if let paired = app.host(remoteId) { return !paired.state.isConnected }
-    if let target = host.botTargets.first(where: { $0.hostId == remoteId }) { return !target.online }
-    return false
-  }
-
-  private func isFileExportable(_ rawHostId: String?) -> Bool {
-    guard host.state.isConnected else { return false }
-    guard let remoteId = normalizedSourceHostId(rawHostId) else { return true }
-    // Workspace files on another computer require a direct online connection to that computer.
-    return app.host(remoteId)?.state.isConnected == true
-  }
-
-  private var trimmedSummary: String? {
-    summary?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-  }
-
-  private var hasAnyDeliverableFilesOrArtifacts: Bool {
-    deliverables.contains {
+  /// What can be sent as a file, wherever it is.
+  private var files: [BotDeliverable] {
+    deliverables.filter {
       switch $0 {
       case .artifact, .file: true
       case .codeChange, .other: false
@@ -2031,156 +2082,72 @@ struct BotSendBackSheet: View {
     }
   }
 
-  private var hasReachableExportableItems: Bool {
-    deliverables.contains {
-      switch $0 {
-      case .artifact(_, _, _, _, let sourceHostId, _):
-        return !isSourceHostOffline(sourceHostId)
-      case .file(_, _, _, _, let fileHostId):
-        return isFileExportable(fileHostId)
-      case .codeChange, .other:
-        return false
-      }
-    }
+  private var plainSummary: String? {
+    summary.map { MarkdownBlock.plainText($0) }?.nilIfEmpty
   }
 
-  private var hasOfflineRemoteDeliverables: Bool {
-    guard host.state.isConnected else { return false }
-    return deliverables.contains {
-      switch $0 {
-      case .artifact(_, _, _, _, let sourceHostId, _):
-        return normalizedSourceHostId(sourceHostId) != nil && isSourceHostOffline(sourceHostId)
-      case .file(_, _, _, _, let fileHostId):
-        return normalizedSourceHostId(fileHostId) != nil && !isFileExportable(fileHostId)
-      case .codeChange, .other:
-        return false
-      }
-    }
-  }
-
-  private var firstPdfCapableArtifact:
-    (artifactId: String, version: Int, title: String, kind: ArtifactKind, hostId: String?)?
-  {
-    for item in deliverables {
-      if case .artifact(let id, let version, let title, let type, let rawHostId, _) = item {
-        let kind = type.artifactKind
-        let remoteHostId = normalizedSourceHostId(rawHostId)
-        if isSourceHostOffline(remoteHostId) { continue }
-        // Remote typed artifacts do not support `artifacts.printPdf` proxy yet.
-        if remoteHostId != nil, kind == .document || kind == .slides || kind == .sheet {
-          continue
-        }
-        return (id, version, title, kind, remoteHostId)
+  /// The first artifact to send as a PDF, unless Share files sends just that.
+  private var pdf: ArtifactRef? {
+    let reachable = files.filter { source.reaches($0) }
+    for item in reachable {
+      guard let artifact = artifact(item) else { continue }
+      switch artifact.kind {
+      case .web, .canvas:
+        if reachable.count > 1 { return artifact }
+      case .document, .slides, .sheet:
+        // Another computer's cannot be printed through the Bot's.
+        if artifact.hostId == nil { return artifact }
       }
     }
     return nil
   }
 
   var body: some View {
+    let reachable = files.filter { source.reaches($0) }
+    let summary = plainSummary
     NavigationStack {
       Form {
-        if !host.state.isConnected {
+        if let notice = notice(allReachable: reachable.count == files.count) {
           Section {
-            Banner(tone: .warn, icon: .wifiOff) {
-              Text("Connect \(host.displayName) to export this deliverable.", tableName: "Yuyu")
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-          }
-        } else if hasOfflineRemoteDeliverables {
-          Section {
-            Banner(tone: .warn, icon: .wifiOff) {
-              Text(
-                "Some items are on another computer that is currently offline and can’t be exported right now.",
-                tableName: "Yuyu"
-              )
-              .fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-          }
-        }
-
-        if let failure {
-          Section {
-            Banner(tone: .bad, icon: .alertCircle) {
-              Text(verbatim: failure).fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
+            notice.formBareRow()
           }
         }
 
         Section {
-          if hasAnyDeliverableFilesOrArtifacts {
-            Button {
-              exportAllAndShare()
-            } label: {
-              HStack(spacing: 11) {
-                Image(icon: .share)
-                  .font(Typography.icon(17))
-                  .foregroundStyle(Palette.primaryInk)
-                  .frame(width: 28)
-                Text("Share files…", tableName: "Yuyu")
-                  .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
-                  .foregroundStyle(Palette.ink)
-                Spacer()
-                if exporting { ProgressView().controlSize(.small) }
-              }
+          if !files.isEmpty {
+            row(
+              icon: .share, ink: Palette.primaryInk, title: Text("Share files…", tableName: "Yuyu"),
+              detail: (reachable.isEmpty ? files : reachable).compactMap(fileName).formatted(.list(type: .and)),
+              busy: exporting == .files
+            ) {
+              export(.files) { try await shareAll(reachable) }
             }
-            .disabled(!hasReachableExportableItems || exporting)
+            .disabled(reachable.isEmpty || exporting != nil)
           }
 
-          if let summaryText = trimmedSummary {
-            Button {
-              UIPasteboard.general.string = summaryText
+          if let summary {
+            row(icon: .copy, title: Text("Copy summary", tableName: "Yuyu"), detail: summary) {
+              UIPasteboard.general.string = summary
               UINotificationFeedbackGenerator().notificationOccurred(.success)
               app.toast = Toast(
                 message: String(localized: "Copied summary", table: "Yuyu"),
                 action: String(localized: "OK")
               ) {}
               dismiss()
-            } label: {
-              HStack(spacing: 11) {
-                Image(icon: .copy)
-                  .font(Typography.icon(17))
-                  .foregroundStyle(Palette.ink2)
-                  .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                  Text("Copy summary", tableName: "Yuyu")
-                    .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
-                    .foregroundStyle(Palette.ink)
-                  Text(verbatim: summaryText)
-                    .font(Typography.scaled(12.5, relativeTo: .caption))
-                    .foregroundStyle(Palette.ink3)
-                    .lineLimit(2)
-                }
-                Spacer()
-              }
             }
           }
 
-          if let pdfArt = firstPdfCapableArtifact {
-            Button {
-              exportPdfAndShare(pdfArt)
-            } label: {
-              HStack(spacing: 11) {
-                Image(icon: .pdf)
-                  .font(Typography.icon(17))
-                  .foregroundStyle(Palette.ink2)
-                  .frame(width: 28)
-                Text("Send PDF only", tableName: "Yuyu")
-                  .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
-                  .foregroundStyle(Palette.ink)
-                Spacer()
-                if exporting { ProgressView().controlSize(.small) }
-              }
+          if let pdf {
+            row(
+              icon: .pdf, title: Text("Send PDF only", tableName: "Yuyu"), detail: pdf.title + ".pdf",
+              busy: exporting == .pdf
+            ) {
+              export(.pdf) { [try await printed(pdf)] }
             }
-            .disabled(!host.state.isConnected || exporting)
+            .disabled(exporting != nil)
           }
 
-          if !hasAnyDeliverableFilesOrArtifacts && trimmedSummary == nil {
+          if files.isEmpty && summary == nil {
             Text("Nothing to export yet", tableName: "Yuyu")
               .foregroundStyle(Palette.ink3)
           }
@@ -2195,168 +2162,158 @@ struct BotSendBackSheet: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Close") { dismiss() }
+          Button("Close", image: .close) { dismiss() }
         }
       }
-      .sheet(isPresented: $showActivitySheet) {
-        BotActivityShareSheet(items: shareItems)
+      .sheet(item: $sharing) { files in
+        BotActivityShareSheet(items: files.urls)
       }
     }
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
   }
 
-  private func exportAllAndShare() {
-    exporting = true
-    failure = nil
-    Task {
-      defer { exporting = false }
-      var urls: [URL] = []
-      var skippedOffline = false
-      do {
-        for item in deliverables {
-          switch item {
-          case .artifact(let id, let version, let artTitle, let type, let rawSourceHostId, _):
-            let remoteHostId = normalizedSourceHostId(rawSourceHostId)
-            if isSourceHostOffline(remoteHostId) {
-              skippedOffline = true
-              continue
-            }
-            let kind = type.artifactKind
-            if let url = try await exportArtifactFile(
-              id: id, version: version, title: artTitle, kind: kind, sourceHostId: remoteHostId)
-            {
-              urls.append(url)
-            }
-          case .file(let name, let relativePath, _, _, let rawFileHostId):
-            let remoteHostId = normalizedSourceHostId(rawFileHostId)
-            let fileHost: HostModel? =
-              if let remoteHostId {
-                app.host(remoteHostId).flatMap { $0.state.isConnected ? $0 : nil }
-              } else {
-                host.state.isConnected ? host : nil
-              }
-            guard let fileHost else {
-              skippedOffline = true
-              continue
-            }
-            let content = try await fileHost.botWorkspaceRead(botId, path: relativePath)
-            if !content.binary {
-              let url = try writeTempFile(data: Data(content.content.utf8), name: name)
-              urls.append(url)
-            } else if let workspacePath = content.workspacePath, !workspacePath.isEmpty {
-              let downloaded = try await fileHost.client.downloadFileToTemp(
-                path: relativePath, projectPath: workspacePath)
-              urls.append(downloaded.url)
-            }
-          case .codeChange, .other:
-            break
-          }
+  /// What went wrong, or what cannot be sent now.
+  private func notice(allReachable: Bool) -> Banner<Text>? {
+    if let failure {
+      return Banner(tone: .bad, icon: .alertCircle) { Text(verbatim: failure) }
+    }
+    if !files.isEmpty, !host.state.isConnected {
+      return Banner(tone: .warn, icon: .wifiOff) {
+        Text("Connect \(host.displayName) to export this deliverable.", tableName: "Yuyu")
+      }
+    }
+    if !allReachable {
+      return Banner(tone: .warn, icon: .wifiOff) {
+        Text(
+          "Some items are on another computer that is currently offline and can’t be exported right now.",
+          tableName: "Yuyu"
+        )
+      }
+    }
+    return nil
+  }
+
+  private func row(
+    icon: ImageResource, ink: Color = Palette.ink2, title: Text, detail: String, busy: Bool = false,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      HStack(spacing: 11) {
+        Image(icon: icon)
+          .font(Typography.icon(17))
+          .foregroundStyle(ink)
+          .frame(width: 28)
+        VStack(alignment: .leading, spacing: 2) {
+          title
+            .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+          Text(verbatim: detail)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
         }
-        var items: [Any] = urls
-        if let text = trimmedSummary {
-          items.append(text)
-        }
-        guard !items.isEmpty else {
-          failure =
-            skippedOffline
-            ? String(
-              localized: "Some items are on another computer that is currently offline and can’t be exported right now.",
-              table: "Yuyu"
-            )
-            : String(localized: "Nothing to export yet", table: "Yuyu")
-          return
-        }
-        shareItems = items
-        showActivitySheet = true
-      } catch {
-        failure = host.words(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if busy { ProgressView().controlSize(.small) }
       }
     }
   }
 
-  private func exportPdfAndShare(
-    _ art: (artifactId: String, version: Int, title: String, kind: ArtifactKind, hostId: String?)
-  ) {
-    exporting = true
-    failure = nil
-    let scope = PersonalAgentHelpers.deliverableRPCScope(
-      supportsPersonalAgent: host.supportsPersonalAgent,
-      sourceHostId: art.hostId,
-      sessionId: sessionId,
-      localHostId: host.id
-    )
-    Task {
-      defer { exporting = false }
-      do {
-        let data: Data
-        switch art.kind {
-        case .document, .slides, .sheet:
-          data = try await host.client.printArtifactPdf(art.artifactId, version: art.version)
-        case .web, .canvas:
-          let pdf = try await ArtifactPDF(
-            client: host.client, id: art.artifactId, version: art.version, title: art.title,
-            hostId: scope.hostId, sessionId: scope.sessionId
-          ).renderData()
-          data = pdf
-        }
-        let url = try ArtifactFiles.write(data, title: art.title, ext: "pdf")
-        shareItems = [url]
-        showActivitySheet = true
-      } catch {
-        failure = host.words(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
-      }
-    }
+  private func artifact(_ item: BotDeliverable) -> ArtifactRef? {
+    guard case .artifact(let id, let version, let title, let type, let hostId, _) = item else { return nil }
+    return ArtifactRef(
+      id: id, version: version, title: title.nilIfEmpty ?? id, kind: type.artifactKind,
+      hostId: source.otherHostId(hostId))
   }
 
-  private func exportArtifactFile(
-    id: String,
-    version: Int,
-    title: String,
-    kind: ArtifactKind,
-    sourceHostId: String?
-  ) async throws -> URL? {
-    let scope = PersonalAgentHelpers.deliverableRPCScope(
-      supportsPersonalAgent: host.supportsPersonalAgent,
-      sourceHostId: sourceHostId,
-      sessionId: sessionId,
-      localHostId: host.id
-    )
-    let preferredFormat: ArtifactExportFormat =
-      switch kind {
-      case .document: .word
-      case .slides: .powerPoint
-      case .sheet: .excel
-      case .web, .canvas: .pdf
-      }
+  private func fileName(_ item: BotDeliverable) -> String? {
+    if case .file(let name, _, _, _, _) = item { return name }
+    return artifact(item).map { $0.title + "." + format(of: $0.kind).fileExtension }
+  }
+
+  private func format(of kind: ArtifactKind) -> ArtifactExportFormat {
     switch kind {
+    case .document: .word
+    case .slides: .powerPoint
+    case .sheet: .excel
+    case .web, .canvas: .pdf
+    }
+  }
+
+  // MARK: Files to share
+
+  private func export(_ choice: Choice, _ files: @escaping () async throws -> [URL]) {
+    exporting = choice
+    failure = nil
+    Task {
+      defer { exporting = nil }
+      do {
+        sharing = SharedFiles(urls: try await files())
+      } catch {
+        failure =
+          host.botWords(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
+      }
+    }
+  }
+
+  private func shareAll(_ items: [BotDeliverable]) async throws -> [URL] {
+    var urls: [URL] = []
+    for item in items {
+      if let artifact = artifact(item) {
+        urls.append(try await exported(artifact))
+      } else if case .file(let name, let relativePath, _, _, let hostId) = item {
+        guard let fileHost = source.fileHost(hostId) else { throw ArtifactFiles.failure }
+        urls.append(try await downloaded(name: name, relativePath: relativePath, from: fileHost))
+      }
+    }
+    return urls
+  }
+
+  private func exported(_ artifact: ArtifactRef) async throws -> URL {
+    let format = format(of: artifact.kind)
+    guard format != .pdf else { return try await printed(artifact) }
+    let scope = scope(of: artifact)
+    let file = try await host.client.exportTypedArtifact(
+      artifact.id, version: artifact.version, kind: artifact.kind, format: format, title: artifact.title,
+      hostId: scope.hostId, sessionId: scope.sessionId)
+    return try ArtifactFiles.write(file.data, title: file.title, ext: file.fileExtension)
+  }
+
+  private func printed(_ artifact: ArtifactRef) async throws -> URL {
+    let data: Data
+    switch artifact.kind {
     case .document, .slides, .sheet:
-      let exported = try await host.client.exportTypedArtifact(
-        id,
-        version: version,
-        kind: kind,
-        format: preferredFormat,
-        title: title,
-        hostId: scope.hostId,
-        sessionId: scope.sessionId
-      )
-      return try ArtifactFiles.write(exported.data, title: exported.title, ext: exported.fileExtension)
+      data = try await host.client.printArtifactPdf(artifact.id, version: artifact.version)
     case .web, .canvas:
-      let data = try await ArtifactPDF(
-        client: host.client, id: id, version: version, title: title,
+      let scope = scope(of: artifact)
+      data = try await ArtifactPDF(
+        client: host.client, id: artifact.id, version: artifact.version, title: artifact.title,
         hostId: scope.hostId, sessionId: scope.sessionId
       ).renderData()
-      return try ArtifactFiles.write(data, title: title, ext: "pdf")
     }
+    return try ArtifactFiles.write(data, title: artifact.title, ext: "pdf")
   }
 
-  private func writeTempFile(data: Data, name: String) throws -> URL {
-    let safeName = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
-    let folder = FileManager.default.temporaryDirectory
-      .appending(path: "YuyuDeliverable-\(UUID().uuidString)", directoryHint: .isDirectory)
+  private func scope(of artifact: ArtifactRef) -> PersonalAgentHelpers.DeliverableRPCScope {
+    PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: host.supportsPersonalAgent, sourceHostId: artifact.hostId, sessionId: sessionId,
+      localHostId: host.id)
+  }
+
+  private func downloaded(name: String, relativePath: String, from fileHost: HostModel) async throws -> URL {
+    let file = try await fileHost.botWorkspaceRead(botId, path: relativePath)
+    if let folder = file.workspacePath?.nilIfEmpty {
+      // The file itself: the preview is cut at 512 KB and reads other encodings as UTF-8.
+      return try await fileHost.client.downloadFileToTemp(path: relativePath, projectPath: folder).url
+    }
+    guard !file.binary, !file.truncated else { throw ArtifactFiles.failure }
+    let name = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let url = folder.appending(path: safeName.isEmpty ? "file" : safeName)
-    try data.write(to: url, options: .atomic)
+    let url = folder.appending(path: name.nilIfEmpty ?? "file")
+    try Data(file.content.utf8).write(to: url, options: .atomic)
     return url
   }
 }
@@ -2374,4 +2331,51 @@ struct BotActivityShareSheet: UIViewControllerRepresentable {
 
 private extension String {
   var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// Two answers in equal halves while each fits its half, otherwise one under the other with the
+/// last, the main one, on top.
+struct AnswerPairLayout: Layout {
+  private static let spacing: CGFloat = 8
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+    let count = CGFloat(subviews.count)
+    let width = proposal.width ?? widest * count + Self.spacing * max(0, count - 1)
+    let heights = answerHeights(width: width, subviews)
+    guard halfWidth(of: width, subviews) == nil else {
+      return CGSize(width: width, height: heights.max() ?? 0)
+    }
+    return CGSize(width: width, height: heights.reduce(0, +) + Self.spacing * max(0, count - 1))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let heights = answerHeights(width: bounds.width, subviews)
+    if let half = halfWidth(of: bounds.width, subviews) {
+      for (index, view) in subviews.enumerated() {
+        view.place(
+          at: CGPoint(x: bounds.minX + CGFloat(index) * (half + Self.spacing), y: bounds.minY),
+          proposal: ProposedViewSize(width: half, height: bounds.height))
+      }
+    } else {
+      var top = bounds.minY
+      for (view, height) in zip(subviews, heights).reversed() {
+        view.place(
+          at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(width: bounds.width, height: height))
+        top += height + Self.spacing
+      }
+    }
+  }
+
+  /// The width of each half, or nil when an answer needs more.
+  private func halfWidth(of width: CGFloat, _ subviews: Subviews) -> CGFloat? {
+    let count = CGFloat(max(1, subviews.count))
+    let half = (width - Self.spacing * (count - 1)) / count
+    return subviews.allSatisfy { $0.sizeThatFits(.unspecified).width <= half } ? half : nil
+  }
+
+  private func answerHeights(width: CGFloat, _ subviews: Subviews) -> [CGFloat] {
+    let column = halfWidth(of: width, subviews) ?? width
+    return subviews.map { $0.sizeThatFits(ProposedViewSize(width: column, height: nil)).height }
+  }
 }

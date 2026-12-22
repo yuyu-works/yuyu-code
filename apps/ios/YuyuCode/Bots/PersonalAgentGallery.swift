@@ -7,12 +7,14 @@
   /// Debug-only fixture host and standalone stage runner for visually inspecting every
   /// Personal Agent Phase 1 (#408) screen and state on iOS Simulator:
   /// - `-KettuGallery personal-agent` with `-KettuPersonalStage`:
-  ///   `home` | `bots` | `chat-empty` | `chat-cards` | `reassign` | `send-back` | `artifact` | `settings` | `legacy`
-  /// Optional `-KettuPersonalOfflineQueue YES` stages a queued offline share banner.
+  ///   `home` | `bots` | `chat-empty` | `chat-cards` | `chat-states` | `chat-results` | `reassign` |
+  ///   `send-back` | `artifact` | `settings` | `legacy`
+  /// Optional `-KettuPersonalQueue`: shares waiting on this device, `offline` for a computer that is
+  /// offline, `failed` for one the computer refused, `several` for a mix.
   enum PersonalAgentGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "personal-agent" }
     static var stageName: String { UserDefaults.standard.string(forKey: "KettuPersonalStage") ?? "chat-cards" }
-    static var showOfflineQueue: Bool { UserDefaults.standard.bool(forKey: "KettuPersonalOfflineQueue") }
+    static var queue: String? { UserDefaults.standard.string(forKey: "KettuPersonalQueue") }
     static var isLegacyHost: Bool { stageName == "legacy" }
 
     static var isStandaloneSheet: Bool {
@@ -23,6 +25,7 @@
     nonisolated static let assistantBotId = "bot-yuyu"
     nonisolated static let writerBotId = "bot-writer"
     nonisolated static let analystBotId = "bot-analyst"
+    nonisolated static let opsBotId = "bot-ops"
     nonisolated static let chatSessionId = "s-personal-main"
     nonisolated static let emptyChatId = "chat-empty"
     nonisolated static let artifactId = "art_q4_summary"
@@ -31,7 +34,9 @@
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
       let features: Set<String> = isLegacyHost ? [ByteStreams.feature] : [ByteStreams.feature, personalAgentV1Feature]
-      let channel = PersonalAgentGalleryChannel(base: base, now: now, features: features)
+      let channel = PersonalAgentGalleryChannel(
+        base: base, now: now, features: features, jobs: PersonalAgentSampleJob.jobs(stage: stageName),
+        goesOffline: queue == "offline")
       let mac = HostModel(
         info: HostInfo(
           id: hostId,
@@ -48,17 +53,7 @@
     @MainActor
     static func stage(_ app: AppModel) {
       app.allHosts.forEach { $0.start() }
-      if showOfflineQueue {
-        app.pendingOfflineBotShares = [
-          PendingShare(
-            destination: .bot(hostId: hostId, botId: assistantBotId, botName: "Yuyu"),
-            text: "Forward this Q4 client thread and draft a concise response before 5 PM.",
-            files: [PendingShare.File(name: "client-notes.png", kind: .image)],
-            action: .sendNow,
-            queuedOffline: true
-          )
-        ]
-      }
+      if let queue { app.pendingOfflineBotShares = shares(queue) }
 
       switch stageName {
       case "home":
@@ -71,7 +66,7 @@
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: emptyChatId)))
         }
-      case "chat-cards":
+      case "chat-cards", "chat-states", "chat-results":
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: "main")))
         }
@@ -93,6 +88,25 @@
         }
       default:
         return
+      }
+    }
+
+    private static func shares(_ queue: String) -> [PendingShare] {
+      func share(_ text: String, _ status: PendingShare.DeliveryStatus, error: String? = nil, unsure: Bool? = nil)
+        -> PendingShare
+      {
+        PendingShare(
+          destination: .bot(hostId: hostId, botId: assistantBotId, botName: "My Assistant"), text: text, files: [],
+          action: .sendNow, queuedOffline: true, deliveryStatus: status, lastError: error, uncertainDelivery: unsure)
+      }
+      let waiting = share("Turn this group chat into to-dos, sorted by person", .queued)
+      let refused = share(
+        "Draft a reply to this client thread before 5 PM", .failed, error: BotRefusal.botPaused("My Assistant").words)
+      let unsure = share("Add these receipts to the travel report", .failed, unsure: true)
+      return switch queue {
+      case "failed": [refused]
+      case "several": [waiting, refused, unsure]
+      default: [waiting]
       }
     }
 
@@ -118,29 +132,14 @@
       Group {
         if let host = app.hosts.first {
           if stage == "reassign" {
-            let job = BotRoutingReceiptCard.JobPresentation(
-              id: "job-1",
-              requestId: "req-q4-1",
-              handoffId: "ho-q4-1",
-              originatingBotId: PersonalAgentGallery.assistantBotId,
-              toBotId: PersonalAgentGallery.writerBotId,
-              toBotName: "Writer",
-              title: "Draft Q4 client summary & deck",
-              hostName: "Mac Studio",
-              targetHostId: nil,
-              place: "reports",
-              workspace: false,
-              status: .running,
-              routingReason: "Matched writing & summary specialty",
-              sessionId: nil,
-              error: nil,
-              reassignedTo: nil,
-              grantLevel: .write,
-              scope: .standard,
-              summary: nil,
-              deliverables: []
-            )
-            BotReassignSheet(host: host, job: job) { _ in }
+            if case .botHandoff(let entry) = PersonalAgentSampleJob.summary.entry {
+              BotReassignSheet(
+                host: host,
+                job: BotRoutingReceiptCard.JobPresentation(
+                  handoff: entry, model: host.session(PersonalAgentGallery.chatSessionId)),
+                selection: .bot(PersonalAgentGallery.analystBotId)
+              )
+            }
           } else {
             BotSendBackSheet(
               host: host,
@@ -151,7 +150,7 @@
                 .artifact(
                   artifactId: PersonalAgentGallery.artifactId,
                   version: 2,
-                  title: "Q4 Client Summary.docx",
+                  title: "Q4 Client Summary",
                   artifactType: .document,
                   hostId: nil,
                   projectPath: "/Users/me/Work/reports"
@@ -164,7 +163,7 @@
                   hostId: nil
                 ),
               ],
-              summary: "Compiled the Q4 metrics, key risks, and next-quarter priorities into a shareable draft."
+              summary: PersonalAgentSampleJob.summary.result
             )
           }
         } else {
@@ -180,6 +179,7 @@
 
   private final class PersonalAgentGalleryChannel: HostChannel {
     private let base: [String: JSONValue]
+    private let jobs: [PersonalAgentSampleJob]
     private let state: Mutex<State>
     private let stream: AsyncStream<ChannelMessage>
     private let events: AsyncStream<ChannelMessage>.Continuation
@@ -192,15 +192,27 @@
       var routingMode: String
     }
 
-    init(base: [String: JSONValue], now: Double, features: Set<String>) {
+    init(
+      base: [String: JSONValue], now: Double, features: Set<String>, jobs: [PersonalAgentSampleJob],
+      goesOffline: Bool
+    ) {
       self.base = base
+      self.jobs = jobs
       let hasPersonal = features.contains(personalAgentV1Feature)
-      self.state = Mutex(Self.makeState(now: now, personalBotId: hasPersonal ? PersonalAgentGallery.assistantBotId : nil))
+      self.state = Mutex(
+        Self.makeState(
+          now: now, personalBotId: hasPersonal ? PersonalAgentGallery.assistantBotId : nil, jobs: jobs))
       let (stream, events) = AsyncStream<ChannelMessage>.makeStream(of: ChannelMessage.self)
       self.stream = stream
       self.events = events
       events.yield(.features(features))
       events.yield(.state(.connected))
+      if goesOffline {
+        Task {
+          try? await Task.sleep(for: .seconds(2))
+          events.yield(.state(.hostOffline(since: .now)))
+        }
+      }
     }
 
     func messages() -> AsyncStream<ChannelMessage> { stream }
@@ -233,7 +245,16 @@
           ]
         }
       case "bots.reassign":
-        return ["previousRequestId": params["requestId"] ?? .null]
+        var moved = jobs.first { $0.id == params["handoffId"]?.stringValue } ?? .summary
+        moved.status = "running"
+        if let botId = params["target"]?["botId"]?.stringValue,
+          let to = PersonalAgentSampleJob.workers.first(where: { $0.id == botId })
+        {
+          moved.to = to
+          return ["previousHandoffId": params["handoffId"] ?? .null, "handoff": moved.handoffView(now: now)]
+        }
+        moved.to = nil
+        return ["previousHandoffId": params["handoffId"] ?? .null, "request": moved.request(now: now)]
       case "bots.channelsList":
         return .array([])
       case "bots.listTargets":
@@ -264,7 +285,7 @@
       case "sessions.list":
         return .array(state.withLock { $0.sessions })
       case "sessions.open", "sessions.snapshot", "sessions.read":
-        return Self.sessionSnapshot(now: now)
+        return Self.sessionSnapshot(now: now, jobs: jobs)
       case "sessions.watch", "sessions.unwatch":
         return .null
       case "sessions.requests":
@@ -323,7 +344,10 @@
         return ["bytes": .bytes(Data(markdown.utf8))]
       case "artifacts.versions":
         return [
-          ["version": 2, "createdAt": .double(now - 180_000), "note": "Added Q4 highlights and next steps", "size": 620],
+          [
+            "version": 2, "createdAt": .double(now - 180_000), "note": "Added Q4 highlights and next steps",
+            "size": 620,
+          ],
           ["version": 1, "createdAt": .double(now - 3600_000), "note": "Initial draft", "size": 480],
         ]
       case "artifacts.comments", "artifacts.watch", "artifacts.unwatch":
@@ -335,11 +359,11 @@
       }
     }
 
-    private static func makeState(now: Double, personalBotId: String?) -> State {
+    private static func makeState(now: Double, personalBotId: String?, jobs: [PersonalAgentSampleJob]) -> State {
       let yuyuBot: JSONValue = [
         "id": .string(PersonalAgentGallery.assistantBotId),
-        "name": "Yuyu",
-        "handle": "yuyu",
+        "name": "My Assistant",
+        "handle": "me",
         "description": "Your daily assistant across computers and projects",
         "avatar": ["kind": "preset", "preset": "fox", "palette": "fox"],
         "agentId": "claude-code",
@@ -370,7 +394,8 @@
         "createdAt": .double(now - 86_400_000 * 14),
         "updatedAt": .double(now - 60_000),
         "lastActivityAt": .double(now - 60_000),
-        "roleMarkdown": "Handle day-to-day requests and route specialized work to the right helper.",
+        "handoffs": .array(jobs.filter { $0.to != nil }.map { $0.handoffView(now: now) }),
+        "roleMarkdown": "Handle day-to-day requests and hand specialized work to the right Bot.",
       ]
 
       let writerBot: JSONValue = [
@@ -410,31 +435,35 @@
         "lastActivityAt": .double(now - 180_000),
       ]
 
-      let reqDone: JSONValue = [
-        "id": "req-q4-1",
-        "botId": .string(PersonalAgentGallery.assistantBotId),
-        "title": "Summarize client thread and draft Q4 summary",
-        "targetHostName": "Mac Studio",
-        "projectName": "reports",
-        "status": "delivered",
-        "routingReason": "Matched docs & client summary specialty",
-        "level": "write",
-        "createdAt": .double(now - 240_000),
-        "updatedAt": .double(now - 120_000),
-      ]
-
-      let reqOffline: JSONValue = [
-        "id": "req-q4-2",
-        "botId": .string(PersonalAgentGallery.assistantBotId),
-        "title": "Pull Q4 revenue spreadsheet from Office Mac",
-        "targetHostId": "host-office",
-        "targetHostName": "Office Mac",
-        "projectName": "finance",
-        "status": "waiting_host",
-        "routingReason": "Finance files live on Office Mac",
-        "level": "read",
-        "createdAt": .double(now - 90_000),
-        "updatedAt": .double(now - 90_000),
+      let opsBot: JSONValue = [
+        "id": .string(PersonalAgentGallery.opsBotId),
+        "name": "Ops",
+        "handle": "ops",
+        "description": "Server errors, exports, and release checks",
+        "avatar": ["kind": "preset", "preset": "bear", "palette": "rose"],
+        "agentId": "claude-code",
+        "status": "idle",
+        "routing": [
+          "acceptAutoRoute": true,
+          "specialties": ["Errors", "Exports", "Releases"],
+          "examples": ["Find out why the export fails"],
+        ],
+        "mainSessionId": "s-ops-main",
+        "defaultChatId": "main",
+        "chats": [
+          [
+            "id": "main",
+            "kind": "main",
+            "sessionId": "s-ops-main",
+            "title": "Ops",
+            "archived": false,
+            "createdAt": .double(now - 7200_000),
+            "updatedAt": .double(now - 60_000),
+          ]
+        ],
+        "createdAt": .double(now - 86_400_000 * 5),
+        "updatedAt": .double(now - 180_000),
+        "lastActivityAt": .double(now - 180_000),
       ]
 
       let sessionSummary: JSONValue = [
@@ -452,22 +481,22 @@
         "bot": [
           "botId": .string(PersonalAgentGallery.assistantBotId),
           "role": "main",
-          "botName": "Yuyu",
-          "botHandle": "yuyu",
+          "botName": "My Assistant",
+          "botHandle": "me",
         ],
         "missing": false,
       ]
 
       return State(
-        bots: [writerBot, yuyuBot, analystBot],
-        requests: [reqDone, reqOffline],
+        bots: [writerBot, yuyuBot, analystBot, opsBot],
+        requests: jobs.map { $0.request(now: now) },
         sessions: [sessionSummary],
         personalBotId: personalBotId,
         routingMode: "auto"
       )
     }
 
-    private static func sessionSnapshot(now: Double) -> JSONValue {
+    private static func sessionSnapshot(now: Double, jobs: [PersonalAgentSampleJob]) -> JSONValue {
       let session: JSONValue = [
         "id": .string(PersonalAgentGallery.chatSessionId),
         "agentId": "claude-code",
@@ -479,8 +508,8 @@
         "bot": [
           "botId": .string(PersonalAgentGallery.assistantBotId),
           "role": "main",
-          "botName": "Yuyu",
-          "botHandle": "yuyu",
+          "botName": "My Assistant",
+          "botHandle": "me",
         ],
         "config": [],
         "commands": [],
@@ -490,81 +519,260 @@
         "updatedAt": .double(now - 60_000),
       ]
 
-      let entries: [JSONValue] = [
-        [
-          "id": "e-u1",
-          "kind": "user",
-          "content": [["type": "text", "text": "Summarize this client thread, draft the Q4 summary, and check the numbers on Office Mac."]],
-          "at": .double(now - 240_000),
-        ],
-        [
-          "id": "e-receipt-1",
-          "kind": "bot_receipt",
-          "botId": .string(PersonalAgentGallery.assistantBotId),
-          "jobs": [
-            [
-              "requestId": "req-q4-1",
-              "handoffId": "ho-q4-1",
-              "toBotId": .string(PersonalAgentGallery.writerBotId),
-              "toBotName": "Writer",
-              "title": "Summarize client thread and draft Q4 summary",
-              "targetHostName": "Mac Studio",
-              "projectName": "reports",
-              "routingReason": "Matched docs & client summary specialty",
-              "status": "delivered",
-            ],
-            [
-              "requestId": "req-q4-2",
-              "handoffId": "ho-q4-2",
-              "toBotId": .string(PersonalAgentGallery.analystBotId),
-              "toBotName": "Analyst",
-              "title": "Pull Q4 revenue spreadsheet from Office Mac",
-              "targetHostName": "Office Mac",
-              "targetHostId": "host-office",
-              "projectName": "finance",
-              "routingReason": "Finance files live on Office Mac",
-              "status": "waiting_host",
-            ],
-          ],
-        ],
-        [
-          "id": "e-deliv-1",
-          "kind": "bot_deliverables",
-          "botId": .string(PersonalAgentGallery.assistantBotId),
-          "requestId": "req-q4-1",
-          "handoffId": "ho-q4-1",
-          "fromBotId": .string(PersonalAgentGallery.writerBotId),
-          "fromBotName": "Writer",
-          "title": "Q4 Client Summary",
-          "summary": "Prepared a clean 1-page summary covering the 28% team growth, onboarding gains, and 3 follow-up actions ready to share with the client.",
-          "tookMs": 18_400,
-          "deliverables": [
-            [
-              "kind": "artifact",
-              "artifactId": .string(PersonalAgentGallery.artifactId),
-              "version": 2,
-              "title": "Q4 Client Summary.docx",
-              "artifactType": "document",
-              "hostId": .null,
-              "projectPath": "/Users/me/Work/reports",
-            ],
-            [
-              "kind": "file",
-              "name": "q4-metrics.pdf",
-              "relativePath": "out/q4-metrics.pdf",
-              "bytes": 428_500,
-              "mimeType": "application/pdf",
-              "hostId": .null,
-            ],
-          ],
-        ],
-      ]
-
       return [
         "session": session,
-        "entries": .array(entries),
+        "entries": .array(PersonalAgentSampleJob.entries(jobs, now: now)),
         "seq": 3,
       ]
+    }
+  }
+
+  /// A job as a computer tells of it. One handed to a Bot is a `bot_handoff` entry without
+  /// `dispatches`; its request names it in `source.handoffId`, and its result comes as a user message
+  /// with `from.handoff`. Work the assistant runs itself is a `bot_receipt`.
+  nonisolated private struct PersonalAgentSampleJob: Sendable {
+    struct Worker: Sendable {
+      let id: String
+      let name: String
+      let handle: String
+    }
+
+    let id: String
+    var to: Worker?
+    let title: String
+    var reason: String?
+    /// The request's status.
+    var status: String
+    /// What it waits for the user to allow.
+    var asks: String?
+    var hostId: String?
+    var hostName = "Mac Studio"
+    var project = "reports"
+    var result: String?
+    var error: String?
+    var files: [JSONValue] = []
+
+    // MARK: Samples
+
+    static let writer = Worker(id: PersonalAgentGallery.writerBotId, name: "Writer", handle: "writer")
+    static let analyst = Worker(id: PersonalAgentGallery.analystBotId, name: "Analyst", handle: "analyst")
+    static let ops = Worker(id: PersonalAgentGallery.opsBotId, name: "Ops", handle: "ops")
+    static let workers = [writer, analyst, ops]
+
+    static let summary = PersonalAgentSampleJob(
+      id: "ho-summary",
+      to: writer,
+      title: "Draft the Q4 client summary",
+      reason: "Writer does the client summaries",
+      status: "delivered",
+      result: """
+        One page, ready to share. **Active teams grew 28%** and onboarding went from 64% to 81%.
+
+        - Three follow-ups for the client are at the end
+        - The numbers behind it are in the PDF
+        """,
+      files: [
+        [
+          "kind": "artifact",
+          "artifactId": .string(PersonalAgentGallery.artifactId),
+          "version": 2,
+          "title": "Q4 Client Summary",
+          "artifactType": "document",
+          "hostId": .null,
+          "projectPath": "/Users/me/Work/reports",
+        ],
+        [
+          "kind": "file",
+          "name": "q4-metrics.pdf",
+          "relativePath": "out/q4-metrics.pdf",
+          "bytes": 428_500,
+          "mimeType": "application/pdf",
+          "hostId": .null,
+        ],
+      ]
+    )
+
+    static let revenue = PersonalAgentSampleJob(
+      id: "ho-revenue", to: analyst, title: "Get the Q4 revenue table", reason: "The finance files are on Office Mac",
+      status: "waiting_host", hostId: "host-office", hostName: "Office Mac", project: "finance")
+
+    static let export = PersonalAgentSampleJob(
+      id: "ho-export", to: ops, title: "Find out why the order export fails", reason: "Ops looks after exports",
+      status: "waiting_user", asks: "Run pnpm db:check", project: "shop")
+
+    static let prices = PersonalAgentSampleJob(
+      id: "ho-prices", to: writer, title: "Write the January price sheet", reason: "Writer has the last one",
+      status: "queued", project: "sales")
+
+    static let notes = PersonalAgentSampleJob(
+      id: "notes", title: "Sort the meeting notes into to-dos", status: "running", project: "notes")
+
+    static func jobs(stage: String) -> [PersonalAgentSampleJob] {
+      switch stage {
+      case "chat-states":
+        return [export, prices, notes]
+      case "chat-results":
+        var priced = prices
+        priced.status = "delivered"
+        priced.result = """
+          **200 units, $49,800 with tax.** Prices are those of the November agreement.
+
+          | Item | Units | Price |
+          | --- | --- | --- |
+          | Base station | 200 | $249 |
+
+          - Valid until **January 31**
+          - Delivery to the warehouse, see the [price list](https://example.com/prices)
+          """
+        var stopped = export
+        stopped.status = "failed"
+        stopped.error = "Stopped at the 60-minute time limit."
+        return [priced, stopped]
+      default:
+        return [summary, revenue]
+      }
+    }
+
+    static func entries(_ jobs: [PersonalAgentSampleJob], now: Double) -> [JSONValue] {
+      let ask = jobs.map(\.title).joined(separator: ". ") + "."
+      var entries: [JSONValue] = [
+        [
+          "id": "e-ask",
+          "kind": "user",
+          "content": [["type": "text", "text": .string(ask)]],
+          "at": .double(now - 240_000),
+        ]
+      ]
+      // Those still open follow each other, as they went out in one turn.
+      for job in jobs where job.result == nil && job.error == nil { entries.append(job.receipt()) }
+      for job in jobs where job.result != nil || job.error != nil {
+        entries.append(job.receipt())
+        entries.append(job.resultMessage(now: now))
+      }
+      return entries
+    }
+
+    // MARK: What the computer sends
+
+    private var ended: Bool { result != nil || error != nil }
+
+    var entry: ThreadEntry? { receipt().objectValue.map { ThreadEntry(json: $0) } }
+
+    /// Its card in the chat it was asked for in.
+    func receipt() -> JSONValue {
+      guard let to else {
+        let job: JSONObject = [
+          "requestId": .string("req-" + id),
+          "title": .string(title),
+          "agentId": "claude-code",
+          "targetHostId": .null,
+          "targetHostName": .string(hostName),
+          "projectName": .string(project),
+          "workspace": true,
+          "status": .string(status),
+        ]
+        return [
+          "id": .string("e-" + id),
+          "kind": "bot_receipt",
+          "botId": .string(PersonalAgentGallery.assistantBotId),
+          "jobs": [.object(job)],
+        ]
+      }
+      var entry: JSONObject = [
+        "id": .string("e-" + id),
+        "kind": "bot_handoff",
+        "handoffId": .string(id),
+        "botId": .string(to.id),
+        "botName": .string(to.name),
+        "botHandle": .string(to.handle),
+        "botSessionId": .null,
+        "prompt": .string(title),
+        "title": .string(title),
+        "status": .string(error != nil ? "failed" : ended ? "completed" : "sent"),
+        "fromBot": true,
+      ]
+      entry["summary"] = (result ?? error).map(JSONValue.string)
+      entry["routingReason"] = reason.map(JSONValue.string)
+      if !files.isEmpty { entry["deliverables"] = .array(files) }
+      place(&entry)
+      return .object(entry)
+    }
+
+    /// Its record with the assistant.
+    func handoffView(now: Double) -> JSONValue {
+      var view: JSONObject = [
+        "id": .string(id),
+        "fromBotId": .string(PersonalAgentGallery.assistantBotId),
+        "toBotId": .string(to?.id ?? PersonalAgentGallery.assistantBotId),
+        "fromSessionId": .string(PersonalAgentGallery.chatSessionId),
+        "entryId": .string("e-" + id),
+        "title": .string(title),
+        "status": .string(error != nil ? "failed" : ended ? "completed" : "running"),
+        "createdAt": .double(now - 200_000),
+      ]
+      view["summary"] = (result ?? error).map(JSONValue.string)
+      view["routingReason"] = reason.map(JSONValue.string)
+      if !files.isEmpty { view["deliverables"] = .array(files) }
+      place(&view)
+      return .object(view)
+    }
+
+    /// The work behind it.
+    func request(now: Double) -> JSONValue {
+      var source: JSONObject = ["kind": "main", "sessionId": .string(PersonalAgentGallery.chatSessionId)]
+      if to != nil {
+        source["kind"] = "handoff"
+        source["handoffId"] = .string(id)
+      }
+      var request: JSONObject = [
+        "id": .string("req-" + id),
+        "botId": .string(to?.id ?? PersonalAgentGallery.assistantBotId),
+        "title": .string(title),
+        "prompt": .string(title),
+        "source": .object(source),
+        "agentId": "claude-code",
+        "level": "write",
+        "status": .string(status),
+        "createdAt": .double(now - 200_000),
+        "updatedAt": .double(now - 60_000),
+      ]
+      request["waitingTitle"] = asks.map(JSONValue.string)
+      if asks != nil { request["escalatedSessionId"] = "s-ops-main" }
+      request["error"] = error.map(JSONValue.string)
+      place(&request)
+      return .object(request)
+    }
+
+    /// What came back.
+    private func resultMessage(now: Double) -> JSONValue {
+      let text = result ?? error ?? ""
+      var handoff: JSONObject = [
+        "id": .string(id),
+        "botId": .string(to?.id ?? ""),
+        "name": .string(to?.name ?? ""),
+        "title": .string(title),
+        "status": .string(error != nil ? "failed" : "completed"),
+        "result": .string(text),
+        "tookMs": error != nil ? 3_600_000 : 372_000,
+      ]
+      if !files.isEmpty { handoff["deliverables"] = .array(files) }
+      let sender: JSONObject = [
+        "sessionId": .string(to?.id ?? ""), "title": .string(to?.name ?? ""), "handoff": .object(handoff),
+      ]
+      return [
+        "id": .string("e-back-" + id),
+        "kind": "user",
+        "content": [["type": "text", "text": .string(text)]],
+        "from": .object(sender),
+        "at": .double(now - 90_000),
+      ]
+    }
+
+    private func place(_ object: inout JSONObject) {
+      object["targetHostId"] = hostId.map(JSONValue.string) ?? .null
+      object["targetHostName"] = .string(hostName)
+      object["projectPath"] = .string("/Users/me/Work/" + project)
+      object["projectName"] = .string(project)
     }
   }
 #endif

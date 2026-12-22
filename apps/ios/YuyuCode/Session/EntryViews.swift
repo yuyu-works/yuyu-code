@@ -30,8 +30,9 @@ struct ConversationItemView: View, Equatable {
       } else if let event = entry.kettuEvent {
         YuyuEventLine(entry: entry, event: event, model: model)
       } else if let handoff = entry.from?.handoff {
+        // A session that is no Bot's chat keeps the plain card, unless files came back.
         if model.host.supportsPersonalAgent,
-          (handoff.deliverables?.isEmpty == false || handoff.replySuggestion != nil)
+          (model.session?.bot ?? model.summary?.bot) != nil || handoff.deliverables?.isEmpty == false
         {
           BotDeliverableCard(handoff: handoff, entryId: entry.id, model: model)
         } else {

@@ -1068,19 +1068,11 @@ struct ArtifactViewer: View {
   // MARK: Personal Agent Bottom Bar
 
   private var personalAgentBottomBar: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        forwardArtifactButton
-        if let bot = targetAssistantBot {
-          reviseArtifactButton(bot: bot)
-        }
+    AnswerPairLayout {
+      if let bot = targetAssistantBot {
+        reviseArtifactButton(bot: bot)
       }
-      VStack(spacing: 8) {
-        if let bot = targetAssistantBot {
-          reviseArtifactButton(bot: bot)
-        }
-        forwardArtifactButton
-      }
+      forwardArtifactButton
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
@@ -1103,7 +1095,7 @@ struct ArtifactViewer: View {
     } label: {
       HStack(spacing: 6) {
         if forwarding {
-          ProgressView().controlSize(.small)
+          ProgressView().tint(Palette.onFill).controlSize(.small)
         } else {
           Image(icon: .share).font(Typography.icon(14, .semibold))
         }
@@ -1112,29 +1104,65 @@ struct ArtifactViewer: View {
       }
       .frame(maxWidth: .infinity)
     }
-    .buttonStyle(.secondary(.regular, fill: true))
+    .buttonStyle(.primary(.regular, fill: true))
     .disabled(forwarding || !host.state.isConnected)
     .contextMenu {
       switch kind {
       case .document:
-        Button { forwardArtifact(format: .word) } label: { Label("Export as Word…", image: .doc) }
-        Button { forwardArtifact(format: .markdown) } label: { Label("Export as Markdown…", image: .file) }
+        Button {
+          forwardArtifact(format: .word)
+        } label: {
+          Label("Export as Word…", image: .doc)
+        }
+        Button {
+          forwardArtifact(format: .markdown)
+        } label: {
+          Label("Export as Markdown…", image: .file)
+        }
         if !model.isRemoteDeliverable {
-          Button { forwardArtifact(format: .pdf) } label: { Label("Export as PDF…", image: .pdf) }
+          Button {
+            forwardArtifact(format: .pdf)
+          } label: {
+            Label("Export as PDF…", image: .pdf)
+          }
         }
       case .slides:
-        Button { forwardArtifact(format: .powerPoint) } label: { Label("Export as PowerPoint…", image: .slides) }
+        Button {
+          forwardArtifact(format: .powerPoint)
+        } label: {
+          Label("Export as PowerPoint…", image: .slides)
+        }
         if !model.isRemoteDeliverable {
-          Button { forwardArtifact(format: .pdf) } label: { Label("Export as PDF…", image: .pdf) }
+          Button {
+            forwardArtifact(format: .pdf)
+          } label: {
+            Label("Export as PDF…", image: .pdf)
+          }
         }
       case .sheet:
-        Button { forwardArtifact(format: .excel) } label: { Label("Export as Excel…", image: .table) }
-        Button { forwardArtifact(format: .csv) } label: { Label("Export as CSV…", image: .file) }
+        Button {
+          forwardArtifact(format: .excel)
+        } label: {
+          Label("Export as Excel…", image: .table)
+        }
+        Button {
+          forwardArtifact(format: .csv)
+        } label: {
+          Label("Export as CSV…", image: .file)
+        }
         if !model.isRemoteDeliverable {
-          Button { forwardArtifact(format: .pdf) } label: { Label("Export as PDF…", image: .pdf) }
+          Button {
+            forwardArtifact(format: .pdf)
+          } label: {
+            Label("Export as PDF…", image: .pdf)
+          }
         }
       case .web, .canvas:
-        Button { forwardArtifact(format: .pdf) } label: { Label("Export as PDF…", image: .pdf) }
+        Button {
+          forwardArtifact(format: .pdf)
+        } label: {
+          Label("Export as PDF…", image: .pdf)
+        }
       }
     }
   }
@@ -1156,12 +1184,12 @@ struct ArtifactViewer: View {
     } label: {
       HStack(spacing: 6) {
         Image(icon: .edit).font(Typography.icon(13.5, .semibold))
-        Text("Ask to revise", tableName: "Yuyu")
+        Text("Ask for changes", tableName: "Yuyu")
           .lineLimit(1)
       }
       .frame(maxWidth: .infinity)
     }
-    .buttonStyle(.primary(.regular, fill: true))
+    .buttonStyle(.secondary(.regular, fill: true))
     .disabled(!host.state.isConnected)
   }
 

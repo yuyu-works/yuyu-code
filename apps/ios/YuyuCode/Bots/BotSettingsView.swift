@@ -396,7 +396,7 @@ struct BotSettingsView: View {
           }
         )
       ) {
-        Text("Use as my Assistant", tableName: "Yuyu")
+        Text("Set as Personal Assistant", tableName: "Yuyu")
       }
       .disabled(!online)
 
@@ -423,23 +423,23 @@ struct BotSettingsView: View {
         .disabled(!online)
       }
     } header: {
-      Text("Assistant", tableName: "Yuyu")
+      Text("Personal Assistant", tableName: "Yuyu")
     } footer: {
       if isPersonal {
         if host.botRoutingMode == .auto {
           Text(
-            "When confident, your Assistant dispatches right away and shows a card you can reassign.",
+            "When confident, your Personal Assistant dispatches right away and shows a card you can reassign.",
             tableName: "Yuyu"
           )
         } else {
           Text(
-            "Your Assistant always confirms who should take the job before starting.",
+            "Your Personal Assistant always confirms who should take the job before starting.",
             tableName: "Yuyu"
           )
         }
       } else {
         Text(
-          "Your Assistant appears first in Bots and the iPhone Share Sheet, and can hand tasks off to your other Bots.",
+          "Your Personal Assistant appears first in Bots and the iPhone Share Sheet, and can hand tasks off to your other Bots.",
           tableName: "Yuyu"
         )
       }

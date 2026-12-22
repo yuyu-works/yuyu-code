@@ -75,8 +75,8 @@ struct HomeBotsStrip: View {
                     _ = try await item.host.setPersonalBot(removing ? nil : item.bot.id)
                     app.toast = Toast(
                       message: removing
-                        ? String(localized: "Assistant removed", table: "Yuyu")
-                        : String(localized: "\(item.bot.name) is now your Assistant", table: "Yuyu"),
+                        ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+                        : String(localized: "\(item.bot.name) is now your Personal Assistant", table: "Yuyu"),
                       action: String(localized: "OK")
                     ) {}
                   } catch {
@@ -659,6 +659,8 @@ private struct HomeBotsStripTile: View {
         .font(Typography.scaled(12.5, asks ? .medium : .regular, relativeTo: .caption))
         .foregroundStyle(asks ? Palette.att : Palette.ink2)
         .lineLimit(1)
+        .allowsTightening(true)
+        .minimumScaleFactor(0.8)
         .frame(maxWidth: 66)
     }
     .frame(width: 68)
@@ -1289,8 +1291,8 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
         let isPersonal = item.isPersonal
         let personalAction = UIAction(
           title: isPersonal
-            ? String(localized: "Remove as assistant", table: "Yuyu")
-            : String(localized: "Set as assistant", table: "Yuyu"),
+            ? String(localized: "Remove Personal Assistant role", table: "Yuyu")
+            : String(localized: "Set as Personal Assistant", table: "Yuyu"),
           image: UIImage(resource: isPersonal ? .star : .starFill),
           attributes: disabled
         ) { [weak self] _ in
