@@ -29,6 +29,7 @@ export interface DesktopStrings {
   permission: string;
   checking: string;
   opening: string;
+  reconnecting: string;
   disconnected: string;
   timeout: string;
   paused: string;
@@ -108,6 +109,7 @@ const EN_DESKTOP: DesktopStrings = {
   permission: 'On the computer, allow screen recording and accessibility for %s, then retry.',
   checking: 'Checking this computer…',
   opening: 'Connecting…',
+  reconnecting: 'Connection lost. Reconnecting…',
   disconnected: 'The desktop session ended. Check the connection and try again.',
   timeout: 'The computer did not send a picture in time. Check the display and try again.',
   paused: 'The session closed to protect your desktop. Reconnect when you’re ready.',
@@ -187,6 +189,7 @@ const ZH_DESKTOP: DesktopStrings = {
   permission: '请在电脑上允许 %s 录制屏幕和使用辅助功能，然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
+  reconnecting: '连接中断，正在重新连接…',
   disconnected: '远程桌面已断开，请检查连接后重试。',
   timeout: '未及时收到画面，请检查电脑显示器后重试。',
   paused: '为保护桌面隐私，会话已关闭。需要时可重新连接。',
