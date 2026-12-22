@@ -233,16 +233,9 @@ export interface GuidePromptOptions {
  * 注入 Agent 系统提示词的引导段：
  * - 支持内置 Skill 的 Agent 按开启的 `kettu-*` 技能名引导（同步剔除被组关闭或单关的 Skill）；
  * - 不加载 Skill 的 Agent 按开启的 `read_kettu_guide` 主题引导；
-<<<<<<< HEAD
  * - Omit the preview hint when browser navigation is disabled.
- * - 所有工具或网关后工具已清空时，同步省略多余的 MCP 服务器 / `call_kettu_tool` / `list_skills` 引导句。
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
- * - 关闭 `browser` 组或单关 `browser_navigate` 时自动省略末尾的网页预览验证建议句；
- * - 所有工具或网关后工具已清空时，同步省略多余的 MCP 服务器 / `call_kettu_tool` / `list_skills` 引导句。
-=======
- * - 关闭 `browser` 组或单关 `browser_navigate` 时自动省略末尾的网页预览验证建议句；
- * - 网关后没有工具时省略 `call_kettu_tool` 引导句；内置工具全部关闭时只返回 `DIAGRAM_HINT`。
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+ * - Without a tool behind the gateway the `call_kettu_tool` line is left out; with every built-in tool
+ *   off, only `DIAGRAM_HINT` is returned.
  */
 export function guidePrompt(
   flags: GuideFlags,
@@ -343,40 +336,16 @@ export function guidePrompt(
   const skillsHint = hasSkillsTool
     ? ` ${LIST_SKILLS} lists the skills the user installed for you.`
     : ''
-<<<<<<< HEAD
-  const head = !hasTools
-    ? baseIntro
-    : skills
-      ? list
-        ? `${intro}, and its yuyu-* skills say when and how to use them. Load the matching skill before you ${list}.`
-        : `${intro}.`
-      : list
-        ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
-        : `${intro}.${skillsHint}`
-  const updates =
-    'Tell the user what you are doing in plain language without naming skills, tools or the MCP server.'
-  return [head, updates, reach, check, diagrams].filter(Boolean).join(' ')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const head = !hasTools
-    ? baseIntro
-    : skills
-      ? list
-        ? `${intro}, and its kettu-* skills say when and how to use them. Load the matching skill before you ${list}.`
-        : `${intro}.`
-      : list
-        ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
-        : `${intro}.${skillsHint}`
-  return [head, reach, check, diagrams].filter(Boolean).join(' ')
-=======
   const head = skills
     ? list
-      ? `${intro}, and its kettu-* skills say when and how to use them. Load the matching skill before you ${list}.`
+      ? `${intro}, and its yuyu-* skills say when and how to use them. Load the matching skill before you ${list}.`
       : `${intro}.`
     : list
       ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
       : `${intro}.${skillsHint}`
-  return [head, reach, check, diagrams].filter(Boolean).join(' ')
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const updates =
+    'Tell the user what you are doing in plain language without naming skills, tools or the MCP server.'
+  return [head, updates, reach, check, diagrams].filter(Boolean).join(' ')
 }
 
 /** 分级列表折叠在网关后面的能力组清单（仅包含当前有效启用的分组）。 */
@@ -565,8 +534,8 @@ export function serviceInstructions(
       ? `${rules} ${GUIDE_TOOL} explains each part by topic; read the topic before you first use a part.`
       : rules,
     ...fileAccess,
-    "Kettu's cards: none in Full access; in Auto only public publish/delete, file uploads, repo " +
-      'MCP/hooks, risky SSH.',
+    "Kettu's cards ask even in Full access for: publishing or removing a listing, deleting a Bot or " +
+      'Routine, sensitive settings, approving a workflow, repo MCP/hooks, production or risky SSH.',
     ...(artifactsOn
       ? [
           `${artifacts}${topicSuffix('artifacts', ' Topic artifacts; files, canvas and runtime go into detail.')}`,
@@ -614,80 +583,40 @@ export function serviceInstructions(
       ? [
           (flags.extensions && flags.market
             ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
-<<<<<<< HEAD
               'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
               'ask outside owner-direct Full access); marketplace_* publishes only when asked.'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-              'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-              'always ask); marketplace_* publishes only when asked.'
-=======
-              'install_extension and switch_extension act only when asked (below Auto, sensitive plugins/' +
-              'external sources ask); marketplace_* publishes only when asked.'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
             : flags.extensions
               ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
-<<<<<<< HEAD
                 'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
                 'ask outside owner-direct Full access).'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-                'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-                'always ask).'
-=======
-                'install_extension and switch_extension act only when asked (below Auto, sensitive plugins/' +
-                'external sources ask).'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
-                'Marketplace only when asked (a card below Auto, and for public ones in Auto).') +
+                'Marketplace only when asked, always waiting for a card.') +
             topicSuffix('marketplace'),
         ]
       : []),
     ...(isGuideGroupEnabled('settings', flags)
       ? [
           "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
-<<<<<<< HEAD
             `only when asked (sensitive changes require confirmation even in Full access).${topicSuffix('settings')}`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            `only when asked (sensitive rows or Strict permissions ask in a card).${topicSuffix('settings')}`,
-=======
-            `only when asked (below Auto, sensitive rows ask in a card).${topicSuffix('settings')}`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ]
       : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
           'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
-<<<<<<< HEAD
             `delete_routine and run_routine act only when asked (deletion always requires confirmation).${topicSuffix('routines')}`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            `delete_routine and run_routine act only when asked (delete or Strict permissions asks).${topicSuffix('routines')}`,
-=======
-            `delete_routine and run_routine act only when asked (below Auto, delete asks).${topicSuffix('routines')}`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ]
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
           "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
-<<<<<<< HEAD
             `add_mcp_server asks outside owner-direct Full access and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            `add_mcp_server always asks and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
-=======
-            `add_mcp_server and switch_mcp_servers act only when asked (below Auto, adding asks).${topicSuffix('mcp')}`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
           'Bots: list_bots, get_bot, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
             'cross-computer Bots; create_bot, update_bot and delete_bot act only when asked ' +
-<<<<<<< HEAD
             `(deletion always requires confirmation).${topicSuffix('bots')}`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            `(delete or Strict permissions asks in a card).${topicSuffix('bots')}`,
-=======
-            `(below Auto, delete asks in a card).${topicSuffix('bots')}`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ]
       : []),
     ...reach,
