@@ -177,8 +177,8 @@ import com.anzhiyu.yuyucode.kit.client.renameAgent
 import com.anzhiyu.yuyucode.kit.client.renameDevice
 import com.anzhiyu.yuyucode.kit.remote.isAgentNameTooLong
 import com.anzhiyu.yuyucode.kit.remote.normalizedAgentName
-import com.anzhiyu.yuyucode.kit.client.retryAgent
 import com.anzhiyu.yuyucode.kit.client.retryDirect
+import com.anzhiyu.yuyucode.kit.client.retryFailed
 import com.anzhiyu.yuyucode.kit.client.retryRelay
 import com.anzhiyu.yuyucode.kit.client.saveMemory
 import com.anzhiyu.yuyucode.kit.client.setAgentBinary
@@ -505,6 +505,7 @@ private fun AgentSummaryRow(
     val statusText = when {
         agent.disabled == true -> YuyuStrings.t("Disabled")
         agent.task?.state == "running" -> if (agent.task?.kind == "install") YuyuStrings.t("Installing…") else YuyuStrings.t("Updating…")
+        agent.isBroken -> YuyuStrings.t("Can't run")
         !agent.listedInstalled -> YuyuStrings.t("Not installed")
         officialDisabled && boundProviderNames.isNotEmpty() -> boundProviderNames.joinToString(" · ")
         officialDisabled -> YuyuStrings.t("No sources")
@@ -588,7 +589,7 @@ private fun AgentSummaryRow(
             )
         } else if (!agent.listedInstalled) {
             YuyuTag(
-                text = YuyuStrings.t("Install"),
+                text = if (agent.canReinstall) YuyuStrings.t("Reinstall") else YuyuStrings.t("Install"),
                 color = colors.warning,
                 background = colors.warningTint,
             )
@@ -797,7 +798,8 @@ private fun HostHarnessesManagePage(
     LaunchedEffect(host.id) { reload() }
 
     // 若存在正在安装或更新中的 Harness，每 1.5 秒自动轮询进度日志行
-    val hasRunningTask = remember(agents) { agents.any { it.task?.state == "running" } }
+    // An install started here answers only once it ends, so its progress is read meanwhile too.
+    val hasRunningTask = remember(agents) { agents.any { it.task?.state == "running" } } || busyIds.isNotEmpty()
     LaunchedEffect(host.id, hasRunningTask) {
         if (!hasRunningTask) return@LaunchedEffect
         while (isActive) {
@@ -817,7 +819,10 @@ private fun HostHarnessesManagePage(
                     reload()
                     host.refreshAll()
                 }
-                .onFailure { error = it.message ?: YuyuStrings.t("Action failed") }
+                .onFailure {
+                    error = it.message ?: YuyuStrings.t("Action failed")
+                    reload()
+                }
             busyIds = busyIds - agentId
         }
     }
@@ -933,7 +938,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
                             onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryAgent(agent.id) } },
+                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
                             onToggleSkip = {
                                 runHarnessAction(agent.id) {
                                     if (agent.updateSkipped == true) host.client.unskipAgentUpdate(agent.id)
@@ -968,7 +973,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = { runHarnessAction(agent.id) { host.client.updateProgram(agent.id) } },
                             onReinstall = { runHarnessAction(agent.id) { host.client.reinstallHarness(agent.id) } },
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryAgent(agent.id) } },
+                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
                             onToggleSkip = {},
                             onUninstall = {
                                 uninstallRemoveProgram = false
@@ -989,12 +994,13 @@ private fun HostHarnessesManagePage(
                             busy = agent.id in busyIds,
                             onToggleAutoUpdate = {},
                             onInstall = {
+                                // Another way would leave the program that does not run in place.
                                 val methods = agent.installMethods.orEmpty().filter { it.available }
-                                if (methods.size > 1) {
+                                if (methods.size > 1 && !agent.canReinstall) {
                                     installMethodTarget = agent
                                 } else {
                                     runHarnessAction(agent.id) {
-                                        host.client.installAgent(agent.id, methods.firstOrNull()?.id)
+                                        host.client.installAgent(agent.id, agent.installMethod)
                                     }
                                 }
                             },
@@ -1002,7 +1008,7 @@ private fun HostHarnessesManagePage(
                             onUpdateCli = {},
                             onReinstall = {},
                             onCancel = { runHarnessAction(agent.id) { host.client.cancelAgentTask(agent.id) } },
-                            onRetry = { runHarnessAction(agent.id) { host.client.retryAgent(agent.id) } },
+                            onRetry = { runHarnessAction(agent.id) { host.client.retryFailed(agent) } },
                             onToggleSkip = {},
                             onUninstall = {},
                             onOpenDetail = {
@@ -1187,10 +1193,11 @@ private fun HarnessItemCard(
                 }.joinToString(" · ")
                 if (info.isNotEmpty()) {
                     Text(text = info, style = YuyuType.facts, color = colors.ink3)
-                } else if (agent.uninstalled != true && !agent.shownDetail.isNullOrBlank()) {
+                } else if (agent.uninstalled != true && !agent.isBroken && !agent.shownDetail.isNullOrBlank()) {
                     // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
                     Text(text = agent.shownDetail!!, style = YuyuType.facts, color = colors.ink3, maxLines = 2)
                 }
+                BrokenReason(agent, maxLines = 4)
             }
             if (isRunning) {
                 DotMatrix(size = 16.dp, color = colors.control)
@@ -1199,6 +1206,12 @@ private fun HarnessItemCard(
                     text = YuyuStrings.t("Installed"),
                     color = colors.success,
                     background = colors.successTint,
+                )
+            } else if (agent.isBroken) {
+                YuyuTag(
+                    text = YuyuStrings.t("Can't run"),
+                    color = colors.dangerStrong,
+                    background = colors.dangerTint,
                 )
             } else {
                 YuyuTag(
@@ -1288,7 +1301,6 @@ private fun HarnessItemCard(
                         text = YuyuStrings.t("Cancel"),
                         style = YuyuButtonStyle.Danger,
                         compact = true,
-                        enabled = !busy,
                         onClick = onCancel,
                     )
                 }
@@ -1316,7 +1328,11 @@ private fun HarnessItemCard(
                 }
                 !agent.listedInstalled -> {
                     YuyuButton(
-                        text = if (busy) YuyuStrings.t("Starting…") else YuyuStrings.t("Install"),
+                        text = when {
+                            busy -> YuyuStrings.t("Starting…")
+                            agent.canReinstall -> YuyuStrings.t("Reinstall")
+                            else -> YuyuStrings.t("Install")
+                        },
                         icon = YuyuIcon.Download,
                         compact = true,
                         enabled = !busy,
@@ -1368,6 +1384,20 @@ private fun HarnessItemCard(
             }
         }
     }
+}
+
+/** Why the program on the computer does not run, in the computer's words; nothing for any other state. */
+@Composable
+private fun BrokenReason(agent: AgentStatus, maxLines: Int = Int.MAX_VALUE) {
+    val reason = agent.shownDetail
+    if (!agent.isBroken || reason.isNullOrBlank()) return
+    Text(
+        text = reason,
+        style = YuyuType.facts,
+        color = Palette.colors.dangerStrong,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /**
@@ -1422,7 +1452,17 @@ fun HarnessDetailScreen(
         allAgents.filter { (it.harnessId ?: it.id) == harnessKey && it.registered != false }
     }
     val hasTask = harness?.task != null || harness?.state == "installing"
+    val isRunning = harness?.task?.state == "running" || harness?.state == "installing"
     val autoUpdate = settings?.agents?.get(harnessKey)?.autoUpdate ?: true
+
+    // An install answers only once it ends, so its progress and the way to its log are read meanwhile.
+    LaunchedEffect(host.id, isRunning || busy) {
+        if (!isRunning && !busy) return@LaunchedEffect
+        while (isActive) {
+            delay(1500L)
+            runCatching { allAgents = host.client.agents() }
+        }
+    }
 
     fun runAction(block: suspend () -> Unit) {
         busy = true
@@ -1433,7 +1473,10 @@ fun HarnessDetailScreen(
                     reload()
                     host.refreshAll()
                 }
-                .onFailure { error = it.message ?: YuyuStrings.t("Action failed") }
+                .onFailure {
+                    error = it.message ?: YuyuStrings.t("Action failed")
+                    reload()
+                }
             busy = false
         }
     }
@@ -1507,11 +1550,13 @@ fun HarnessDetailScreen(
                                     harness.version?.let { add("v$it") }
                                     harness.cli?.installed?.version?.let { add("CLI $it") }
                                     if (harness.listedInstalled) add(YuyuStrings.t("Installed"))
+                                    else if (harness.isBroken) add(YuyuStrings.t("Can't run"))
                                     else add(YuyuStrings.t("Not installed"))
                                 }.joinToString(" · ")
                                 Text(text = meta, style = YuyuType.facts, color = colors.ink3)
+                                BrokenReason(harness)
                             }
-                            if (harness.task?.state == "running" || harness.state == "installing") {
+                            if (isRunning) {
                                 DotMatrix(size = 16.dp, color = colors.control)
                             }
                         }
@@ -1584,13 +1629,16 @@ fun HarnessDetailScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!harness.listedInstalled) {
                                 YuyuButton(
-                                    text = YuyuStrings.t("Install"),
+                                    text = when {
+                                        busy && !isRunning -> YuyuStrings.t("Starting…")
+                                        harness.canReinstall -> YuyuStrings.t("Reinstall")
+                                        else -> YuyuStrings.t("Install")
+                                    },
                                     icon = YuyuIcon.Download,
                                     compact = true,
-                                    enabled = !busy,
+                                    enabled = !busy && !isRunning,
                                     onClick = {
-                                        val method = harness.installMethods.orEmpty().firstOrNull { it.available }?.id
-                                        runAction { host.client.installAgent(harness.id, method) }
+                                        runAction { host.client.installAgent(harness.id, harness.installMethod) }
                                     },
                                 )
                             } else {
@@ -1643,7 +1691,8 @@ fun HarnessDetailScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(text = ag.name, style = YuyuType.rowTitle, color = colors.ink)
                                         Text(
-                                            text = ag.account?.label ?: localizedAgentState(ag.state),
+                                            text = if (ag.isBroken) YuyuStrings.t("Can't run")
+                                            else ag.account?.label ?: localizedAgentState(ag.state),
                                             style = YuyuType.facts,
                                             color = colors.ink3,
                                             maxLines = 1,
@@ -1749,11 +1798,13 @@ fun HarnessLogScreen(
         mutableStateOf(hostUi.agents.firstOrNull { it.id == harnessId })
     }
     var busy by remember { mutableStateOf(false) }
+    var cancelling by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
     var lastKind by remember { mutableStateOf(harness?.task?.kind) }
 
-    LaunchedEffect(host.id, harnessId) {
+    // Retry answers only once the install it sends again ends, so its progress is read meanwhile.
+    LaunchedEffect(host.id, harnessId, busy) {
         while (isActive) {
             runCatching {
                 val found = host.client.agents().firstOrNull { it.id == harnessId }
@@ -1763,7 +1814,7 @@ fun HarnessLogScreen(
                 }
             }
             val stillRunning = harness?.task?.state == "running" || harness?.state == "installing"
-            if (!stillRunning) break
+            if (!stillRunning && !busy) break
             delay(1500L)
         }
     }
@@ -1887,15 +1938,15 @@ fun HarnessLogScreen(
                             text = if (isUpdate) YuyuStrings.t("Cancel update") else YuyuStrings.t("Cancel install"),
                             style = YuyuButtonStyle.Danger,
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
+                            enabled = !cancelling,
                             onClick = {
-                                busy = true
+                                cancelling = true
                                 scope.launch {
                                     runCatching {
                                         host.client.cancelAgentTask(harnessId)
                                         onBack()
                                     }.onFailure { error = it.message }
-                                    busy = false
+                                    cancelling = false
                                 }
                             },
                         )
@@ -1907,6 +1958,7 @@ fun HarnessLogScreen(
                                 enabled = !busy,
                                 onClick = {
                                     busy = true
+                                    error = null
                                     scope.launch {
                                         runCatching {
                                             if (isUpdate && task?.method != null) {
@@ -1914,7 +1966,7 @@ fun HarnessLogScreen(
                                             } else if (isUpdate) {
                                                 host.client.updateAgent(harnessId)
                                             } else {
-                                                host.client.retryAgent(harnessId)
+                                                harness?.let { host.client.retryFailed(it) }
                                             }
                                             harness = host.client.agents().firstOrNull { it.id == harnessId }
                                         }.onFailure { error = it.message }
@@ -7584,9 +7636,10 @@ fun AgentDetailScreen(
                                 val meta = buildList {
                                     a.harnessName?.let { add(it) }
                                     a.version?.let { add("v$it") }
-                                    add(localizedAgentState(a.state))
+                                    add(if (a.isBroken) YuyuStrings.t("Can't run") else localizedAgentState(a.state))
                                 }.joinToString(" · ")
                                 Text(text = meta, style = YuyuType.facts, color = colors.ink3)
+                                BrokenReason(a)
                             }
                             YuyuSwitch(
                                 checked = isEnabled,

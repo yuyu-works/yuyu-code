@@ -1345,6 +1345,8 @@ data class AgentStatus(
         val installed: Installed? = null,
         val method: String? = null,
         val update: Update? = null,
+        /** It is there, does not run, and can be installed again the way it was; null on older hosts. */
+        val canReinstall: Boolean? = null,
     ) {
         @Serializable
         data class Installed(
@@ -1472,6 +1474,26 @@ data class AgentStatus(
 
     /** 新建会话时是否可启动该 Agent。 */
     val canStart: Boolean get() = !isMissing && (pkg?.installed != false || cli != null)
+
+    /**
+     * The program is on the computer and cannot run, as after an install that broke. One that is too
+     * old is updated instead, and one of an uninstalled harness counts as not installed.
+     */
+    val isBroken: Boolean
+        get() {
+            val problem = cli?.installed?.problem ?: return false
+            return uninstalled != true && state == "not-installed" && problem.kind != "too-old"
+        }
+
+    /** The computer can install the program that does not run again, the way it was installed. */
+    val canReinstall: Boolean get() = cli?.canReinstall == true
+
+    /**
+     * The way Install asks for: the first one whose tool the computer has. None for a program it can
+     * install again, since any other way than its own would leave the broken one in place.
+     */
+    val installMethod: String?
+        get() = if (canReinstall) null else installMethods?.firstOrNull { it.available }?.id
 
     /** 是否应当在主界面与菜单中列出。 */
     val isListed: Boolean get() = registered != false && disabled != true
