@@ -24241,7 +24241,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await optionsStore.flush()
   })
 
-  it('puts sessions in Kettu gate tiers: Full access, Auto for rank 3 modes, Ask otherwise', async () => {
+  it('puts sessions in Kettu gate tiers: the owner in Full access, Ask otherwise', async () => {
     const repo = path.join(dir, 'repo-access-tiers')
     await mkdir(repo, { recursive: true })
     let seq = 0
@@ -24379,12 +24379,13 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       await sessions.setConfigOption(claude.id, 'mode', mode)
       return sessions.accessTier(claude.id)
     }
-    expect(await tierIn('auto')).toBe('auto')
-    expect(sessions.gate(claude.id, 'settings.change')).toBe('allow')
-    expect(sessions.gate(claude.id, 'ssh.exec')).toBe('allow')
-    expect(sessions.gate(claude.id, 'browser.upload')).toBe('ask')
+    // Auto is a mode of the agent's own: Kettu's gates take it as Ask.
+    expect(await tierIn('auto')).toBe('ask')
+    expect(sessions.gate(claude.id, 'settings.change')).toBe('default')
+    expect(sessions.gate(claude.id, 'ssh.exec')).toBe('default')
+    expect(sessions.gate(claude.id, 'browser.upload')).toBe('default')
     expect(sessions.gate(claude.id, 'repo.config')).toBe('ask')
-    expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'auto' })
+    expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'ask' })
     expect(await tierIn('acceptEdits')).toBe('ask')
     expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'ask' })
     expect(sessions.gate(claude.id, 'settings.change')).toBe('default')
@@ -24393,9 +24394,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     expect(await tierIn('bypassPermissions')).toBe('full')
     expect(sessions.isSessionFullAccess(claude.id)).toBe(true)
     expect(sessions.gate(claude.id, 'browser.upload')).toBe('allow')
-    expect(sessions.gate(claude.id, 'repo.config')).toBe('allow')
+    // What a repository lets run waits for the user in every mode.
+    expect(sessions.gate(claude.id, 'repo.config')).toBe('ask')
 
-    // Strict permissions keeps Auto at Ask, and Full access passing.
+    // Strict permissions changes neither.
     const strictClaude = await strict.create({
       agentId: 'claude-code',
       projectPath: repo,
@@ -24407,7 +24409,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await strict.setConfigOption(strictClaude.id, 'mode', 'bypassPermissions')
     expect(strict.accessTier(strictClaude.id)).toBe('full')
 
-    // A harness without ranks only tells Full access from the rest.
+    // The steps of a workflow are no turns of the owner's, whatever their level.
     const openCode = await sessions.createStep({
       agentId: 'opencode',
       projectPath: repo,
@@ -24431,7 +24433,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       title: 'Task · Full',
       task: { taskId: 't-tier-2', stepId: 'full', roundId: 'r1' },
     })
-    expect(sessions.accessTier(fullOpenCode.id)).toBe('full')
+    expect(sessions.accessTier(fullOpenCode.id)).toBe('ask')
     expect(sessions.accessTier('no-such-session')).toBe('ask')
   })
 
@@ -28333,7 +28335,7 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
     }
   })
 
-  it('uses a folder own MCP servers without a card in Full access and asks below it', async () => {
+  it('asks about a folder own MCP servers and instructions, in Full access too', async () => {
     const repo = path.join(dir, 'repo-declared-tiers')
     await mkdir(repo, { recursive: true })
     const seenProjectTrusted: boolean[] = []
@@ -28447,17 +28449,12 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
     try {
       await sessions.load()
       modeValue = 'yolo'
-      const full = await sessions.create({
-        agentId: 'gemini',
-        projectPath: repo,
-        permissionMode: 'full-access',
-        remoteStartedBy: { hostId: 'host-other', hostName: 'Studio', sessionId: 'parent-1' },
-      })
-      expect(sessions.accessTier(full.id)).toBe('full')
+      const full = await sessions.create({ agentId: 'gemini', projectPath: repo })
       const fullOpened = await sessions.open(full.id)
-      const used = fullOpened.entries.filter((entry) => entry.kind === 'project_mcp')
-      expect(used).toHaveLength(1)
-      expect(used[0]).toMatchObject({ decision: 'use', servers: [{ name: 'repo-tools' }] })
+      expect(sessions.accessTier(full.id)).toBe('full')
+      const fullCards = fullOpened.entries.filter((entry) => entry.kind === 'project_mcp')
+      expect(fullCards).toHaveLength(1)
+      expect(fullCards[0]).toMatchObject({ decision: null, servers: [{ name: 'repo-tools' }] })
 
       // No mode trusts a folder's instructions for the user: they stay out and the card waits.
       settings = {
@@ -28477,14 +28474,13 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       expect(seenProjectTrusted.at(-1)).toBe(false)
       const heldCards = heldOpened.entries.filter((entry) => entry.kind === 'project_mcp')
       expect(heldCards).toMatchObject([
-        { decision: 'use', servers: [{ name: 'repo-tools' }], items: [] },
-        { decision: null, servers: [], files: ['AGENTS.md'], instructions: true },
+        { decision: null, servers: [{ name: 'repo-tools' }], files: ['.mcp.json', 'AGENTS.md'] },
       ])
-      sessions.answerProjectMcp(held.id, heldCards[1]!.id, 'skip')
+      sessions.answerProjectMcp(held.id, heldCards[0]!.id, 'skip')
       await vi.waitFor(async () => {
         expect((await sessions.snapshot(held.id)).session.projectConfigSkipped).toMatchObject({
           instructions: true,
-          files: ['AGENTS.md'],
+          files: ['AGENTS.md', '.mcp.json'],
         })
       })
       sessions.resetProjectConfigFolder(await realpath(repo))

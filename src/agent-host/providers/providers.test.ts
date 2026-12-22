@@ -2235,7 +2235,7 @@ describe('a synced provider with a key here (#9003, #9080)', () => {
     await library.syncUpsertStructure(item('routed', second!.endpoints, { presetId }))
     expect(library.get('routed')).toMatchObject({
       routeId: second!.id,
-      endpoints: second!.endpoints,
+      endpoints: { chat: second!.endpoints.chat },
     })
     expect(library.get('routed')?.endpointsModified).toBeUndefined()
   })

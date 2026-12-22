@@ -179,7 +179,7 @@ it.each(ids)('%s sync holds key and headers across origin change', async (agentI
     endpoints: { [protocol]: newHost },
   })
   expect(library.get(id)?.key).toMatchObject({ held: true, headersHeld: true })
-  await expect(start()).rejects.toThrow('No API key')
+  await expect(start()).rejects.toThrow('its saved key is not used')
   expect(leases).not.toHaveBeenCalled()
   await library.setKey(id, 'replacement-key')
   const next = await snapshot()

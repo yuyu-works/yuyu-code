@@ -1942,7 +1942,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         id: bot.id,
         name: 'Github Issue',
         avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
-        level: 'full',
+        level: 'commands',
       },
     })
 
@@ -2015,7 +2015,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
             id: bot.id,
             name: 'Github Issue',
             avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
-            level: 'full',
+            level: 'write',
           },
         },
       },
@@ -3783,7 +3783,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       name: 'Remote Ops',
       handle: 'remote-ops-8140',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
     })
     const mainId = await manager.ensureMainSession(bot.id)
     const req = await manager.dispatch({
@@ -3973,7 +3973,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       name: 'Fast Turn Bot',
       handle: 'fast-turn-8140',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
     })
     const mainId = await manager.ensureMainSession(bot.id)
 
@@ -4196,7 +4196,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       name: 'Reconcile Bot',
       handle: 'reconcile-8140',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
     })
     const mainId = await manager.ensureMainSession(bot.id)
 

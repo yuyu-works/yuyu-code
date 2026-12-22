@@ -1,6 +1,6 @@
 // Regression tests for what Kettu's own gates follow: the session's live mode before the policy it
-// started with (#9133), and Claude Code's folder hooks by the same tier as the rest of a
-// repository's configuration (#9135).
+// started with (#9133), and Claude Code's folder hooks by the same rule as the rest of a
+// repository's configuration, which asks in every mode (#9135).
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -208,15 +208,16 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     // The harness kept its own asking mode, as in an untrusted folder.
     await sessions.open(id)
     expect(sessions.accessTier(id)).toBe('ask')
-    expect(sessions.gate(id, 'repo.config')).toBe('default')
     expect(sessions.surfaceAccessOf(id).fullAccess).toBe(false)
     expect(sessions.sshSessionMode(id).mode).not.toBe('full_access')
 
     await sessions.setConfigOption(id, 'mode', 'yolo')
-    expect(sessions.accessTier(id)).toBe('full')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+    // Another computer's session started it, so its turns are not the owner's.
+    expect(sessions.accessTier(id)).toBe('ask')
     for (const mode of ['default', 'read-only', 'autoEdit']) {
       await sessions.setConfigOption(id, 'mode', mode)
-      expect(sessions.accessTier(id), mode).toBe('ask')
+      expect(sessions.surfaceAccessOf(id).fullAccess, mode).toBe(false)
     }
   })
 
@@ -224,13 +225,14 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     const { sessions, startFull, targets, file } = await setup(['default', 'build', 'read-only'])
     const id = await startFull('opencode')
     const target = targets.get((await sessions.open(id)).session.acpSessionId!)!
-    expect(sessions.accessTier(id)).toBe('full')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
     expect(sessions.starterRank(id)).toBe(4)
-    expect(await commandPasses(target, 'before')).toBe(true)
+    // Its turns are not the owner's, so Full access passes no command without a card either.
+    expect(await commandPasses(target, 'before')).toBe(false)
 
     for (const mode of ['read-only', 'build', 'default']) {
       await sessions.setConfigOption(id, 'mode', mode)
-      expect(sessions.accessTier(id), mode).toBe('ask')
+      expect(sessions.surfaceAccessOf(id).fullAccess, mode).toBe(false)
       expect(sessions.starterRank(id), mode).toBe(1)
     }
     expect(await commandPasses(target, 'after')).toBe(false)
@@ -245,7 +247,7 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     const { sessions, startFull } = await setup(['default'])
     const id = await startFull('opencode')
     await sessions.open(id)
-    expect(sessions.accessTier(id)).toBe('full')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
     const live = (
       sessions as unknown as {
         live: Map<string, { thread: { session: { config: ConfigOption[] } } }>
@@ -255,7 +257,7 @@ describe('the live mode before the policy a session started with (#9133)', () =>
       ...option,
       choices: [],
     }))
-    expect(sessions.accessTier(id)).toBe('ask')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(false)
   })
 
   it('follows the policy before a live mode, narrowed by the mode the session last had', async () => {
@@ -295,28 +297,19 @@ describe("Claude Code's folder hooks in Kettu's gate tiers (#9135)", () => {
     return { ...made, open, first: await open(mode) }
   }
 
-  it('uses unanswered hooks in a Full access session alone and records it once', async () => {
-    const { first, open, projectHooks } = await start('bypassPermissions')
-    expect(await first.gate.held(repo, HOOKS)).toBe(false)
-    expect(await first.gate.hold(repo, HOOKS)).toBe(false)
-    expect(await first.gate.hold(repo, HOOKS)).toBe(false)
-    const used = await first.entries()
-    expect(used).toHaveLength(1)
-    expect(used[0]).toMatchObject({ decision: 'use', files: ['.claude/settings.json'] })
-    expect(projectHooks.snapshot()).toEqual({})
-
-    const other = await open('default')
-    expect(await other.gate.held(repo, HOOKS)).toBe(true)
-    expect(await other.gate.hold(repo, HOOKS)).toBe(true)
-    expect(await other.entries()).toMatchObject([{ decision: null }])
-  })
-
-  it.each(['default', 'acceptEdits', 'auto'])('still asks in %s', async (mode) => {
-    const { first } = await start(mode)
-    expect(await first.gate.held(repo, HOOKS)).toBe(true)
-    expect(await first.gate.hold(repo, HOOKS)).toBe(true)
-    expect(await first.entries()).toMatchObject([{ decision: null }])
-  })
+  it.each(['default', 'acceptEdits', 'auto', 'bypassPermissions'])(
+    'asks about unanswered hooks in %s, once',
+    async (mode) => {
+      const { first, projectHooks } = await start(mode)
+      expect(await first.gate.held(repo, HOOKS)).toBe(true)
+      expect(await first.gate.hold(repo, HOOKS)).toBe(true)
+      expect(await first.gate.hold(repo, HOOKS)).toBe(true)
+      expect(await first.entries()).toMatchObject([
+        { decision: null, files: ['.claude/settings.json'] },
+      ])
+      expect(projectHooks.snapshot()).toEqual({})
+    },
+  )
 
   it('keeps skipping hooks the user skipped, in Full access too', async () => {
     const { first, open, sessions, projectHooks } = await start('default')

@@ -1313,7 +1313,7 @@ describe('BotManager & BotTools', () => {
       handle: 'localbot',
       agentId: 'claude-code',
     })
-    expect(localBot.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
+    expect(localBot.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
 
     const emptySelected = await manager.create({
       name: 'Empty Selected',
@@ -1419,9 +1419,9 @@ describe('BotManager & BotTools', () => {
       await reloaded.load()
       const migratedEmpty = await reloaded.get('bot-legacy0001')
       const migratedList = await reloaded.get('bot-legacy0002')
-      expect(migratedEmpty.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
+      expect(migratedEmpty.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
       expect(migratedList.grants).toEqual([
-        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'write' },
       ])
 
       // 3. A computer grant allows local registered projects (including normalized paths),
@@ -3105,18 +3105,18 @@ describe('BotManager & BotTools', () => {
 
       // 1. Legacy 'local' at edit -> this computer, read-write files.
       const loc = await migratedMgr.get('bot-migloc001')
-      expect(loc.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
+      expect(loc.grants).toEqual([{ kind: 'computer', hostId: null, level: 'write' }])
 
       // 2. Legacy 'selected' at commands -> one project grant per project.
       const sel = await migratedMgr.get('bot-migsel001')
       expect(sel.grants).toEqual([
-        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
         {
           kind: 'project',
           hostId: 'host-linux',
           path: '/srv/api',
           name: 'api',
-          level: 'full',
+          level: 'commands',
         },
       ])
 
@@ -3308,7 +3308,7 @@ describe('BotManager & BotTools', () => {
         unlockedProjects: [{ path: '/srv/api', name: 'api' }],
       })
       expect(await grantsOnDisk()).toEqual([
-        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'write' },
       ])
       const once = await isolatedMgr.checkDispatchTarget({
         botId: bot.id,
@@ -3371,7 +3371,7 @@ describe('BotManager & BotTools', () => {
             kind: 'project',
             hostId: 'host-gpu',
             path: '/srv/models',
-            level: 'full',
+            level: 'write',
           }),
         ]),
       )
@@ -3607,11 +3607,15 @@ describe('BotManager & BotTools', () => {
       expect(askedCards).toHaveLength(2)
       expect(satisfiedAlphaCmd.structuredContent).toMatchObject({
         outcome: 'already_authorized',
-        level: 'full',
+        level: 'commands',
       })
 
-      // A commands grant from before is kept as write, which is full access, so asking for full
-      // finds it granted already.
+      nextAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['C:\\repo\\alpha'],
+        level: 'full',
+      }
       const upgradedAlpha = await tools.call(caller, REQUEST_BOT_TARGET_ACCESS, {
         hostId: 'host-win',
         projectPath: 'C:\\repo\\alpha',
@@ -3619,12 +3623,14 @@ describe('BotManager & BotTools', () => {
         reason: '需要将 alpha 从 commands 升级为 full',
       })
       expect(upgradedAlpha.isError).toBeUndefined()
-      expect(askedCards).toHaveLength(2)
-      expect(upgradedAlpha.structuredContent).toMatchObject({
-        outcome: 'already_authorized',
+      expect(askedCards).toHaveLength(3)
+      expect(askedCards[2]).toMatchObject({
+        hostId: 'host-win',
+        requestedProjectPath: 'C:\\repo\\alpha',
         level: 'full',
+        existingProjects: [],
       })
-      // The commands grant from before is saved as full, under the path it was given with.
+      // 确认持久化中按 win32 路径规则替换了旧的小写 read/commands 条目，仅保留一条 full 授权
       const winAlphaGrants = (await upgradeMgr.get(bot.id)).grants.filter(
         (g) => g.kind === 'project' && g.hostId === 'host-win',
       )
@@ -3632,7 +3638,7 @@ describe('BotManager & BotTools', () => {
       expect(winAlphaGrants[0]).toMatchObject({
         kind: 'project',
         hostId: 'host-win',
-        path: 'c:\\repo\\alpha',
+        path: 'C:\\repo\\alpha',
         level: 'full',
       })
 
@@ -3644,8 +3650,8 @@ describe('BotManager & BotTools', () => {
         reason: '扩大到 Win11 主机上的其他项目',
       })
       expect(expandScope.isError).toBeUndefined()
-      expect(askedCards).toHaveLength(3)
-      expect(askedCards[2]).toMatchObject({
+      expect(askedCards).toHaveLength(4)
+      expect(askedCards[3]).toMatchObject({
         hostId: 'host-win',
         requestedProjectPath: null,
         level: 'full',
@@ -3685,7 +3691,9 @@ describe('BotManager & BotTools', () => {
         name: 'Dev',
         handle: 'dev',
         agentId: 'claude-code',
-        grants: [{ kind: 'project', hostId: null, path: realProj, name: 'proj', level: 'read' }],
+        grants: [
+          { kind: 'project', hostId: null, path: realProj, name: 'proj', level: 'commands' },
+        ],
       })
       const checked = await linkedMgr.checkDispatchTarget({
         botId: granted.id,
@@ -3840,7 +3848,7 @@ describe('BotManager & BotTools', () => {
       }
       expect((await start(other)).ok).toBe(true)
       expect(await folderGrants()).toEqual([
-        expect.objectContaining({ kind: 'folder', hostId: null, path: other, level: 'full' }),
+        expect.objectContaining({ kind: 'folder', hostId: null, path: other, level: 'write' }),
       ])
 
       // A missing or unsafe folder is refused without a card.
@@ -4916,19 +4924,19 @@ describe('BotManager & BotTools', () => {
     })
 
     const withWrite = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'write' })
-    expect(withWrite.channels?.[channelKey]).toEqual({ enabled: false, maxLevel: 'full' })
+    expect(withWrite.channels?.[channelKey]).toEqual({ enabled: false, maxLevel: 'write' })
 
     const enabled = await manager.bindChannel(bot.id, channelKey, { enabled: true })
-    expect(enabled.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(enabled.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'write' })
 
     const preserved = await manager.bindChannel(bot.id, channelKey, {
       enabled: true,
       maxLevel: undefined,
     })
-    expect(preserved.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(preserved.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'write' })
 
     const withCommands = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'commands' })
-    expect(withCommands.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(withCommands.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'commands' })
 
     // 允许用户将渠道级别上限放开至 full，并拒绝非法值。
     const withFull = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'full' })
@@ -4991,7 +4999,9 @@ describe('BotManager & BotTools', () => {
         channelTitle: 'Telegram',
       },
     })
-    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]?.level).toBe('full')
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]?.level).toBe(
+      'commands',
+    )
   })
 
   it('persists extra authorized folders, guards dangerous paths, enforces read-only dispatch clamping, and skips project registration (#3472)', async () => {
@@ -6281,8 +6291,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       expect(moved.roleMarkdown).toBe('Reviews pull requests.')
       expect(moved.mainSessionId).toBeNull()
       expect(moved.grants).toEqual([
-        { kind: 'computer', hostId: 'macbook', level: 'full' },
-        { kind: 'project', hostId: null, path: '/srv/api', level: 'full' },
+        { kind: 'computer', hostId: 'macbook', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/srv/api', level: 'write' },
       ])
       expect(await readFile(path.join(otherMemory, bot.id, 'mem-1.md'), 'utf8')).toBe(
         'Run lint first.',
@@ -9196,7 +9206,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
         channelTitle: 'Telegram',
       },
     })
-    expect(channelWriteReq.level).toBe('full')
+    expect(channelWriteReq.level).toBe('write')
     expect(channelWriteReq.worktree).toBe(true)
 
     // 6. Remote dispatch sets worktree from permission level regardless of params.worktree.
@@ -9931,7 +9941,7 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
     })
     expect(req.handedOff).toBe(true)
     expect(req.handoffChain).toEqual([dev.id, docs.id])
-    expect(req.level).toBe('commands')
+    expect(req.level).toBe('write')
     await expect(
       manager.handoff({ botId: dev.id, sessionId: req.sessionId!, text: 'Back from work' }),
     ).rejects.toThrow("Dev is already on this job's chain")
@@ -12640,9 +12650,9 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
           source: { kind: 'main', sessionId: groupSessionId, hostId: null },
         })
         expect(groupReq.status).toBe('running')
-        expect(groupReq.level).toBe('full')
+        expect(groupReq.level).toBe('commands')
         expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
-          level: 'full',
+          level: 'commands',
           bot: expect.objectContaining({ sourceKind: 'channel' }),
         })
         expect(
@@ -12650,7 +12660,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
             hostId: null,
             projectPath: '/Users/dev/app',
           }),
-        ).toBe('full')
+        ).toBe('commands')
 
         // Unauthorized target is still rejected even when personal main chat is in Full access.
         await expect(
@@ -17038,7 +17048,7 @@ describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing,
       const narrowWsReq = (await mgr.workOf(narrowGrantsBot.id)).find(
         (r) => r.id === narrowWs.requestId,
       )
-      expect(narrowWsReq).toMatchObject({ workspace: true, level: 'full' })
+      expect(narrowWsReq).toMatchObject({ workspace: true, level: 'commands' })
 
       const childWrite = await mgr.dispatch({
         botId: narrowGrantsBot.id,
@@ -17048,7 +17058,7 @@ describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing,
         prompt: 'Edit files only',
         parentSessionId: narrowWs.botSessionId!,
       })
-      expect(childWrite.level).toBe('full')
+      expect(childWrite.level).toBe('write')
 
       const childRead = await mgr.dispatch({
         botId: narrowGrantsBot.id,
@@ -17061,7 +17071,7 @@ describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing,
       expect(childRead.level).toBe('read')
 
       // 3. Remote child dispatches from a full handoff workspace forward native permissionMode
-      //    matching each remote project grant: write and commands from before are saved as full.
+      //    matching each remote project grant ('auto', 'accept-edits', and scoped read-only).
       claudeStartMode = undefined
       const fullHandoff = await mgr.handoff({
         botId: specialist.id,
@@ -17070,8 +17080,8 @@ describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing,
         text: 'Dispatch remote work',
       })
       for (const [remotePath, expectedLevel, expectedPermissionMode] of [
-        ['/srv/cmd-app', 'full', 'full-access'],
-        ['/srv/write-app', 'full', 'full-access'],
+        ['/srv/cmd-app', 'commands', 'auto'],
+        ['/srv/write-app', 'write', 'accept-edits'],
         ['/srv/read-app', 'read', undefined],
       ] as const) {
         remoteCalls.length = 0

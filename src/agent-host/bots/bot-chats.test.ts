@@ -518,22 +518,26 @@ describe('BotManager chats', () => {
       handle: 'dev',
       agentId: 'claude-code',
       chatLevel: 'commands',
+      grants: [{ kind: 'ssh', serverId: 'srv-1', name: 'prod-1', level: 'read' }],
     })
     const main = await manager.sendMain({ botId: bot.id, text: 'Restart the relay' })
     const ref = { botId: bot.id, botName: 'Dev', role: 'main' as const }
 
-    // A one-time answer lasts for its session only, and a granted server is always full access.
     await manager.grantSsh(ref, main.sessionId, {
       serverId: 'srv-1',
-      level: 'read',
+      level: 'exec',
       name: 'prod-1',
       permanent: false,
     })
     expect(manager.sshGrantsFor(ref, main.sessionId).servers).toEqual([
       { serverId: 'srv-1', level: 'exec' },
     ])
-    expect(manager.sshGrantsFor(ref, 'another-session').servers).toEqual([])
-    expect((await manager.get(bot.id)).grants.filter((g) => g.kind === 'ssh')).toEqual([])
+    expect(manager.sshGrantsFor(ref, 'another-session').servers).toEqual([
+      { serverId: 'srv-1', level: 'read' },
+    ])
+    expect((await manager.get(bot.id)).grants).toEqual([
+      { kind: 'ssh', serverId: 'srv-1', name: 'prod-1', level: 'read' },
+    ])
 
     await manager.grantSsh(ref, main.sessionId, {
       serverId: 'srv-2',
@@ -545,11 +549,12 @@ describe('BotManager chats', () => {
       kind: 'ssh',
       serverId: 'srv-2',
       name: 'staging',
-      level: 'exec',
+      level: 'read',
     })
     manager.clearTemporaryGrantsForSession(main.sessionId)
     expect(manager.sshGrantsFor(ref, main.sessionId).servers).toEqual([
-      { serverId: 'srv-2', level: 'exec' },
+      { serverId: 'srv-1', level: 'read' },
+      { serverId: 'srv-2', level: 'read' },
     ])
   })
 
@@ -586,7 +591,7 @@ describe('BotManager chats', () => {
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
     })
     const main = await manager.sendMain({ botId: bot.id, text: 'Hello' })
     const { chatId } = await manager.newChat(bot.id)
@@ -645,7 +650,7 @@ describe('BotManager chats', () => {
       name: 'Dev',
       handle: 'dev',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
     })
     const main = await manager.sendMain({ botId: bot.id, text: 'Hello' })
     const { chatId } = await manager.newChat(bot.id)
@@ -2202,7 +2207,7 @@ describe('BotManager chats', () => {
       name: 'SyncBot',
       handle: 'sync-bot',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
     })
     const first = await manager.sendMain({ botId: bot.id, text: 'Default thread' })
     const { chatId: secondId } = await manager.newChat(bot.id)

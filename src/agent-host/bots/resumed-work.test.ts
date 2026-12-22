@@ -140,7 +140,6 @@ async function startHost(dir: string, repo: string) {
     workPending: summary.workPending === true,
     interrupted: summary.interrupted ?? null,
     agentId: summary.agentId,
-    ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
   })
   const sessions: SessionManager = new SessionManager({
@@ -272,9 +271,9 @@ async function startHost(dir: string, repo: string) {
   const say = (sessionId: string, text = 'continue') =>
     sends.run(sessionId, () => sessions.queue(sessionId, [{ type: 'text', text }], 'port'))
   let calls = 0
-  const call = (hookId: string, body: object) => {
+  const call = (hookId: string, key: string) => {
     // Two alike within a second have one signature, which counts as one call sent twice.
-    const raw = Buffer.from(JSON.stringify({ ...body, n: ++calls }))
+    const raw = Buffer.from(JSON.stringify({ n: ++calls }))
     const at = Math.floor(Date.now() / 1000)
     return bots.handleWebhookCall({
       deliveryId: `wh_${calls}`,
@@ -284,6 +283,7 @@ async function startHost(dir: string, repo: string) {
         'content-type': 'application/json',
         'x-kettu-timestamp': String(at),
         'x-kettu-signature': signWebhookBody(secrets.get(hookId)!, at, raw),
+        'x-kettu-key': key,
       },
       body: raw,
       receivedAt: Date.now(),
@@ -491,7 +491,7 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     expect(await h.notices(work.sessionId, 'could not check')).toBe(1)
   })
 
-  it('keeps cancelled webhook work through the next call and once its key moves on', async () => {
+  it('keeps cancelled webhook work through the next call with its key', async () => {
     const { dir, repo } = await makeRepo()
     const h = await startHost(dir, repo)
     const bot = await h.bots.create({
@@ -507,7 +507,7 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
       maxLevel: 'full',
       project: { hostId: null, path: repo, name: 'app' },
     })
-    await h.call(webhookId, { sessionKey: 'c1' })
+    await h.call(webhookId, 'c1')
     await h.running()
     const [work] = await h.bots.workOf(bot.id)
     const sessionId = work!.sessionId!
@@ -517,30 +517,18 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     await settle()
     expect(existsSync(file)).toBe(true)
 
-    await h.call(webhookId, { sessionKey: 'c1' })
+    // Cancelled work is closed, so the call starts new work, in a worktree of its own.
+    await h.call(webhookId, 'c1')
     await h.running()
-    expect(await h.request(bot.id, work!.id)).toMatchObject({ status: 'running', sessionId })
+    expect(await h.request(bot.id, work!.id)).toMatchObject({ status: 'cancelled', sessionId })
+    const next = (await h.bots.workOf(bot.id)).find((item) => item.id !== work!.id)
+    expect(h.folder(next!.sessionId!)).not.toBe(h.folder(sessionId))
     h.end()
     await vi.waitFor(async () => {
-      expect((await h.request(bot.id, work!.id)).status).toBe('delivered')
+      expect((await h.request(bot.id, next!.id)).status).toBe('delivered')
     }, 10_000)
     await settle()
     expect(existsSync(file)).toBe(true)
-
-    // A new session takes the key over, which puts the old one away.
-    const told = vi.spyOn(h.sessions, 'addBotNotice')
-    await h.call(webhookId, { sessionKey: 'c1', sessionReset: true })
-    await vi.waitFor(() => {
-      expect(h.sessions.summary(sessionId).archivedAt).not.toBeNull()
-    }, 10_000)
-    await settle()
-    expect(existsSync(file)).toBe(true)
-    // This host stores no threads, so the archived one is not read back.
-    expect(told).toHaveBeenCalledExactlyOnceWith(
-      sessionId,
-      expect.objectContaining({ description: expect.stringContaining('uncommitted') }),
-      { once: true },
-    )
   })
 
   it('stops when a turn starts while it looks, and has one that comes later wait', async () => {

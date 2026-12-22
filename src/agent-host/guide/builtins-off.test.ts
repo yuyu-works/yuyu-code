@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { YUYU_BUILTIN_GROUPS, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import type { ThreadEntry } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { ArtifactService, type ArtifactServiceDeps } from '../artifacts/service'
 import { carriedContext } from '../carried-context'
 import { SUGGEST_MARKER_PROMPT } from '../next-message'
@@ -90,7 +91,7 @@ describe('what an agent is told with every built-in tool off', () => {
     const planOnly = await hostWith(YUYU_BUILTIN_GROUPS.filter((group) => group !== 'plan'))
     expect(planOnly.builtinsOff('s1')).toBe(false)
     const guide = planOnly.guidePrompt(true, 'all', 'marker', true, 's1')
-    expect(guide).toContain("Kettu's own tools are on the kettu MCP server")
+    expect(guide).toContain(`${PRODUCT_NAME}'s own tools are on the kettu MCP server`)
     expect(guide).toContain(PLAN_PROMPT)
     expect(guide).toContain(SUGGEST_MARKER_PROMPT)
     expect(await instructionsOf(planOnly)).toContain('these are its tools')

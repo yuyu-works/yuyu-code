@@ -1,6 +1,6 @@
-// Kettu's own gates follow who set off the running turn, not the session as a whole: someone
-// else's text never gets past Auto (#9132), and Auto asks before Kettu's own setup changes in a
-// turn the user did not start there (#8694).
+// Kettu's own gates follow who set off the running turn, not the session as a whole: Full access
+// passes what it may in the owner's own turns alone (#9132), and only those apply an ordinary
+// change to Kettu's own setup directly (#8694).
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -14,6 +14,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import type { TurnOrigin } from '../turn-origin'
 
 const MODES = ['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions']
 const FULL = 'bypassPermissions'
@@ -22,25 +23,51 @@ const AUTO = 'auto'
 const GROUP: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', chatTitle: 'Team' }
 const OWN_CHAT: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', direct: true }
 
-/** What someone else's text always waits for, even in Full access. */
-const NEVER_FOR_OTHERS: GateAction[] = [
+/** What waits for the user in every mode, in the owner's own Full access turns too. */
+const ALWAYS_ASKED: GateAction[] = [
+  'marketplace.publish',
   'marketplace.publish.public',
+  'marketplace.unlist',
   'marketplace.delete',
-  'browser.upload',
   'repo.config',
-  'ssh.access.production',
+  'workflow.approve',
   'ssh.exec.risky',
   'device.erase',
 ]
-const OWN_SETUP: GateAction[] = [
+/** What Full access passes, in the owner's own turns alone. */
+const FOR_THE_OWNER: GateAction[] = [
   'settings.change',
   'extension.install',
   'mcp.add',
   'mcp.switch',
   'routine.change',
   'bot.change',
+  'project.register',
   'memory.global',
+  'browser.upload',
+  'device.physical',
+  'ssh.access',
+  'ssh.access.production',
+  'ssh.exec',
 ]
+/** What `access` in `setup` gives in the owner's own Full access turn. */
+const OWNER = {
+  origin: 'owner',
+  tier: 'full',
+  full: true,
+  always: ['ask'],
+  rest: ['allow'],
+  direct: true,
+}
+/** What it gives in every other turn, which `origin` set off. */
+const others = (origin: TurnOrigin) => ({
+  origin,
+  tier: 'ask',
+  full: false,
+  always: ['ask'],
+  rest: ['default'],
+  direct: false,
+})
 
 let dir: string
 let repo: string
@@ -196,147 +223,175 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
   const decisions = (id: string, actions: readonly GateAction[]) => [
     ...new Set(actions.map((action) => sessions.gate(id, action))),
   ]
-  return { sessions, file, during, started, finish, say, tell, decisions }
+  const access = (id: string) => () => ({
+    origin: sessions.turnOrigin(id),
+    tier: sessions.accessTier(id),
+    full: sessions.isSessionFullAccess(id),
+    always: decisions(id, ALWAYS_ASKED),
+    rest: decisions(id, FOR_THE_OWNER),
+    direct: sessions.directConfigAccess(id),
+  })
+  return { sessions, file, during, started, finish, say, tell, access }
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
 
-describe("someone else's text in a Full access session (#9132)", () => {
+describe('who a Full access session works for (#9132)', () => {
   it('follows each turn of one group chat, whoever wrote the one before', async () => {
     const group = record('group', FULL, {
       origin: 'bot_main',
       botModeChosen: true,
-      bot: { ...botRef('channel'), role: 'main' },
+      bot: { ...botRef('main'), role: 'main' },
     })
     const h = await setup([group])
-    const look = () => ({
-      tier: h.sessions.accessTier('group'),
-      full: h.sessions.isSessionFullAccess('group'),
-      stops: h.decisions('group', NEVER_FOR_OTHERS),
-      setup: h.decisions('group', OWN_SETUP),
-      other: h.sessions.gate('group', 'ssh.exec'),
-    })
-    const others = { tier: 'auto', full: false, stops: ['ask'], setup: ['ask'], other: 'allow' }
-    const owner = { tier: 'full', full: true, stops: ['allow'], setup: ['allow'], other: 'allow' }
+    const look = h.access('group')
     const channel = () => h.say('group', { channel: GROUP })
 
-    expect(look()).toEqual(others)
-    expect(await h.during('group', channel, look)).toEqual(others)
-    expect(await h.during('group', () => h.say('group'), look)).toEqual(owner)
-    expect(await h.during('group', channel, look)).toEqual(others)
+    expect(await h.during('group', channel, look)).toEqual(others('outside'))
+    expect(await h.during('group', () => h.say('group'), look)).toEqual(OWNER)
+    expect(await h.during('group', channel, look)).toEqual(others('outside'))
+    expect(look()).toEqual(others('outside'))
   })
 
-  it.each(['webhook', 'channel'] as const)(
-    'stops work a %s opened, and each message about it, until the owner writes there',
-    async (sourceKind) => {
+  it('is never for a chat a channel opened, whoever writes there', async () => {
+    const chat = record('chat', FULL, {
+      origin: 'bot_main',
+      botModeChosen: true,
+      bot: { ...botRef('channel'), role: 'main' },
+    })
+    const h = await setup([chat])
+    const look = h.access('chat')
+    expect(look()).toEqual(others('outside'))
+    expect(await h.during('chat', () => h.say('chat'), look)).toEqual(others('owner'))
+  })
+
+  it.each([
+    ['webhook', 'outside'],
+    ['channel', 'outside'],
+    ['routine', 'unattended'],
+    ['main', 'unattended'],
+  ] as const)(
+    'is never for work of a Bot that a %s set off, whoever writes there',
+    async (sourceKind, origin) => {
       const h = await setup([record('work', FULL, { origin: 'bot_work', bot: botRef(sourceKind) })])
-      const tier = () => h.sessions.accessTier('work')
-      expect(tier()).toBe('auto')
+      const look = h.access('work')
+      expect(look()).toEqual(others(origin))
       const followUp = () => h.say('work', { from: from('') })
-      expect(await h.during('work', followUp, tier)).toBe('auto')
-      expect(await h.during('work', () => h.say('work'), tier)).toBe('full')
-      expect(await h.during('work', followUp, tier)).toBe('auto')
+      expect(await h.during('work', followUp, look)).toEqual(others(origin))
+      expect(await h.during('work', () => h.say('work'), look)).toEqual(others('owner'))
     },
   )
 
-  it('leaves the owner alone, in the app and in their paired private chat', async () => {
+  it('is for the owner in the app and on their paired phone, and in no chat app', async () => {
     const h = await setup([
       record('own', FULL),
       record('bot', FULL, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
     ])
-    const look = (id: string) => () => [
-      h.sessions.accessTier(id),
-      ...h.decisions(id, [...NEVER_FOR_OTHERS, ...OWN_SETUP]),
-    ]
-    expect(await h.during('own', () => h.say('own'), look('own'))).toEqual(['full', 'allow'])
+    expect(await h.during('own', () => h.say('own'), h.access('own'))).toEqual(OWNER)
     const text = [{ type: 'text' as const, text: 'Go on' }]
     const phone = { id: 'device-1', name: 'Phone' } as FromDevice
     const paired = () => h.sessions.queue('own', text, undefined, phone)
-    expect(await h.during('own', paired, look('own'))).toEqual(['full', 'allow'])
-    expect(await h.during('bot', () => h.say('bot', { channel: OWN_CHAT }), look('bot'))).toEqual([
-      'full',
-      'allow',
-    ])
+    expect(await h.during('own', paired, h.access('own'))).toEqual(OWNER)
+    expect(await h.during('bot', () => h.say('bot'), h.access('bot'))).toEqual(OWNER)
+
+    const chat = (channel: FromChannel) => () => h.say('bot', { channel })
+    expect(await h.during('bot', chat(OWN_CHAT), h.access('bot'))).toEqual(others('owner_channel'))
     // A message its plugin does not call private counts as someone else's.
     const unknown = { ...OWN_CHAT, direct: undefined }
-    expect(await h.during('bot', () => h.say('bot', { channel: unknown }), look('bot'))).toEqual([
-      'auto',
-      'ask',
-    ])
+    expect(await h.during('bot', chat(unknown), h.access('bot'))).toEqual(others('outside'))
   })
 
-  it('keeps Full access for unattended turns no one outside set off', async () => {
+  it('is not for unattended turns, though no one outside set them off', async () => {
     const h = await setup([
       record('routine', FULL, {
         origin: 'routine',
         routine: { routineId: 'r-1', runId: 'run-1' } as never,
       }),
-      record('bot-routine', FULL, { origin: 'bot_work', bot: botRef('routine') }),
-      record('work', FULL, { origin: 'bot_work', bot: botRef('main') }),
       record('child', FULL, { startedBy: 'own' }),
+      record('remote', FULL, {
+        remoteStartedBy: { hostId: 'host-2', hostName: 'Studio', sessionId: 's-9' },
+      }),
       record('own', FULL),
     ])
-    for (const id of ['routine', 'bot-routine', 'work', 'child']) {
-      expect(h.sessions.accessTier(id), id).toBe('full')
+    for (const id of ['routine', 'child', 'remote']) {
+      expect(h.access(id)(), id).toEqual(others('unattended'))
     }
-    const tier = () => h.sessions.accessTier('own')
-    expect(await h.during('own', () => h.tell('own', from('child')), tier)).toBe('full')
+    // A report another session sends is not the owner's word either.
+    const report = () => h.tell('own', from('child'))
+    expect(await h.during('own', report, h.access('own'))).toEqual(others('unattended'))
+    expect(await h.during('own', () => h.say('own'), h.access('own'))).toEqual(OWNER)
   })
 
-  it('goes on to the sessions such a turn writes to', async () => {
+  it('stays off in the sessions such a turn writes to', async () => {
     const h = await setup([
       record('work', FULL, { origin: 'bot_work', bot: botRef('webhook') }),
       record('next', FULL),
       record('far', FULL),
     ])
-    const tier = (id: string) => () => h.sessions.accessTier(id)
-    const relay = await h.during('next', () => h.tell('next', from('work')), tier('next'))
-    expect(relay).toBe('auto')
+    const relay = () => h.tell('next', from('work'))
+    expect(await h.during('next', relay, h.access('next'))).toEqual(others('outside'))
+    expect(h.access('next')()).toEqual(others('outside'))
     // From another computer the message itself says so.
     const far = { ...from('elsewhere'), hostId: 'host-2', outside: true as const }
-    expect(await h.during('far', () => h.tell('far', far), tier('far'))).toBe('auto')
-    expect(await h.during('far', () => h.say('far'), tier('far'))).toBe('full')
+    const told = () => h.tell('far', far)
+    expect(await h.during('far', told, h.access('far'))).toEqual(others('outside'))
+    expect(await h.during('far', () => h.say('far'), h.access('far'))).toEqual(OWNER)
   })
 
   it('keeps the origin when Kettu carries the turn on, across a restart too', async () => {
     const h = await setup([
       record('bot', FULL, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
     ])
-    const tier = () => h.sessions.accessTier('bot')
-    expect(await h.during('bot', () => h.say('bot', { channel: GROUP }), tier)).toBe('auto')
+    const look = h.access('bot')
+    const group = () => h.say('bot', { channel: GROUP })
+    expect(await h.during('bot', group, look)).toEqual(others('outside'))
     const resumed: FromSession = {
       ...from(''),
       event: { kind: 'retried' },
     }
     const retry = () => h.say('bot', { kettu: true, from: resumed })
-    expect(await h.during('bot', retry, tier)).toBe('auto')
+    expect(await h.during('bot', retry, look)).toEqual(others('outside'))
     await h.sessions.flush()
 
     const again = await setup([])
-    const after = () => again.sessions.accessTier('bot')
-    expect(after()).toBe('auto')
+    const after = again.access('bot')
+    expect(after()).toEqual(others('outside'))
     const carryOn = () => again.say('bot', { kettu: true, from: resumed })
-    expect(await again.during('bot', carryOn, after)).toBe('auto')
-    expect(await again.during('bot', () => again.say('bot'), after)).toBe('full')
+    expect(await again.during('bot', carryOn, after)).toEqual(others('outside'))
+    expect(await again.during('bot', () => again.say('bot'), after)).toEqual(OWNER)
   })
 
   it('stays with the steps of a workflow such a turn started, and the sessions they start', async () => {
     const step = { taskId: 't-1', stepId: 'build', roundId: 'r-1', outside: true as const }
-    const h = await setup([record('step', FULL, { task: step }), record('child', FULL)])
-    const tier = (id: string) => () => h.sessions.accessTier(id)
+    const h = await setup([
+      record('step', FULL, { origin: 'task', task: step }),
+      record('child', FULL),
+    ])
+    const look = h.access('step')
     const kettu = () => h.say('step', { kettu: true })
-    expect(tier('step')()).toBe('auto')
-    expect(await h.during('step', kettu, tier('step'))).toBe('auto')
-    expect(await h.during('child', () => h.tell('child', from('step')), tier('child'))).toBe('auto')
+    expect(look()).toEqual(others('outside'))
+    expect(await h.during('step', kettu, look)).toEqual(others('outside'))
+    const child = () => h.tell('child', from('step'))
+    expect(await h.during('child', child, h.access('child'))).toEqual(others('outside'))
     // The owner's own message there is theirs; what the workflow sends after it is not.
-    expect(await h.during('step', () => h.say('step'), tier('step'))).toBe('full')
-    expect(await h.during('step', kettu, tier('step'))).toBe('auto')
+    expect(await h.during('step', () => h.say('step'), look)).toEqual(others('owner'))
+    expect(await h.during('step', kettu, look)).toEqual(others('outside'))
     await h.sessions.flush()
 
     const again = await setup([])
-    const after = () => again.sessions.accessTier('step')
-    expect(after()).toBe('auto')
-    expect(await again.during('step', () => again.say('step', { kettu: true }), after)).toBe('auto')
+    const after = again.access('step')
+    expect(after()).toEqual(others('outside'))
+    const carryOn = () => again.say('step', { kettu: true })
+    expect(await again.during('step', carryOn, after)).toEqual(others('outside'))
+  })
+
+  it('is not for the steps of a workflow the owner started either', async () => {
+    const step = { taskId: 't-1', stepId: 'build', roundId: 'r-1' }
+    const h = await setup([record('step', FULL, { origin: 'task', task: step })])
+    const look = h.access('step')
+    const kettu = () => h.say('step', { kettu: true })
+    expect(await h.during('step', kettu, look)).toEqual(others('unattended'))
+    expect(await h.during('step', () => h.say('step'), look)).toEqual(others('owner'))
   })
 
   it('narrows a running turn that such a message joins, and never widens one', async () => {
@@ -345,28 +400,36 @@ describe("someone else's text in a Full access session (#9132)", () => {
     await h.started('own')
     expect(h.sessions.accessTier('own')).toBe('full')
     await h.sessions.sendFromTool('own', 'More', { ...from('x'), outside: true }, false)
-    await vi.waitFor(() => expect(h.sessions.accessTier('own')).toBe('auto'))
+    await vi.waitFor(() => expect(h.sessions.accessTier('own')).toBe('ask'))
     await h.sessions.sendFromTool('own', 'More', from('x'), false)
     await vi.waitFor(async () => {
       const { entries } = (await h.sessions.snapshot('own'))!
       expect(entries.filter((entry) => entry.kind === 'user')).toHaveLength(3)
     })
-    expect(h.sessions.accessTier('own')).toBe('auto')
+    expect(h.sessions.accessTier('own')).toBe('ask')
     await h.finish('own')
   })
 
-  it('asks for everything with Strict permissions on', async () => {
-    const h = await setup(
-      [record('work', FULL, { origin: 'bot_work', bot: botRef('webhook') }), record('own', FULL)],
-      { strictPermissions: true },
-    )
-    expect(h.sessions.accessTier('work')).toBe('ask')
-    expect(h.sessions.accessTier('own')).toBe('full')
+  it('applies no change directly with Strict permissions on', async () => {
+    const h = await setup([record('own', FULL)], { strictPermissions: true })
+    const own = await h.during('own', () => h.say('own'), h.access('own'))
+    expect(own).toEqual({ ...OWNER, direct: false })
   })
 })
 
-describe("Kettu's own setup in Auto (#8694)", () => {
-  it('asks in turns the user did not start there, and not once they write there', async () => {
+describe("Kettu's own setup below Full access (#8694)", () => {
+  // Auto is a mode of the agent's own: Kettu's gates take it as Ask.
+  it('is changed directly in the turns the owner started alone', async () => {
+    const h = await setup([record('own', AUTO), record('peer', AUTO)])
+    const look = h.access('own')
+    const mine = { ...others('owner'), direct: true }
+    expect(await h.during('own', () => h.say('own'), look)).toEqual(mine)
+    const peer = () => h.tell('own', from('peer'))
+    expect(await h.during('own', peer, look)).toEqual(others('unattended'))
+    expect(await h.during('own', () => h.say('own'), look)).toEqual(mine)
+  })
+
+  it('asks in sessions the owner did not start, also once they write there', async () => {
     const records = [
       record('routine', AUTO, {
         origin: 'routine',
@@ -380,40 +443,17 @@ describe("Kettu's own setup in Auto (#8694)", () => {
     ]
     const h = await setup([...records, record('own', AUTO)])
     for (const { id } of records) {
-      expect(h.sessions.accessTier(id), id).toBe('auto')
-      expect(h.decisions(id, OWN_SETUP), id).toEqual(['ask'])
-      expect(h.sessions.gate(id, 'ssh.exec'), id).toBe('allow')
-      expect(h.sessions.directConfigAccess(id), id).toBe(false)
-      const look = () => h.decisions(id, OWN_SETUP)
-      expect(await h.during(id, () => h.say(id), look), id).toEqual(['allow'])
+      expect(h.access(id)(), id).toEqual(others('unattended'))
+      expect(await h.during(id, () => h.say(id), h.access(id)), id).toEqual(others('owner'))
     }
   })
 
-  it('tells apart the turns of one session', async () => {
-    const h = await setup([record('own', AUTO), record('peer', AUTO)])
-    const look = () => [h.decisions('own', OWN_SETUP), h.sessions.directConfigAccess('own')]
-    expect(await h.during('own', () => h.say('own'), look)).toEqual([['allow'], true])
-    const peer = () => h.tell('own', from('peer'))
-    expect(await h.during('own', peer, look)).toEqual([['ask'], false])
-    expect(await h.during('own', () => h.say('own'), look)).toEqual([['allow'], true])
-  })
-
-  it('leaves channel turns as they were: every gate keeps its Ask rule', async () => {
+  it('asks in the turns of a channel, private or not', async () => {
     const h = await setup([
       record('bot', AUTO, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
     ])
-    const tier = () => h.sessions.accessTier('bot')
-    for (const channel of [OWN_CHAT, GROUP]) {
-      expect(await h.during('bot', () => h.say('bot', { channel }), tier)).toBe('ask')
-    }
-  })
-
-  it('is the same for the steps of a workflow the owner started', async () => {
-    const step = { taskId: 't-1', stepId: 'build', roundId: 'r-1' }
-    const h = await setup([record('step', FULL, { task: step })])
-    const tier = () => h.sessions.accessTier('step')
-    expect(tier()).toBe('full')
-    expect(await h.during('step', () => h.say('step', { kettu: true }), tier)).toBe('full')
-    expect(await h.during('step', () => h.say('step'), tier)).toBe('full')
+    const chat = (channel: FromChannel) => () => h.say('bot', { channel })
+    expect(await h.during('bot', chat(OWN_CHAT), h.access('bot'))).toEqual(others('owner_channel'))
+    expect(await h.during('bot', chat(GROUP), h.access('bot'))).toEqual(others('outside'))
   })
 })

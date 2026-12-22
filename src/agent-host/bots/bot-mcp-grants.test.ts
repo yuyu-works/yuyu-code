@@ -8,7 +8,13 @@ import { botWorktreeForLevel, removeBotMcpToolGrant } from '@shared/bot-grants'
 import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { PermissionOption, StopReason, ToolEntry } from '@shared/thread'
+import type {
+  ConfigOption,
+  PermissionOption,
+  StopReason,
+  ToolEntry,
+  ToolKind,
+} from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -118,10 +124,35 @@ function fakeAgentStatus(id: AgentId, name: string): AgentStatus {
   }
 }
 
+/** The mode an agent offers and is in, as its sessions share it. */
+function modeOption(modes: readonly string[]) {
+  let mode = modes[0]!
+  const config = (): ConfigOption[] => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: mode,
+      choices: modes.map((value) => ({ value, name: value })),
+    },
+  ]
+  const set = async (_session: string, id: string, value: string | boolean) => {
+    if (id === 'mode') mode = String(value)
+    return config()
+  }
+  return { config, set }
+}
+
+const CLAUDE_MODES = ['default', 'acceptEdits', 'auto', 'plan']
+const CODEX_MODES = ['read-only', 'workspace-write', 'agent']
+
 function makeMcpPermissionRequest(params: {
   id: string
   server: string
   tool: string
+  /** `other`, as Claude Code and Codex report MCP tools, is in no level a Bot can be granted. */
+  toolKind?: ToolKind
   rawInput?: Record<string, unknown>
   elicitation?: PermissionRequest['elicitation']
   options?: PermissionOption[]
@@ -130,7 +161,7 @@ function makeMcpPermissionRequest(params: {
     kind: 'tool',
     id: params.id,
     title: `mcp__${params.server}__${params.tool}`,
-    toolKind: 'other',
+    toolKind: params.toolKind ?? 'other',
     status: 'pending',
     content: [],
     locations: [],
@@ -281,12 +312,15 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       target: SessionTarget,
     ) => Promise<{ stopReason: StopReason; tokens: null; models: [] }>
     strictPermissions?: boolean
+    /** The modes its agents offer; none by default. */
+    modes?: readonly string[]
   }) {
     const targetsByAcp = new Map<string, SessionTarget>()
     const prompts: Array<{ agentId: AgentId; acpSessionId: string; text: string }> = []
     let acpSeq = 1
 
     const makeRuntime = (agentId: AgentId) => {
+      const mode = options.modes ? modeOption(options.modes) : null
       const connection = {
         isClosed: false,
         ownInstructions: options.ownInstructions ?? false,
@@ -300,14 +334,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         reopen: () => {},
         newSession: async () => ({
           sessionId: `acp-${agentId}-${acpSeq++}`,
-          config: [],
+          config: mode?.config() ?? [],
           commands: [{ name: 'compact', description: 'Compact context' }],
         }),
         loadSession: async () => ({
-          config: [],
+          config: mode?.config() ?? [],
           commands: [{ name: 'compact', description: 'Compact context' }],
         }),
-        setConfigOption: async () => [],
+        setConfigOption: mode?.set ?? (async () => []),
         setMode: async () => {},
         prompt: async (acpSessionId: string, blocks: PromptBlock[]) => {
           const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('')
@@ -866,7 +900,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       expect.objectContaining({
         kind: 'project',
         hostId: null,
-        level: 'full',
+        level: 'write',
       }),
     ])
 
@@ -1171,7 +1205,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'full',
+        level: 'commands',
       },
     ])
     // Symlink matched demoRepoDir via realpath and upgraded at exact level; parent folder untouched!
@@ -1183,7 +1217,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'full',
+        level: 'write',
       },
     ])
     // Covered by higher computer grant -> stale folder grant dropped without adding duplicate project.
@@ -1199,7 +1233,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'full',
+        level: 'commands',
       },
     ])
     expect(events.filter((e) => e.type === 'bot.changed')).toHaveLength(4)
@@ -1228,7 +1262,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'full',
+        level: 'commands',
       },
       expect.objectContaining({
         kind: 'project',
@@ -1270,7 +1304,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: '/srv/demo-repo',
         name: 'demo-repo',
-        level: 'full',
+        level: 'commands',
       },
     ])
 
@@ -1295,7 +1329,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: thirdDir,
         name: 'third-repo',
-        level: 'full',
+        level: 'write',
       },
     ])
 
@@ -1314,7 +1348,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       { path: fourthDir, name: 'fourth-repo', missing: true, lastOpenedAt: Date.now() },
     ])
     expect((await manager.get(botMissing.id)).grants).toEqual([
-      { kind: 'folder', hostId: null, hostName: 'My Mac', path: fourthDir, level: 'full' },
+      { kind: 'folder', hostId: null, hostName: 'My Mac', path: fourthDir, level: 'write' },
     ])
   })
 
@@ -1483,7 +1517,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(inspectedExact.kind).toBe('ask')
     if (inspectedExact.kind === 'ask') {
       expect(inspectedExact.card.requestedProjectPath).toBe('/srv/demo-repo')
-      expect(inspectedExact.card.existingFolderGrantLevel).toBe('full')
+      expect(inspectedExact.card.existingFolderGrantLevel).toBe('commands')
 
       // pendingBotTargetAsks preserves existingFolderGrantLevel for Bot settings / task rows.
       const { sessions } = await createSessionHarness({ botManager: manager })
@@ -1513,7 +1547,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       sessions.botTargetAccessAsked(sid, inspectedExact.card, 60_000)
       const pending = sessions.pendingBotTargetAsks(remoteExactBot.id)
       expect(pending).toHaveLength(1)
-      expect(pending[0]?.existingFolderGrantLevel).toBe('full')
+      expect(pending[0]?.existingFolderGrantLevel).toBe('commands')
     }
 
     const inspectedParent = await manager.inspectTargetAccess({
@@ -1539,7 +1573,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       projectPaths: ['/srv/demo-repo'],
       level: 'read',
     })
-    expect(migrated.level).toBe('full')
+    expect(migrated.level).toBe('commands')
     expect((await manager.get(remoteExactBot.id)).grants).toEqual([
       {
         kind: 'project',
@@ -1547,7 +1581,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: '/srv/demo-repo',
         name: 'demo-repo',
-        level: 'full',
+        level: 'commands',
       },
     ])
 
@@ -1601,7 +1635,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Win Box',
         path: 'c:/work/winrepo',
         name: 'WinRepo',
-        level: 'full',
+        level: 'commands',
       },
     ])
   })
@@ -1900,7 +1934,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const botAAfterSingle = await manager.get(botA.id)
     expect(botAAfterSingle.grants).toEqual([
       { kind: 'computer', hostId: null, level: 'full' },
-      { kind: 'project', hostId: null, path: repoB, name: 'repo-b', level: 'full' },
+      { kind: 'project', hostId: null, path: repoB, name: 'repo-b', level: 'write' },
       { kind: 'project', hostId: null, path: repoC, name: 'repo-c', level: 'read' },
       { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
       {
@@ -1909,12 +1943,12 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: repoA,
         name: 'repo-a',
-        level: 'full',
+        level: 'commands',
       },
     ])
     // Peer Bot's grant is untouched!
     expect((await manager.get(peerBot.id)).grants).toEqual([
-      { kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'full' },
+      { kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'write' },
     ])
 
     // 5c. Batch unregister with partial check + cleanupGrants: false + missing-on-disk project + unregistered path.
@@ -2106,7 +2140,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     // Only botA's standalone local repoA grant was removed; all other grants & peer Bot stay intact.
     expect((await manager.get(botA.id)).grants).toEqual([
       { kind: 'computer', hostId: null, level: 'full' },
-      { kind: 'project', hostId: null, path: repoB, name: 'retry-repo-b', level: 'full' },
+      { kind: 'project', hostId: null, path: repoB, name: 'retry-repo-b', level: 'write' },
       { kind: 'project', hostId: null, path: repoC, name: 'retry-repo-c', level: 'read' },
       { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
       {
@@ -2115,11 +2149,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: repoA,
         name: 'retry-repo-a',
-        level: 'full',
+        level: 'commands',
       },
     ])
     expect((await manager.get(peerBot.id)).grants).toEqual([
-      { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'full' },
+      { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'write' },
     ])
     const savedBotA = JSON.parse(
       await readFile(path.join(tmpDir, 'user-data', 'bots', botA.id, 'bot.json'), 'utf8'),
@@ -2201,6 +2235,9 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   it('persists, surfaces, reloads, and immediately revokes Bot MCP tool grants from bot_work approval cards (#8541)', async () => {
     const projectDir = path.join(fakeHome, 'workspace', 'app')
     await mkdir(projectDir, { recursive: true })
+    // Work that changes files waits for earlier work in the same folder, so later work has its own.
+    const laterDir = path.join(fakeHome, 'workspace', 'later')
+    await mkdir(laterDir, { recursive: true })
     const userDataPath = path.join(tmpDir, 'user-data-8541')
     const events: HostEvent[] = []
     const settledEscalations: Array<{
@@ -2215,6 +2252,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       let botManagerRef: BotManager | null = null
 
       const makeRuntime = (agentId: AgentId) => {
+        const mode = modeOption(agentId === 'codex' ? CODEX_MODES : CLAUDE_MODES)
         const connection = {
           isClosed: false,
           ownInstructions: false,
@@ -2228,11 +2266,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           reopen: () => {},
           newSession: async () => ({
             sessionId: `acp-8541-${agentId}-${acpSeq++}`,
-            config: [],
+            config: mode.config(),
             commands: [],
           }),
-          loadSession: async () => ({ config: [], commands: [] }),
-          setConfigOption: async () => [],
+          loadSession: async () => ({ config: mode.config(), commands: [] }),
+          setConfigOption: mode.set,
           setMode: async () => {},
           prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
           cancel: async () => {},
@@ -2324,7 +2362,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: () => 'Win11 Box',
         locale: () => 'en',
         settings: () => makeHostSettings({ strictPermissions: true }),
-        projects: () => [{ path: projectDir, name: 'app', missing: false, lastOpenedAt: 1 }],
+        projects: () => [
+          { path: projectDir, name: 'app', missing: false, lastOpenedAt: 1 },
+          { path: laterDir, name: 'later', missing: false, lastOpenedAt: 1 },
+        ],
         agents: () => [
           fakeAgentStatus('claude-code', 'Claude Code'),
           fakeAgentStatus('codex', 'Codex'),
@@ -2372,7 +2413,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       name: 'Ops Bot',
       handle: 'ops-8541',
       agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: projectDir, name: 'app', level: 'read' }],
+      grants: [
+        { kind: 'project', hostId: null, path: projectDir, name: 'app', level: 'commands' },
+        { kind: 'project', hostId: null, path: laterDir, name: 'later', level: 'commands' },
+      ],
     })
     const { sessionId: mainId } = await first.manager.sendMain({ botId: bot.id, text: 'Start' })
     const workReq = await first.manager.dispatch({
@@ -2381,14 +2425,13 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       projectPath: projectDir,
       title: 'Inspect local MCP',
       prompt: 'Call local MCP',
-      mode: 'default',
       source: { kind: 'main', sessionId: mainId },
     })
     const workId = workReq.sessionId!
     const workTarget = [...first.targetsByAcp.values()].at(-1)!
 
-    // 1. Local MCP tool call in read-only bot_work strips Claude's persistent allow-with-updates,
-    //    stamps permission.mcpTool, offers KETTU_ALLOW_BOT_MCP_OPTION_ID, and escalates as above_grant.
+    // 1. Local MCP tool call in bot_work strips Claude's persistent allow-with-updates, stamps
+    //    permission.mcpTool, offers KETTU_ALLOW_BOT_MCP_OPTION_ID, and escalates.
     const claudeOptions: PermissionOption[] = [
       { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
       { id: 'allow-with-updates', name: 'Always allow mcp__localdb__query', kind: 'allow_always' },
@@ -2398,6 +2441,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       id: 'tool:8541-1',
       server: 'localdb',
       tool: 'query_tables',
+      toolKind: 'fetch',
       rawInput: { sql: 'SELECT 1' },
       options: claudeOptions,
     })
@@ -2485,6 +2529,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       id: 'tool:8541-2',
       server: 'localdb',
       tool: 'describe_schema',
+      toolKind: 'fetch',
       rawInput: { table: 'users' },
     })
     const answer2Promise = workTarget.requestPermission(req2, new AbortController().signal)
@@ -2514,20 +2559,24 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const reloadedView = await reloaded.manager.get(bot.id)
     expect(reloadedView.grants).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'project', hostId: null, path: projectDir, level: 'read' }),
+        expect.objectContaining({
+          kind: 'project',
+          hostId: null,
+          path: projectDir,
+          level: 'commands',
+        }),
         expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'query_tables' }),
         expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'describe_schema' }),
       ]),
     )
 
-    // New read-only bot_work session after restart auto-approves the persisted grant without prompting.
+    // New bot_work session after restart auto-approves the persisted grant without prompting.
     const workReqAfterRestart = await reloaded.manager.dispatch({
       botId: bot.id,
       targetHostId: null,
-      projectPath: projectDir,
+      projectPath: laterDir,
       title: 'Post-restart MCP check',
       prompt: 'Call local MCP again',
-      mode: 'default',
       source: { kind: 'main' },
     })
     const workId2 = workReqAfterRestart.sessionId!
@@ -2537,6 +2586,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         id: 'tool:8541-reloaded-auto',
         server: 'localdb',
         tool: 'query_tables',
+        toolKind: 'fetch',
       }),
       new AbortController().signal,
     )
@@ -2544,6 +2594,22 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const autoEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:8541-reloaded-auto')
     expect(autoEntry.permission).toBeNull()
     expect(autoEntry.permissionResult).toMatchObject({ kind: 'allow_once', by: 'bot' })
+
+    // A call above the level the user granted asks each time, whatever the Bot may use.
+    const abovePromise = workTarget2.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:8541-above',
+        server: 'localdb',
+        tool: 'query_tables',
+      }),
+      new AbortController().signal,
+    )
+    const aboveEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:8541-above')
+    expect(aboveEntry.permission?.options.map((o) => o.id)).toEqual(['allow-once', 'reject-once'])
+    await reloaded.sessions.respond(workId2, aboveEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(abovePromise).resolves.toEqual({ optionId: 'reject-once' })
 
     // 5. Revoke via bots.update (exact Bot Settings revocation path) -> removes from BotView and
     //    bot.json AND immediately forces re-prompt in BOTH the already-open session and new sessions.
@@ -2571,6 +2637,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         id: 'tool:8541-after-revoke',
         server: 'localdb',
         tool: 'query_tables',
+        toolKind: 'fetch',
       }),
       new AbortController().signal,
     )
@@ -2614,6 +2681,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const { sessions: workerSessions, targetsByAcp: workerTargets } = await createSessionHarness({
       botManager: workerManager,
       strictPermissions: true,
+      modes: CODEX_MODES,
     })
 
     // Home Host owns the Bot and dispatches remote work to `remoteHostId`.
@@ -2663,7 +2731,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
             model: null,
             prompt: call.prompt,
             title: call.title,
-            level: 'read',
+            level: 'commands',
             bot: {
               ...call.bot,
               homeHostId: 'win11-home-id',
@@ -2706,7 +2774,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           hostName: 'WSL Ubuntu',
           path: remoteProject,
           name: 'repo',
-          level: 'read',
+          level: 'commands',
         },
       ],
     })
@@ -2756,7 +2824,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
                 kind: 'tool',
                 id: 'tool:stale-replica',
                 title: 'Run mcp_localops_stale_replica_tool',
-                toolKind: 'execute',
+                toolKind: 'fetch',
                 status: 'pending',
                 locations: [],
                 content: [],
@@ -2801,7 +2869,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       kind: 'allow_once',
     })
 
-    // 2. Non-canonical Antigravity/Codex-style remote MCP tool (toolKind: 'execute', title 'Run mcp_...')
+    // 2. Non-canonical Antigravity/Codex-style remote MCP tool (title 'Run mcp_...')
     //    syncs permission.mcpTool to Home Host -> approval persists on Home Host bot.json ONLY!
     const remoteCall1 = workerTarget.requestPermission(
       {
@@ -2815,7 +2883,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
                 kind: 'tool',
                 id: 'tool:remote-1',
                 title: 'Run mcp_localops_query_status',
-                toolKind: 'execute',
+                toolKind: 'fetch',
                 status: 'pending',
                 locations: [],
                 content: [],
@@ -2853,18 +2921,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       error: null,
       branch: null,
     })
-    await vi.waitFor(async () => {
-      if (escalatedCards.length === 0) {
-        await homeManagerRef!
-          .escalateWorkRequestFromBot({
-            botId: bot.id,
-            workSessionId: workId,
-            requestId: remoteEntry1.permission!.requestId,
-          })
-          .catch(() => {})
-      }
-      expect(escalatedCards.length).toBeGreaterThan(0)
-    })
+    // It asks the other computer once more before it shows a card.
+    const cardsAre = (count: number) =>
+      vi.waitFor(() => expect(escalatedCards).toHaveLength(count), { timeout: 10_000 })
+    await cardsAre(1)
 
     const escalated = escalatedCards.at(-1)!
     await homeManager.answerEscalatedWorkRequest(escalated.mainSessionId, escalated.requestId, {
@@ -2895,39 +2955,23 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(workerManager.hasMcpToolGrant(bot.id, 'localops', 'query_status')).toBe(false)
     expect(workerEvents.some((event) => event.type === 'bot.changed')).toBe(false)
 
-    // 3. Subsequent remote call auto-approves from Home Host's grant via permission.mcpTool.
+    // 3. Work on another computer has the user allow each call, whatever the Bot may use here; a
+    //    command with no text to judge offers nothing lasting either.
     const remoteCall2 = workerTarget.requestPermission(
-      {
-        toolCallId: 'tool:remote-2',
-        toolEntryId: 'tool:remote-2',
-        output: {
-          patches: [
-            {
-              op: 'entry.add',
-              entry: {
-                kind: 'tool',
-                id: 'tool:remote-2',
-                title: 'Run mcp_localops_query_status',
-                toolKind: 'execute',
-                status: 'pending',
-                locations: [],
-                content: [],
-                permission: null,
-                permissionResult: null,
-              },
-            },
-          ],
-          effects: [],
-        },
+      makeMcpPermissionRequest({
+        id: 'tool:remote-2',
+        server: 'localops',
+        tool: 'query_status',
+        toolKind: 'execute',
         options: [
           { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
           { id: 'decline', name: 'Decline', kind: 'reject_once' },
         ],
-        mcpTool: { server: 'localops', tool: 'query_status' },
-      },
+      }),
       new AbortController().signal,
     )
-    await findToolEntry(workerSessions, workId, 'tool:remote-2')
+    const remoteEntry2 = await findToolEntry(workerSessions, workId, 'tool:remote-2')
+    expect(remoteEntry2.permission?.options.map((o) => o.id)).toEqual(['allow_once', 'decline'])
     await homeManager.onRemoteEvent({
       kind: 'session_update',
       hostId: remoteHostId,
@@ -2936,6 +2980,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       permissionCount: 1,
       error: null,
       branch: null,
+    })
+    await cardsAre(2)
+    const second = escalatedCards.at(-1)!
+    await homeManager.answerEscalatedWorkRequest(second.mainSessionId, second.requestId, {
+      optionId: 'allow_once',
     })
     await expect(remoteCall2).resolves.toEqual({ optionId: 'allow_once' })
 
@@ -2956,7 +3005,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
                 kind: 'tool',
                 id: 'tool:remote-3',
                 title: 'Run mcp_localops_query_status',
-                toolKind: 'execute',
+                toolKind: 'fetch',
                 status: 'pending',
                 locations: [],
                 content: [],
@@ -2976,7 +3025,6 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       new AbortController().signal,
     )
     const remoteEntry3 = await findToolEntry(workerSessions, workId, 'tool:remote-3')
-    const escalationsBeforeRevoke = escalatedCards.length
     await homeManager.onRemoteEvent({
       kind: 'session_update',
       hostId: remoteHostId,
@@ -2987,18 +3035,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       branch: null,
     })
     // Wait until Home Host has pulled and tracked remote-3 (still pending because grant was revoked).
-    await vi.waitFor(async () => {
-      if (escalatedCards.length === escalationsBeforeRevoke) {
-        await homeManagerRef!
-          .escalateWorkRequestFromBot({
-            botId: bot.id,
-            workSessionId: workId,
-            requestId: remoteEntry3.permission!.requestId,
-          })
-          .catch(() => {})
-      }
-      expect(escalatedCards.length).toBeGreaterThan(escalationsBeforeRevoke)
-    })
+    await cardsAre(3)
     expect((await findToolEntry(workerSessions, workId, 'tool:remote-3')).permission).not.toBeNull()
     await workerSessions.respond(workId, remoteEntry3.permission!.requestId, {
       optionId: 'decline',
