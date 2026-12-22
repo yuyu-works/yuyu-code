@@ -3,7 +3,8 @@ import YuyuKit
 
 /// Where Remote Desktop puts its controls. They take the black around the picture first and float
 /// over the picture only where the black is too small. The picture stays where it is whatever is
-/// shown: in the middle of the screen, or as near to it as the toolbar's place allows. Everything is
+/// shown: in the middle of the screen, or as near to it as the toolbar's place allows. A tablet's
+/// also gets smaller until the toolbar covers none of it, such as a Dock. Everything is
 /// placed from the screen's own measures, so the areas a finger can hit never overlap and never get
 /// smaller than `Self.touch`.
 struct RemoteDesktopLayout: Equatable {
@@ -83,19 +84,26 @@ struct RemoteDesktopLayout: Equatable {
     let bottom = form == .sideways ? size.height - safe.bottom : toolbar.minY
     let free = CGRect(x: safe.left, y: safe.top, width: right - safe.left, height: bottom - safe.top)
     self.free = free
-    let picture = Self.picture(of: video, in: size, clearOf: Self.covers(of: size, around: free))
+    let picture = Self.picture(
+      of: video, in: size, clearOf: Self.covers(of: size, around: free, shrinksVideo: form == .roomy))
 
     let middle = size.width / 2
     let edge = size.width - safe.right
-    if form == .sideways || (form == .roomy && size.width > size.height) {
-      let side = form == .sideways ? toolbar.minX : edge - 8
-      let pairY = form == .sideways ? size.height - 64 : toolbar.minY - 60
-      leftKey = CGPoint(x: middle - 48, y: pairY)
-      rightKey = CGPoint(x: middle + 48, y: pairY)
-      middleKey = CGPoint(x: side - 88, y: size.height / 2)
+    if form == .sideways {
+      leftKey = CGPoint(x: middle - 48, y: size.height - 64)
+      rightKey = CGPoint(x: middle + 48, y: size.height - 64)
+      middleKey = CGPoint(x: toolbar.minX - 88, y: size.height / 2)
       wheelStrip = CGRect(
-        x: side - Self.wheelArea / 2 - Self.wheel.width / 2, y: (size.height - Self.wheel.height) / 2,
+        x: toolbar.minX - Self.wheelArea / 2 - Self.wheel.width / 2, y: (size.height - Self.wheel.height) / 2,
         width: Self.wheel.width, height: Self.wheel.height)
+    } else if form == .roomy, edge - toolbar.maxX >= 88 + 80 * 2 + Self.keyArea / 2 {
+      // A wide tablet has room for them beside the toolbar, off the picture.
+      leftKey = CGPoint(x: edge - 88 - 80 * 2, y: toolbar.midY)
+      rightKey = CGPoint(x: edge - 88 - 80, y: toolbar.midY)
+      middleKey = CGPoint(x: edge - 88, y: toolbar.midY)
+      wheelStrip = CGRect(
+        x: edge - 32 - Self.wheel.width / 2, y: toolbar.maxY - Self.wheel.height, width: Self.wheel.width,
+        height: Self.wheel.height)
     } else {
       // The middle button and the wheel share a row right under the picture. On a narrow phone that
       // button stands above the right one, which then gives way downwards, and what still does not
@@ -133,7 +141,7 @@ struct RemoteDesktopLayout: Equatable {
   }
 
   /// What the picture keeps clear of.
-  var covers: RemoteDesktopViewport.Covers { Self.covers(of: size, around: free) }
+  var covers: RemoteDesktopViewport.Covers { Self.covers(of: size, around: free, shrinksVideo: form == .roomy) }
 
   /// The toolbar covers some of the picture as it is zoomed, so it needs a ground of its own. A hair
   /// under it does not matter: rounding alone can leave one.
@@ -154,8 +162,12 @@ struct RemoteDesktopLayout: Equatable {
     return min(whole, max(room, pointer + near - top))
   }
 
-  private static func covers(of size: CGSize, around free: CGRect) -> RemoteDesktopViewport.Covers {
-    .init(top: free.minY, left: free.minX, bottom: size.height - free.maxY, right: size.width - free.maxX)
+  private static func covers(
+    of size: CGSize, around free: CGRect, shrinksVideo: Bool
+  ) -> RemoteDesktopViewport.Covers {
+    .init(
+      top: free.minY, left: free.minX, bottom: size.height - free.maxY, right: size.width - free.maxX,
+      shrinksVideo: shrinksVideo)
   }
 
   private static func picture(
