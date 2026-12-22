@@ -807,4 +807,15 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(readOnlyUpdate == .applied)
     #expect(sync.cursor.x == 0.1 && sync.cursor.y == 0.2)
   }
+
+  @Test func aSteeredPointerStaysInViewWhileTheHostHidesItsOwn() {
+    let hidden = RemoteDesktopCursorState(x: 0.4, y: 0.6, visible: false)
+    #expect(hidden.isDrawn(steering: true, inPicture: false))
+    #expect(hidden.isDrawn(steering: true, inPicture: true))
+    // A finger on the picture, or someone who only watches, sees what the host shows.
+    #expect(!hidden.isDrawn(steering: false, inPicture: false))
+    let shown = RemoteDesktopCursorState(x: 0.4, y: 0.6, visible: true)
+    #expect(shown.isDrawn(steering: false, inPicture: false))
+    #expect(!shown.isDrawn(steering: false, inPicture: true))
+  }
 }

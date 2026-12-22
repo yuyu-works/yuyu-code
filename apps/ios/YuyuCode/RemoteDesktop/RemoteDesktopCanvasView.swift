@@ -1,7 +1,7 @@
 import AVFoundation
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Touch interaction mode for the Remote Desktop canvas.
 enum RemoteDesktopTouchMode: String, CaseIterable, Identifiable {
@@ -281,7 +281,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func updateCursorOverlay() {
-    let showPin = (touchMode == .trackpad || !cursorIncluded) && cursor.visible && bounds.width > 0 && bounds.height > 0
+    let steering = touchMode == .trackpad && canControl
+    let showPin = cursor.isDrawn(steering: steering, inPicture: cursorIncluded) && bounds.width > 0 && bounds.height > 0
     cursorPin.isHidden = !showPin
     guard showPin else { return }
     let container = RemoteDesktopViewport.Size(width: Double(bounds.width), height: Double(bounds.height))
@@ -642,13 +643,14 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 /// Crisp high-contrast local cursor overlay rendered at the projected trackpad hotspot so pointer
 /// movement has zero perceived network latency even over cellular relays.
 private final class RemoteDesktopCursorOverlayView: UIView {
-  private let shapeLayer = CAShapeLayer()
+  private let edgeLayer = CAShapeLayer()
+  private let inkLayer = CAShapeLayer()
   private let ringLayer = CAShapeLayer()
   private var currentShape: RemoteDesktopCursorState.Shape = .arrow
-  private var hotspotOffset: CGPoint = CGPoint(x: 4, y: 4)
+  private var pointer = RemoteDesktopPointer(.arrow)
 
   override init(frame: CGRect) {
-    super.init(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+    super.init(frame: CGRect(x: 0, y: 0, width: RemoteDesktopPointer.side, height: RemoteDesktopPointer.side))
     isOpaque = false
     backgroundColor = .clear
 
@@ -657,18 +659,19 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     ringLayer.isHidden = true
     layer.addSublayer(ringLayer)
 
-    shapeLayer.fillColor = UIColor(white: 0.08, alpha: 0.94).cgColor
-    shapeLayer.strokeColor = UIColor.white.cgColor
-    shapeLayer.lineWidth = 1.6
-    shapeLayer.lineJoin = .round
-    shapeLayer.lineCap = .round
-    shapeLayer.shadowColor = UIColor.black.cgColor
-    shapeLayer.shadowOpacity = 0.45
-    shapeLayer.shadowRadius = 3
-    shapeLayer.shadowOffset = CGSize(width: 0, height: 1.5)
-    layer.addSublayer(shapeLayer)
-
-    rebuildPath(for: .arrow)
+    edgeLayer.fillColor = UIColor.clear.cgColor
+    edgeLayer.strokeColor = UIColor.white.cgColor
+    edgeLayer.shadowColor = UIColor.black.cgColor
+    edgeLayer.shadowOpacity = 0.45
+    edgeLayer.shadowRadius = 3
+    edgeLayer.shadowOffset = CGSize(width: 0, height: 1.5)
+    inkLayer.lineWidth = 1.8
+    for shape in [edgeLayer, inkLayer] {
+      shape.lineJoin = .round
+      shape.lineCap = .round
+      layer.addSublayer(shape)
+    }
+    draw(pointer)
   }
 
   @available(*, unavailable)
@@ -682,7 +685,8 @@ private final class RemoteDesktopCursorOverlayView: UIView {
   ) {
     if currentShape != shape {
       currentShape = shape
-      rebuildPath(for: shape)
+      pointer = RemoteDesktopPointer(shape)
+      draw(pointer)
     }
     alpha = readOnly ? 0.55 : 1.0
     if dragging || modifiersActive {
@@ -694,8 +698,8 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       ringLayer.path =
         UIBezierPath(
           ovalIn: CGRect(
-            x: hotspotOffset.x - radius,
-            y: hotspotOffset.y - radius,
+            x: pointer.hotspot.x - radius,
+            y: pointer.hotspot.y - radius,
             width: radius * 2,
             height: radius * 2
           )
@@ -708,67 +712,19 @@ private final class RemoteDesktopCursorOverlayView: UIView {
   func positionHotspot(at point: CGPoint) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    frame = CGRect(x: point.x - hotspotOffset.x, y: point.y - hotspotOffset.y, width: 32, height: 32)
+    frame.origin = CGPoint(x: point.x - pointer.hotspot.x, y: point.y - pointer.hotspot.y)
     CATransaction.commit()
   }
 
-  private func rebuildPath(for shape: RemoteDesktopCursorState.Shape) {
-    let path = UIBezierPath()
-    switch shape {
-    case .arrow, .pointingHand:
-      hotspotOffset = CGPoint(x: 6, y: 5)
-      path.move(to: CGPoint(x: 6, y: 5))
-      path.addLine(to: CGPoint(x: 6, y: 24))
-      path.addLine(to: CGPoint(x: 11.2, y: 19.4))
-      path.addLine(to: CGPoint(x: 14.5, y: 26))
-      path.addLine(to: CGPoint(x: 17.4, y: 24.6))
-      path.addLine(to: CGPoint(x: 14.2, y: 18.2))
-      path.addLine(to: CGPoint(x: 20.4, y: 18.2))
-      path.close()
-      shapeLayer.fillColor = UIColor(white: 0.08, alpha: 0.94).cgColor
-
-    case .ibeam:
-      hotspotOffset = CGPoint(x: 16, y: 16)
-      path.move(to: CGPoint(x: 12, y: 6))
-      path.addLine(to: CGPoint(x: 20, y: 6))
-      path.move(to: CGPoint(x: 16, y: 6))
-      path.addLine(to: CGPoint(x: 16, y: 26))
-      path.move(to: CGPoint(x: 12, y: 26))
-      path.addLine(to: CGPoint(x: 20, y: 26))
-      shapeLayer.fillColor = UIColor.clear.cgColor
-
-    case .crosshair:
-      hotspotOffset = CGPoint(x: 16, y: 16)
-      path.move(to: CGPoint(x: 16, y: 6))
-      path.addLine(to: CGPoint(x: 16, y: 26))
-      path.move(to: CGPoint(x: 6, y: 16))
-      path.addLine(to: CGPoint(x: 26, y: 16))
-      shapeLayer.fillColor = UIColor.clear.cgColor
-
-    case .resizeHorizontal:
-      hotspotOffset = CGPoint(x: 16, y: 16)
-      path.move(to: CGPoint(x: 6, y: 16))
-      path.addLine(to: CGPoint(x: 26, y: 16))
-      path.move(to: CGPoint(x: 10, y: 12))
-      path.addLine(to: CGPoint(x: 6, y: 16))
-      path.addLine(to: CGPoint(x: 10, y: 20))
-      path.move(to: CGPoint(x: 22, y: 12))
-      path.addLine(to: CGPoint(x: 26, y: 16))
-      path.addLine(to: CGPoint(x: 22, y: 20))
-      shapeLayer.fillColor = UIColor.clear.cgColor
-
-    case .resizeVertical:
-      hotspotOffset = CGPoint(x: 16, y: 16)
-      path.move(to: CGPoint(x: 16, y: 6))
-      path.addLine(to: CGPoint(x: 16, y: 26))
-      path.move(to: CGPoint(x: 12, y: 10))
-      path.addLine(to: CGPoint(x: 16, y: 6))
-      path.addLine(to: CGPoint(x: 20, y: 10))
-      path.move(to: CGPoint(x: 12, y: 22))
-      path.addLine(to: CGPoint(x: 16, y: 26))
-      path.addLine(to: CGPoint(x: 20, y: 22))
-      shapeLayer.fillColor = UIColor.clear.cgColor
-    }
-    shapeLayer.path = path.cgPath
+  private func draw(_ pointer: RemoteDesktopPointer) {
+    let ink = UIColor(white: 0.08, alpha: 0.96).cgColor
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    edgeLayer.path = pointer.path
+    edgeLayer.lineWidth = pointer.solid ? 3.2 : 4.4
+    inkLayer.path = pointer.path
+    inkLayer.fillColor = pointer.solid ? ink : UIColor.clear.cgColor
+    inkLayer.strokeColor = pointer.solid ? UIColor.clear.cgColor : ink
+    CATransaction.commit()
   }
 }

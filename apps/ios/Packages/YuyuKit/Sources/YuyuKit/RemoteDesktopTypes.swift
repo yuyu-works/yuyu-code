@@ -479,6 +479,14 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
     shape = try container.decodeIfPresent(Shape.self, forKey: .shape) ?? .arrow
   }
 
+  /// Whether the phone draws the pointer over the picture. `steering` is true where a finger moves it
+  /// as on a trackpad; `inPicture` while the host's frames carry a pointer of their own. A steered
+  /// pointer stays in view even when the host reports its own hidden, as Windows does with no mouse
+  /// plugged in.
+  public func isDrawn(steering: Bool, inPicture: Bool) -> Bool {
+    steering || (visible && !inPicture)
+  }
+
   private static func clampUnit(_ value: Double) -> Double {
     value.isFinite ? min(1, max(0, value)) : 0.5
   }
