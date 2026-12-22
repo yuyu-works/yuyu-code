@@ -26,8 +26,10 @@ import {
   ARTIFACT_TITLE_CHARS,
   longer,
   NO_SESSION,
+  type ArtifactContent,
   type ArtifactDoing,
   type ArtifactFocus,
+  type VersionSummary,
 } from '@shared/artifacts'
 import {
   CANVAS_FILE,
@@ -144,6 +146,23 @@ export interface ArtifactToolsDeps {
   documentCreated?(id: string): Promise<string | null>
   /** Shows a write's place to the artifact's viewers while it runs; `settle` says how it ended. */
   writers?: { called(sessionId: string, tool: string, input: unknown): (ok: boolean) => void }
+  /**
+   * Read-only cross-project / cross-host allowlist for parent sessions reading artifacts explicitly
+   * delivered back by a Bot request or handoff spawned from `sessionId`. Never used for writes.
+   */
+  resolveDeliverableArtifact?(
+    sessionId: string,
+    artifactId: string,
+  ): { hostId: string | null; projectPath: string; title?: string; artifactType?: string } | null
+  /** Proxies a read-only artifact fetch from a paired remote host for a registered deliverable. */
+  readRemoteArtifact?(params: {
+    hostId: string
+    sessionId: string
+    op: 'read' | 'file' | 'versions'
+    id: string
+    version?: number
+    path?: string
+  }): Promise<unknown>
 }
 
 // Schemas.
@@ -1323,6 +1342,18 @@ export class ArtifactTools {
     return { project: caller.project }
   }
 
+  /**
+   * Resolves a strictly read-only deliverable allowlist grant for internal sessions. External MCP
+   * callers are never eligible, and write tools never call this helper.
+   */
+  private resolveReadOnlyDeliverable(
+    caller: Caller,
+    artifactId: string,
+  ): { hostId: string | null; projectPath: string; title?: string; artifactType?: string } | null {
+    if (caller.external) return null
+    return this.deps.resolveDeliverableArtifact?.(caller.sessionId, artifactId) ?? null
+  }
+
   /** 创建产物必须落入明确的项目目录，禁止生成 `project: ''` 孤儿产物。 */
   private requireProject(caller: Caller): string {
     if (caller.external && caller.project === '') {
@@ -1362,7 +1393,14 @@ export class ArtifactTools {
           const head = await this.deps.store
             .get(o.id, this.projectReach(caller))
             .then((found) => found.artifact.head)
-            .catch(() => null)
+            .catch(async () => {
+              const grant = this.resolveReadOnlyDeliverable(caller, o.id as string)
+              if (!grant || grant.hostId !== null) return null
+              return this.deps.store
+                .get(o.id as string, { project: grant.projectPath })
+                .then((found) => found.artifact.head)
+                .catch(() => null)
+            })
           if (head !== null) {
             return new ToolError(
               'not_found',
@@ -1639,11 +1677,29 @@ export class ArtifactTools {
     const offset = optionalNumber(o, 'offset', 0) ?? 0
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
-    const found = await this.deps.store.read(artifactId, {
-      ...this.projectReach(caller),
-      ...(version === undefined ? {} : { version }),
-      ...(reader ? { reader, focus: { path: asked, offset: null, page: null } } : {}),
-    })
+    let found: FoundVersion
+    let effectiveProject: string | null =
+      caller.external && caller.project === '' ? null : caller.project
+    try {
+      found = await this.deps.store.read(artifactId, {
+        ...this.projectReach(caller),
+        ...(version === undefined ? {} : { version }),
+        ...(reader ? { reader, focus: { path: asked, offset: null, page: null } } : {}),
+      })
+    } catch (error) {
+      if (!(error instanceof ArtifactError) || error.reason !== 'not_found') throw error
+      const grant = this.resolveReadOnlyDeliverable(caller, artifactId)
+      if (!grant) throw error
+      if (grant.hostId !== null) {
+        return this.readRemoteDeliverable(caller, grant, artifactId, version, asked, offset, limit)
+      }
+      effectiveProject = grant.projectPath
+      found = await this.deps.store.read(artifactId, {
+        project: grant.projectPath,
+        ...(version === undefined ? {} : { version }),
+        ...(reader ? { reader, focus: { path: asked, offset: null, page: null } } : {}),
+      })
+    }
     const { artifact } = found
     const n = found.version.version
     // A canvas's entry is its document.
@@ -1664,7 +1720,7 @@ export class ArtifactTools {
     const type = artifactFileType(path)
     const declared = await this.deps.store.runtime('declaration', {
       id: artifactId,
-      project: caller.external && caller.project === '' ? null : caller.project,
+      project: effectiveProject,
       version: n,
     })
     const decoded = isTextType(type) ? utf8(await this.deps.store.bytes(found, stored)) : null
@@ -1726,6 +1782,142 @@ export class ArtifactTools {
       type: found.type?.name ?? null,
       format: found.type?.format ?? null,
       ...placeFields(artifactId, places),
+    })
+  }
+
+  private async readRemoteDeliverable(
+    caller: Caller,
+    grant: { hostId: string | null; projectPath: string; title?: string; artifactType?: string },
+    artifactId: string,
+    version: number | undefined,
+    asked: string | null,
+    offset: number,
+    limit: number,
+  ): Promise<CallToolResult> {
+    if (!grant.hostId || !this.deps.readRemoteArtifact) {
+      throw new ToolError(
+        'not_found',
+        `Artifact ${artifactId} lives on a remote host that is not accessible for reading.`,
+      )
+    }
+    let remote: ArtifactContent
+    try {
+      remote = (await this.deps.readRemoteArtifact({
+        hostId: grant.hostId,
+        sessionId: caller.sessionId,
+        op: 'read',
+        id: artifactId,
+        ...(version !== undefined ? { version } : {}),
+      })) as ArtifactContent
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'host_offline') {
+        const label = grant.title ? `"${grant.title}"` : artifactId
+        throw new ToolError(
+          'not_found',
+          `Artifact ${label} (${artifactId}) is on paired computer ${grant.hostId}, which is ` +
+            'currently offline. It can be read once that computer reconnects.',
+        )
+      }
+      throw new ToolError(
+        'not_found',
+        error instanceof Error ? error.message : `Could not read remote artifact ${artifactId}.`,
+      )
+    }
+    const n = remote.version
+    const entry =
+      !remote.files.some((file) => file.path === ARTIFACT_ENTRY) &&
+      remote.files.some((file) => file.path === CANVAS_FILE)
+        ? CANVAS_FILE
+        : ARTIFACT_ENTRY
+    const targetPath = asked ?? (remote.type ? CONTENT_ENTRIES[remote.type.name] : entry)
+    const stored = remote.files.find((file) => file.path === targetPath)
+    if (!stored) {
+      throw new ToolError(
+        'not_found',
+        `${artifactId} version ${n} has no file ${targetPath}. Its files: ` +
+          `${pathList(remote.files.map((file) => file.path))}.`,
+      )
+    }
+    const fileType = artifactFileType(targetPath)
+    let decoded: string | null = null
+    if (isTextType(fileType)) {
+      if (targetPath === ARTIFACT_ENTRY && remote.html.length > 0) {
+        decoded = remote.html
+      } else {
+        try {
+          const fetched = (await this.deps.readRemoteArtifact({
+            hostId: grant.hostId,
+            sessionId: caller.sessionId,
+            op: 'file',
+            id: artifactId,
+            version: n,
+            path: targetPath,
+          })) as { type: string; bytes: ArrayBuffer | Uint8Array }
+          const buf =
+            fetched.bytes instanceof Uint8Array
+              ? Buffer.from(
+                  fetched.bytes.buffer,
+                  fetched.bytes.byteOffset,
+                  fetched.bytes.byteLength,
+                )
+              : Buffer.from(fetched.bytes)
+          decoded = utf8(buf)
+        } catch (error) {
+          if (error instanceof HostError && error.code === 'host_offline') {
+            throw new ToolError(
+              'not_found',
+              `Paired computer ${grant.hostId} went offline while reading ${artifactId}.`,
+            )
+          }
+          throw new ToolError(
+            'not_found',
+            error instanceof Error
+              ? error.message
+              : `Could not read ${targetPath} of remote artifact ${artifactId}.`,
+          )
+        }
+      }
+    }
+    const text = decoded === null ? null : decoded.slice(offset, offset + limit)
+    const end = decoded === null ? 0 : Math.min(decoded.length, offset + limit)
+    const nextOffset = decoded !== null && end < decoded.length ? end : null
+    const about =
+      decoded === null
+        ? `${targetPath} is binary (${fileType}, ${stored.size} bytes) and is not shown`
+        : decoded.length === 0
+          ? `${targetPath} is empty`
+          : nextOffset === null
+            ? `${targetPath} follows${offset > 0 ? ` from character ${offset}` : ''}`
+            : `${targetPath} follows from character ${offset} to ${end} of ${decoded.length}; read on from offset ${nextOffset}`
+    const files = remote.files.map((file) => ({
+      path: file.path,
+      size: file.size,
+      type: file.type,
+    }))
+    const listedFiles = files
+      .slice(0, LISTED_PATHS)
+      .map((file) => `${file.path} (${file.size} B, ${file.type})`)
+      .join(', ')
+    const extraFiles = files.length > LISTED_PATHS ? ` and ${files.length - LISTED_PATHS} more` : ''
+    const summary =
+      `${artifactId}, "${remote.title}", version ${n} (read-only from host ${grant.hostId}), ` +
+      `${filesText(remote.files.length).replace(/^, /, '')}. ${about}.`
+    const header = `${summary}\nFiles: ${listedFiles}${extraFiles}`
+    const contentText = text !== null && text.length > 0 ? `${header}\n\n${text}` : header
+    return result(contentText, {
+      id: artifactId,
+      title: remote.title,
+      version: n,
+      head: n,
+      files,
+      path: targetPath,
+      text,
+      offset,
+      next_offset: nextOffset,
+      type: remote.type?.name ?? null,
+      format: remote.type?.format ?? null,
+      host_id: grant.hostId,
+      read_only: true,
     })
   }
 
@@ -1955,10 +2147,67 @@ export class ArtifactTools {
   private async versions(caller: Caller, o: Args): Promise<CallToolResult> {
     const artifactId = id(o)
     const reader = this.turn(caller)
-    const records = await this.deps.store.versions(artifactId, {
-      ...this.projectReach(caller),
-      ...(reader ? { reader } : {}),
-    })
+    let records: Awaited<ReturnType<ArtifactStore['versions']>>
+    try {
+      records = await this.deps.store.versions(artifactId, {
+        ...this.projectReach(caller),
+        ...(reader ? { reader } : {}),
+      })
+    } catch (error) {
+      if (!(error instanceof ArtifactError) || error.reason !== 'not_found') throw error
+      const grant = this.resolveReadOnlyDeliverable(caller, artifactId)
+      if (!grant) throw error
+      if (grant.hostId !== null) {
+        if (!this.deps.readRemoteArtifact) throw error
+        let remoteVersions: VersionSummary[]
+        try {
+          remoteVersions = (await this.deps.readRemoteArtifact({
+            hostId: grant.hostId,
+            sessionId: caller.sessionId,
+            op: 'versions',
+            id: artifactId,
+          })) as VersionSummary[]
+        } catch (remoteError) {
+          if (remoteError instanceof HostError && remoteError.code === 'host_offline') {
+            throw new ToolError(
+              'not_found',
+              `Artifact ${artifactId} is on paired computer ${grant.hostId}, which is currently offline.`,
+            )
+          }
+          throw new ToolError(
+            'not_found',
+            remoteError instanceof Error
+              ? remoteError.message
+              : `Could not list versions of remote artifact ${artifactId}.`,
+          )
+        }
+        const versions = remoteVersions.map((record) => ({
+          version: record.version,
+          created_at: iso(record.createdAt),
+          author: record.author ?? 'user',
+          note: record.note,
+          size: record.size,
+        }))
+        const header = `${artifactId} has ${count(versions.length, 'version', 'versions')} (read-only from host ${grant.hostId}), newest first.`
+        const lines = versions.map(
+          (v) =>
+            `- v${v.version} (${v.created_at}, author: ${v.author}, size: ${v.size} B)${v.note ? `: ${v.note}` : ''}`,
+        )
+        return result(
+          boundedLines(
+            header,
+            lines,
+            (remaining) => `... and ${remaining} more versions`,
+            MAX_VERSIONS_IN_TEXT,
+          ),
+          { versions, host_id: grant.hostId, read_only: true },
+        )
+      }
+      records = await this.deps.store.versions(artifactId, {
+        project: grant.projectPath,
+        ...(reader ? { reader } : {}),
+      })
+    }
     const versions = records.map((record) => ({
       version: record.version,
       created_at: iso(record.createdAt),
@@ -2021,11 +2270,24 @@ export class ArtifactTools {
       throw invalid('resolved must be true or false.')
     }
     const reader = this.turn(caller)
-    const found = await this.deps.store.read(artifactId, {
-      ...this.projectReach(caller),
-      ...(reader ? { reader } : {}),
-    })
-    const all = await this.deps.store.threads(artifactId, this.projectReach(caller))
+    let reach: { project: string } | Record<string, never> = this.projectReach(caller)
+    let found: FoundVersion
+    try {
+      found = await this.deps.store.read(artifactId, {
+        ...reach,
+        ...(reader ? { reader } : {}),
+      })
+    } catch (error) {
+      if (!(error instanceof ArtifactError) || error.reason !== 'not_found') throw error
+      const grant = this.resolveReadOnlyDeliverable(caller, artifactId)
+      if (!grant || grant.hostId !== null) throw error
+      reach = { project: grant.projectPath }
+      found = await this.deps.store.read(artifactId, {
+        ...reach,
+        ...(reader ? { reader } : {}),
+      })
+    }
+    const all = await this.deps.store.threads(artifactId, reach)
     const shown = o.resolved === true ? all : all.filter((t) => t.resolvedAt === null)
     const threads = shown.map((t: CommentThread) => ({
       thread: t.id,

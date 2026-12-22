@@ -242,6 +242,7 @@ import {
   shouldExcludeArchivedBotWorkFromSearch,
   type Bot,
   type BotChangeAction,
+  type BotDeliverable,
   type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
@@ -11299,6 +11300,7 @@ export class SessionManager {
       summary: string | null
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
+      deliverables?: BotDeliverable[]
     },
   ): Promise<void> {
     let live = this.live.get(sessionId)

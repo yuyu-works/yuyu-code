@@ -58,6 +58,7 @@ import {
   normalizeBotChannels,
   normalizeBotCollab,
   normalizeBotCreatedBy,
+  normalizeBotDeliverables,
   normalizeBotLimits,
   normalizeBotNotify,
   normalizeBotReassignRef,
@@ -68,6 +69,7 @@ import {
   normalizeIgnoredRemoteSessionIds,
   BOT_PAUSED_CALLS_KEPT,
   BOT_TERMINAL_STATUSES,
+  type BotDeliverable,
   type BotPausedCall,
   type BotReassignRef,
   type BotSshGrantLevel,
@@ -234,6 +236,8 @@ export interface BotHandoffRecord {
    * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
    */
   requestId?: string
+  /** Structured deliverables produced while fulfilling this handoff. */
+  deliverables?: BotDeliverable[]
   /** Set when this handoff was replaced by reassigning the job elsewhere. */
   reassignedTo?: BotReassignRef
   /** Set when this handoff was created by reassigning an earlier job. */
@@ -1376,6 +1380,7 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
+  const deliverables = normalizeBotDeliverables(o.deliverables)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
@@ -1492,6 +1497,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
     ...(delivery ? { delivery } : {}),
+    ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
   }
@@ -1643,6 +1649,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const prompt = typeof o.prompt === 'string' ? o.prompt : ''
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const deliverables = normalizeBotDeliverables(o.deliverables)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
@@ -1669,6 +1676,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     ...(typeof o.requestId === 'string' && o.requestId.length > 0
       ? { requestId: o.requestId }
       : {}),
+    ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
     createdAt,
@@ -1712,6 +1720,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   }
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const deliverables = normalizeBotDeliverables(o.deliverables)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
@@ -1723,6 +1732,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
+    ...(deliverables.length > 0 ? { deliverables } : {}),
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
     ...(reassignedTo ? { reassignedTo } : {}),
@@ -1911,6 +1921,64 @@ export class BotStorage {
   handoffFilesDir(botId: string, handoffId: string): string {
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(handoffId)) throw new Error(`Invalid hand-off: ${handoffId}`)
     return path.join(this.workspaceDir(botId), BOT_SPACE_FOLDERS.notes, 'handoffs', handoffId)
+  }
+
+  /** Where a Bot work session saves deliverable files for a request: notes/deliveries/<requestId>/. */
+  deliveryFilesDir(botId: string, requestId: string): string {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(requestId)) throw new Error(`Invalid request: ${requestId}`)
+    return path.join(this.workspaceDir(botId), BOT_SPACE_FOLDERS.notes, 'deliveries', requestId)
+  }
+
+  /**
+   * Plain non-symlink files saved in a Bot's `notes/deliveries/<requestId>/` directory, sorted by
+   * name and strictly bounded inside the Bot's workspace root.
+   */
+  async listDeliveryFiles(
+    botId: string,
+    requestId: string,
+    platform: Platform,
+    max: number,
+  ): Promise<
+    { name: string; path: string; bytes: number; mimeType: string | null; absolute: string }[]
+  > {
+    const dir = this.deliveryFilesDir(botId, requestId)
+    let rootReal: string
+    let dirReal: string
+    try {
+      rootReal = await realpath(this.workspaceDir(botId))
+      dirReal = await realpath(dir)
+    } catch {
+      return []
+    }
+    if (!isInside(dirReal, rootReal, platform)) return []
+    let names: string[]
+    try {
+      names = (await readdir(dirReal)).filter((name) => !name.startsWith('.')).sort()
+    } catch {
+      return []
+    }
+    const rel = `${BOT_SPACE_FOLDERS.notes}/deliveries/${requestId}`
+    const files: {
+      name: string
+      path: string
+      bytes: number
+      mimeType: string | null
+      absolute: string
+    }[] = []
+    for (const name of names) {
+      if (files.length >= max) break
+      const absolute = path.join(dirReal, name)
+      const info = await lstat(absolute).catch(() => null)
+      if (!info?.isFile()) continue
+      files.push({
+        name,
+        path: `${rel}/${name}`,
+        bytes: info.size,
+        mimeType: inferDeliverableMimeType(name),
+        absolute,
+      })
+    }
+    return files
   }
 
   /**
@@ -2715,4 +2783,33 @@ export class BotStorage {
       `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`,
     )
   }
+}
+
+const DELIVERABLE_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  '.md': 'text/markdown',
+  '.txt': 'text/plain',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.xml': 'application/xml',
+  '.yaml': 'text/yaml',
+  '.yml': 'text/yaml',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.zip': 'application/zip',
+}
+
+/** Infers a conservative MIME type from a deliverable filename extension, or null when unknown. */
+export function inferDeliverableMimeType(fileName: string): string | null {
+  const ext = path.extname(fileName).toLowerCase()
+  return DELIVERABLE_MIME_BY_EXT[ext] ?? null
 }

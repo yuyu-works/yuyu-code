@@ -1365,6 +1365,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return true
         case 'sessions.botWorkDelivery':
           return { delivery: null }
+        case 'artifacts.versions':
+          return [{ version: 1, createdAt: 1000, author: 'work', note: null, size: 12 }]
         default:
           throw new Error(`Unexpected RPC method: ${method}`)
       }
@@ -1397,6 +1399,17 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       detach_session: { kind: 'detach_session', hostId: HOST_ID, sessionId: 'work-1' },
       stop_session: { kind: 'stop_session', hostId: HOST_ID, sessionId: 'work-1' },
       read_session_reply: { kind: 'read_session_reply', hostId: HOST_ID, sessionId: 'work-1' },
+      read_session_artifacts: {
+        kind: 'read_session_artifacts',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+      },
+      read_artifact: {
+        kind: 'read_artifact',
+        hostId: HOST_ID,
+        op: 'versions',
+        id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      },
       read_work_requests: { kind: 'read_work_requests', hostId: HOST_ID, sessionId: 'work-1' },
       respond_permission: {
         kind: 'respond_permission',
@@ -1418,7 +1431,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(18)
+    expect(kinds).toHaveLength(20)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -2346,6 +2359,239 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         lastTurnReason: null,
         workPending: false,
       },
+    })
+  })
+
+  it('collects remote session artifacts and proxies single-hop read-only artifact RPCs', async () => {
+    const artDoc = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const artDel = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'sessions.snapshot') {
+        return {
+          session: { projectPath: '/remote/app' },
+          entries: [
+            {
+              kind: 'artifact',
+              id: 'e1',
+              artifactId: artDoc,
+              title: 'Doc v1',
+              action: 'create',
+              version: 1,
+              writes: 1,
+              after: null,
+            },
+            {
+              kind: 'artifact',
+              id: 'e2',
+              artifactId: artDel,
+              title: 'Temp',
+              action: 'create',
+              version: 1,
+              writes: 1,
+              after: null,
+            },
+            {
+              kind: 'artifact',
+              id: 'e3',
+              artifactId: artDoc,
+              title: 'Doc v2',
+              action: 'update',
+              version: 2,
+              writes: 1,
+              after: null,
+            },
+            {
+              kind: 'artifact',
+              id: 'e4',
+              artifactId: artDel,
+              title: 'Temp',
+              action: 'delete',
+              version: null,
+              writes: 1,
+              after: null,
+            },
+          ],
+        }
+      }
+      if (method === 'artifacts.list') {
+        return [
+          {
+            id: artDoc,
+            title: 'Doc Final',
+            project: '/remote/app',
+            version: 2,
+            canvas: false,
+            type: 'document',
+            deletedAt: null,
+          },
+        ]
+      }
+      if (method === 'artifacts.read') {
+        expect(payload).toEqual({ id: artDoc, version: 2 })
+        return {
+          title: 'Doc Final',
+          version: 2,
+          html: '',
+          type: { name: 'document', format: 'v1' },
+          strict: false,
+          files: [],
+        }
+      }
+      if (method === 'artifacts.versions') {
+        expect(payload).toEqual({ id: artDoc })
+        return [{ version: 2, createdAt: 1000, author: 'work', note: null, size: 10 }]
+      }
+      return null
+    })
+
+    const collected = await handleBotRemoteCall({
+      call: { kind: 'read_session_artifacts', hostId: HOST_ID, sessionId: 'remote-work-1' },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(collected).toEqual({
+      ok: true,
+      data: [
+        {
+          kind: 'artifact',
+          artifactId: artDoc,
+          version: 2,
+          title: 'Doc Final',
+          artifactType: 'document',
+          hostId: HOST_ID,
+          projectPath: '/remote/app',
+        },
+      ],
+    })
+
+    const readAns = await handleBotRemoteCall({
+      call: { kind: 'read_artifact', hostId: HOST_ID, op: 'read', id: artDoc, version: 2 },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(readAns.ok).toBe(true)
+
+    const offlineAns = await handleBotRemoteCall({
+      call: { kind: 'read_artifact', hostId: HOST_ID, op: 'versions', id: artDoc },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set(),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(offlineAns).toMatchObject({ ok: false, code: 'offline' })
+  })
+
+  it('collects remote session artifacts across older cursor pages while preserving newest action including deletion', async () => {
+    const artEarlier = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E1'
+    const artDeleted = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E2'
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'sessions.snapshot') {
+        return {
+          session: { projectPath: '/remote/long-repo' },
+          older: 5,
+          entries: [
+            {
+              kind: 'artifact',
+              id: 'e-del',
+              artifactId: artDeleted,
+              title: 'Temp Draft',
+              action: 'delete',
+              version: null,
+              writes: 1,
+              after: null,
+            },
+            { kind: 'agent', id: 'e-msg', markdown: 'All done.' },
+          ],
+        }
+      }
+      if (method === 'sessions.page') {
+        const { before } = payload as { before: number }
+        if (before === 5) {
+          return {
+            older: 2,
+            entries: [
+              {
+                kind: 'artifact',
+                id: 'e-upd',
+                artifactId: artEarlier,
+                title: 'Earlier Doc v2',
+                action: 'update',
+                version: 2,
+                writes: 1,
+                after: null,
+              },
+            ],
+          }
+        }
+        if (before === 2) {
+          return {
+            older: null,
+            entries: [
+              {
+                kind: 'artifact',
+                id: 'e-create-1',
+                artifactId: artEarlier,
+                title: 'Earlier Doc v1',
+                action: 'create',
+                version: 1,
+                writes: 1,
+                after: null,
+              },
+              {
+                kind: 'artifact',
+                id: 'e-create-2',
+                artifactId: artDeleted,
+                title: 'Temp Draft',
+                action: 'create',
+                version: 1,
+                writes: 1,
+                after: null,
+              },
+            ],
+          }
+        }
+      }
+      if (method === 'artifacts.list') {
+        return [
+          {
+            id: artEarlier,
+            title: 'Earlier Doc Final',
+            project: '/remote/long-repo',
+            version: 2,
+            canvas: false,
+            type: 'document',
+            deletedAt: null,
+          },
+        ]
+      }
+      return null
+    })
+
+    const collected = await handleBotRemoteCall({
+      call: { kind: 'read_session_artifacts', hostId: HOST_ID, sessionId: 'remote-long-1' },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+
+    expect(collected).toEqual({
+      ok: true,
+      data: [
+        {
+          kind: 'artifact',
+          artifactId: artEarlier,
+          version: 2,
+          title: 'Earlier Doc Final',
+          artifactType: 'document',
+          hostId: HOST_ID,
+          projectPath: '/remote/long-repo',
+        },
+      ],
     })
   })
 })
