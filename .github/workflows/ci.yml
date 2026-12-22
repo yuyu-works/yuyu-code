@@ -203,6 +203,13 @@ jobs:
         env:
           YUYU_MARKET_DIR: ${{ github.workspace }}/out/market
 
+  nomachine:
+    name: No machine
+    if: github.run_attempt == 1
+    runs-on: exp989-no-such-label
+    steps:
+      - run: 'true'
+
   go:
     name: Go
     needs: quick
@@ -237,7 +244,7 @@ jobs:
   # runs no tests, so the push reports under another name and cannot stand in for it.
   check:
     name: ${{ github.event_name == 'pull_request' && 'CI' || 'CI (push)' }}
-    needs: [quick, typecheck, lint, test, go]
+    needs: [quick, typecheck, lint, test, go, nomachine]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
