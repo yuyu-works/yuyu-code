@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   isPublishedReadyForAccount,
+  isWithdrawn,
   marketAccountIdentity,
   reviewVersions,
   sameMarketAccount,
@@ -188,6 +189,14 @@ function StatusLine({ listing, drafts }: { listing: MineListing; drafts: Publish
         ]
           .filter(Boolean)
           .join(' · ')}
+      </>
+    )
+  }
+  if (isWithdrawn(listing)) {
+    return (
+      <>
+        {dot(undefined)}
+        {t('published.listing.withdrawn')}
       </>
     )
   }
