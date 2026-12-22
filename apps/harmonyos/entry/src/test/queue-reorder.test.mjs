@@ -192,6 +192,7 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
   store.connections.set(hostId, link);
   store.clients.set(hostId, {
     wire: live,
+    setConnected() {},
     cancelCalls() {},
     async call(request) {
       if (request.method === 'sessions.moveQueued') {
@@ -411,6 +412,7 @@ test('AppStore.moveQueued serializes back-to-back moves, aborts follow-ups on re
   store.connections.set(hostId, link);
   store.clients.set(hostId, {
     wire: live,
+    setConnected() {},
     cancelCalls() {},
     async call(request) {
       if (request.method === 'sessions.moveQueued') {

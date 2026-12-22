@@ -94,8 +94,11 @@ import { MarkdownText } from './MarkdownText';
 import { McpChangeDock, ProjectSettingsDock } from './McpChangeCards';
 import { RoutineChangeDock } from './RoutineChangeCards';
 import { SshAccessDock, SshExecDock, SshRolloutDock } from './SshSessionCards';
+import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { permissionOptionLabel, planOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 interface DockActionSpec {
   id: string;
@@ -122,7 +125,7 @@ export struct RequestDock {
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @State activeIndex: number = 0;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State dockError: string = '';
   // PlanDock state
   @State planOptionId: string = '';
@@ -136,6 +139,9 @@ export struct RequestDock {
   @State botGrantLevel: BotGrantLevel = 'read';
   @State extAnswerStates: ExtensionChangeAnswerMap = {};
   private lastRequestId: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
   onReplyInstead: () => void = () => {};
@@ -145,6 +151,50 @@ export struct RequestDock {
 
   aboutToAppear(): void {
     this.syncActiveRequestState();
+  }
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isReqBusy(reqId: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending(`dock:${reqId}`);
+  }
+
+  private isActionSpinning(reqId: string, actionId: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`dock:${reqId}:${actionId}`);
+  }
+
+  private spinningActionFor(reqId: string): string {
+    const _t = this.pendingTick;
+    void _t;
+    const key = this.pendingActions.pendingKeyForGroup(`dock:${reqId}`);
+    if (key.length === 0 || !this.pendingActions.isShowingSpinner(key)) return '';
+    const prefix = `dock:${reqId}:`;
+    return key.startsWith(prefix) ? key.substring(prefix.length) : '';
+  }
+
+  private async runTracked(reqId: string, actionId: string, fn: () => Promise<void>): Promise<void> {
+    if (!this.online) return;
+    this.dockError = '';
+    await this.pendingActions.run(
+      `dock:${reqId}:${actionId}`,
+      fn,
+      {
+        groupKey: `dock:${reqId}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = !timedOut && actionId.startsWith('report:')
+            ? formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed)
+            : pendingErrorMessage(err, timedOut, this.lang);
+          this.dockError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   onRequestsChanged(): void {
@@ -649,10 +699,8 @@ export struct RequestDock {
   }
 
   private async runAction(req: OpenRequest, actionId: string): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    this.dockError = '';
-    try {
+    if (!this.online) return;
+    await this.runTracked(req.id, actionId, async (): Promise<void> => {
       switch (req.kind) {
         case 'permission': {
           const perm = req.entry?.permission;
@@ -771,81 +819,61 @@ export struct RequestDock {
         default: break;
       }
       this.onAnswered();
-    } catch (err) {
-      this.dockError = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitPlanBuild(req: OpenRequest): Promise<void> {
     const perm = req.entry?.permission;
-    if (!this.online || this.busy || perm === undefined) return;
+    if (!this.online || perm === undefined) return;
     const optionId = this.planOptionId.length > 0 ? this.planOptionId : preferredPlanOptionId(perm.options);
     if (optionId.length === 0) return;
-    this.busy = true;
-    try {
+    await this.runTracked(req.id, 'plan:build', async (): Promise<void> => {
       await this.store.resolvePermission(this.sessionId, perm.requestId, optionId);
       this.onAnswered();
-    } finally { this.busy = false; }
+    });
   }
 
   private async submitPlanFeedback(req: OpenRequest): Promise<void> {
     const perm = req.entry?.permission;
     const fb = perm !== undefined ? planFeedbackOption(perm.options) : undefined;
     const trimmed = this.planFeedback.trim();
-    if (!this.online || this.busy || perm === undefined || fb === undefined || trimmed.length === 0) return;
-    this.busy = true;
-    try {
+    if (!this.online || perm === undefined || fb === undefined || trimmed.length === 0) return;
+    await this.runTracked(req.id, 'plan:feedback', async (): Promise<void> => {
       await this.store.resolvePermission(this.sessionId, perm.requestId, fb.optionId, trimmed);
       this.planKeepMode = false;
       this.planFeedback = '';
       this.onAnswered();
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitPublish(req: OpenRequest, decision: 'confirm' | 'later'): Promise<void> {
     const pub = req.entry?.marketPublish;
-    if (!this.online || this.busy || pub === undefined) return;
+    if (!this.online || pub === undefined) return;
     const needsHandle = pub.action === 'publish' && (pub.suggestedPublisher?.length ?? 0) > 0;
     if (decision === 'confirm' && needsHandle && !isValidPublisherHandle(this.pubHandle)) {
       this.dockError = requestStrings(this.lang).publisherHandleInvalid;
       return;
     }
-    this.busy = true;
-    this.dockError = '';
-    try {
+    await this.runTracked(req.id, `publish:${decision}`, async (): Promise<void> => {
       const vis = isNewMarketListing(pub) ? this.pubVisibility : undefined;
       const notes = isNewMarketVersion(pub) ? this.pubNotes : undefined;
       const handle = needsHandle ? this.pubHandle.trim().replace(/^@/, '') : undefined;
       await this.store.answerPublish(this.sessionId, pub.id, decision, vis, notes, handle);
       this.onAnswered();
-    } catch (err) {
-      this.dockError = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitReport(req: OpenRequest, send: boolean): Promise<void> {
     const rep = req.entry?.problemReport;
-    if (!this.online || this.busy || rep === undefined) return;
-    this.busy = true;
-    this.dockError = '';
-    try {
+    if (!this.online || rep === undefined) return;
+    await this.runTracked(req.id, send ? 'report:send' : 'report:skip', async (): Promise<void> => {
       if (send) {
         await this.store.submitProblemReport(this.sessionId, rep.id, rep.details || rep.title, rep.error);
       } else {
         await this.store.answerReportOutcome(this.sessionId, rep.id, { kind: 'skipped' });
       }
       this.onAnswered();
-    } catch (err) {
-      this.dockError = formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed);
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitExtensionChange(req: OpenRequest, decision: ExtensionChangeDecision): Promise<void> {
@@ -896,17 +924,11 @@ export struct RequestDock {
     decision: SshAccessDecision,
     durationMinutes?: SshLeaseDurationMinutes,
   ): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    this.dockError = '';
-    try {
+    if (!this.online) return;
+    await this.runTracked(req.id, `ssh_access:${decision}`, async (): Promise<void> => {
       await this.store.answerSshAccess(this.sessionId, req.entryId, decision, durationMinutes);
       this.onAnswered();
-    } catch (err) {
-      this.dockError = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitSshExec(
@@ -915,31 +937,19 @@ export struct RequestDock {
     canary?: boolean,
     canaryAlias?: string,
   ): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    this.dockError = '';
-    try {
+    if (!this.online) return;
+    await this.runTracked(req.id, `ssh_exec:${decision}`, async (): Promise<void> => {
       await this.store.answerSshExec(this.sessionId, req.entryId, decision, canary, canaryAlias);
       this.onAnswered();
-    } catch (err) {
-      this.dockError = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitSshRollout(req: OpenRequest, decision: SshRolloutDecision): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    this.dockError = '';
-    try {
+    if (!this.online) return;
+    await this.runTracked(req.id, `ssh_rollout:${decision}`, async (): Promise<void> => {
       await this.store.answerSshRollout(this.sessionId, req.entryId, decision);
       this.onAnswered();
-    } catch (err) {
-      this.dockError = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private async submitDecision(
@@ -948,17 +958,11 @@ export struct RequestDock {
     optionId?: string,
     note?: string,
   ): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    this.dockError = '';
-    try {
+    if (!this.online) return;
+    await this.runTracked(req.id, `decision:${kind}`, async (): Promise<void> => {
       await submitDecisionAnswer(this.store, this.hostId, this.sessionId, req.entryId, kind, optionId, note);
       this.onAnswered();
-    } catch (err) {
-      this.dockError = (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
   private currentDecisionEntry(): DecisionEntry | undefined {
@@ -1202,17 +1206,30 @@ export struct RequestDock {
                 .backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
                 .borderRadius(12)
+                .enabled(!this.isReqBusy(this.current()!.id))
                 .onClick((): void => { this.planKeepMode = false; });
 
-              Button(requestStrings(this.lang).sendFeedback)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 6 }) {
+                  if (this.isActionSpinning(this.current()!.id, 'plan:feedback')) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.primaryInk,
+                      dotGridSize: 13,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  }
+                  Text(requestStrings(this.lang).sendFeedback)
+                    .fontSize(scaledFont(13.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .layoutWeight(2)
                 .height(40)
-                .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(12)
-                .enabled(this.online && !this.busy && this.planFeedback.trim().length > 0)
+                .enabled(this.online && !this.isReqBusy(this.current()!.id) && this.planFeedback.trim().length > 0)
                 .onClick((): void => { void this.submitPlanFeedback(this.current()!); });
             }
             .width('100%');
@@ -1238,15 +1255,27 @@ export struct RequestDock {
               .width('100%');
             }
 
-            Button(requestStrings(this.lang).startBuilding)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isActionSpinning(this.current()!.id, 'plan:build')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.primaryInk,
+                    dotGridSize: 14,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(requestStrings(this.lang).startBuilding)
+                  .fontSize(scaledFont(14.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .width('100%')
               .height(44)
-              .fontSize(scaledFont(14.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(13)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitPlanBuild(this.current()!); });
 
             if (planFeedbackOption(this.current()!.entry!.permission!.options) !== undefined) {
@@ -1258,7 +1287,7 @@ export struct RequestDock {
                 .backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line })
                 .borderRadius(12)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isReqBusy(this.current()!.id))
                 .onClick((): void => { this.planKeepMode = true; });
             }
           }
@@ -1323,59 +1352,111 @@ export struct RequestDock {
                 .onChange((v: string): void => { this.pubNotes = v; });
             }
 
-            Button(this.current()!.entry!.marketPublish!.action === 'unlist'
-              ? requestStrings(this.lang).unlistAction
-              : (this.current()!.entry!.marketPublish!.action === 'delete'
-                ? requestStrings(this.lang).publishDeleteAction
-                : requestStrings(this.lang).publishAction))
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isActionSpinning(this.current()!.id, 'publish:confirm')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.current()!.entry!.marketPublish!.action === 'unlist' ||
+                      this.current()!.entry!.marketPublish!.action === 'delete'
+                      ? this.palette.dangerStrong : this.palette.primaryInk,
+                    dotGridSize: 14,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(this.current()!.entry!.marketPublish!.action === 'unlist'
+                  ? requestStrings(this.lang).unlistAction
+                  : (this.current()!.entry!.marketPublish!.action === 'delete'
+                    ? requestStrings(this.lang).publishDeleteAction
+                    : requestStrings(this.lang).publishAction))
+                  .fontSize(scaledFont(14.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.current()!.entry!.marketPublish!.action === 'unlist' ||
+                    this.current()!.entry!.marketPublish!.action === 'delete'
+                    ? this.palette.dangerStrong : this.palette.primaryInk);
+              }
+            }
               .width('100%')
               .height(44)
-              .fontSize(scaledFont(14.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.current()!.entry!.marketPublish!.action === 'unlist' ||
-                this.current()!.entry!.marketPublish!.action === 'delete'
-                ? this.palette.dangerStrong : this.palette.primaryInk)
               .backgroundColor(this.current()!.entry!.marketPublish!.action === 'unlist' ||
                 this.current()!.entry!.marketPublish!.action === 'delete'
                 ? this.palette.dangerTint : this.palette.primaryBg)
               .borderRadius(13)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitPublish(this.current()!, 'confirm'); });
 
-            Button(requestStrings(this.lang).notNow)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isActionSpinning(this.current()!.id, 'publish:later')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.ink2,
+                    dotGridSize: 13,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(requestStrings(this.lang).notNow)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+            }
               .width('100%')
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
               .borderRadius(12)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitPublish(this.current()!, 'later'); });
           }
           .width('100%');
         } else if (this.current()!.kind === 'report') {
           Column({ space: 7 }) {
-            Button(this.busy ? requestStrings(this.lang).sendingReport : requestStrings(this.lang).sendToKettu)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isActionSpinning(this.current()!.id, 'report:send')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.primaryInk,
+                    dotGridSize: 14,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(this.isActionSpinning(this.current()!.id, 'report:send')
+                  ? requestStrings(this.lang).sendingReport
+                  : requestStrings(this.lang).sendToKettu)
+                  .fontSize(scaledFont(14.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .width('100%')
               .height(44)
-              .fontSize(scaledFont(14.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(13)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitReport(this.current()!, true); });
 
-            Button(requestStrings(this.lang).dontSend)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isActionSpinning(this.current()!.id, 'report:skip')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.danger,
+                    dotGridSize: 13,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(requestStrings(this.lang).dontSend)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .width('100%')
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
               .borderRadius(12)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitReport(this.current()!, false); });
           }
           .width('100%');
@@ -1403,7 +1484,7 @@ export struct RequestDock {
             entry: this.current()!.entry!.routineChange!,
             palette: this.palette,
             lang: this.lang,
-            busy: this.busy,
+            busy: this.isReqBusy(this.current()!.id),
             onDecision: (decision: RoutineChangeDecision): void => {
               void this.runAction(this.current()!, decision);
             },
@@ -1412,7 +1493,7 @@ export struct RequestDock {
           SshAccessDock({
             entry: this.current()!.entry!.sshAccess!,
             online: this.online,
-            busy: this.busy,
+            busy: this.isReqBusy(this.current()!.id),
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -1424,7 +1505,7 @@ export struct RequestDock {
           SshExecDock({
             entry: this.current()!.entry!.sshExec!,
             online: this.online,
-            busy: this.busy,
+            busy: this.isReqBusy(this.current()!.id),
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -1439,7 +1520,8 @@ export struct RequestDock {
             fullSessionId: this.sessionId,
             entry: this.currentDecisionEntry()!,
             online: this.online,
-            busy: this.busy,
+            busy: this.isReqBusy(this.current()!.id),
+            spinnerAction: this.spinningActionFor(this.current()!.id),
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -1454,7 +1536,7 @@ export struct RequestDock {
           SshRolloutDock({
             entry: this.current()!.entry!.sshExec!,
             online: this.online,
-            busy: this.busy,
+            busy: this.isReqBusy(this.current()!.id),
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -1595,11 +1677,20 @@ export struct RequestDock {
                 if (this.mainAction(this.current()!)!.destructiveOutline === true) {
                   Button() {
                     Row({ space: 6 }) {
-                      YuyuIcon({
-                        icon: this.mainAction(this.current()!)!.icon,
-                        iconSize: 16,
-                        tint: this.palette.danger,
-                      });
+                      if (this.isActionSpinning(this.current()!.id, this.mainAction(this.current()!)!.id)) {
+                        TurnDots({
+                          phase: 'chase',
+                          color: this.palette.danger,
+                          dotGridSize: 14,
+                          reduceMotion: this.store.reduceMotion,
+                        });
+                      } else {
+                        YuyuIcon({
+                          icon: this.mainAction(this.current()!)!.icon,
+                          iconSize: 16,
+                          tint: this.palette.danger,
+                        });
+                      }
                       Text(this.mainAction(this.current()!)!.label)
                         .fontSize(scaledFont(14.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
@@ -1620,17 +1711,27 @@ export struct RequestDock {
                     },
                   })
                   .borderRadius(13)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.isReqBusy(this.current()!.id))
                   .onClick((): void => { void this.runAction(this.current()!, this.mainAction(this.current()!)!.id); });
                 } else {
                   Button() {
                     Row({ space: 6 }) {
-                      YuyuIcon({
-                        icon: this.mainAction(this.current()!)!.icon,
-                        iconSize: 16,
-                        tint: this.mainAction(this.current()!)!.dangerMain === true
-                          ? this.palette.dangerStrong : this.palette.primaryInk,
-                      });
+                      if (this.isActionSpinning(this.current()!.id, this.mainAction(this.current()!)!.id)) {
+                        TurnDots({
+                          phase: 'chase',
+                          color: this.mainAction(this.current()!)!.dangerMain === true
+                            ? this.palette.dangerStrong : this.palette.primaryInk,
+                          dotGridSize: 14,
+                          reduceMotion: this.store.reduceMotion,
+                        });
+                      } else {
+                        YuyuIcon({
+                          icon: this.mainAction(this.current()!)!.icon,
+                          iconSize: 16,
+                          tint: this.mainAction(this.current()!)!.dangerMain === true
+                            ? this.palette.dangerStrong : this.palette.primaryInk,
+                        });
+                      }
                       Text(this.mainAction(this.current()!)!.label)
                         .fontSize(scaledFont(14.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
@@ -1644,7 +1745,7 @@ export struct RequestDock {
                   .backgroundColor(this.mainAction(this.current()!)!.dangerMain === true
                     ? this.palette.dangerTint : this.palette.primaryBg)
                   .borderRadius(13)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.isReqBusy(this.current()!.id))
                   .onClick((): void => { void this.runAction(this.current()!, this.mainAction(this.current()!)!.id); });
                 }
               }
@@ -1654,7 +1755,16 @@ export struct RequestDock {
                   ForEach(this.secondaryActions(this.current()!), (act: DockActionSpec) => {
                     Button() {
                       Row({ space: 5 }) {
-                        YuyuIcon({ icon: act.icon, iconSize: 15, tint: act.tint ?? this.palette.ink2 });
+                        if (this.isActionSpinning(this.current()!.id, act.id)) {
+                          TurnDots({
+                            phase: 'chase',
+                            color: act.tint ?? this.palette.ink2,
+                            dotGridSize: 13,
+                            reduceMotion: this.store.reduceMotion,
+                          });
+                        } else {
+                          YuyuIcon({ icon: act.icon, iconSize: 15, tint: act.tint ?? this.palette.ink2 });
+                        }
                         Text(act.label)
                           .fontSize(scaledFont(13.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
@@ -1668,7 +1778,7 @@ export struct RequestDock {
                     .backgroundColor(this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
                     .borderRadius(12)
-                    .enabled(this.online && !this.busy)
+                    .enabled(this.online && !this.isReqBusy(this.current()!.id))
                     .onClick((): void => { void this.runAction(this.current()!, act.id); });
                   }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}`);
                 }
@@ -1678,7 +1788,14 @@ export struct RequestDock {
               ForEach(this.extraActions(this.current()!), (act: DockActionSpec) => {
                 Button() {
                   Row({ space: 6 }) {
-                    if (act.icon.length > 0) {
+                    if (this.isActionSpinning(this.current()!.id, act.id)) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: act.tint ?? this.palette.ink2,
+                        dotGridSize: 13,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                    } else if (act.icon.length > 0) {
                       YuyuIcon({
                         icon: act.icon,
                         iconSize: 14,
@@ -1705,7 +1822,7 @@ export struct RequestDock {
                     ? this.palette.control : this.palette.line,
                 })
                 .borderRadius(11)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isReqBusy(this.current()!.id))
                 .onClick((): void => { void this.runAction(this.current()!, act.id); });
               }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}`);
             }

@@ -25,6 +25,9 @@ import { PageTitleBar } from './PageTitleBar';
 import { ContextPie } from './ContextMarks';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 function qualifyChildId(hostId: string, rawSessionId: string): string {
@@ -243,8 +246,12 @@ export struct SubagentBar {
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
   @State private nowMs: number = Date.now();
+  @State private pendingRev: number = 0;
   private tickTimer: number = -1;
-  onStop: () => void = () => {};
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
+  onStop: () => Promise<boolean> = async () => false;
   onOpenInfo: () => void = () => {};
 
   aboutToAppear(): void {
@@ -254,6 +261,35 @@ export struct SubagentBar {
   aboutToDisappear(): void {
     clearInterval(this.tickTimer);
     this.tickTimer = -1;
+    this.pending.dispose();
+  }
+
+  private isStopping(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending('stop');
+  }
+
+  private isStopSpinning(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner('stop');
+  }
+
+  private handleStop(): void {
+    if (!this.online || this.isStopping()) return;
+    void this.pending.run(
+      'stop',
+      async (): Promise<void> => {
+        const ok = await this.onStop();
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private isRunning(): boolean {
@@ -345,7 +381,11 @@ export struct SubagentBar {
       if (this.isRunning() && this.canCancel()) {
         Button() {
           Row({ space: 5 }) {
-            YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.onFill });
+            if (this.isStopSpinning()) {
+              TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
+            } else {
+              YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.onFill });
+            }
             Text(this.strings.composerStop)
               .fontSize(scaledFont(13, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
@@ -355,9 +395,9 @@ export struct SubagentBar {
         }
         .type(ButtonType.Capsule)
         .backgroundColor(this.palette.dangerStrong)
-        .enabled(this.online)
-        .opacity(this.online ? 1 : 0.45)
-        .onClick((): void => this.onStop());
+        .enabled(this.online && !this.isStopping())
+        .opacity(this.online ? (this.isStopping() && !this.isStopSpinning() ? 0.6 : 1) : 0.45)
+        .onClick((): void => this.handleStop());
       } else if (this.contextShare() >= 0) {
         Row({ space: 5 }) {
           ContextPie({
