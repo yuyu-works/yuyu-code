@@ -23,6 +23,7 @@ import {
 import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
+import type { WorktreeRecord } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { cancelTask } from './cancel'
 import { formatWorkflowCompletionReport } from './completion-report'
@@ -356,6 +357,7 @@ async function harness(
     contains: async () => false,
     snapshot: async () => 'before',
     changedSince: async () => [],
+    checkedOut: async () => null,
     ...options.git,
   }
   const deps: TaskEngineDeps = {
@@ -7495,6 +7497,143 @@ steps:
     expect(reloaded.store.get(task.id)?.workflowSource).toBe('plugin')
     reloaded.engine.close()
     h.engine.close()
+  })
+
+  describe('work a branch step leaves off the branch it was given (#871)', () => {
+    /** Runs AGENT_JOIN until both branch steps have reported, with `work` done in step a's folder. */
+    async function joinAfter(
+      fixture: ReturnType<typeof makeGitRepoFixture>,
+      work: (worktree: WorktreeRecord) => void,
+      createWorktree = fixture.createWorktree,
+    ) {
+      const h = await harness({
+        projectPath: fixture.repo,
+        workflows: { parallel: AGENT_JOIN },
+        useRealDefault: true,
+        git: fixture.realGit,
+        createWorktree,
+      })
+      const task = await h.start('parallel', { model: 'opus' })
+      const stateOf = (stepId: string) =>
+        h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)?.state
+      const report = (stepId: string) =>
+        h.engine.report(h.sessionOf(task.id, stepId), {
+          outcome: 'Done',
+          note: stepId,
+          artifactId: null,
+        })
+      await waitFor(() => stateOf('split') === 'working')
+      await report('split')
+      await waitFor(() => stateOf('a') === 'working' && stateOf('b') === 'working')
+      const worktreeOf = (stepId: string) =>
+        h.created.find((entry) => entry.task.stepId === stepId)!.worktree!
+      work(worktreeOf('a'))
+      expect((await report('a')).accepted).toBe(true)
+      expect((await report('b')).accepted).toBe(true)
+      await waitFor(() => stateOf('join') === 'working' || stateOf('join') === 'stuck')
+      const join = () => h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'join')!
+      return { h, task, join, main: worktreeOf('split') }
+    }
+
+    it.each([
+      ['a new branch', ['switch', '-q', '-c', 'fix/elsewhere']],
+      ['a detached HEAD', ['switch', '-q', '--detach']],
+    ])('merges commits made on %s along with the branch', async (_name, leave) => {
+      const fixture = makeGitRepoFixture('kettu-wf-checkout-')
+      const { h, join, main } = await joinAfter(fixture, (worktree) => {
+        fixture.commitFile(worktree.path, 'given.txt', 'given\n', 'on the given branch')
+        fixture.runGit(worktree.path, ...leave)
+        // Off the task's start, so that neither tip contains the other.
+        fixture.runGit(worktree.path, 'reset', '-q', '--hard', 'main')
+        fixture.commitFile(worktree.path, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+      })
+      expect(join().state).toBe('working')
+      expect(existsSync(path.join(main.path, 'given.txt'))).toBe(true)
+      expect(existsSync(path.join(main.path, 'elsewhere.txt'))).toBe(true)
+      h.engine.close()
+    })
+
+    it('merges the branch once when the step stayed on it', async () => {
+      const fixture = makeGitRepoFixture('kettu-wf-checkout-')
+      const { h, join, main } = await joinAfter(fixture, (worktree) =>
+        fixture.commitFile(worktree.path, 'given.txt', 'given\n', 'on the given branch'),
+      )
+      expect(join().state).toBe('working')
+      expect(existsSync(path.join(main.path, 'given.txt'))).toBe(true)
+      expect(fixture.runGit(main.path, 'rev-list', '--count', '--merges', 'HEAD')).toBe('1')
+      h.engine.close()
+    })
+
+    it('stops when the folder is no longer the worktree of the task', async () => {
+      const fixture = makeGitRepoFixture('kettu-wf-checkout-')
+      const { h, join, main } = await joinAfter(fixture, (worktree) => {
+        fixture.commitFile(worktree.path, 'given.txt', 'given\n', 'on the given branch')
+        fixture.runGit(fixture.repo, 'worktree', 'remove', worktree.path)
+        mkdirSync(worktree.path)
+        fixture.runGit(worktree.path, 'init', '-q')
+      })
+      // A folder that is there but is not the task's worktree tells nothing about the work.
+      expect(join()).toMatchObject({ state: 'stuck', stuck: { reason: 'merge_failed' } })
+      expect(existsSync(path.join(main.path, 'given.txt'))).toBe(false)
+      h.engine.close()
+    })
+
+    it('checks every repository of a task folder', async () => {
+      const first = makeGitRepoFixture('kettu-wf-checkout-a-')
+      const second = makeGitRepoFixture('kettu-wf-checkout-b-')
+      const { h, join, main } = await joinAfter(
+        first,
+        (worktree) => {
+          const [a, b] = worktree.repositories!
+          first.commitFile(a!.path, 'given.txt', 'given\n', 'on the given branch')
+          second.runGit(b!.path, 'switch', '-q', '-c', 'fix/elsewhere')
+          second.commitFile(b!.path, 'elsewhere.txt', 'elsewhere\n', 'off the branch')
+        },
+        async (projectPath, request) => {
+          const a = await first.createWorktree(projectPath, request)
+          const b = await second.createWorktree(projectPath, request)
+          return {
+            ...a,
+            path: first.fixture,
+            repositories: [
+              { repo: first.repo, path: a.path, base: a.base, baseOid: a.baseOid },
+              { repo: second.repo, path: b.path, base: b.base, baseOid: b.baseOid },
+            ],
+          }
+        },
+      )
+      expect(join().state).toBe('working')
+      const [a, b] = main.repositories!
+      expect(existsSync(path.join(a!.path, 'given.txt'))).toBe(true)
+      expect(existsSync(path.join(b!.path, 'elsewhere.txt'))).toBe(true)
+      h.engine.close()
+    })
+
+    it('stops while a rebase is under way, and goes on once it is finished', async () => {
+      const fixture = makeGitRepoFixture('kettu-wf-checkout-')
+      let lane = ''
+      const { h, task, join, main } = await joinAfter(fixture, (worktree) => {
+        lane = worktree.path
+        fixture.runGit(lane, 'switch', '-q', '-c', 'fix/elsewhere')
+        fixture.commitFile(lane, 'one.txt', 'one\n', 'one')
+        fixture.commitFile(lane, 'two.txt', 'two\n', 'two')
+        // Stops with a clean folder and only the first of the two commits checked out.
+        expect(() =>
+          fixture.runGit(lane, 'rebase', '-q', '--no-ff', '--exec', 'test -f two.txt', 'main'),
+        ).toThrow()
+      })
+      expect(join()).toMatchObject({
+        state: 'stuck',
+        stuck: { reason: 'merge_failed', detail: expect.stringContaining(lane) },
+      })
+      expect(existsSync(path.join(main.path, 'one.txt'))).toBe(false)
+
+      fixture.runGit(lane, 'rebase', '--abort')
+      await h.engine.retry(task.id, 'join', null)
+      await waitFor(() => join().state === 'working')
+      expect(existsSync(path.join(main.path, 'two.txt'))).toBe(true)
+      h.engine.close()
+    })
   })
 
   it('#6014: relocates branch worktree file deliverables to the retained main worktree before cleanup', async () => {

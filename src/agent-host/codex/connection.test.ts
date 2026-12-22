@@ -2766,6 +2766,28 @@ describe('approvals', () => {
     })
   })
 
+  it.each([
+    ['allowed for the turn', { optionId: 'allow_permissions_turn' }, 'completed'],
+    ['allowed for the session', { optionId: 'allow_permissions_session' }, 'completed'],
+    ['denied', { optionId: 'reject_permissions' }, 'cancelled'],
+    ['stopped without an answer', 'cancelled', 'cancelled'],
+  ] as const)('settles a request for more permissions once %s', async (_name, answer, status) => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => answer)
+    connection.register('thread-1', t.target)
+    const asked = server.request('item/permissions/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'perm-1',
+      cwd: '/project',
+      reason: null,
+      permissions: { network: { enabled: true } },
+    })
+    await asked.answer
+    expect(t.entry('t:perm-1')).toMatchObject({ status })
+  })
+
   it('names the host a command wants to reach, until Codex names the command', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

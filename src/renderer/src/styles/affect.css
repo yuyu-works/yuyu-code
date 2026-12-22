@@ -17374,7 +17374,13 @@ body[data-sidebar-sorting]
   background: var(--control-on-tint);
   color: var(--control-on);
 }
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle .ui-buttonc__label {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+}
 :is(.kettu-settings, .kettu-sd) .k-ws-members-toggle svg {
+  flex-shrink: 0;
   transition: transform var(--duration-fast) var(--ease-standard);
 }
 :is(.kettu-settings, .kettu-sd) .k-ws-members-toggle[data-open] svg {

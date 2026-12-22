@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import { session, utilityProcess } from 'electron'
+import { utilityProcess } from 'electron'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { PluginJobFailureCode } from '@shared/plugin-jobs'
 import type { ProcessedImage } from '@shared/plugin-media'
@@ -31,6 +31,11 @@ export interface PluginJobRunnerDeps {
   profiles: PluginProfiles
   sensitiveDumps: SensitiveDumpGuard
   proxy(): ProxySettings
+  /**
+   * What the system's own proxy settings answer for a URL, as `Session.resolveProxy` writes it. Not
+   * the windows' session, which always names the dead proxy that `WINDOW_PROXY` sets on it.
+   */
+  resolveSystemProxy: (url: string) => Promise<string>
 }
 
 const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap((name) => [
@@ -42,6 +47,7 @@ const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].f
 export async function managedProxy(
   url: string,
   proxy: ProxySettings,
+  resolveSystemProxy: PluginJobRunnerDeps['resolveSystemProxy'],
 ): Promise<{ proxyEnv: Record<string, string>; systemProxy: string }> {
   if (proxy.mode === 'off') return { proxyEnv: {}, systemProxy: 'DIRECT' }
   const proxyEnv: Record<string, string> = {}
@@ -55,7 +61,7 @@ export async function managedProxy(
     }
   }
   // Chromium answers a lookup that failed with an empty string, and none with DIRECT.
-  const systemProxy = await session.defaultSession.resolveProxy(url).catch(() => '')
+  const systemProxy = await resolveSystemProxy(url).catch(() => '')
   return { proxyEnv, systemProxy }
 }
 
@@ -172,7 +178,7 @@ export class PluginJobRunner {
         msg.operation,
         msg.target,
       )
-      const proxy = await managedProxy(msg.target, this.deps.proxy())
+      const proxy = await this.proxyOf(msg.target)
 
       const sendBox: { value: ManagedSendResult } = {
         value: { ok: false, failureCode: 'unavailable', sent: false },
@@ -248,7 +254,7 @@ export class PluginJobRunner {
         value: { ok: false, failureCode: 'unavailable', sent: false },
       }
       await redeemer(async (pollTarget, auth, secret) => {
-        const proxy = await managedProxy(pollTarget, this.deps.proxy())
+        const proxy = await this.proxyOf(pollTarget)
         pollBox.value = await runRequestWorker<ManagedSendResult>(
           {
             type: 'poll',
@@ -295,7 +301,7 @@ export class PluginJobRunner {
     const rawFile = path.join(msg.outputDir, `dl-${msg.index}-${randomUUID()}.bin`)
     try {
       await mkdir(msg.outputDir, { recursive: true })
-      const proxy = await managedProxy(msg.url, this.deps.proxy())
+      const proxy = await this.proxyOf(msg.url)
       const dlResult = await this.deps.sensitiveDumps.withWindow(() =>
         runRequestWorker<ManagedDownloadResult>(
           {
@@ -325,6 +331,10 @@ export class PluginJobRunner {
       this.active.delete(msg.callId)
       await unlink(rawFile).catch(() => {})
     }
+  }
+
+  private proxyOf(url: string) {
+    return managedProxy(url, this.deps.proxy(), this.deps.resolveSystemProxy)
   }
 
   private async parseAndVerifyResponse(params: {

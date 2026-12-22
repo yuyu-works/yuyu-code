@@ -1,4 +1,5 @@
 {
+  "macControl": "在应用中点击与输入。那台 Mac 的系统设置里的名称：{{names}}。",
   "routineAccessRevoked": "完全访问权限已撤销，本轮运行已停止。",
   "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
   "providers": {

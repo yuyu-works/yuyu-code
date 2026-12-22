@@ -207,7 +207,7 @@ import type {
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { PluginProfiles } from './plugin-profiles'
 import { isUrlProxyRestricted } from './plugin-job-network'
-import { managedProxy } from './plugin-job-runner'
+import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import {
@@ -283,6 +283,7 @@ export interface IpcDeps {
   mediaGrants: MediaGrants
   sharing: Sharing
   pluginProfiles: PluginProfiles
+  resolveSystemProxy: PluginJobRunnerDeps['resolveSystemProxy']
   marketKeys: MarketKeys
   sshVault: SshVault
   sshAudit: SshAuditLog
@@ -1057,6 +1058,7 @@ export function registerIpcHandlers({
   mediaGrants,
   sharing,
   pluginProfiles,
+  resolveSystemProxy,
   marketKeys,
   sshVault,
   sshAudit,
@@ -1619,7 +1621,11 @@ export function registerIpcHandlers({
   handle('plugin-profiles:check-address', 1, async (caller, address) => {
     profileOwner(caller)
     if (typeof address !== 'string' || address.length > 2048) return { restricted: true }
-    const { proxyEnv, systemProxy } = await managedProxy(address, settings.get().proxy)
+    const { proxyEnv, systemProxy } = await managedProxy(
+      address,
+      settings.get().proxy,
+      resolveSystemProxy,
+    )
     return {
       restricted: await isUrlProxyRestricted(address, {
         env: () => proxyEnv,

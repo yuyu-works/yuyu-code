@@ -930,6 +930,8 @@
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "changedSinceInspected": "The worktree changed since it was inspected",
     "commitsOnNoBranch": "{{path}} has commits that are on no branch. Create a branch for them before removing the worktree",
+    "stoppedMidway": "{{path}} is in the middle of a rebase or bisect. Finish or abort it there, then retry",
+    "checkoutUnknown": "Could not tell which commit {{path}} has checked out, so its work was not merged. Check the folder, then retry",
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",
     "setupStopped": "stopped",

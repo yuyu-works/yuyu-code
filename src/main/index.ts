@@ -635,6 +635,10 @@ async function start(): Promise<void> {
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
+  const resolveSystemProxy = async (url: string): Promise<string> => {
+    await systemProxyReady
+    return systemProxySession.resolveProxy(url)
+  }
   // Personal cloud services stay enabled on unmanaged machines even while viewing a company
   // server, unless the user turns off cloud in Settings or a managed policy disallows personal space.
   const personalCloudOn = (): boolean =>
@@ -1673,6 +1677,7 @@ async function start(): Promise<void> {
     profiles: pluginProfiles,
     sensitiveDumps,
     proxy: () => settings.get().proxy,
+    resolveSystemProxy,
   })
   const agentHost = new AgentHost({
     profiles: pluginProfiles,
@@ -1927,10 +1932,7 @@ async function start(): Promise<void> {
         themes,
         chosenId: () => settings.get().appearance.colorTheme,
       }),
-    resolveSystemProxy: async (url) => {
-      await systemProxyReady
-      return systemProxySession.resolveProxy(url)
-    },
+    resolveSystemProxy,
     ensureProtocolBridge: async (onProgress) => {
       await nativePluginsReady
       return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
@@ -3660,6 +3662,7 @@ async function start(): Promise<void> {
 
   registerIpcHandlers({
     pluginProfiles,
+    resolveSystemProxy,
     settings,
     account,
     instances,

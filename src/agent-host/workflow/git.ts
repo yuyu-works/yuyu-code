@@ -1,10 +1,11 @@
 // The git a task needs beyond worktrees: whether a folder is a repository, its commit, what is not
 // committed, and merging a parallel branch into the folder where its steps join.
 
-import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises'
+import { copyFile, mkdtemp, realpath, rm, stat, utimes } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { ErrorTemplate } from '@shared/message-templates'
+import type { Platform } from '@shared/platform'
 import {
   commandFailureText,
   failureText,
@@ -12,6 +13,9 @@ import {
   type Exec,
   type ExecResult,
 } from '../git/exec'
+import { t } from '../i18n'
+import { canonicalizePath, samePath } from '../paths'
+import { exists, parseWorktreeList, stoppedMidway } from '../worktrees/git'
 
 const MERGE_TIMEOUT_MS = 120_000
 const SNAPSHOT_TIMEOUT_MS = 120_000
@@ -23,6 +27,12 @@ export interface MergeResult extends ErrorTemplate {
   conflicts: string[]
   /** Why git could not merge at all; null when it merged or stopped on conflicts. */
   error: string | null
+}
+
+export interface CheckedOut {
+  oid: string
+  /** The branch, or null on a detached HEAD. */
+  branch: string | null
 }
 
 export interface GitCallOptions {
@@ -56,6 +66,16 @@ export interface TaskGit {
   snapshot(cwd: string, options?: GitCallOptions): Promise<string>
   /** Every file in `cwd` that differs from an earlier `snapshot` of it, relative to `cwd`. */
   changedSince(cwd: string, tree: string, options?: GitCallOptions): Promise<string[]>
+  /**
+   * What the worktree at `worktreePath`, of the same repository as `cwd`, has checked out; null
+   * when that is nothing: its branch has no commit yet, or folder and registration are both gone.
+   * Rejects when git cannot tell, or while a rebase or bisect there is unfinished.
+   */
+  checkedOut(
+    cwd: string,
+    worktreePath: string,
+    options?: GitCallOptions,
+  ): Promise<CheckedOut | null>
 }
 
 function ok(result: ExecResult): boolean {
@@ -164,7 +184,7 @@ export function createTaskGit(exec: Exec): TaskGit {
     },
     conflicts,
     async merge(cwd, branch, message, options) {
-      // Only branches Kettu named reach here, and none of them starts with a dash.
+      // Only branches Kettu named and commit ids reach here, and none of them starts with a dash.
       const signal = options?.signal
       const result = await git(
         cwd,
@@ -188,6 +208,34 @@ export function createTaskGit(exec: Exec): TaskGit {
         options?.signal,
       )
       return ok(result)
+    },
+    async checkedOut(cwd, worktreePath, options) {
+      const platform = process.platform as Platform
+      const canonical = (value: string) =>
+        canonicalizePath(value, platform, realpath).catch(() => value)
+      const result = await git(
+        cwd,
+        ['worktree', 'list', '--porcelain', '-z'],
+        GIT_TIMEOUT_MS,
+        options?.signal,
+      )
+      if (!ok(result)) throw new Error(commandFailureText('git worktree list', result))
+      const wanted = await canonical(worktreePath)
+      const folderThere = await exists(worktreePath)
+      for (const entry of parseWorktreeList(result.stdout)) {
+        if (!samePath(await canonical(entry.path), wanted, platform)) continue
+        if (entry.detached && folderThere && (await stoppedMidway(wanted, platform))) {
+          throw new Error(t('worktree.stoppedMidway', { path: worktreePath }))
+        }
+        // Git lists a branch that has no commit yet with an all-zero one.
+        if (entry.head !== null && !/^0+$/.test(entry.head)) {
+          return { oid: entry.head, branch: entry.branch }
+        }
+        if (entry.branch !== null) return null
+        throw new Error(t('worktree.checkoutUnknown', { path: worktreePath }))
+      }
+      if (folderThere) throw new Error(t('worktree.checkoutUnknown', { path: worktreePath }))
+      return null
     },
   }
 }

@@ -12752,10 +12752,16 @@
     },
     "Allow Accessibility": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许辅助功能"
+            "value": "允许辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）"
           }
         }
       }
@@ -12782,10 +12788,16 @@
     },
     "Allow Screen Recording": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Screen & System Audio Recording"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许屏幕录制"
+            "value": "允许录屏与系统录音"
           }
         }
       }
@@ -39135,13 +39147,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lets Yuyu Code read apps’ windows and click and type in them."
+            "value": "Lets Yuyu Code read apps’ windows and click and type in them. In System Settings: Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "让鱼鱼 Code 读取应用的窗口，并在里面点击和输入。"
+            "value": "让鱼鱼 Code 读取应用的窗口，并在里面点击和输入。系统设置里的名称：辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）。"
           }
         }
       }
@@ -86641,7 +86653,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在 %@ 上本地授予屏幕录制与辅助功能权限。"
+            "value": "请在 %@ 上本地授予录屏和控制电脑的权限。"
           }
         }
       }
@@ -86707,13 +86719,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Allow Yuyu Code to capture the screen on %@."
+            "value": "Allow Yuyu Code to capture the screen on %@. In System Settings: Screen & System Audio Recording."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许鱼鱼 Code 在 %@ 上采集屏幕画面。"
+            "value": "允许鱼鱼 Code 在 %@ 上采集屏幕画面。系统设置里的名称：录屏与系统录音。"
           }
         }
       }
@@ -86723,13 +86735,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Allow Yuyu Code to move the pointer and type on %@."
+            "value": "Allow Yuyu Code to move the pointer and type on %@. In System Settings: Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许鱼鱼 Code 在 %@ 上移动光标与输入内容。"
+            "value": "允许鱼鱼 Code 在 %@ 上移动光标与输入内容。系统设置里的名称：辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）。"
           }
         }
       }
@@ -87176,10 +87188,16 @@
     },
     "Screen Recording or Accessibility permission was revoked on %@.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permission to record the screen or control the computer was revoked on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 上的屏幕录制或辅助功能权限已被撤销。"
+            "value": "%@ 上的录屏或控制电脑权限已被撤销。"
           }
         }
       }

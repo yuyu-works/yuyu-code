@@ -3,6 +3,8 @@ import { SquareLock02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { macControlPermission } from '@shared/yuyu/mac-permissions'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostPlatform, isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -102,6 +104,9 @@ export function useSystemPermissionsSection(): SectionDef | null {
     {
       id: 'accessibility',
       setting: 'system-permissions.accessibility',
+      ...(remote && {
+        description: i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) }),
+      }),
       group,
       render: () => (
         <SystemPermissionControl
