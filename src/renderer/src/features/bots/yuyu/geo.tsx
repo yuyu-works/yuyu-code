@@ -10,12 +10,12 @@ import {
   BLUSH,
   BODY,
   f,
+  geoView,
   INK,
   PAPER,
   span,
   tint,
   viewBox,
-  zoomed,
   type FigureMood,
   type FigureState,
   type Pose,
@@ -26,7 +26,13 @@ import { GEO_RIG, type GeoRig } from './rig'
 type Monster = (typeof monsters)[BotAvatarPreset]
 type Eye = Monster['eyes'][number]
 
-const MOOD_POSE: Record<FigureMood, Pose> = { surprised: 'needs', happy: 'done', dizzy: 'idle' }
+const MOOD_POSE: Record<FigureMood, Pose> = {
+  surprised: 'needs',
+  happy: 'done',
+  dizzy: 'idle',
+  yawn: 'paused',
+  asleep: 'paused',
+}
 
 /** Eyes at three quarters of the monster's own, and the mouth smaller still. */
 const EYE = 0.76
@@ -274,7 +280,7 @@ export function GeoFigure({
   mood: FigureMood | null
   compact: boolean
 }) {
-  const view = zoomed(compact ? 0.98 : 0.9)
+  const view = geoView(compact)
   const m = monsters[preset]
   const rig = GEO_RIG[preset]
   const face: Pose = mood ? MOOD_POSE[mood] : state === 'unread' ? 'done' : state
@@ -285,7 +291,7 @@ export function GeoFigure({
           <path d={m.body} fill={BODY} />
           <Patches preset={preset} rig={rig} />
           <Extras rig={rig} />
-          <Mouth preset={preset} face={face} dizzy={mood === 'dizzy'} />
+          <Mouth preset={preset} face={mood === 'yawn' ? 'needs' : face} dizzy={mood === 'dizzy'} />
         </svg>
         {m.eyes.map((eye, i) =>
           mood === 'dizzy' ? (

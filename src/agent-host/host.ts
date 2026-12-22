@@ -301,7 +301,7 @@ import { reportDraftPrompt, writeReportDraft } from './report-draft'
 import { runThoughtTranslationWithFallback } from './thought-translation'
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
-import { HostError, invalidParams, notFound } from './errors'
+import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
@@ -408,6 +408,7 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
+import { PluginPages } from './plugin-runtime/pages'
 import { ProfileRequests } from './plugin-runtime/profile-requests'
 import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
@@ -601,7 +602,7 @@ import {
   type McpTerminalTarget,
 } from '@shared/mcp-terminal'
 import { CONNECTORS_URL } from '@shared/yuyu/brand'
-import { canPublish } from '@shared/yuyu/features'
+import { canPublish, PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { readVisiblePresets, sponsoredPresetsToggled } from '@shared/yuyu/sponsored-presets'
@@ -795,6 +796,8 @@ export interface HostOptions {
   isDesktopApp?: boolean
   /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
   liveActivityEnabled?: boolean
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }
@@ -1269,6 +1272,7 @@ export class AgentHost {
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
+      pages: { invalidate: (pluginId, input) => this.pluginPages.invalidate(pluginId, input) },
       profiles: {
         available: () => this.options.isDesktopApp === true,
         platform: (id) =>
@@ -1366,6 +1370,7 @@ export class AgentHost {
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
+          this.pluginPages.pluginStopped(st.id)
           this.pluginMedia.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
           this.pluginPermissionPrompts.cancel(st.id)
@@ -1375,6 +1380,7 @@ export class AgentHost {
         if (active.has(id)) continue
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
+        this.pluginPages.pluginStopped(id)
         this.pluginMedia.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
         this.pluginPermissionPrompts.cancel(id)
@@ -1451,6 +1457,19 @@ export class AgentHost {
         planLimits: t('plugins.channelTitle.planLimits'),
       })[kind],
   })
+  /** The pages of plugins that this host's windows hold open, each bound to its window. */
+  private readonly pluginPages: PluginPages = new PluginPages({
+    client: this.readyPluginHost,
+    pages: (pluginId) => this.plugins.pages(pluginId),
+    locale: () => this.settings.locale,
+    window: (portId) =>
+      this.options.isDesktopApp === true &&
+      this.hub.isInteractivePort(portId) &&
+      this.hub.deviceOf(portId) === null,
+    send: (ports, event) => this.hub.send(ports, { type: 'plugins.pageInvalidated', ...event }),
+    closed: (origin) => this.pluginMedia.close(origin),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
   /** What a plugin's views are asked of its script, and what it answers. */
   private readonly pluginViews = new PluginViews({
     client: this.readyPluginHost,
@@ -1477,6 +1496,7 @@ export class AgentHost {
   private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
   private liveActivityEnabled: boolean
+  private readonly personalAgentV1: boolean
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
@@ -1485,6 +1505,7 @@ export class AgentHost {
     const { platform } = options
     this.settings = options.settings
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
+    this.personalAgentV1 = options.personalAgentV1 ?? PERSONAL_AGENT_V1
     setLocale(options.settings.locale)
     this.diagnostics = new Diagnostics({ mirrorTraffic: options.mirrorTraffic ?? false })
     const log = this.diagnostics.log.bind(this.diagnostics)
@@ -2028,6 +2049,7 @@ export class AgentHost {
         this.sessions.extensionSettled(sessionId, entryId, outcome, restore, install),
     })
     this.botTools = new BotTools({
+      personalAgentV1: () => this.personalAgentV1,
       list: () => this.bots.list(),
       get: (botId) => this.bots.get(botId),
       findByHandle: async (handle) => {
@@ -2690,6 +2712,7 @@ export class AgentHost {
     })
     this.artifactService = new ArtifactService({
       platform,
+      personalAgentV1: this.personalAgentV1,
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -3030,6 +3053,7 @@ export class AgentHost {
               worktree: params.worktree === true,
               ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),
+              ...(params.routingReason ? { routingReason: params.routingReason } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
               ...(params.fromFolderWork
@@ -3075,6 +3099,7 @@ export class AgentHost {
             waitsFor: req.waitsFor ?? null,
           }
         },
+        personalAgentV1: () => this.personalAgentV1,
       },
       log,
       appVersion: options.appVersion,
@@ -4035,7 +4060,19 @@ export class AgentHost {
                 : kind === 'permission'
                   ? 'waiting'
                   : null
-          if (bot && moment && !this.bots.notifies(bot.botId, moment)) return
+          if (bot && moment && !this.bots.notifies(bot.botId, moment)) {
+            if (!isBotWork && (kind === 'turn-ended' || kind === 'error')) {
+              this.bots.clearPendingPushDeliveries(sessionId)
+            }
+            return
+          }
+          if (bot && !isBotWork && kind === 'error') {
+            this.bots.clearPendingPushDeliveries(sessionId)
+          }
+          const botPush =
+            this.personalAgentV1 && bot && kind === 'turn-ended'
+              ? this.bots.consumeTurnEndedPushMeta(bot.botId, sessionId, isBotWork)
+              : null
           this.attend(
             {
               type: 'host:attention',
@@ -4046,6 +4083,7 @@ export class AgentHost {
               ...(meta?.bodyTemplate ? { bodyTemplate: meta.bodyTemplate } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
+              ...(botPush ? botPush : {}),
               title,
               body,
               ...(request?.allow
@@ -4147,6 +4185,7 @@ export class AgentHost {
     })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      personalAgentV1: this.personalAgentV1,
       allowsFullRoutineDispatch: (sessionId, botId) =>
         this.routines.allowsFullBotDispatch(sessionId, botId),
       allowsFullRoutineWork: (routineId, botId, child) =>
@@ -4438,12 +4477,30 @@ export class AgentHost {
           }
         }
       },
-      notify: ({ mainSessionId, title, body }) =>
+      notify: ({
+        botId,
+        botName,
+        mainSessionId,
+        title,
+        body,
+        requestId,
+        deliverableCount,
+        primaryDeliverable,
+      }) =>
         this.attend({
           type: 'host:attention',
           sessionId: mainSessionId,
           kind: 'turn-ended',
           soundScenario: 'bot',
+          ...(this.personalAgentV1
+            ? {
+                botId,
+                ...(botName ? { botName } : {}),
+                ...(requestId ? { requestId } : {}),
+                ...(deliverableCount !== undefined ? { deliverableCount } : {}),
+                ...(primaryDeliverable ? { primaryDeliverable } : {}),
+              }
+            : {}),
           title,
           body,
           front: this.front(mainSessionId),
@@ -4841,7 +4898,7 @@ export class AgentHost {
     })
     this.hub = new PortHub({
       handlers: this.handlers(),
-      validators: createValidators(platform),
+      validators: createValidators(platform, { personalAgentV1: this.personalAgentV1 }),
       closed: (portId) => this.portClosed(portId),
       log,
     })
@@ -5690,6 +5747,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.pluginPermissionPrompts.portClosed(portId)
+    this.pluginPages.portClosed(portId)
     this.pluginMedia.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
@@ -5724,9 +5782,11 @@ export class AgentHost {
       this.bots.hostNameChanged()
     }
     if (
-      botPersonalBotId(previous.bots) !== botPersonalBotId(next.bots) ||
-      botRoutingMode(previous.bots) !== botRoutingMode(next.bots)
+      this.personalAgentV1 &&
+      (botPersonalBotId(previous.bots) !== botPersonalBotId(next.bots) ||
+        botRoutingMode(previous.bots) !== botRoutingMode(next.bots))
     ) {
+      this.bots.markPersonalBotContextsDirty(botPersonalBotId(previous.bots))
       this.broadcast({
         type: 'bot.personalChanged',
         personalBotId: botPersonalBotId(next.bots),
@@ -11185,8 +11245,14 @@ export class AgentHost {
         return { fileName, bytes: toArrayBuffer(bytes) }
       },
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
-      'bots.setPersonal': (params) => this.bots.setPersonal(params),
-      'bots.reassign': (params) => this.bots.reassign(params),
+      'bots.setPersonal': (params) => {
+        if (!this.personalAgentV1) throw personalAgentV1DisabledError()
+        return this.bots.setPersonal(params)
+      },
+      'bots.reassign': (params) => {
+        if (!this.personalAgentV1) throw personalAgentV1DisabledError()
+        return this.bots.reassign(params)
+      },
       'bots.sendMain': (params, { portId, device }) =>
         this.bots.sendMain(params, { portId, device: fromDevice(device) }),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
@@ -11360,6 +11426,19 @@ export class AgentHost {
       'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>
         this.pluginViews.act(pluginId, viewId, params ?? {}, input),
       'plugins.actionRun': ({ pluginId, actionId }) => this.pluginViews.run(pluginId, actionId),
+      'plugins.pageData': (params, ctx) => this.pluginPages.data(ctx, params),
+      'plugins.pageAction': (params, ctx) => this.pluginPages.action(ctx, params),
+      'plugins.pageClose': (params, ctx) => this.pluginPages.close(ctx, params),
+      'plugins.pageMedia': ({ pluginId, instance, ref }, ctx) => {
+        const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
+        if (!origin) return null
+        try {
+          const bytes = Buffer.from(this.pluginMedia.thumbnail(origin, ref))
+          return { dataUrl: `data:image/webp;base64,${bytes.toString('base64')}` }
+        } catch {
+          return null
+        }
+      },
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
@@ -11873,6 +11952,9 @@ export class AgentHost {
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
       'artifacts.read': async ({ id, version, hostId, sessionId }) => {
+        if (!this.personalAgentV1 && (hostId !== undefined || sessionId !== undefined)) {
+          throw personalAgentV1DisabledError()
+        }
         if (hostId) {
           return (await this.bots.proxyRemoteArtifact({
             hostId,
@@ -11907,6 +11989,9 @@ export class AgentHost {
         }
       },
       'artifacts.file': async ({ id, version, path, hostId, sessionId }) => {
+        if (!this.personalAgentV1 && (hostId !== undefined || sessionId !== undefined)) {
+          throw personalAgentV1DisabledError()
+        }
         if (hostId) {
           const proxied = (await this.bots.proxyRemoteArtifact({
             hostId,
@@ -11939,6 +12024,9 @@ export class AgentHost {
         return artifacts.content(id, version)
       },
       'artifacts.versions': async ({ id, hostId, sessionId }) => {
+        if (!this.personalAgentV1 && (hostId !== undefined || sessionId !== undefined)) {
+          throw personalAgentV1DisabledError()
+        }
         if (hostId) {
           return (await this.bots.proxyRemoteArtifact({
             hostId,
@@ -11991,6 +12079,9 @@ export class AgentHost {
         ).catch(() => {})
       },
       'artifacts.export': async ({ id, version, format, sheet, results, hostId, sessionId }) => {
+        if (!this.personalAgentV1 && (hostId !== undefined || sessionId !== undefined)) {
+          throw personalAgentV1DisabledError()
+        }
         if (hostId) {
           const proxied = (await this.bots.proxyRemoteArtifact({
             hostId,

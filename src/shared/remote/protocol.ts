@@ -117,6 +117,46 @@ export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
 /**
+ * Personal Agent Phase 1 capability: host supports `bots.setPersonal`, `bots.reassign`,
+ * `Bot.routing`, deliverable collection and parent-session cross-project/cross-host read proxy,
+ * routing receipts/catalog, and aggregated `PushEvent` (`turn-ended`) deliverable metadata.
+ */
+export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
+
+/** Minimal uniform error message returned when `personal-agent-v1` is disabled on the host. */
+export const PERSONAL_AGENT_V1_DISABLED_MESSAGE = 'Personal Agent is not enabled on this host.'
+
+/**
+ * Returns true when an RPC call invokes a `personal-agent-v1` method or passes a
+ * `personal-agent-v1`-only parameter on an existing method. Shared by local `AgentHost`
+ * validation and `RemoteServer` so disabled hosts enforce one uniform refusal contract.
+ */
+export function isPersonalAgentV1Rpc(method: string, params: unknown): boolean {
+  if (method === 'bots.setPersonal' || method === 'bots.reassign') return true
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) return false
+  const o = params as Record<string, unknown>
+  if (method === 'bots.create') return o.routing !== undefined
+  if (method === 'bots.update') {
+    const changes = o.changes
+    return (
+      typeof changes === 'object' &&
+      changes !== null &&
+      !Array.isArray(changes) &&
+      (changes as Record<string, unknown>).routing !== undefined
+    )
+  }
+  if (
+    method === 'artifacts.read' ||
+    method === 'artifacts.file' ||
+    method === 'artifacts.versions' ||
+    method === 'artifacts.export'
+  ) {
+    return o.hostId !== undefined || o.sessionId !== undefined
+  }
+  return false
+}
+
+/**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
  * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
  * 未声明的旧客户端仍接收常规单条 `response`。

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Confirmation card proposed by an agent to create, update, delete, or run a routine.
 /// In a session that answers in the dock the card says what is asked; inside a sub-session
@@ -410,9 +410,10 @@ struct RoutineRouteView: View {
 
   var body: some View {
     RoutinePage(store: store, host: host, routineId: routineId) { dismiss() }
-      .task(id: host.state.isConnected) {
-        guard host.state.isConnected else { return }
-        await store.follow(host)
+      .task(id: host.id) {
+        let updates = host.updates()
+        if host.state.isConnected { await store.load(host) }
+        await store.follow(host, updates: updates)
       }
   }
 }

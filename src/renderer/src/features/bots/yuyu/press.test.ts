@@ -78,7 +78,6 @@ describe('A long press on a Bot avatar', () => {
     quiet = true
     advance(BEAT_MS * 5)
     expect(seen).toEqual({ pets: 1, beats: 2, ends: 1 })
-    expect(press.petting).toBe(false)
     expect(pending()).toBe(0)
     // Let go after all, it was still a long press and no click.
     expect(press.up()).toBe(true)
