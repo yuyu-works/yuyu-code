@@ -298,7 +298,8 @@ export function receiveTaskEvent(
 
 /**
  * Whether whoever took a verified step could still take it with the newest states of both chains.
- * Leaving and joining again counts as having lost the right.
+ * Having left and joined again since counts as having lost the right. A membership only knows the
+ * team's head it began at, so this misses who left and came back while the team's chain stood still.
  */
 export function taskAuthorStillValid(state: State, team: State, event: TaskEvent) {
   if (
@@ -391,13 +392,18 @@ export function verifyTaskObject(
   return h
 }
 
-/** The plain text of a verified object. `key` is the project's key of the epoch in its header. */
+/**
+ * Opens a text that `verifyTaskObject` has accepted, now or before it was saved. Undefined without
+ * the project's key of its epoch.
+ */
 export function openTaskObject(
-  h: ReturnType<typeof verifyTaskObject>,
   header: Uint8Array,
   ciphertext: Uint8Array,
-  key: Uint8Array,
+  keyOf: (epoch: number) => Uint8Array | undefined,
 ) {
+  const h = parseTaskHeader(header)
+  const key = keyOf(h.ctx.epoch)
+  if (!key) return undefined
   const dek = unwrapDEK(key, h.wrapNonce, h.wrapped, wrapAAD(h.ctx))
   try {
     return decryptObject(dek, h.nonce, header, ciphertext, h.ctx.type)

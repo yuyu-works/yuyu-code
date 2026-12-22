@@ -1,0 +1,207 @@
+// What this computer keeps of a team's tasks. The texts stay encrypted, as they came. The steps are
+// here because they were verified, and pin what the server may say of them later. It all goes with
+// the team's keys when the member leaves.
+
+import { mkdir, readdir, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import {
+  fromBase64,
+  toBase64,
+  uuidToBytes,
+  type TeamTaskCommand,
+  type TeamTaskLock,
+  type TeamTaskRef,
+} from '@shared/teams'
+import { writeFileAtomic } from '../json-file'
+import { readTeamFile, teamTasksPath } from '../teams/storage'
+import { resumeHistory, type TaskHistory, type TaskObjectRecord } from './history'
+import type { ServerRow, ServerStep, ServerTask, TaskWrite } from './http'
+
+interface StoredObject {
+  header: string
+  ciphertext: string
+  signature: string
+}
+
+interface StoredStep {
+  body: string
+  signature: string
+  receipt: string
+  /** Whose device signed it, in hex. */
+  account: string
+  /** When the server took it. */
+  at: number
+  /** The text it points to, once it was read and checked. */
+  object?: StoredObject
+}
+
+export interface StoredTask {
+  version: 1
+  /** Verified, oldest first. What contradicts them locks the task and never replaces them. */
+  steps: StoredStep[]
+  lock: TeamTaskLock | null
+  /** What the server gave out as the step the lock names. */
+  contradiction: Omit<StoredStep, 'account' | 'object'> | null
+  /** The task in the server's words, which nobody signed, and when it said them. */
+  server: ServerTask | null
+  syncedAt: number | null
+}
+
+/** A task as saved, with what its steps add up to. */
+export interface SavedTask {
+  stored: StoredTask
+  history: TaskHistory | null
+}
+
+export interface StoredList {
+  version: 1
+  rows: ServerRow[]
+  syncedAt: number | null
+}
+
+/** A command as it was sent. It is written first and goes once its outcome is known. */
+export interface StoredSubmission extends TeamTaskRef {
+  version: 1
+  requestId: string
+  command: TeamTaskCommand | 'create'
+  /** Digest of what the member asked for: another wish needs another request ID. */
+  wish: string
+  write: TaskWrite
+  /** The step it adds, which tells from the task's history whether it was taken. */
+  step: { seq: number; hash: string }
+  since: number
+  lastSentAt: number
+}
+
+const FILE_MODE = 0o600
+const DIR_MODE = 0o700
+const FILE_NAME = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/
+
+export function emptyTask(lock: TeamTaskLock | null = null): StoredTask {
+  return { version: 1, steps: [], lock, contradiction: null, server: null, syncedAt: null }
+}
+
+export function storedStep(step: ServerStep, account: string): StoredStep {
+  return {
+    body: toBase64(step.body),
+    signature: toBase64(step.signature),
+    receipt: toBase64(step.receipt),
+    account,
+    at: step.at,
+  }
+}
+
+export function storedObject(record: TaskObjectRecord): StoredObject {
+  return {
+    header: toBase64(record.header),
+    ciphertext: toBase64(record.ciphertext),
+    signature: toBase64(record.signature),
+  }
+}
+
+export function objectOf(step: StoredStep): TaskObjectRecord | null {
+  return (
+    (step.object && {
+      header: fromBase64(step.object.header),
+      ciphertext: fromBase64(step.object.ciphertext),
+      signature: fromBase64(step.object.signature),
+    }) ??
+    null
+  )
+}
+
+function uuidSegment(id: string): string {
+  if (!FILE_NAME.test(`${id}.json`)) throw new Error('Invalid ID for a task file')
+  return id
+}
+
+export class TaskStore {
+  private readonly dir: string
+
+  /** `teamDir` is the team's own, from `teamDirPath`. */
+  constructor(teamDir: string) {
+    this.dir = teamTasksPath(teamDir)
+  }
+
+  private file(folder: string, id: string): string {
+    return join(this.dir, folder, `${uuidSegment(id)}.json`)
+  }
+
+  private async write(file: string, value: unknown): Promise<void> {
+    await mkdir(dirname(file), { recursive: true, mode: DIR_MODE })
+    await writeFileAtomic(file, `${JSON.stringify(value)}\n`, FILE_MODE)
+  }
+
+  /** The IDs in a folder. One that is not there holds nothing; one that will not open throws. */
+  private async ids(folder: string): Promise<string[]> {
+    try {
+      const names = await readdir(join(this.dir, folder))
+      return names.flatMap((name) => FILE_NAME.exec(name)?.[1] ?? [])
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+  }
+
+  async readTask(ref: TeamTaskRef, now: number): Promise<SavedTask | null> {
+    let history: TaskHistory | null = null
+    const value = await readTeamFile(this.file(uuidSegment(ref.projectId), ref.taskId), (task) => {
+      try {
+        const steps = (task.steps as StoredStep[]).map(({ body, account }) => ({
+          body: fromBase64(body),
+          account,
+        }))
+        history = resumeHistory(uuidToBytes(ref.taskId), steps)
+        return true
+      } catch {
+        return false
+      }
+    })
+    if (value === 'missing') return null
+    if (value !== 'damaged') return { stored: value as unknown as StoredTask, history }
+    // What was verified is gone, and with it what the server's next answer would be held against.
+    const stored = emptyTask({ reason: 'damaged', seq: null, detectedAt: now })
+    await this.writeTask(ref, stored)
+    return { stored, history: null }
+  }
+
+  async writeTask(ref: TeamTaskRef, task: StoredTask): Promise<void> {
+    await this.write(this.file(uuidSegment(ref.projectId), ref.taskId), task)
+  }
+
+  async removeTask(ref: TeamTaskRef): Promise<void> {
+    await rm(this.file(uuidSegment(ref.projectId), ref.taskId), { force: true })
+  }
+
+  /** The list as the server last gave it. A damaged one is only read again. */
+  async readList(projectId: string): Promise<StoredList> {
+    const file = join(this.dir, uuidSegment(projectId), 'list.json')
+    const value = await readTeamFile(file, ({ rows }) => Array.isArray(rows))
+    if (value === 'missing' || value === 'damaged') return { version: 1, rows: [], syncedAt: null }
+    return value as unknown as StoredList
+  }
+
+  async writeList(projectId: string, list: StoredList): Promise<void> {
+    await this.write(join(this.dir, uuidSegment(projectId), 'list.json'), list)
+  }
+
+  async readSubmissions(): Promise<StoredSubmission[]> {
+    const out: StoredSubmission[] = []
+    for (const id of await this.ids('outbox')) {
+      const value = await readTeamFile(
+        this.file('outbox', id),
+        ({ requestId, write, step }) => requestId === id && Boolean(write) && Boolean(step),
+      )
+      if (typeof value === 'object') out.push(value as unknown as StoredSubmission)
+    }
+    return out
+  }
+
+  async writeSubmission(submission: StoredSubmission): Promise<void> {
+    await this.write(this.file('outbox', submission.requestId), submission)
+  }
+
+  async removeSubmission(requestId: string): Promise<void> {
+    await rm(this.file('outbox', requestId), { force: true })
+  }
+}
