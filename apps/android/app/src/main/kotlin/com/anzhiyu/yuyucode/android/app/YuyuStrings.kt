@@ -1099,7 +1099,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(23326).apply {
+        HashMap<String, String>(23328).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -12557,6 +12557,7 @@ object YuyuStrings {
         m["What happened?"] = "发生了什么？"
         m["What it adds"] = "会添加什么"
         m["What it can see"] = "它能看到"
+        m["What it did so far is kept"] = "做过的都还在，可以接着做"
         m["What it does, in one line"] = "用一句话介绍它的用途"
         m["What it just said"] = "它刚刚说"
         m["What it tells agents"] = "它给智能体的说明"
@@ -12785,10 +12786,10 @@ object YuyuStrings {
         m["Yesterday, %@"] = "昨天 %@"
         m["you"] = "你"
         m["You"] = "你"
-        m["You › App lock, biometrics and approvals"] = "你 › 应用锁、生物识别与审批确认"
     }
 
     private fun fillChunk46(m: MutableMap<String, String>) {
+        m["You › App lock, biometrics and approvals"] = "你 › 应用锁、生物识别与审批确认"
         m["You › Choose Kettu icon style"] = "你 › 选择鱼鱼 Code 图标样式"
         m["You › English, 简体中文 or System"] = "你 › 简体中文、English 或跟随系统"
         m["You › Lock screen alerts and sound"] = "你 › 锁屏提醒与提示音"

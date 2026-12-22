@@ -90,6 +90,8 @@ import com.anzhiyu.yuyucode.kit.model.canArchive
 import com.anzhiyu.yuyucode.kit.model.endTimestampMs
 import com.anzhiyu.yuyucode.kit.model.groupDoneByChat
 import com.anzhiyu.yuyucode.kit.model.groupDoneByDay
+import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.notDoneBuckets
 import com.anzhiyu.yuyucode.kit.model.oneLineError
 import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
@@ -165,6 +167,8 @@ fun BotTasksView(
                 handoff = handoff,
                 status = status,
                 targetBotName = hostState.bot(handoff.toBotId)?.name ?: handoff.toBotId,
+                cutOff = status == BotRequestStatus.WaitingUser &&
+                    resolveLinkedHandoffRequest(hostState.botRequests, handoff.id)?.isCutOff == true,
                 onClick = {
                     // What it asks waits in the chat that handed the job out.
                     val askedIn = bot.chatForSessionId(handoff.fromSessionId)
@@ -314,6 +318,25 @@ fun BotTasksView(
                         req = req,
                         highlight = true,
                         onClick = { onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, req.id)) },
+                        inlineActions = if (isOnline && req.isInterruptedWaiting) {
+                            {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Resume"),
+                                        icon = YuyuIcon.Play,
+                                        style = YuyuButtonStyle.Primary,
+                                        compact = true,
+                                        onClick = { host.retryPendingBotRequest(req.id) },
+                                    )
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Cancel"),
+                                        style = YuyuButtonStyle.Ghost,
+                                        compact = true,
+                                        onClick = { host.cancelBotRequest(req.id) },
+                                    )
+                                }
+                            }
+                        } else null,
                     )
                 }
                 handedOffRows(handedOff.needsYou, BotRequestStatus.WaitingUser)
@@ -778,6 +801,7 @@ private fun BotHandoffRow(
     handoff: BotHandoffView,
     status: BotRequestStatus,
     targetBotName: String,
+    cutOff: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -808,7 +832,10 @@ private fun BotHandoffRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = YuyuStrings.tf("Handoff · %@", targetBotName),
+                    text = listOfNotNull(
+                        YuyuStrings.tf("Handoff · %@", targetBotName),
+                        YuyuStrings.t("Interrupted").takeIf { cutOff },
+                    ).joinToString(" · "),
                     style = YuyuType.tag,
                     color = colors.ink3,
                 )
@@ -878,7 +905,9 @@ private fun BotTaskRequestRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val interrupted = req.isInterruptedWaiting
                     val detailLine = when {
+                        interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
                         !req.oneLineError.isNullOrBlank() -> req.oneLineError!!
                         !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
@@ -888,7 +917,11 @@ private fun BotTaskRequestRow(
                         Text(
                             text = detailLine,
                             style = YuyuType.tag,
-                            color = if (!req.oneLineError.isNullOrBlank()) colors.dangerStrong else colors.ink2,
+                            color = when {
+                                interrupted -> colors.att
+                                !req.oneLineError.isNullOrBlank() -> colors.dangerStrong
+                                else -> colors.ink2
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1480,7 +1513,7 @@ fun BotTaskDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             BotMiniTag(
-                                text = BotV2Labels.requestStatusLabel(req.status),
+                                text = BotV2Labels.requestStatusLabel(req.status, req),
                                 fg = when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.att
                                     BotRequestStatus.Running -> colors.fox
@@ -1510,6 +1543,13 @@ fun BotTaskDetailScreen(
                             style = YuyuType.navTitle.copy(fontSize = 18.sp),
                             color = colors.ink,
                         )
+                        if (req.isInterruptedWaiting) {
+                            Text(
+                                text = YuyuStrings.t("What it did so far is kept"),
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
+                        }
                         if (!req.shownSummary.isNullOrBlank()) {
                             Text(text = req.shownSummary!!, style = YuyuType.facts, color = colors.ink2)
                         }
@@ -1663,7 +1703,7 @@ fun BotTaskDetailScreen(
                                     color = colors.ink,
                                 )
                                 Text(
-                                    text = BotV2Labels.requestStatusLabel(old.status),
+                                    text = BotV2Labels.requestStatusLabel(old.status, old),
                                     style = YuyuType.tag,
                                     color = colors.ink3,
                                     modifier = Modifier.weight(1f),
@@ -1698,11 +1738,22 @@ fun BotTaskDetailScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val canResume = isOnline && req.isInterruptedWaiting && req.archivedAt == null
+                if (canResume) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Resume"),
+                        icon = YuyuIcon.Play,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = { host.retryPendingBotRequest(req.id) },
+                    )
+                }
                 if (!req.sessionId.isNullOrBlank()) {
                     YuyuButton(
                         text = YuyuStrings.t("Work session"),
                         icon = YuyuIcon.External,
-                        style = YuyuButtonStyle.Primary,
+                        style = if (canResume) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
                         compact = true,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -1728,7 +1779,7 @@ fun BotTaskDetailScreen(
                         onClick = { host.retryPendingBotRequest(req.id) },
                     )
                 }
-                if (isOnline && (req.status == BotRequestStatus.Queued || req.status == BotRequestStatus.Running || req.status == BotRequestStatus.WaitingHost)) {
+                if (canResume || isOnline && (req.status == BotRequestStatus.Queued || req.status == BotRequestStatus.Running || req.status == BotRequestStatus.WaitingHost)) {
                     YuyuButton(
                         text = YuyuStrings.t("Cancel"),
                         style = YuyuButtonStyle.Danger,

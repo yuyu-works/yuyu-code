@@ -331,6 +331,32 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun interruptedWork_isResumedInsteadOfAnswered() {
+        val interrupted = handedOffRequest(BotRequestStatus.WaitingUser)
+        val asking = interrupted.copy(waitingTitle = "Run pnpm test")
+        assertEquals(YuyuStrings.t("Interrupted"), BotV2Labels.requestStatusLabel(interrupted.status, interrupted))
+        assertEquals(YuyuStrings.t("Needs you"), BotV2Labels.requestStatusLabel(asking.status, asking))
+        // A receipt still written as waiting follows its request once that runs again.
+        assertEquals(
+            YuyuStrings.t("Needs you"),
+            BotV2Labels.requestStatusLabel(BotRequestStatus.WaitingUser, interrupted.copy(status = BotRequestStatus.Running)),
+        )
+
+        fun dockMode(isOnline: Boolean, interruptedRequestId: String?) = resolveBotWorkDockMode(
+            isOnline = isOnline,
+            isViewingBotMainChat = true,
+            bot = bot("b-finance", "Finance"),
+            matchedRequest = null,
+            isLoading = true,
+            fetchError = null,
+            interruptedRequestId = interruptedRequestId,
+        )
+        assertEquals(BotWorkDockMode.Interrupted("req-1"), dockMode(isOnline = true, interruptedRequestId = "req-1"))
+        assertEquals(BotWorkDockMode.Offline, dockMode(isOnline = false, interruptedRequestId = "req-1"))
+        assertEquals(BotWorkDockMode.Loading, dockMode(isOnline = true, interruptedRequestId = null))
+    }
+
+    @Test
     fun jobWaitingForItsComputer_canBeCancelled() {
         assertTrue(canCancelPersonalJob(BotRequestStatus.WaitingHost, null))
         assertTrue(canCancelPersonalJob(BotRequestStatus.Running, null))

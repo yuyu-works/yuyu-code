@@ -118,6 +118,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.FromHandoff
 import com.anzhiyu.yuyucode.kit.model.HandoffReply
+import com.anzhiyu.yuyucode.kit.model.isCutOff
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.startOfDayMs
 import java.io.File
@@ -778,6 +779,7 @@ private fun PersonalAgentReceiptJobBlock(
     val status = liveRequest?.status ?: job.status
     val reassignedTo = liveRequest?.reassignedTo ?: job.reassignedTo
     val isReassigned = reassignedTo != null
+    val cutOff = liveRequest?.isCutOff == true
     val title = (liveRequest?.title ?: job.title).ifBlank { YuyuStrings.t("Bot task") }
     val targetBotId = job.targetBotId?.takeIf { it.isNotBlank() && it != entryBotId }
     val targetBot = remember(hostState.bots, targetBotId) {
@@ -842,6 +844,7 @@ private fun PersonalAgentReceiptJobBlock(
             colors.ink3,
             colors.subtle,
         )
+        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.att, colors.attTint)
         status.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         status == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
@@ -962,6 +965,14 @@ private fun PersonalAgentReceiptJobBlock(
                     color = colors.warning,
                 )
             }
+        }
+
+        if (!isReassigned && cutOff) {
+            Text(
+                text = YuyuStrings.t("What it did so far is kept"),
+                style = YuyuType.tag,
+                color = colors.ink3,
+            )
         }
 
         // Why it ended without a result
@@ -1093,6 +1104,15 @@ private fun PersonalAgentReceiptJobBlock(
                     icon = YuyuIcon.ChevronDown,
                     emphasized = true,
                     onClick = { onJumpToDelivery(job.requestId) },
+                )
+            }
+            if (cutOff && !isReassigned) {
+                ReceiptActionChip(
+                    label = YuyuStrings.t("Resume"),
+                    icon = YuyuIcon.Play,
+                    emphasized = true,
+                    enabled = host.isOnline,
+                    onClick = { onRetryRequest(job.requestId) },
                 )
             }
             if (canRetry) {
@@ -2654,6 +2674,7 @@ fun PersonalAgentHandoffCard(
     onRequestReassign: (ReassignSheetRequest) -> Unit,
     onAskForChanges: (title: String) -> Unit,
     onJumpToDelivery: (id: String) -> Unit = {},
+    onRetryRequest: (requestId: String) -> Unit = {},
     onCancelRequest: (requestId: String) -> Unit = {},
     onOpenWorkSession: (targetHostId: String?, sessionId: String) -> Unit = { _, _ -> },
     onOpenTask: (botId: String, requestId: String) -> Unit = { _, _ -> },
@@ -2673,6 +2694,8 @@ fun PersonalAgentHandoffCard(
     val isReassigned = effectiveReassignedTo != null
     val summaryText = (liveHandoff?.summary ?: entry.summary)?.takeIf { it.isNotBlank() }
     val effectiveStatus = resolveEffectiveHandoffStatus(entry.status, liveHandoff, linkedRequest, summaryText)
+    val cutOffRequest = linkedRequest?.takeIf { it.isCutOff && it.status == effectiveStatus }
+    val cutOff = cutOffRequest != null
     val deliverables = remember(liveHandoff?.deliverables, linkedRequest?.deliverables, entry.deliverables) {
         (liveHandoff?.deliverables?.takeIf { it.isNotEmpty() }
             ?: linkedRequest?.deliverables?.takeIf { it.isNotEmpty() }
@@ -2774,6 +2797,7 @@ fun PersonalAgentHandoffCard(
             colors.ink3,
             colors.subtle,
         )
+        cutOff -> Triple(YuyuStrings.t("Interrupted"), colors.att, colors.attTint)
         effectiveStatus.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         effectiveStatus == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
@@ -2891,6 +2915,14 @@ fun PersonalAgentHandoffCard(
                 }
             }
 
+            if (!isReassigned && cutOff) {
+                Text(
+                    text = YuyuStrings.t("What it did so far is kept"),
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                )
+            }
+
             if (!isReassigned && returnCardId == null && endReason != null) {
                 Text(
                     text = endReason,
@@ -2935,6 +2967,15 @@ fun PersonalAgentHandoffCard(
                         icon = YuyuIcon.ChevronDown,
                         emphasized = true,
                         onClick = { onJumpToDelivery(returnCardId) },
+                    )
+                }
+                if (cutOffRequest != null && !isReassigned) {
+                    ReceiptActionChip(
+                        label = YuyuStrings.t("Resume"),
+                        icon = YuyuIcon.Play,
+                        emphasized = true,
+                        enabled = host.isOnline,
+                        onClick = { onRetryRequest(cutOffRequest.id) },
                     )
                 }
                 if (canReassign) {

@@ -4226,8 +4226,14 @@ class HostModel(
             error.message
         }
 
-    /** Retries an offline pending or failed Bot dispatch request. */
+    private val retryingBotRequests: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Retries an offline pending or failed Bot dispatch request, or resumes one a restart interrupted.
+     * A second tap while the first is on its way does nothing: the computer would refuse it.
+     */
     fun retryPendingBotRequest(requestId: String) {
+        if (!retryingBotRequests.add(requestId)) return
         scope.launch {
             runCatching {
                 val updated = client.retryPendingBotRequest(requestId)
@@ -4235,7 +4241,7 @@ class HostModel(
                 publishCache()
                 persistLists()
             }.onFailure { reportActionError(botRequestError(it)) }
-        }
+        }.invokeOnCompletion { retryingBotRequests.remove(requestId) }
     }
 
     /** Cancels an active or pending Bot dispatch request. */
