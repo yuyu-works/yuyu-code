@@ -46,6 +46,7 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -237,9 +238,9 @@ export struct HostViewPage {
     this.renameSaving = true;
     this.renameError = '';
     try {
-      await this.store.renameHost(this.hostId, clean);
+      const tookIt = await this.store.renameHost(this.hostId, clean);
       this.showRenameSheet = false;
-      showAppToast(clean, '', undefined, 'check-circle');
+      showAppToast(hostRenamedText(tookIt, this.strings.language), '', undefined, 'check-circle');
     } catch (err) {
       this.renameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
     } finally {

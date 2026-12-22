@@ -73,6 +73,8 @@ export interface StoredPendingEnrollment {
   }
   /** Team record entry named by a 4-part invite; the record read after approval must hold it. */
   inviteAnchor?: { seq: number; hashB64: string }
+  /** Nothing else tells who approves this computer, so the user has to compare a safety code. */
+  safetyCodeOnly?: boolean
 }
 
 export interface StoredApproverChallenge {
@@ -161,6 +163,8 @@ export interface StoredTeamState {
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
+  /** This computer dropped its keys here, so the server may not let it in again on its word. */
+  safetyCodeOnly?: boolean
   cachedTeamName?: string
   cachedMemberNames?: Record<string, string>
 }
@@ -464,6 +468,7 @@ export async function wipeTeamSecretsAndCache(
   )
   const nextState: StoredTeamState = {
     ...emptyTeamState(),
+    safetyCodeOnly: true,
     removedInfo: removedInfo && (previous.removedInfo ?? removedInfo),
     ...(previous.cachedTeamName ? { cachedTeamName: previous.cachedTeamName } : {}),
   }

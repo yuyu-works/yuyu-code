@@ -78,6 +78,8 @@ import {
   remoteInboxRecentLabel,
   remoteTunnelViaLabel,
 } from '../yuyu/YuyuRemoteText';
+import { showAppToast } from '../components/ToastOverlay';
+import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -86,6 +88,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -130,7 +133,8 @@ export struct RemoteAccessPage {
   @State loading: boolean = false;
   @State probing: boolean = false;
   @State retryingOwn: boolean = false;
-  @State savingToggle: boolean = false;
+  @State @Watch('changeEnded') savingToggle: boolean = false;
+  private changeWaits: (() => void)[] = [];
   @State regionsExpanded: boolean = false;
   @State errorNotice: string = '';
   @State infoNotice: string = '';
@@ -138,8 +142,8 @@ export struct RemoteAccessPage {
   @State hostNameDraft: string = '';
   @State savingHostName: boolean = false;
   @State hostNameError: string = '';
-  @State pendingDisableWarning: RelayDisableWarning | null = null;
-  @State pendingDisconnectGuard: RemoteDisconnectGuard | null = null;
+  @State @Watch('changeEnded') pendingDisableWarning: RelayDisableWarning | null = null;
+  @State @Watch('changeEnded') pendingDisconnectGuard: RemoteDisconnectGuard | null = null;
   @State pendingDisconnectAction: RemoteDisconnectAction | null = null;
   @State pendingPortValue: number | null = null;
   @State directPortDraft: string = '';
@@ -154,7 +158,7 @@ export struct RemoteAccessPage {
   @State deviceSheetOpen: boolean = false;
   // Multi-relay combination & Add/Edit Self-Hosted Relay sheet state
   @State expandedPoolSlot: string = '';
-  @State pendingMultiWarning: MultiRelayDisableWarning | null = null;
+  @State @Watch('changeEnded') pendingMultiWarning: MultiRelayDisableWarning | null = null;
   @State ownSheetOpen: boolean = false;
   @State editingOwnId: string = '';
   @State ownNameDraft: string = '';
@@ -447,14 +451,10 @@ export struct RemoteAccessPage {
         const res = await this.store.updateHostOwnRelay(this.hostId, input);
         if (!res.ok) {
           this.errorNotice = ownRelayProblemText(res.problem ?? res.error, this.strings.language);
+          showAppToast(this.errorNotice);
         }
       } catch (error) {
-        if (isPolicyReadOnlyError(error as Object)) {
-          this.infoNotice = this.strings.raHostReadOnlyNote;
-        } else {
-          this.errorNotice = error instanceof Error && error.message.length > 0
-            ? error.message : this.strings.raActionFailed;
-        }
+        this.showRefusal(error as Object);
       } finally {
         this.savingToggle = false;
       }
@@ -787,6 +787,37 @@ export struct RemoteAccessPage {
     }
   }
 
+  /** Why a switch went back. The notice is at the top of the page, which may be out of sight, so it is also a toast. */
+  private showRefusal(error: Object): void {
+    if (isPolicyReadOnlyError(error)) {
+      this.infoNotice = this.strings.raHostReadOnlyNote;
+      showAppToast(this.infoNotice);
+      return;
+    }
+    this.errorNotice = rpcFailureWords(error, this.strings.language, this.strings.raActionFailed);
+    showAppToast(this.errorNotice);
+  }
+
+  /** Runs what a switch asks for, and is done once it was answered or its warning turned down. */
+  private afterChange(run: () => void): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      this.changeWaits.push(resolve);
+      run();
+      this.changeEnded();
+    });
+  }
+
+  private changeEnded(): void {
+    // Closing a warning and starting to save happen one after the other in one press.
+    setTimeout((): void => {
+      if (this.savingToggle || this.pendingDisableWarning !== null || this.pendingMultiWarning !== null ||
+        this.pendingDisconnectGuard !== null) return;
+      const waits = this.changeWaits;
+      this.changeWaits = [];
+      for (const done of waits) done();
+    }, 0);
+  }
+
   private requestGuardedAction(action: RemoteDisconnectAction, portValue: number | null = null): void {
     const guard = evaluateRemoteDisconnectGuard(action, this.disconnectContext());
     if (guard.requiresConfirm) {
@@ -832,13 +863,7 @@ export struct RemoteAccessPage {
       await this.store.updateHostSettingsPatch(this.hostId, { remote: patch });
       await this.refresh();
     } catch (error) {
-      if (isPolicyReadOnlyError(error as Object)) {
-        this.infoNotice = this.strings.raHostReadOnlyNote;
-      } else {
-        this.errorNotice = error instanceof Error && error.message.length > 0
-          ? error.message
-          : this.strings.raActionFailed;
-      }
+      this.showRefusal(error as Object);
     } finally {
       this.savingToggle = false;
     }
@@ -960,13 +985,7 @@ export struct RemoteAccessPage {
     try {
       await this.store.updateHostRemoteSettings(this.hostId, patch);
     } catch (error) {
-      if (isPolicyReadOnlyError(error as Object)) {
-        this.infoNotice = this.strings.raHostReadOnlyNote;
-      } else {
-        this.errorNotice = error instanceof Error && error.message.length > 0
-          ? error.message
-          : this.strings.raActionFailed;
-      }
+      this.showRefusal(error as Object);
       await this.store.loadHostRemoteAccess(this.hostId).catch((): void => {});
     } finally {
       this.savingToggle = false;
@@ -1042,9 +1061,10 @@ export struct RemoteAccessPage {
     this.savingHostName = true;
     this.hostNameError = '';
     try {
-      await this.store.renameHost(this.hostId, trimmed);
+      const tookIt = await this.store.renameHost(this.hostId, trimmed);
       await this.store.loadHostRemoteAccess(this.hostId).catch((): void => {});
       this.editingHostName = false;
+      showAppToast(hostRenamedText(tookIt, this.strings.language), '', undefined, 'check-circle');
     } catch (error) {
       this.hostNameError = rpcFailureWords(error, this.strings.language, this.strings.raActionFailed);
     } finally {
@@ -1271,19 +1291,21 @@ export struct RemoteAccessPage {
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3);
                   } else {
-                    Toggle({ type: ToggleType.Switch, isOn: this.isRemoteEnabled() })
-                      .selectedColor(this.palette.switchOn)
-                      .enabled(!this.savingToggle)
-                      .onChange((on: boolean) => {
-                        if (on !== this.isRemoteEnabled()) {
-                          if (!on) {
-                            this.requestGuardedAction('disable_remote');
-                          } else {
-                            const enabledPatch: RemoteSettingsPatch = { enabled: true };
-                            void this.applyRemotePatch(enabledPatch);
-                          }
+                    HostSwitch({
+                      on: this.isRemoteEnabled(),
+                      usable: !this.savingToggle,
+                      palette: this.palette,
+                      language: this.strings.language,
+                      current: (): boolean => this.isRemoteEnabled(),
+                      change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                        if (!on) {
+                          this.requestGuardedAction('disable_remote');
+                        } else {
+                          const enabledPatch: RemoteSettingsPatch = { enabled: true };
+                          void this.applyRemotePatch(enabledPatch);
                         }
-                      });
+                      }),
+                    });
                   }
                 }
                 .width('100%')
@@ -1368,14 +1390,16 @@ export struct RemoteAccessPage {
                   .layoutWeight(1);
 
                   if (this.canChange('relay')) {
-                    Toggle({ type: ToggleType.Switch, isOn: this.isOfficialEnabled() })
-                      .selectedColor(this.palette.switchOn)
-                      .enabled(!this.savingToggle)
-                      .onChange((on: boolean) => {
-                        if (on !== this.isOfficialEnabled()) {
-                          this.handleRelayToggle('official', on);
-                        }
-                      });
+                    HostSwitch({
+                      on: this.isOfficialEnabled(),
+                      usable: !this.savingToggle,
+                      palette: this.palette,
+                      language: this.strings.language,
+                      current: (): boolean => this.isOfficialEnabled(),
+                      change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                        this.handleRelayToggle('official', on);
+                      }),
+                    });
                   } else {
                     Text(this.onOff(this.settings()?.officialRelay))
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1526,14 +1550,16 @@ export struct RemoteAccessPage {
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3);
                     } else if (this.isOwnConfigured()) {
-                      Toggle({ type: ToggleType.Switch, isOn: this.isOwnEnabled() })
-                        .selectedColor(this.palette.switchOn)
-                        .enabled(!this.savingToggle)
-                        .onChange((on: boolean) => {
-                          if (on !== this.isOwnEnabled()) {
-                            this.handleRelayToggle('own', on);
-                          }
-                        });
+                      HostSwitch({
+                        on: this.isOwnEnabled(),
+                        usable: !this.savingToggle,
+                        palette: this.palette,
+                        language: this.strings.language,
+                        current: (): boolean => this.isOwnEnabled(),
+                        change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                          this.handleRelayToggle('own', on);
+                        }),
+                      });
                     }
                   }
                   .width('100%');
@@ -1630,14 +1656,16 @@ export struct RemoteAccessPage {
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1);
                   if (this.canChange('terminal')) {
-                    Toggle({ type: ToggleType.Switch, isOn: this.remoteSettingsFull()?.terminal !== false })
-                      .selectedColor(this.palette.switchOn)
-                      .enabled(!this.savingToggle)
-                      .onChange((on: boolean) => {
-                        if (on !== (this.remoteSettingsFull()?.terminal !== false)) {
-                          void this.applyHostRemotePatch({ terminal: on });
-                        }
-                      });
+                    HostSwitch({
+                      on: this.remoteSettingsFull()?.terminal !== false,
+                      usable: !this.savingToggle,
+                      palette: this.palette,
+                      language: this.strings.language,
+                      current: (): boolean => this.remoteSettingsFull()?.terminal !== false,
+                      change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                        void this.applyHostRemotePatch({ terminal: on });
+                      }),
+                    });
                   } else {
                     Text(this.onOff(this.remoteSettingsFull()?.terminal))
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1693,16 +1721,17 @@ export struct RemoteAccessPage {
                   .layoutWeight(1);
 
                   if (this.canChange('direct')) {
-                    Toggle({ type: ToggleType.Switch, isOn: this.remoteSettingsFull()?.direct !== false })
-                      .selectedColor(this.palette.switchOn)
-                      .enabled(!this.savingToggle)
-                      .onChange((on: boolean) => {
-                        const cur = this.remoteSettingsFull()?.direct !== false;
-                        if (on !== cur) {
-                          if (!on) this.requestGuardedAction('disable_direct');
-                          else void this.applyHostRemotePatch({ direct: true });
-                        }
-                      });
+                    HostSwitch({
+                      on: this.remoteSettingsFull()?.direct !== false,
+                      usable: !this.savingToggle,
+                      palette: this.palette,
+                      language: this.strings.language,
+                      current: (): boolean => this.remoteSettingsFull()?.direct !== false,
+                      change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                        if (!on) this.requestGuardedAction('disable_direct');
+                        else void this.applyHostRemotePatch({ direct: true });
+                      }),
+                    });
                   } else {
                     Text(this.onOff(this.remoteSettingsFull()?.direct))
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1719,14 +1748,16 @@ export struct RemoteAccessPage {
                     .fontColor(this.palette.ink)
                     .layoutWeight(1);
                   if (this.canChange('direct')) {
-                    Toggle({ type: ToggleType.Switch, isOn: this.remoteSettingsFull()?.lan === true })
-                      .selectedColor(this.palette.switchOn)
-                      .enabled(!this.savingToggle)
-                      .onChange((on: boolean) => {
-                        if (on !== (this.remoteSettingsFull()?.lan === true)) {
-                          void this.applyHostRemotePatch({ lan: on });
-                        }
-                      });
+                    HostSwitch({
+                      on: this.remoteSettingsFull()?.lan === true,
+                      usable: !this.savingToggle,
+                      palette: this.palette,
+                      language: this.strings.language,
+                      current: (): boolean => this.remoteSettingsFull()?.lan === true,
+                      change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                        void this.applyHostRemotePatch({ lan: on });
+                      }),
+                    });
                   } else {
                     Text(this.onOff(this.remoteSettingsFull()?.lan))
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1825,17 +1856,16 @@ export struct RemoteAccessPage {
                     .fontSize(scaledFont(15, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
                     .layoutWeight(1);
-                  Toggle({
-                    type: ToggleType.Switch,
-                    isOn: this.isForwardsEnabled(),
-                  })
-                    .selectedColor(this.palette.switchOn)
-                    .enabled(!this.savingToggle)
-                    .onChange((on: boolean) => {
-                      if (on !== this.isForwardsEnabled()) {
-                        void this.applyHostRemotePatch({ allowUserForwards: on });
-                      }
-                    });
+                  HostSwitch({
+                    on: this.isForwardsEnabled(),
+                    usable: !this.savingToggle,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.isForwardsEnabled(),
+                    change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                      void this.applyHostRemotePatch({ allowUserForwards: on });
+                    }),
+                  });
                 }
                 .width('100%');
 
@@ -1846,17 +1876,16 @@ export struct RemoteAccessPage {
                     .fontSize(scaledFont(15, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
                     .layoutWeight(1);
-                  Toggle({
-                    type: ToggleType.Switch,
-                    isOn: this.isLanForwardsEnabled(),
-                  })
-                    .selectedColor(this.palette.switchOn)
-                    .enabled(!this.savingToggle && this.isForwardsEnabled())
-                    .onChange((on: boolean) => {
-                      if (on !== this.isLanForwardsEnabled()) {
-                        void this.applyHostRemotePatch({ allowLanForwards: on });
-                      }
-                    });
+                  HostSwitch({
+                    on: this.isLanForwardsEnabled(),
+                    usable: !this.savingToggle && this.isForwardsEnabled(),
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.isLanForwardsEnabled(),
+                    change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                      void this.applyHostRemotePatch({ allowLanForwards: on });
+                    }),
+                  });
                 }
                 .width('100%');
 
@@ -2025,17 +2054,16 @@ export struct RemoteAccessPage {
                     .fontSize(scaledFont(15, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
                     .layoutWeight(1);
-                  Toggle({
-                    type: ToggleType.Switch,
-                    isOn: this.isInboxRequireConfirm(),
-                  })
-                    .selectedColor(this.palette.switchOn)
-                    .enabled(!this.savingToggle)
-                    .onChange((on: boolean) => {
-                      if (on !== this.isInboxRequireConfirm()) {
-                        void this.applyHostRemotePatch({ inboxRequireConfirm: on });
-                      }
-                    });
+                  HostSwitch({
+                    on: this.isInboxRequireConfirm(),
+                    usable: !this.savingToggle,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.isInboxRequireConfirm(),
+                    change: (on: boolean): Promise<void> => this.afterChange((): void => {
+                      void this.applyHostRemotePatch({ inboxRequireConfirm: on });
+                    }),
+                  });
                 }
                 .width('100%');
 
@@ -2596,14 +2624,17 @@ export struct RemoteAccessPage {
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3);
         } else {
-          Toggle({ type: ToggleType.Switch, isOn: entry.settingEnabled })
-            .selectedColor(this.palette.switchOn)
-            .enabled(!this.savingToggle)
-            .onChange((on: boolean) => {
-              if (on !== entry.settingEnabled) {
-                this.handleMultiSlotToggle(entry, on);
-              }
-            });
+          HostSwitch({
+            on: entry.settingEnabled,
+            usable: !this.savingToggle,
+            palette: this.palette,
+            language: this.strings.language,
+            current: (): boolean => this.relayChainEntries().find(
+              (now: RelayChainEntry): boolean => now.slot === entry.slot)?.settingEnabled ?? entry.settingEnabled,
+            change: (on: boolean): Promise<void> => this.afterChange((): void => {
+              this.handleMultiSlotToggle(entry, on);
+            }),
+          });
         }
       }
       .width('100%')

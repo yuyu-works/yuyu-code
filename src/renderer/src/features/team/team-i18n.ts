@@ -147,3 +147,10 @@ export function useTeamWorkspaceText(): {
   )
   return { t: translate, i18n }
 }
+
+/** For a paused team or project that was checked again and stays paused. */
+export function formatResyncError(t: TeamWorkspaceTranslate, code: TeamErrorCode): string {
+  return code === 'scope_locked'
+    ? t('teamWorkspace.devices.resyncFailed')
+    : formatTeamError(t, code)
+}
