@@ -732,10 +732,7 @@ class RelayStabilityAndKeepaliveTest {
                         assertEquals(hkOrigin, (channel2.reachState.value as HostReach.Relay).origin)
 
                         servedList.set(list11)
-                        service.failed()
-                        withTimeout(5_000L) {
-                            while (service.snapshot().serial != 11) delay(10L)
-                        }
+                        service.refreshUntil { service.snapshot().serial == 11 }
                         assertEquals(200, service.regionPenalty(hkOrigin))
 
                         channel2.comparePaths()

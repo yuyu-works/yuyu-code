@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
@@ -699,8 +700,8 @@ class RelayColdStartAndReconnectFixTest {
 
                         // Now deliver the signed region list with shIp; regionWatchJob must wake immediately!
                         serveRegions.set(true)
+                        service.refreshUntil { service.snapshot().serial == 20 }
                         val wakeStartMs = System.currentTimeMillis()
-                        service.failed()
                         withTimeout(5_000L) { channel.connectionState.first { it is ConnectionState.Online } }
                         val wakeElapsedMs = System.currentTimeMillis() - wakeStartMs
                         assertEquals(shIp, (channel.reachState.value as HostReach.Relay).origin)
@@ -928,6 +929,7 @@ class RelayColdStartAndReconnectFixTest {
                     ]""",
                 )
                 val allowList = AtomicBoolean(false)
+                val listRefused = CompletableDeferred<Unit>()
                 val service = RelayRegionService(
                     proRelay = true,
                     main = main,
@@ -941,6 +943,10 @@ class RelayColdStartAndReconnectFixTest {
                                 AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens","regions"]}""".toByteArray())
                             req.url.endsWith(Relay.REGIONS_PATH) && allowList.get() ->
                                 AccountHttpResponse(200, Json.encodeToString(JsonObject.serializer(), signed.toJson()).toByteArray())
+                            req.url.endsWith(Relay.REGIONS_PATH) -> {
+                                listRefused.complete(Unit)
+                                AccountHttpResponse(503, ByteArray(0))
+                            }
                             else -> AccountHttpResponse(503, ByteArray(0))
                         }
                     },
@@ -954,11 +960,11 @@ class RelayColdStartAndReconnectFixTest {
                     // Part A: seedHostRegions before signed list arrives retains unknown bare IP and promotes it once fetched.
                     val hostId = "pending-seed-host"
                     assertFalse(service.seedHostRegions(hostId, listOf(newBareIp)))
+                    // Seeding asks for the list by itself. That read is refused, so the address has to outlast it.
+                    withTimeout(5_000L) { listRefused.await() }
+                    assertNull(service.ranked(hostId))
                     allowList.set(true)
-                    service.failed()
-                    withTimeout(5_000L) {
-                        while (service.ranked(hostId)?.any { it.origin == newBareIp } != true) delay(15L)
-                    }
+                    service.refreshUntil { service.ranked(hostId)?.any { it.origin == newBareIp } == true }
                     assertEquals(newPin, service.ranked(hostId)?.first { it.origin == newBareIp }?.pin)
 
                     // Part B: RemoteChannel in Connecting state must NOT be interrupted by healOfflineRelay with identical route.
@@ -1093,5 +1099,16 @@ class RelayColdStartAndReconnectFixTest {
         assertEquals(listOf("https://fast.relay.test"), listed.single().relays)
         assertTrue(elapsedMs < 2_000L, "accountHosts must respect timeoutMs instead of blocking 15s (took ${elapsedMs}ms)")
         withTimeout(2_000L) { hungCancelled.await() }
+    }
+}
+
+/**
+ * Asks for the region list until [arrived]. Asking once is not enough: the service drops a call made
+ * while a read is under way or within `retryGapMs` of the last one, and nothing asks again.
+ */
+internal suspend fun RelayRegionService.refreshUntil(arrived: suspend () -> Boolean) = withTimeout(5_000L) {
+    while (!arrived()) {
+        failed()
+        delay(15L)
     }
 }
