@@ -302,6 +302,11 @@ function invalidParams(message: string): never {
   throw new PluginCallError('invalid_params', message)
 }
 
+/** A name the script gave, whole or not at all: a log knows a secret only where all of it is. */
+export function givenName(name: string): string {
+  return name.length > 64 ? `of ${name.length} characters` : `"${name}"`
+}
+
 interface RefChecks {
   minItems: number
   maxItems: number
@@ -659,7 +664,7 @@ export function validateOperationRequest(
   // Reject any extra undeclared fields supplied by the plugin script.
   for (const key of Object.keys(request)) {
     if (FORBIDDEN_KEYS.has(key) || !bindings.has(key)) {
-      invalidParams(`Undeclared request field "${key.slice(0, 64)}"`)
+      invalidParams(`Undeclared request field ${givenName(key)}`)
     }
   }
 
