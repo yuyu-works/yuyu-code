@@ -62,6 +62,7 @@ import {
   keyOriginsOf,
   type HeldProviderQueries,
 } from '@shared/yuyu/key-origins'
+import type { ListedLetter } from '@shared/yuyu/letter'
 import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
@@ -947,6 +948,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       return { manifest: this.cachedManifest, source: 'cached' }
     }
     return { manifest: this.bundledManifest, source: 'bundled' }
+  }
+
+  /** yuyu: The letter the list tells of; null until it is known which providers and keys are here. */
+  listedLetter(): ListedLetter | null {
+    if (!this.secretKeysHydrated || this.fileProblem) return null
+    return this.activeManifest().manifest.letter ?? null
   }
 
   findPreset(presetId: string): ProviderPreset | null {

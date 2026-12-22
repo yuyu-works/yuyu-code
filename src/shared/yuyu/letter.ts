@@ -1,7 +1,8 @@
 // The letter New session's pet brings at a year's end: a few words, with credit from YUYU.API that
 // only requests from Yuyu Code spend. YUYU.API alone says whether there is a letter, what it holds
 // and how long it stays; this app has no date, amount or limit of its own. The host asks with the
-// key its user stored, and tells clients what it learned and never the key.
+// key its user stored, and tells clients what it learned and never the key. Those who have no key
+// there yet hear of it from the signed list of providers.
 
 const LETTER_ID = /^letter-(\d{4})$/
 
@@ -26,6 +27,11 @@ export interface Letter {
   endsAt: number
   /** When the credit taken with it lapses; null until then. */
   expiresAt: number | null
+}
+
+/** A letter as the signed list of providers tells of it, there from `startsAt` until `endsAt`. */
+export interface ListedLetter extends Omit<Letter, 'status' | 'expiresAt'> {
+  startsAt: number
 }
 
 /** Credit a letter left with an account, until it is spent or lapses. */

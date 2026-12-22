@@ -2366,6 +2366,7 @@ export class AgentHost {
       file: letterFile(options.userDataPath, log),
       providers: () => letterProviders(this.providerLibrary, yuyuOrigins),
       welcome: () => sponsoredPresetsShown(this.settings),
+      listed: () => this.providerLibrary.listedLetter(),
       fetch: net,
       changed: (state) => this.hub.broadcast({ type: 'letter.changed', state }),
       log: (level, message) => writeLog(level, 'letter', message),

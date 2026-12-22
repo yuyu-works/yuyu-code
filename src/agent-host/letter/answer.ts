@@ -1,17 +1,15 @@
 // What YUYU.API answers about the letter, checked field by field: an answer this version cannot
 // read counts as no answer, never as a letter.
 
-import { letterYear, type Letter } from '@shared/yuyu/letter'
+import type { Letter } from '@shared/yuyu/letter'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { fieldsOf, readAmount, readContents } from './listed'
 
 const GIFT_PATH = '/v1/yuyu-code/gift'
 const ASK_MS = 10_000
 const TAKE_MS = 20_000
 const MAX_BYTES = 16 * 1024
-const MAX_HOURS = 24 * 366
-const AMOUNT = /^\d{1,7}(?:\.\d{1,2})?$/
-const CURRENCY = /^[A-Z]{3}$/
 
 /** A provider at YUYU.API, with the key its user stored for that address. */
 export interface LetterProvider {
@@ -36,18 +34,6 @@ export type GiftReply =
   /** Nobody answered, or not in a way that says anything. */
   | { kind: 'failed'; reason: string }
 
-type Fields = Record<string, unknown>
-
-function fieldsOf(value: unknown): Fields | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Fields)
-    : null
-}
-
-function amount(value: unknown): string | null {
-  return typeof value === 'string' && AMOUNT.test(value) ? value : null
-}
-
 function time(value: unknown): number | null {
   const at = typeof value === 'string' ? Date.parse(value) : NaN
   return Number.isFinite(at) ? at : null
@@ -61,36 +47,13 @@ export function readGift(body: unknown): GiftReply | null {
   if (status === 'ended' || status === 'notStarted') return { kind: 'none', reason: 'ended' }
   if (status === 'unavailable') return { kind: 'none', reason: 'unavailable' }
   if (status !== 'available' && status !== 'claimed' && status !== 'soldOut') return null
-  const holds = amount(o.amount)
+  const contents = readContents(o)
   const endsAt = time(o.endsAt)
-  const { id, currency, validHours } = o
-  if (
-    typeof id !== 'string' ||
-    letterYear(id) === null ||
-    holds === null ||
-    endsAt === null ||
-    typeof currency !== 'string' ||
-    !CURRENCY.test(currency) ||
-    !Number.isInteger(validHours) ||
-    (validHours as number) < 1 ||
-    (validHours as number) > MAX_HOURS
-  ) {
-    return null
-  }
+  if (!contents || endsAt === null) return null
   const expiresAt = status === 'claimed' ? time(o.expiresAt) : null
-  const remaining = status === 'claimed' ? amount(o.remaining) : null
+  const remaining = status === 'claimed' ? readAmount(o.remaining) : null
   if (status === 'claimed' && (expiresAt === null || remaining === null)) return null
-  const letter: KnownLetter = {
-    id,
-    status,
-    amount: holds,
-    currency,
-    validHours: validHours as number,
-    endsAt,
-    expiresAt,
-    remaining,
-  }
-  return { kind: 'letter', letter }
+  return { kind: 'letter', letter: { ...contents, status, endsAt, expiresAt, remaining } }
 }
 
 /**

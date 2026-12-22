@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LetterState } from '@shared/yuyu/letter'
+import type { LetterState, ListedLetter } from '@shared/yuyu/letter'
 import { ProviderLibrary } from '../providers/library'
 import { yuyuApiOrigins } from './marker'
 import type { LetterProvider } from './answer'
@@ -62,6 +62,7 @@ let answer: Turn
 let providers: LetterProvider[]
 let listed: () => LetterProvider[]
 let welcome: boolean
+let inList: ListedLetter | null
 const services: LetterService[] = []
 
 function provider(overrides: Partial<LetterProvider> = {}): LetterProvider {
@@ -74,6 +75,7 @@ function start(): LetterService {
     file: letterFile(dir, log),
     providers: () => listed(),
     welcome: () => welcome,
+    listed: () => inList,
     fetch: (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const headers = new Headers(init?.headers)
       const request = {
@@ -110,6 +112,7 @@ beforeEach(async () => {
   providers = [provider()]
   listed = () => providers
   welcome = true
+  inList = null
   answer = () => reply(LETTER)
 })
 
@@ -298,6 +301,103 @@ describe('asking about the letter', () => {
     now = NOW + 48 * HOUR
     answer = offline
     expect((await settled(service)).credits).toEqual({})
+  })
+})
+
+describe('the letter in the list of providers', () => {
+  const START = NOW - HOUR
+  const END = NOW + 48 * HOUR
+
+  beforeEach(() => {
+    providers = []
+    const { id, amount, currency, validHours } = LETTER
+    inList = { id, amount, currency, validHours, startsAt: START, endsAt: END }
+  })
+
+  it('comes to those without a key, and asks nobody', async () => {
+    expect(await settled(start())).toEqual({
+      letter: {
+        id: 'letter-2030',
+        status: 'available',
+        amount: '7.50',
+        currency: 'CNY',
+        validHours: 48,
+        endsAt: END,
+        expiresAt: null,
+      },
+      connected: false,
+      read: false,
+      hidden: false,
+      credits: {},
+    })
+    expect(asked).toEqual([])
+  })
+
+  it('comes when it starts, goes when it ends, and not with sponsored things off', async () => {
+    const service = start()
+    const there = async (at: number) => {
+      now = at
+      return (await settled(service)).letter !== null
+    }
+    expect(await there(START - 1)).toBe(false)
+    expect(await there(START)).toBe(true)
+    expect(await there(END - 1)).toBe(true)
+    expect(await there(END)).toBe(false)
+    now = NOW
+    welcome = false
+    expect(await there(NOW)).toBe(false)
+    expect(asked).toEqual([])
+  })
+
+  it.each([
+    ['ended', () => reply({ ...LETTER, status: 'ended' })],
+    ['not for this key', () => reply({ ...LETTER, status: 'unavailable' })],
+    ['that the key is wrong', () => reply({ error: { code: 'invalid_api_key' } }, 401)],
+    ['nothing', offline],
+  ])('is not looked at with a key, though the interface says %s', async (_, said) => {
+    const service = start()
+    expect((await settled(service)).letter).not.toBeNull()
+    providers = [provider()]
+    answer = said
+    service.refresh()
+    // Nor before the interface was asked.
+    await vi.waitFor(() => expect(heard.at(-1)).toMatchObject({ letter: null, connected: true }))
+    expect((await settled(service)).letter).toBeNull()
+    expect(asked).toHaveLength(1)
+  })
+
+  it('is taken as the interface has it, once its user connected', async () => {
+    const service = start()
+    await settled(service)
+    expect((await service.claim('letter-2030')).outcome).toBe('signIn')
+    expect(asked).toEqual([])
+    providers = [provider()]
+    answer = ({ method }) =>
+      reply(method === 'POST' ? { ...CLAIMED, amount: '9.00' } : { ...LETTER, amount: '9.00' })
+    const claim = await service.claim('letter-2030')
+    expect(claim).toMatchObject({ outcome: 'claimed', state: { letter: { amount: '9.00' } } })
+    expect(asked.map(({ method }) => method)).toEqual(['GET', 'POST'])
+  })
+
+  it('is not offered anew to one who took it and removed the key', async () => {
+    const service = start()
+    providers = [provider()]
+    answer = () => reply(CLAIMED)
+    await settled(service)
+    now += HOUR
+    answer = offline
+    await settled(service)
+    providers = []
+    expect((await settled(service)).letter?.status).not.toBe('available')
+  })
+
+  it('stays put away', async () => {
+    const service = start()
+    await settled(service)
+    await service.mark('letter-2030', 'read')
+    await service.mark('letter-2030', 'hidden')
+    await service.stop()
+    expect(await settled(start())).toMatchObject({ read: true, hidden: true, connected: false })
   })
 })
 

@@ -1,18 +1,21 @@
 // The letter on this host: asks YUYU.API with the keys stored here, takes the letter for its user
 // and keeps what it learned. Nothing goes out unless a provider here is at YUYU.API's own address
-// and its user lets sponsored things show. While there is no letter, or nobody answers, clients
-// hear only that there is none.
+// and its user lets sponsored things show; those without a key there hear of a letter from the
+// signed list of providers. While there is no letter, or nobody answers, clients hear only that
+// there is none.
 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
 import {
   letterYear,
+  type Letter,
   type LetterClaim,
   type LetterCredit,
   type LetterMark,
   type LetterOutcome,
   type LetterState,
+  type ListedLetter,
 } from '@shared/yuyu/letter'
 import type { ProviderLibrary } from '../providers/library'
 import type { Fetch } from '../proxy-fetch'
@@ -126,6 +129,8 @@ export interface LetterDeps {
   providers: () => LetterProvider[]
   /** Whether its user lets sponsored things show. */
   welcome: () => boolean
+  /** What the signed list of providers tells of a letter. */
+  listed: () => ListedLetter | null
   fetch: Fetch
   changed: (state: LetterState) => void
   log: LogFn
@@ -201,12 +206,24 @@ export class LetterService {
     const found =
       letters.find(({ status }) => status === 'claimed') ??
       letters.find(({ status }) => status === 'available') ??
-      letters[0]
+      letters[0] ??
+      (known.length === 0 ? this.listed(now) : null)
     if (!found) return { letter: null, connected, read: false, hidden: false, credits }
     const { id, status, amount, currency, validHours, endsAt, expiresAt } = found
     const letter = { id, status, amount, currency, validHours, endsAt, expiresAt }
     const { read, hidden } = this.data.marks[id] ?? { read: false, hidden: false }
     return { letter, connected, read, hidden, credits }
+  }
+
+  /** The letter for those who have no key to ask with: with one, only YUYU.API's answer counts. */
+  private listed(now: number): Letter | null {
+    const listed = this.deps.welcome() ? this.deps.listed() : null
+    if (!listed || now < listed.startsAt || now >= listed.endsAt) return null
+    // One that was taken, or sold out, before its user removed the key is not offered again.
+    const over = Object.values(this.data.answers).some(
+      ({ letter }) => letter?.id === listed.id && letter.status !== 'available',
+    )
+    return over ? null : { ...listed, status: 'available', expiresAt: null }
   }
 
   /** What clients see now, told to all of them when it changed. */
