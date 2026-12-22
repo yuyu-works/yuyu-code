@@ -658,8 +658,12 @@ fun RemoteDesktopScreen(
                     onModifiersChange = { stickyModifiers = it },
                     onKey = { code, held -> sendKey(RemoteKey(code, held)) },
                     onText = { text ->
-                        typedInput(text, stickyModifiers.activeModifiers()).forEach(input::send)
-                        stickyModifiers = stickyModifiers.consumeOneShot()
+                        val typed = typedInput(text, stickyModifiers.activeModifiers())
+                        typed.forEach(input::send)
+                        // Words go over without an armed modifier, which waits for a key.
+                        if (typed.singleOrNull() is RemoteDesktopInputEvent.Key) {
+                            stickyModifiers = stickyModifiers.consumeOneShot()
+                        }
                     },
                     onHide = { keyboardOpen = false },
                 )
