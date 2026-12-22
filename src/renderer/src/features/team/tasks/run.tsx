@@ -35,7 +35,7 @@ import { Button as PageButton, Head, SettingsStyles, TeamCard } from '../team-pa
 import { ask } from './client'
 import { ConfirmCard } from './confirm-card'
 import { MomentMark } from './history'
-import { taskRing, turnOf } from './model'
+import { mayGoOn, taskRing, turnOf } from './model'
 import { Banner, ScopeNotices, TaskNotices, TaskSheet, TaskWords, type TaskScope } from './parts'
 import { RunPane } from './run-pane'
 import { taskTitle, whenText } from './say'
@@ -138,7 +138,7 @@ export function RunPage({
                 <ScopeNotices team={team} project={project} read={detail} />
                 <TaskNotices detail={detail} lead={lead} />
                 <LeaseNotice run={run} instanceId={team.summary.instanceId} />
-                {failure && (
+                {failure && !mayGoOn(run) && (
                   <Banner icon={Alert02Icon} tone="warn">
                     {failureText(t, failure)}
                   </Banner>
@@ -284,6 +284,7 @@ function RunProgress({
   const waiting = run.phase === 'stopping' ? [] : (run.run?.pendingConfirmations ?? [])
   const lines = progressOf(t, run)
   const phase = run.phase === 'awaiting_confirmation' && isHeld(run) ? 'holding' : run.phase
+  const isStuck = mayGoOn(run)
   const isWorking = phase === 'running' || phase === 'starting'
 
   return (
@@ -294,12 +295,12 @@ function RunProgress({
           {phase === 'running' ? (
             <Ticking>{t('run.working', { time: runningFor(now - run.startedAt) })}</Ticking>
           ) : (
-            t(STATE_TITLE[phase])
+            t(isStuck ? 'run.stuckTitle' : STATE_TITLE[phase])
           )}
         </b>
-        <span>{stateBody(t, run)}</span>
+        <span>{isStuck ? t('run.stuckBody') : stateBody(t, run)}</span>
       </div>
-      {run.phase === 'finished' ? (
+      {run.phase === 'finished' && !isStuck ? (
         <div className="yy-team-buttons">
           <PageButton
             size="md"

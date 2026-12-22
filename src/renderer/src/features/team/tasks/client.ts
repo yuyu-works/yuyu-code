@@ -3,22 +3,17 @@
 import type { TeamWorktreeInspection } from '@shared/team-isolation'
 import type { TeamTaskResult, TeamTasksApi } from '@shared/teams'
 
-export interface TaskClient extends TeamTasksApi {
-  /** Shows a run's copy of the code in the file manager. Offered only where main can do it. */
-  openWorktree?(input: { runId: string }): Promise<TeamTaskResult<void>>
-}
-
-/** `headCommit`: the copy's last commit, where main tells it. */
+/** `headCommit`: the copy's last commit, which is `baseCommit` before any. */
 export type CopyInspection = TeamWorktreeInspection & { headCommit?: string | null }
 
 /** Null in a browser, which has none of a team's keys, and while team tasks are off. */
-export function taskClient(): TaskClient | null {
-  return (window.kettu as { teamTasks?: TaskClient } | undefined)?.teamTasks ?? null
+export function taskClient(): TeamTasksApi | null {
+  return (window.kettu as { teamTasks?: TeamTasksApi } | undefined)?.teamTasks ?? null
 }
 
 /** A call that breaks off counts as one that did not work; the pages have words for that. */
 export async function ask<T>(
-  call: (client: TaskClient) => Promise<TeamTaskResult<T>>,
+  call: (client: TeamTasksApi) => Promise<TeamTaskResult<T>>,
 ): Promise<TeamTaskResult<T>> {
   const client = taskClient()
   if (!client) return { ok: false, code: 'unsupported' }

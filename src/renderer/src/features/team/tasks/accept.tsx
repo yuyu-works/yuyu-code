@@ -20,7 +20,7 @@ import type {
   TeamTaskRunPreview,
   TeamTaskRunProblem,
 } from '@shared/teams'
-import { Segmented } from '@renderer/features/settings/controls'
+import { CopyAction, Segmented } from '@renderer/features/settings/controls'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { openSettings, openTeamProject, openTeamTasks } from '@renderer/stores/view'
@@ -41,7 +41,15 @@ import { TaskActions } from './actions'
 import { useAsked } from './asked'
 import { KeptCopies } from './copies'
 import { DeclineDialog } from './dialogs'
-import { hostOf, isViewOnly, isWithin, lastGiven, permissionOf, PERMISSIONS } from './model'
+import {
+  hostOf,
+  isViewOnly,
+  isWithin,
+  lastGiven,
+  mayGoOn,
+  permissionOf,
+  PERMISSIONS,
+} from './model'
 import {
   Banner,
   DockNote,
@@ -77,6 +85,13 @@ const ALLOW_WORD = {
   commands: 'accept.levelCommands',
 } as const
 
+/** What keeps this computer from running a task: another that runs here, or one that may go on. */
+function useOtherRun(taskId: string) {
+  const runs = useRuns()
+  const runningId = runs?.find((run) => !run.endedAt && run.taskId !== taskId)?.taskId ?? null
+  return { runningId, isStuck: runningId === null && !!runs?.some(mayGoOn) }
+}
+
 export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTaskDetail }) {
   const t = useTaskText()
   const now = useNow()
@@ -101,6 +116,7 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const problems = preview?.problems ?? []
   const byHandOnly = problems.includes('manual_only') || preview?.support.supported === false
   const isBusy = problems.includes('computer_busy')
+  const { isStuck } = useOtherRun(task.taskId)
   // What was found on this computer stays on the page while the connection is gone.
   const showsHow = isReadable && (isOpen || preview !== null)
   const canRun = isOpen && !byHandOnly && allowed.includes('run')
@@ -208,7 +224,7 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                 {!canTakeByHand
                   ? viewOnlyText(t, team, detail)
                   : isBusy
-                    ? t('accept.busyTitle')
+                    ? t(isStuck ? 'accept.stuckTitle' : 'accept.busyTitle')
                     : canRun && !checking && (error || problems.length > 0)
                       ? t('errors.run_blocked')
                       : t('accept.privacy', { name: names.startName(by) })}
@@ -364,19 +380,65 @@ function FactRow({
   )
 }
 
+/** Lets every user's bubblewrap make the namespaces that Ubuntu 24.04 keeps from programs. */
+const ALLOW_BUBBLEWRAP = `sudo apt install bubblewrap
+sudo tee /etc/apparmor.d/bwrap <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap`
+
+function byHandReason({ platform, reasonCode, sandboxBackend }: TeamTaskRunPreview['support']) {
+  if (reasonCode === 'policy_denied' || reasonCode === 'model_destination_not_allowed') {
+    return 'accept.manualPolicy'
+  }
+  if (platform !== 'linux') return 'accept.manualBody'
+  // With a sandbox that works, it is Pi or Node.js that is missing.
+  return reasonCode === 'sandbox_unavailable' && sandboxBackend === 'none'
+    ? 'accept.manualAdmin'
+    : 'accept.manualLinux'
+}
+
 /** This computer cannot keep a task apart from the member's own things, so nothing runs here. */
-function ByHand({ preview }: { preview: TeamTaskRunPreview }) {
+function ByHand({ preview: { support } }: { preview: TeamTaskRunPreview }) {
   const t = useTaskText()
-  const byPolicy = ['policy_denied', 'model_destination_not_allowed'].includes(
-    preview.support.reasonCode ?? '',
-  )
+  const commandId = useId()
+  const [showsCommand, setShowsCommand] = useState(false)
+  const reason = byHandReason(support)
   return (
     <TeamCard>
       <FactRow
         icon={LaptopIcon}
         title={t('accept.manualTitle')}
-        note={t(byPolicy ? 'accept.manualPolicy' : 'accept.manualBody')}
-      />
+        note={t(reason)}
+        under={
+          showsCommand && (
+            <div id={commandId} className="yy-task-admin">
+              <p>{t('accept.adminBody')}</p>
+              <div className="yy-team-code-box">
+                <pre data-selectable="">{ALLOW_BUBBLEWRAP}</pre>
+                <CopyAction text={ALLOW_BUBBLEWRAP} label={t('accept.adminCopy')} />
+              </div>
+            </div>
+          )
+        }
+      >
+        {reason === 'accept.manualAdmin' && (
+          <Button
+            size="md"
+            variant="secondary"
+            aria-expanded={showsCommand}
+            aria-controls={commandId}
+            onClick={() => setShowsCommand(!showsCommand)}
+          >
+            {t(showsCommand ? 'accept.loadHide' : 'accept.adminShow')}
+          </Button>
+        )}
+      </FactRow>
       <div className="k-row">
         <div className="yy-team-marks-card">
           <TeamMarks
@@ -513,7 +575,7 @@ function HowItRuns({
   const left = permissionOf(permission.effective)
   const again = <Again checking={checking} disabled={isOff} onClick={onCheck} />
   const isDenied = isLevelChecked && problems.includes('permission_denied')
-  const runningId = useRuns()?.find((run) => !run.endedAt && run.taskId !== preview.taskId)?.taskId
+  const { runningId, isStuck } = useOtherRun(preview.taskId)
   const busyWith = useTaskStore((s) => {
     if (!runningId) return null
     for (const { data } of Object.values(s.open)) {
@@ -529,10 +591,16 @@ function HowItRuns({
         <Banner
           icon={LaptopIcon}
           tone="warn"
-          title={busyWith ? t('accept.busyTitleOf', { title: busyWith }) : t('accept.busyTitle')}
-          action={again}
+          title={
+            isStuck
+              ? t('accept.stuckTitle')
+              : busyWith
+                ? t('accept.busyTitleOf', { title: busyWith })
+                : t('accept.busyTitle')
+          }
+          action={!isStuck && again}
         >
-          {t('accept.busyBody')}
+          {t(isStuck ? 'accept.stuckBody' : 'accept.busyBody')}
         </Banner>
       )}
       <TeamCard>

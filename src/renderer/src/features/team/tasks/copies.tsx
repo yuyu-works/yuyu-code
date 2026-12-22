@@ -8,20 +8,19 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
 import { Button, Head, TeamCard, TeamIcon, TeamItem, TeamMono } from '../team-parts'
 import { useAsked } from './asked'
-import { ask, taskClient, type CopyInspection } from './client'
+import { ask, type CopyInspection } from './client'
 import { TaskDialog } from './dialogs'
+import { changesText, holdsWork, lookInto, type Look } from './look'
+import { mayGoOn } from './model'
 import { readRuns, useRuns, useSending } from './store'
-import { failureText, useTaskText, type TaskTranslate } from './text'
-
-/** What a copy holds. Null while it is being looked at; `found` is null when it could not be. */
-interface Look {
-  found: CopyInspection | null
-}
+import { failureText, useTaskText } from './text'
 
 interface Kept {
   runId: string
   attemptNo: number
   branch: string | null
+  /** It stays until the app was opened again. */
+  stuck: boolean
 }
 
 function keptOf(runs: readonly TeamTaskRun[], taskId: string): Kept[] {
@@ -35,28 +34,37 @@ function keptOf(runs: readonly TeamTaskRun[], taskId: string): Kept[] {
             runId: run.runId,
             attemptNo: run.attemptNo,
             branch: run.run?.manifest.repository.branch ?? null,
+            stuck: mayGoOn(run),
           },
         ]
       : [],
   )
 }
 
-async function lookInto(runId: string): Promise<Look> {
-  const result = await ask((client) => client.inspectWorktree({ runId }))
-  return { found: result.ok ? result.data : null }
-}
-
-function changesText(t: TaskTranslate, look: Look | undefined): string {
-  if (!look) return t('copies.checking')
-  if (!look.found) return t('copies.unknown')
-  const { dirtyFiles, aheadCommits } = look.found
+/** Shows a run's copy of the code in the file manager, for the member to look or go on in. */
+export function OpenCopy({
+  runId,
+  size = 'md',
+  children,
+}: {
+  runId: string
+  size?: 'sm' | 'md'
+  children?: string
+}) {
+  const t = useTaskText()
+  const { sending, send } = useSending()
   return (
-    [
-      dirtyFiles.length > 0 && t('copies.dirty', { count: dirtyFiles.length }),
-      aheadCommits > 0 && t('copies.ahead', { count: aheadCommits }),
-    ]
-      .filter(Boolean)
-      .join(' · ') || t('copies.clean')
+    <Button
+      size={size}
+      variant="secondary"
+      loading={sending !== null}
+      onClick={async () => {
+        const result = await send('open', () => ask((client) => client.openWorktree({ runId })))
+        if (!result.ok) toast(failureText(t, result), undefined, { tone: 'warning' })
+      }}
+    >
+      {children ?? t('copies.open')}
+    </Button>
   )
 }
 
@@ -66,8 +74,6 @@ export function KeptCopies({ task }: { task: TeamTaskSummary }) {
   const [looks, setLooks] = useState<Record<string, Look>>({})
   const [deleted, setDeleted] = useState<string[]>([])
   const deleting = useAsked<Kept>()
-  const opens = taskClient()?.openWorktree !== undefined
-  const { sending, send } = useSending()
 
   const kept = keptOf(runs ?? [], task.taskId)
   const ids = kept.map((one) => one.runId).join('\n')
@@ -77,9 +83,15 @@ export function KeptCopies({ task }: { task: TeamTaskSummary }) {
     [],
   )
   useEffect(() => {
-    for (const runId of ids ? ids.split('\n') : []) {
-      void lookInto(runId).then((look) => show(runId, look))
+    const look = () => {
+      for (const runId of ids ? ids.split('\n') : []) {
+        void lookInto(runId).then((found) => show(runId, found))
+      }
     }
+    look()
+    // What is in them changes elsewhere, while the member works on.
+    window.addEventListener('focus', look)
+    return () => window.removeEventListener('focus', look)
   }, [ids, show])
 
   // One that somebody already deleted by hand is nothing to clean up.
@@ -96,39 +108,28 @@ export function KeptCopies({ task }: { task: TeamTaskSummary }) {
               key={one.runId}
               mark={<TeamIcon icon={Folder01Icon} size={18} />}
               name={<TeamMono>{looks[one.runId]?.found?.branch ?? one.branch ?? '—'}</TeamMono>}
-              lines={changesText(t, looks[one.runId])}
+              lines={
+                <>
+                  {changesText(t, looks[one.runId])}
+                  {one.stuck && <span className="block">{t('copies.stuck')}</span>}
+                </>
+              }
             >
-              {opens && (
+              <OpenCopy runId={one.runId} />
+              {!one.stuck && (
                 <Button
                   size="md"
                   variant="secondary"
-                  loading={sending === one.runId}
-                  onClick={async () => {
-                    const result = await send(one.runId, () =>
-                      ask(async (client) =>
-                        client.openWorktree
-                          ? client.openWorktree({ runId: one.runId })
-                          : { ok: false, code: 'unsupported' },
-                      ),
-                    )
-                    if (!result.ok) toast(failureText(t, result), undefined, { tone: 'warning' })
+                  disabled={!looks[one.runId]}
+                  onClick={() => {
+                    // What it holds may have changed since the page opened.
+                    void lookInto(one.runId).then((look) => show(one.runId, look))
+                    deleting.ask(one)
                   }}
                 >
-                  {t('copies.open')}
+                  {t('copies.delete')}
                 </Button>
               )}
-              <Button
-                size="md"
-                variant="secondary"
-                disabled={!looks[one.runId]}
-                onClick={() => {
-                  // What it holds may have changed since the page opened.
-                  void lookInto(one.runId).then((look) => show(one.runId, look))
-                  deleting.ask(one)
-                }}
-              >
-                {t('copies.delete')}
-              </Button>
             </TeamItem>
           ))}
         </TeamCard>
@@ -168,7 +169,7 @@ function DeleteCopyDialog({
   const [knows, setKnows] = useState(false)
   const files = found?.dirtyFiles ?? []
   const commits = found?.aheadCommits ?? 0
-  const loses = found === null || files.length > 0 || commits > 0
+  const loses = holdsWork(found)
   return (
     <TaskDialog
       open={open}
@@ -188,6 +189,7 @@ function DeleteCopyDialog({
       disabled={loses && !knows}
       sending={sending !== null}
       failure={failure}
+      reason={failure?.code === 'not_allowed' ? t('copies.stuck') : undefined}
       onClose={onClose}
       onAct={async () => {
         const result = await send('delete', () => ask((client) => client.removeWorktree({ runId })))

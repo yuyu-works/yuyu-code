@@ -49,6 +49,7 @@ export function TaskDialog({
   disabled,
   sending,
   failure,
+  reason,
   onClose,
   onAct,
   children,
@@ -62,6 +63,8 @@ export function TaskDialog({
   disabled?: boolean
   sending: boolean
   failure: TeamTaskFailure | null
+  /** In place of the words every page has for that failure. */
+  reason?: string
   onClose: () => void
   onAct: () => void
   children?: ReactNode
@@ -77,7 +80,7 @@ export function TaskDialog({
         {children}
         {failure && (
           <p role="alert" className="m-0 text-small leading-normal wrap-anywhere text-danger">
-            {failureText(t, failure)}
+            {reason ?? failureText(t, failure)}
           </p>
         )}
         <DialogFooter>

@@ -11,6 +11,7 @@ import type {
   TeamTaskList,
   TeamTaskPermission,
   TeamTaskPerson,
+  TeamTaskRun,
   TeamTaskStep,
   TeamTaskSummary,
 } from '@shared/teams'
@@ -201,6 +202,14 @@ export function permissionOf(level: TeamPermissionLevel): TeamTaskPermission {
 
 export function isWithin(level: TeamTaskPermission, most: TeamTaskPermission): boolean {
   return PERMISSIONS.indexOf(level) <= PERMISSIONS.indexOf(most)
+}
+
+/**
+ * Whether a run is over though nobody saw all of it stop. Only opening the app again settles that.
+ * Until then its copy of the code cannot be deleted, and this computer takes no other task.
+ */
+export function mayGoOn({ endedAt, run }: TeamTaskRun): boolean {
+  return endedAt !== null && (run as { processesGone?: boolean } | null)?.processesGone === false
 }
 
 /** As much of a commit as people read out to each other. */

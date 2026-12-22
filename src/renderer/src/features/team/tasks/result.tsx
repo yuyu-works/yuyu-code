@@ -25,6 +25,7 @@ import {
   TeamSideCard,
 } from '../team-parts'
 import { ask, type CopyInspection } from './client'
+import { OpenCopy } from './copies'
 import { isMine, isViewOnly, lastAttempt, peopleOf, utf8Bytes, withoutSentence } from './model'
 import {
   Banner,
@@ -57,17 +58,24 @@ const PROBLEM_TEXT = {
   link: ['deliver.linkTitle', 'deliver.linkBody'],
 } as const satisfies Record<TeamTaskDeliveryProblem['kind'], readonly [TaskTextKey, TaskTextKey]>
 
-/** What a run's copy of the code holds. Undefined until looked at, null when there is none. */
+/**
+ * What a run's copy of the code holds. Undefined until looked at, null when there is none. The
+ * member commits and pushes elsewhere, so it is looked at again when they are back.
+ */
 function useCopy(runId: string | null | undefined): CopyInspection | null | undefined {
   const [copy, setCopy] = useState<{ runId: string; found: CopyInspection | null } | null>(null)
   useEffect(() => {
     if (!runId) return
     let over = false
-    void ask((client) => client.inspectWorktree({ runId })).then((result) => {
-      if (!over) setCopy({ runId, found: result.ok ? result.data : null })
-    })
+    const look = () =>
+      void ask((client) => client.inspectWorktree({ runId })).then((result) => {
+        if (!over) setCopy({ runId, found: result.ok ? result.data : null })
+      })
+    look()
+    window.addEventListener('focus', look)
     return () => {
       over = true
+      window.removeEventListener('focus', look)
     }
   }, [runId])
   if (!runId) return null
@@ -151,7 +159,8 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const repoId = content?.repositories[0]?.repoId ?? project.repo?.repoId ?? null
   const known = {
     branch: copy?.branch ?? run?.run?.manifest.repository.branch ?? '',
-    commit: copy?.headCommit ?? '',
+    // Where the copy started is no work of this task.
+    commit: (copy?.headCommit !== copy?.baseCommit && copy?.headCommit) || '',
   }
   const isKnown = known.branch !== '' && known.commit !== ''
   const draft: ResultDraft = drafts[attemptId] ?? {
@@ -167,7 +176,9 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const turn = (field: Switched, on: boolean) =>
     set({
       off: on ? draft.off.filter((one) => one !== field) : [...draft.off, field],
-      ...(field === 'branch' && on && !draft.branch && !draft.commit ? known : {}),
+      ...(field === 'branch' && on && !draft.commit
+        ? { branch: draft.branch || known.branch, commit: known.commit }
+        : {}),
     })
 
   const branch = draft.branch.trim()
@@ -373,6 +384,20 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                   note={t(repoId ? 'deliver.branchNote' : 'deliver.noRepo')}
                   on={sendsBranch}
                   onTurn={repoId ? (on) => turn('branch', on) : undefined}
+                  below={
+                    repoId &&
+                    run?.runId &&
+                    uncommitted > 0 && (
+                      <div className="yy-task-uncommitted">
+                        <p className="yy-team-inline-hint">
+                          {t(known.commit ? 'deliver.uncommitted' : 'deliver.commitFirst', {
+                            count: uncommitted,
+                          })}
+                        </p>
+                        <OpenCopy runId={run.runId} size="sm" />
+                      </div>
+                    )
+                  }
                 >
                   <div className="yy-task-pair">
                     <SetInput
@@ -397,11 +422,6 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                   </div>
                   {commit !== '' && !FULL_COMMIT.test(commit) && (
                     <p className="yy-team-inline-error">{t('deliver.commitBad')}</p>
-                  )}
-                  {uncommitted > 0 && (
-                    <p className="yy-team-inline-hint">
-                      {t('deliver.uncommitted', { count: uncommitted })}
-                    </p>
                   )}
                 </FieldFrame>
                 {repoId && (
@@ -443,6 +463,7 @@ function FieldFrame({
   on,
   labelFor,
   onTurn,
+  below,
   children,
 }: {
   title: string
@@ -451,6 +472,8 @@ function FieldFrame({
   labelFor?: string
   /** Left out where there is nothing to choose. */
   onTurn?: (on: boolean) => void
+  /** Stays when it is switched off. */
+  below?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -463,6 +486,7 @@ function FieldFrame({
         {onTurn && <Toggle on={on} label={title} onChange={onTurn} />}
       </div>
       {on && children}
+      {below}
     </div>
   )
 }

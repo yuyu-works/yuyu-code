@@ -4,7 +4,7 @@
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import type enYuyu from '@shared/locales/en/yuyu.json'
-import type { TeamTaskFailure } from '@shared/teams'
+import type { TeamTaskFailure, TeamTaskQuota } from '@shared/teams'
 import { i18n as appI18n } from '@renderer/lib/i18n'
 
 type Tree = (typeof enYuyu)['teamTasks']
@@ -35,7 +35,21 @@ export function useTaskText(): TaskTranslate {
   )
 }
 
+const QUOTA_TEXT = {
+  open_tasks_per_person: 'errors.quota_person',
+  open_tasks_per_project: 'errors.quota_project',
+  open_tasks_per_team: 'errors.quota_team',
+  // These count what was done with one task. Closing others changes nothing.
+  events_per_task: 'errors.quota_task',
+  attempts_per_task: 'errors.quota_task',
+  deliveries_per_task: 'errors.quota_task',
+} as const satisfies Record<TeamTaskQuota, TaskTextKey>
+
 /** What a member reads when something did not work. Never the server's own words. */
-export function failureText(t: TaskTranslate, { code }: Pick<TeamTaskFailure, 'code'>): string {
+export function failureText(
+  t: TaskTranslate,
+  { code, quota }: Pick<TeamTaskFailure, 'code' | 'quota'>,
+): string {
+  if (code === 'quota_exceeded' && quota) return t(QUOTA_TEXT[quota.name], { limit: quota.limit })
   return t(`errors.${code}`)
 }

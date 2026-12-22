@@ -507,6 +507,35 @@
   color: var(--muted);
 }
 
+.yy-task-admin {
+  display: grid;
+  gap: 8px;
+  padding: 0 16px 14px 52px;
+  font-size: var(--text-small);
+  line-height: 19px;
+  color: var(--muted);
+}
+
+.yy-task-admin > p {
+  margin: 0;
+}
+
+.yy-task-admin > .yy-team-code-box {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  margin: 0;
+}
+
+.yy-task-admin pre {
+  min-width: 0;
+  margin: 0;
+  font-family: var(--code-face);
+  font-size: calc(12px * var(--type-scale-caption));
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* What it costs is read in full first, so the model's field is narrower than other rows' fields. */
 @container ui-as-main (min-width: 601px) {
   .yy-task-page .ui-sg-control > .ui-as-anchor:only-child > .yy-task-model.k-select.ui-ss-select {
@@ -565,6 +594,21 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 8px;
+}
+
+/* What the copy holds that no commit has yet, with the way to it. */
+.yy-task-uncommitted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.yy-task-uncommitted > .yy-team-inline-hint {
+  flex: 1 1 260px;
+  margin: 0;
+  padding: 0;
 }
 
 /* The same text lies under the field, wrapped alike, with what cannot be sent lit. So the field

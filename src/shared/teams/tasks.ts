@@ -173,12 +173,24 @@ export const TEAM_TASK_ERROR_CODES = [
   'attempt_ended',
   /** The company wants the member to sign in again. */
   'reauth_required',
+  /** The team has shut this computer out, which has to ask to be let in again. */
   'device_not_allowed',
+  /** Waiting does not help, closing tasks may; see `quota`. */
   'quota_exceeded',
   'too_many_requests',
   'service',
 ] as const
 export type TeamTaskErrorCode = (typeof TEAM_TASK_ERROR_CODES)[number]
+
+export const TEAM_TASK_QUOTAS = [
+  'events_per_task',
+  'attempts_per_task',
+  'deliveries_per_task',
+  'open_tasks_per_person',
+  'open_tasks_per_project',
+  'open_tasks_per_team',
+] as const
+export type TeamTaskQuota = (typeof TEAM_TASK_QUOTAS)[number]
 
 export interface TeamTaskFailure {
   ok: false
@@ -189,6 +201,8 @@ export interface TeamTaskFailure {
   current?: { status: TeamTaskStatus; revision: number }
   /** With `too_many_requests`: how long to wait. */
   retryAfterMs?: number
+  /** With `quota_exceeded`, when the server says which one it was. */
+  quota?: { name: TeamTaskQuota; limit: number }
   /** With `task_locked`. */
   lock?: TeamTaskLock
   /** With `run_blocked`. */
@@ -735,7 +749,7 @@ export interface AnswerTeamTaskConfirmationInput {
 // Between the window and the main process
 // ---------------------------------------------------------------------------------------------
 
-/** Read again what is on the page. */
+/** Read again what is on the page. Also sent when a project opens or closes to this computer. */
 export interface TeamTasksChange {
   teamId: string
   projectId: string
@@ -744,7 +758,7 @@ export interface TeamTasksChange {
 }
 
 /**
- * `window.yuyu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
+ * `window.kettu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
  * with the task as it stands after it.
  */
 export interface TeamTasksApi {
@@ -784,6 +798,8 @@ export interface TeamTasksApi {
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
   inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
+  /** Shows a run's worktree in the file manager. */
+  openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
   /** Deletes the worktree of a run that is over, with the changes in it that were not pushed. */
   removeWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
 
@@ -815,6 +831,7 @@ export const TEAM_TASK_CHANNELS = {
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',
+  openWorktree: 'team-tasks:open-worktree',
   removeWorktree: 'team-tasks:remove-worktree',
 } as const satisfies Record<TeamTaskMethod, `team-tasks:${string}`>
 
