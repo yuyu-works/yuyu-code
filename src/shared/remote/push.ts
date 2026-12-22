@@ -342,6 +342,8 @@ export interface PushPrimaryDeliverable {
   kind: 'artifact' | 'file'
   title: string
   artifactId?: string
+  /** The computer that has it, null for the one that notifies. Older hosts do not say. */
+  hostId?: string | null
 }
 
 /** 移动端灵动岛与锁屏实时活动快捷选项的视觉语义（与桌面刘海岛对齐）。 */

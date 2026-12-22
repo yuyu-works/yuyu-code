@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true)
     case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false)
     case PushNotice.muteAction: await NotificationsModel.shared.muteFromNotification(notice)
+    case PushNotice.viewArtifactAction: await NotificationsModel.shared.openDeliverableArtifact(notice)
     case UNNotificationDefaultActionIdentifier, PushNotice.openAction: await NotificationsModel.shared.open(notice)
     default: break
     }

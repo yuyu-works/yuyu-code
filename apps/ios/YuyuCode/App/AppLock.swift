@@ -106,13 +106,9 @@ final class AppLock {
     return false
   }
 
-  /// Whether turning off the Full access verification setting is allowed after authentication.
-  static func mayDisableFullAccessGuard() async -> Bool {
-    if case .confirmed = await confirm(
-      reason: String(localized: "Turn off Full access verification", table: "Yuyu"))
-    {
-      return true
-    }
+  /// Whether a lock setting may be turned off: only once Face ID or the passcode has confirmed it.
+  static func mayTurnOff(reason: String) async -> Bool {
+    if case .confirmed = await confirm(reason: reason) { return true }
     return false
   }
 

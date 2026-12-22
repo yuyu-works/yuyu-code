@@ -432,6 +432,46 @@ describe('openclaw', () => {
   })
 })
 
+describe('doubao', () => {
+  it('starts over ACP, exposes doubao login, and lists models and modes', async () => {
+    const host = await startTestHost({ fakeAs: ['doubao'] })
+    try {
+      const window = host.connect()
+      const agents = await window.request('agents.list', undefined)
+      const doubao = agents.find((agent) => agent.id === 'doubao')
+      expect(doubao).toMatchObject({
+        harnessId: 'doubao',
+        harnessName: 'Doubao CLI',
+      })
+      expect(doubao?.authMethods).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'doubao-login',
+            type: 'terminal',
+            command: expect.stringMatching(/login$/),
+          }),
+        ]),
+      )
+
+      const { id } = await window.request('sessions.create', {
+        agentId: 'doubao',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await window.untilStatus(id, 'ready')
+
+      const model = window.thread(id).session.config.find((option) => option.category === 'model')
+      const mode = window.thread(id).session.config.find((option) => option.category === 'mode')
+      expect(model?.choices?.map((choice) => choice.value)).toEqual(
+        expect.arrayContaining(['swift', 'balanced', 'deep']),
+      )
+      expect(mode?.choices?.length).toBeGreaterThan(0)
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
 it('holds credentials on both desktop and device provider moves', async () => {
   const host = await startTestHost()
   try {

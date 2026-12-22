@@ -25,6 +25,29 @@ let visibilitySubscribed = false
 const pendingSummaries = new Map<string, SessionSummary>()
 const pendingTurnEnded = new Map<string, { summary: SessionSummary; callback: TurnEndedFn }>()
 
+/** The sessions that changed since each session list being read was asked for. */
+const changedDuringReads = new Set<Set<string>>()
+
+/**
+ * Collects the sessions that change until `stop`. A session list can be older than a change that
+ * comes before it, so whoever reads one keeps what the store has of these.
+ */
+export function trackSessionChanges(): { changed: ReadonlySet<string>; stop(): void } {
+  const changed = new Set<string>()
+  changedDuringReads.add(changed)
+  return {
+    changed,
+    stop() {
+      changedDuringReads.delete(changed)
+    },
+  }
+}
+
+/** Notes that a session changed or left the list, for the session lists being read. */
+export function noteSessionChanged(sessionId: string): void {
+  for (const changed of changedDuringReads) changed.add(sessionId)
+}
+
 function clearHiddenSummaryTimer(): void {
   if (hiddenSummaryTimer !== null) {
     clearTimeout(hiddenSummaryTimer)
@@ -106,6 +129,8 @@ export function enqueueSessionSummary(
   fallbackCommit?: (summary: SessionSummary) => void,
   fallbackLookup?: SummaryLookupFn,
 ): void {
+  // On arrival, not with its frame: one still waiting when a read starts is older than the list.
+  noteSessionChanged(summary.id)
   const lookup = fallbackLookup ?? summaryLookup
   const prev = pendingSummaries.get(summary.id) ?? lookup?.(summary.id)
   if (onTurnEnded && prev && isActivelyRunning(prev) && !isActivelyRunning(summary)) {

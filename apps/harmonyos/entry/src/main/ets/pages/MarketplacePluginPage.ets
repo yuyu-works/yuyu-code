@@ -443,7 +443,7 @@ export struct MarketplacePluginPage {
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const v = (this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? '').trim();
-              void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, v.length > 0 ? v : null)
+              void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, v)
                 .then((): void => {
                   this.store.showToast(hostAdminStrings(this.strings.language).done);
                 });

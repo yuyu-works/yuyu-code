@@ -35,6 +35,12 @@ export const tEnglish = i18n.getFixedT('en', 'host')
 
 export type HostKey = ParseKeys<'host'>
 export type YuyuKey = ParseKeys<'yuyu'>
+export type CatalogKey = HostKey | `yuyu:${YuyuKey}`
+
+/** Resolves a host catalog key from either `host` or `yuyu` (when prefixed with `yuyu:`). */
+export function tCatalog(key: CatalogKey): string {
+  return key.startsWith('yuyu:') ? tYuyu(key.slice('yuyu:'.length) as YuyuKey) : t(key as HostKey)
+}
 
 type Loose = (key: string, params?: Record<string, string | number>) => string
 
