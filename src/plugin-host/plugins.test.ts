@@ -596,9 +596,12 @@ describe('limits', () => {
 
   it('keeps the few lines a script logs past its time', async () => {
     const { manager, wake, logs } = setup({}, { callMs: 0 })
-    await wake('late', `exports.run = () => console.log('done')`)
-    await manager.call('late', 'run', [], 'call')
-    expect(logs).toContainEqual({ pluginId: 'late', level: 'info', text: 'done' })
+    await wake('late', `exports.run = (n) => console.log('done', n)`)
+    const calls = Array.from({ length: 20 }, (_, n) => n)
+    for (const n of calls) await manager.call('late', 'run', [n], 'call')
+    expect(logs.map(({ text }) => text)).toEqual(
+      expect.arrayContaining(calls.map((n) => `done ${n}`)),
+    )
   })
 
   it('stops an allocation loop at the memory limit without touching another plugin', async () => {
