@@ -15,6 +15,9 @@ import {
   canRetryBotJob,
   classifyReassignResult,
   handoffJobState,
+  isBotRequestAwaitingApproval,
+  isBotRequestCutOff,
+  isBotRequestInterrupted,
   undoReassignParams,
 } from '../main/ets/index.ts';
 
@@ -227,6 +230,38 @@ test('what a job waits for is answered in the chat it was asked in', () => {
   assert.equal(waiting().requestBotId, WRITER);
   // The question is at the foot of the chat it was asked in already.
   assert.equal(waiting({ sessionId: 's-w-side' }).answerChatId, '');
+});
+
+test('work a restart interrupted is told from work that asks something', () => {
+  const interrupted = request('req-1', 'waiting_user');
+  assert.equal(isBotRequestInterrupted(interrupted), true);
+  assert.equal(isBotRequestCutOff(interrupted), true);
+  // It still waits for the user, so it stays in the list and the counts.
+  assert.equal(isBotRequestAwaitingApproval(interrupted), true);
+
+  for (const card of [
+    { escalatedEntryId: 'e-1' }, { waitingTitle: 'Run pnpm test' }, { waitingUserSince: 5 }, { askedAt: 5 },
+  ]) {
+    assert.equal(isBotRequestInterrupted(request('req-1', 'waiting_user', card)), false, JSON.stringify(card));
+    assert.equal(isBotRequestCutOff(request('req-1', 'waiting_user', card)), false, JSON.stringify(card));
+  }
+
+  assert.equal(isBotRequestInterrupted(request('req-1', 'approval_timeout')), false);
+  assert.equal(isBotRequestCutOff(request('req-1', 'approval_timeout')), true);
+  assert.equal(isBotRequestCutOff(request('req-1', 'approval_timeout', { escalatedEntryId: 'e-1' })), false);
+  assert.equal(isBotRequestCutOff(request('req-1', 'running')), false);
+  assert.equal(isBotRequestCutOff(undefined), false);
+
+  // A job's card offers to resume it, and no chat to answer in.
+  const writer = bot(WRITER, { mainSessionId: 's-w-main' });
+  const card = (more) => botJobOfHandoff(handoffEntry(), context({
+    bots: [bot(PERSONAL), writer], requests: [request('req-1', 'waiting_user', more)],
+  }));
+  assert.equal(card().status, 'waiting_user');
+  assert.equal(card().cutOff, true);
+  assert.equal(card().answerChatId, '');
+  assert.equal(card({ waitingTitle: 'Which quarter?' }).cutOff, false);
+  assert.equal(card({ waitingTitle: 'Which quarter?' }).answerChatId, 'main');
 });
 
 test('a handed-off job is told from its request, then its hand-off, then its entry', () => {
