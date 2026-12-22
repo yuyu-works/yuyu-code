@@ -2,6 +2,9 @@
 // open over this window. A letter comes only from the window's own host; what another computer
 // says of its credit shows in the sessions there.
 import { create } from 'zustand'
+import { supportsModelProviders } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
+import type { AgentId } from '@shared/thread'
 import type {
   Letter,
   LetterClaim,
@@ -12,9 +15,11 @@ import type {
 } from '@shared/yuyu/letter'
 import { focusedPane } from '@renderer/features/split/layout'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { getHostProviderState } from './agent-providers'
 import { queuePendingProviderImport, useProvidersStore } from './providers'
 import { useShownProviderStore } from './shown-provider'
 import { openProviderSettings, useViewStore } from './view'
+import { wantProvider } from './wanted-provider'
 
 /** YUYU.API's preset, whose key takes the letter. */
 const PRESET = 'yuyu'
@@ -148,9 +153,29 @@ export async function letterKeyPage(): Promise<string | null> {
   return known?.presets.find(({ id }) => id === PRESET)?.keyUrl ?? null
 }
 
-/** Its user goes to connect YUYU.API, and wants the letter taken once that is done. */
+/**
+ * Its user goes to connect YUYU.API, and wants the letter taken once that is done, and YUYU.API in
+ * the model menu they come back to.
+ */
 export function awaitKey(letter: Letter): void {
   set({ waiting: { letter, since: Date.now() } })
+  const agentId = agentToTurnOn()
+  wantProvider(agentId && { presetId: PRESET, agentId })
+}
+
+/**
+ * New session's agent, if YUYU.API may be turned on for it: not where one is there and off, since
+ * its user may have turned it off, nor before that is known.
+ */
+function agentToTurnOn(): AgentId | null {
+  const pane = focusedPane(useViewStore.getState().layout).id
+  const draft = useShownProviderStore.getState().drafts[pane]
+  const known = getHostProviderState(null)
+  if (draft?.hostId !== null || !known?.loaded) return null
+  if (!supportsModelProviders(harnessOf(draft.agentId))) return null
+  const on = known.configs[draft.agentId]?.bindings.map(({ providerId }) => providerId) ?? []
+  const off = known.providers.some(({ id, presetId }) => presetId === PRESET && !on.includes(id))
+  return off ? null : draft.agentId
 }
 
 /** The form that takes a key for YUYU.API, for one copied by hand. */
