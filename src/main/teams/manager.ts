@@ -4,7 +4,6 @@
 // empty-project recovery, atomic owner transfer, backup restore replay, local repository binding,
 // and plain-text resource publishing/activation/withdrawal.
 
-import { createHash } from 'node:crypto'
 import { equalBytes } from '@noble/ciphers/utils.js'
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js'
 import {
@@ -885,8 +884,6 @@ export class TeamManager {
   private passed = new Map<string, PassedTeam>()
   private knownAccounts = ''
   private retry: ReturnType<typeof setTimeout> | null = null
-  /** The last chains checked for `openProject`, by team or project and named by all they hold. */
-  private checked = new Map<string, { source: string; replay: VerifiedReplay | ProjectReplay }>()
   private readonly now: () => number
   private readonly rekeyJitterMs: number
 
@@ -6743,12 +6740,8 @@ export class TeamManager {
     const projectChain = localState.projectChains[projectId] ?? []
     if (!teamChain.length || !projectChain.length) return { failed: null }
     try {
-      const team = await this.checkedOnce(teamId, ctx, [teamChain], () =>
-        this.replayTeamChain(ctx, teamId, teamChain),
-      )
-      const project = await this.checkedOnce(projectId, ctx, [teamChain, projectChain], () =>
-        this.replayProjectChain(ctx, teamId, projectId, projectChain, team),
-      )
+      const team = await this.checkTeamChain(ctx, teamId, teamChain)
+      const project = await this.checkProjectChain(ctx, teamId, projectId, projectChain, team)
       return { failed: null, team, project }
     } catch {
       return { failed: null }
@@ -6772,51 +6765,21 @@ export class TeamManager {
       const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
         http.getProjectChain(teamId, projectId, seq),
       )
-      const team = await this.checkedOnce(teamId, ctx, [teamRead.chain], () =>
-        this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain),
-      )
+      const team = await this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain)
       if (!team) return { failed: null }
-      localState.teamChain = teamRead.chain
       if (!projectRead.ok) return { failed: projectRead }
       const pass = { ctx, http, teamId, localState, team, behind: false }
-      const project = await this.checkedOnce(
-        projectId,
-        ctx,
-        [teamRead.chain, projectRead.chain],
-        () => this.acceptProjectChain(pass, projectId, projectRead.chain),
-      )
+      const project = await this.acceptProjectChain(pass, projectId, projectRead.chain)
       if (!project) {
         if (pass.behind) continue
         return { failed: null }
       }
-      localState.projectChains[projectId] = projectRead.chain
       if (had[0] !== teamRead.chain.length || had[1] !== projectRead.chain.length) {
         await this.saveState(ctx, teamId, localState)
       }
       return { failed: null, team, project }
     }
     return { failed: null }
-  }
-
-  /** Checking a chain takes long, so one that holds exactly what the last one did is not again. */
-  private async checkedOnce<T extends VerifiedReplay | ProjectReplay | null>(
-    id: string,
-    ctx: TeamTransportContext,
-    chains: readonly StoredChainCommit[][],
-    check: () => T | Promise<T>,
-  ): Promise<T> {
-    const hash = createHash('sha256')
-    const { instanceUuid, mode, receiptPk = '', receiptVerifyKeys = [] } = ctx
-    hash.update([instanceUuid, mode, receiptPk, ...receiptVerifyKeys].join(' '))
-    for (const { seq, hashB64, bodyB64, signatureB64, receiptB64 } of chains.flat()) {
-      hash.update(`\n${seq} ${hashB64} ${bodyB64} ${signatureB64} ${receiptB64}`)
-    }
-    const source = hash.digest('hex')
-    const last = this.checked.get(id)
-    if (last?.source === source) return last.replay as T
-    const replay = await check()
-    if (replay) this.checked.set(id, { source, replay })
-    return replay
   }
 
   /**
