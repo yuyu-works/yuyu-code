@@ -158,10 +158,7 @@ import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
-import {
-  mirrorSourcesFromSignedList,
-  type NativePluginFetcher,
-} from './native-plugins/manifest'
+import { mirrorSourcesFromSignedList, type NativePluginFetcher } from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import {
   RemoteDesktopHostService,
