@@ -2645,11 +2645,12 @@ li[data-row-exit='dust'] > * {
   font-weight: var(--weight-normal);
   color: var(--faint);
 }
-/* In a team or on a company server the name says where the user is, so the note gives way first. */
+/* In a team or on a company server the name says where the user is: the note takes what it leaves. */
 .kettu-host-switcher[data-team] .kettu-host-switcher__note {
-  flex: 0 99 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
+  text-align: start;
   white-space: nowrap;
   text-overflow: ellipsis;
 }

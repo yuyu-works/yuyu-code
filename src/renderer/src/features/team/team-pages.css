@@ -216,6 +216,10 @@
     padding: 12px 12px 12px 16px;
   }
 
+  .yy-team-page .k-row > .ui-sg-row > :is(.ui-sg-label, .k-thing) {
+    flex-grow: 0;
+  }
+
   .yy-team-page .ui-sg-control > .k-input.ui-sg-input:only-child,
   .yy-team-page .ui-sg-control > .ui-as-anchor:only-child,
   .yy-team-page .ui-sg-control > .ui-as-anchor:only-child > .k-select.ui-ss-select {
@@ -225,14 +229,14 @@
 
 /* Fields under the row that names them: choices share a line, a text field and its button the next. */
 .yy-team-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 0 12px 16px 16px;
 }
 
-.yy-team-fields > .yy-team-input-row {
-  grid-column: 1 / -1;
+.yy-team-fields > .ui-as-anchor {
+  flex: 1 1 200px;
 }
 
 .yy-team-paste {
