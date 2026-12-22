@@ -38,6 +38,29 @@ export function firstWaiting(sessionId: string): string | null {
   return openSuggestion(state)
 }
 
+/** What an answered card keeps when what it asked for went ahead. */
+const AGREED =
+  /^(allow|session|project|always|granted|copied|ready|done|changed|publish|unlist|delet|submitted|answered|sent)/
+
+/** Whether a card that waited went ahead: its request was allowed, or its question answered. */
+export function wentAhead(sessionId: string, entryId: string): boolean {
+  const entry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
+  if (!entry) return false
+  const answer =
+    ('permissionResult' in entry && entry.permissionResult) ||
+    ('decision' in entry && entry.decision) ||
+    ('outcome' in entry && entry.outcome) ||
+    ('state' in entry && entry.state) ||
+    ('status' in entry && entry.status)
+  const word =
+    typeof answer !== 'object' || answer === null
+      ? answer
+      : 'kind' in answer
+        ? answer.kind
+        : 'decision' in answer && answer.decision
+  return typeof word === 'string' && AGREED.test(word)
+}
+
 /** Esc, Enter, Mod+Enter, or a number key 1 to 9. */
 export type CardKey = 'escape' | 'enter' | 'confirm' | number
 

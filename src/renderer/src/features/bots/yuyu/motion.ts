@@ -1,6 +1,6 @@
 // What keeps a figure alive on its own: a short move when its state changes, and now and then
 // something small. Nothing moves with reduced motion, off screen or in a hidden window. What the
-// user does to an avatar is in touch.ts.
+// user does to an avatar is in touch.ts, and what they do with its Bot in cues.ts.
 import { useEffect, useRef, useState } from 'react'
 import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { createActor, type Actor, type Move, type Particle } from './actor'
@@ -56,12 +56,6 @@ export function useFigureMotion({
   const [mood, setMood] = useState<FigureMood | null>(null)
   const [flying, setFlying] = useState<Particle[]>([])
   const [actor] = useState(() => createActor({ mood: setMood, particles: setFlying }))
-  // A change of state ends a reaction's face.
-  const [moodState, setMoodState] = useState(state)
-  if (moodState !== state) {
-    setMoodState(state)
-    setMood(null)
-  }
 
   useEffect(() => () => actor.dispose(), [actor])
 
@@ -83,8 +77,9 @@ export function useFigureMotion({
       actor.act()
       return
     }
+    if (actor.through && state !== 'done' && state !== 'needs') return
     actor.act({ move: ENTER[state] })
-    if (state === 'done' && bursts) actor.after(160, () => actor.burst('confetti', size))
+    if (state === 'done' && bursts) actor.next(160, () => actor.burst('confetti', size))
   }, [state, live, bursts, size, actor])
 
   // Now and then a small move, so a still page is never dead.
