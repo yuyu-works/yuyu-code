@@ -144,9 +144,11 @@ import {
   botsHostClosed,
   botsHostOpened,
   followBotHosts,
+  followBotOrders,
   resolveShownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
+import { receiveBotOrder } from '@renderer/stores/bot-order'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
@@ -419,6 +421,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
           { personalBotId: event.personalBotId, routingMode: event.routingMode },
           hostId,
         )
+      return
+    case 'bot.orderChanged':
+      receiveBotOrder(hostId, event.order)
       return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
@@ -1129,6 +1134,7 @@ export function bootstrap(): Promise<unknown> {
   // Asked first, so the host reads the threads before the ones the launch opens.
   void removeEmptySessions()
   refreshLocalArtifacts()
+  followBotOrders(receiveBotOrder)
   const sessionState = loadSessionState()
   void loadAgents()
   void loadGitTools()

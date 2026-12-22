@@ -48,6 +48,7 @@ import {
   isBotFolderAccess,
   isBotGrantLevel,
   isBotHandle,
+  isBotId,
   isBotLimits,
   isBotSyncMode,
   isBotTargetRef,
@@ -1830,6 +1831,7 @@ export class BotStorage {
   readonly requestsFile: string
   readonly handoffsFile: string
   readonly runtimeFile: string
+  readonly orderFile: string
   private readonly workspaceBytesCacheTtlMs: number
   private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
   private readonly now: () => number
@@ -1847,6 +1849,7 @@ export class BotStorage {
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
     this.runtimeFile = path.join(userDataPath, 'state', 'bots-runtime.json')
+    this.orderFile = path.join(userDataPath, 'state', 'bots-order.json')
     this.workspaceBytesCacheTtlMs = Math.max(
       0,
       options?.workspaceBytesCacheTtlMs ?? WORKSPACE_BYTES_CACHE_TTL_MS,
@@ -2851,6 +2854,25 @@ export class BotStorage {
       this.runtimeFile,
       `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`,
     )
+  }
+
+  /** The user's order of the Bots: empty when none was saved, null when it cannot be read. */
+  async loadOrder(): Promise<string[] | null> {
+    try {
+      const text = await readText(this.orderFile)
+      if (text === null) return []
+      const saved: unknown = JSON.parse(text)
+      const order = (saved as { order?: unknown } | null)?.order
+      if (Array.isArray(order)) return [...new Set(order.filter(isBotId))]
+      this.log('warn', 'Could not read the Bot order: the file is malformed')
+    } catch (error) {
+      this.log('warn', `Could not read the Bot order: ${(error as Error).message}`)
+    }
+    return null
+  }
+
+  async saveOrder(order: readonly string[]): Promise<void> {
+    await writeFileAtomic(this.orderFile, `${JSON.stringify({ version: 1, order }, null, 2)}\n`)
   }
 }
 

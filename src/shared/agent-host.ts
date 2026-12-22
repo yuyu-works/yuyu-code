@@ -2741,6 +2741,11 @@ export interface HostContract {
     params: { botId: string | null; routingMode?: BotRoutingMode }
     result: BotPersonalState
   }
+  /**
+   * Puts the Bots named in the user's order, each in a place one of them held; the others keep
+   * theirs. `ifUnset` hands over the order a device kept itself, for a host that has none yet.
+   */
+  'bots.setOrder': { params: { order: string[]; ifUnset?: boolean }; result: { order: string[] } }
   /** Reassigns a Bot work request or handoff to another Bot or to self work, optionally saving a routing rule. */
   'bots.reassign': {
     params: BotReassignParams
@@ -5270,6 +5275,7 @@ export const HOST_METHODS = [
   'bots.export',
   'bots.setPaused',
   'bots.setPersonal',
+  'bots.setOrder',
   'bots.reassign',
   'bots.sendMain',
   'bots.resetMain',
@@ -5801,6 +5807,7 @@ export type HostEvent =
       personalBotId: string | null
       routingMode: BotRoutingMode
     } // Default Personal Agent or routing mode changed
+  | { type: 'bot.orderChanged'; order: string[] } // The user's order of this host's Bots changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user

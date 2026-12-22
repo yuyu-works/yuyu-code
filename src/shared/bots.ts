@@ -3003,6 +3003,8 @@ export interface BotList {
   personalBotId?: string | null
   /** Configured Personal Agent routing mode on this host (`'auto'` or `'confirm'`). */
   routingMode?: BotRoutingMode
+  /** The user's order of these Bots by ID, empty until they set one; absent from older hosts. */
+  order?: string[]
 }
 
 /** A file or folder in a Bot's own folder (workspace/). */
