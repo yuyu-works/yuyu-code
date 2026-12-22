@@ -107,7 +107,7 @@ const FORMATTER = [
     }
 
     /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
-    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{sc=Han}) +(?=\\p{sc=Han})""")
 `,
   ],
 ]
