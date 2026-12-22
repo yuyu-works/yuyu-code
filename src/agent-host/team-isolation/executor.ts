@@ -1065,12 +1065,7 @@ export class TeamIsolationExecutor {
       await removeIsolatedDirectory(this.runDirOf(runId))
       return { removed: true }
     }
-    if (
-      live.status === 'preparing' ||
-      live.status === 'running' ||
-      live.status === 'awaiting_confirmation' ||
-      live.status === 'stopping'
-    ) {
+    if (!live.processesGone) {
       throw new HostError('conflict', 'Stop the isolated run before cleaning up its worktree.')
     }
     await removeIsolatedDirectory(live.runDir)

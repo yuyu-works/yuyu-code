@@ -897,6 +897,11 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect(inspected.exists).toBe(true)
     expect(inspected.dirtyFiles.some((f) => f.includes('undelivered-work.txt'))).toBe(true)
     await expect(h.executor.cleanupWorktree(run.runId, false)).rejects.toThrow()
+    // Nor while something of the run may be left, as when a process of it could not be ended.
+    const { runs } = h.executor as unknown as { runs: Map<string, { processesGone: boolean }> }
+    runs.get(run.runId)!.processesGone = false
+    await expect(h.executor.cleanupWorktree(run.runId, true)).rejects.toThrow(/^Stop the isolated/)
+    runs.get(run.runId)!.processesGone = true
     expect(await h.executor.cleanupWorktree(run.runId, true)).toEqual({ removed: true })
     expect((await h.executor.inspectWorktree(run.runId)).exists).toBe(false)
   }, 30_000)
