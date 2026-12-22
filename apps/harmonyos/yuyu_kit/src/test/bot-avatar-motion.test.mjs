@@ -7,9 +7,12 @@ import {
   AVATAR_DOUBLE_BLINK_MS,
   AVATAR_FLING_GUARD_MS,
   AVATAR_HEART_BEAT_MS,
+  AVATAR_HEART_COLOR,
   AVATAR_HOLD_PET_MS,
+  AVATAR_IDLE_BLINK_PERIOD_MS,
   AVATAR_IDLE_MAX_MS,
   AVATAR_IDLE_MIN_MS,
+  AVATAR_SINGLE_BLINK_MS,
   AVATAR_SURPRISED_MOOD_MS,
   AVATAR_TRIPLE_TAP_WINDOW_MS,
   AvatarMotionController,
@@ -30,6 +33,7 @@ import {
   nextIdleBehaviorDelayMs,
   resolveAvatarMotionCapabilities,
   shouldIgnoreAvatarTouchDown,
+  singleBlinkEyeScaleY,
   transitionMoveForState,
 } from '../main/ets/yuyu/BotAvatarMotion.ts';
 import { BotFigureLibrary } from '../main/ets/yuyu/YuyuMonsters.ts';
@@ -90,16 +94,26 @@ test('resolveAvatarMotionCapabilities enforces size thresholds, list restraint, 
     visible: true,
   };
 
-  // Hero avatar at 64 vp gets full motion, infinite loop, idle antics, particles, and interaction.
+  // Hero avatar at 64 vp gets full motion, infinite loop, 5.2s blink, idle antics, particles, and interaction.
   assert.deepEqual(resolveAvatarMotionCapabilities(base), {
     live: true,
     loop: 'geo-breathe',
     loopRepeat: 'infinite',
     allowsTransitions: true,
+    allowsPeriodicBlink: true,
     allowsIdleBehaviors: true,
     allowsParticles: true,
     allowsInteraction: true,
   });
+
+  // Periodic 5.2s idle blink runs on idle hero avatars from 20 vp up, but never in lists or non-idle states.
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 20 }).allowsPeriodicBlink, true);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 19 }).allowsPeriodicBlink, false);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true }).allowsPeriodicBlink, false);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, state: 'working' }).allowsPeriodicBlink, false);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, state: 'needs' }).allowsPeriodicBlink, false);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, state: 'paused' }).allowsPeriodicBlink, false);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, state: 'done' }).allowsPeriodicBlink, false);
 
   // 38 vp enables idle antics; 37 vp disables idle antics while keeping particles from 32 vp up.
   assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 38 }).allowsIdleBehaviors, true);
@@ -192,10 +206,16 @@ test('personalities and move plans differentiate geometric springy vs plush soft
   assert.ok(loopInitialDelayMs('geo-ask', 0.5) > 0);
   assert.equal(loopInitialDelayMs('', 0.5), 0);
 
-  // Smooth eye interpolation curves: ease-out gaze glide and 600 ms double-blink curve.
+  // Smooth eye interpolation curves: ease-out gaze glide, 364 ms periodic single blink, and 600 ms double blink.
+  assert.equal(AVATAR_HEART_COLOR, '#FF8FA3');
+  assert.equal(AVATAR_IDLE_BLINK_PERIOD_MS, 5200);
+  assert.equal(AVATAR_SINGLE_BLINK_MS, 364);
   assert.equal(easeOutCubic(0), 0);
   assert.equal(easeOutCubic(1), 1);
   assert.ok(easeOutCubic(0.5) > 0.5);
+  assert.equal(singleBlinkEyeScaleY(0), 1);
+  assert.ok(Math.abs(singleBlinkEyeScaleY(AVATAR_SINGLE_BLINK_MS * (3 / 7)) - 0.08) < 1e-6);
+  assert.equal(singleBlinkEyeScaleY(AVATAR_SINGLE_BLINK_MS), 1);
   assert.equal(doubleBlinkEyeScaleY(0), 1);
   assert.ok(Math.abs(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS * 0.2) - 0.08) < 1e-6);
   assert.ok(Math.abs(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS * 0.4) - 1) < 1e-6);
@@ -558,8 +578,86 @@ test('listItem plays done and idle entrances without confetti, and shrinking bel
     visible: true,
   });
   assert.deepEqual(gaze, [0, 0]);
+  // Periodic 5.2s blink stays armed at 36 vp (>= 20 vp), and stops completely when hidden.
+  assert.equal(clk.pending(), 1);
+  shrinkCtrl.updatePolicy({
+    sizeVp: 36,
+    state: 'idle',
+    set: 'geo',
+    quiet: false,
+    listItem: false,
+    interactive: false,
+    reduceMotion: false,
+    visible: false,
+  });
   assert.equal(clk.pending(), 0);
   shrinkCtrl.dispose();
+});
+
+test('periodic idle blink fires every 5.2s on resting hero avatars and stops on working, listItem, or reduceMotion', () => {
+  const clk = fakeClock();
+  const singleBlinks = [];
+  const controller = new AvatarMotionController(
+    {
+      sizeVp: 36,
+      state: 'idle',
+      set: 'geo',
+      quiet: false,
+      listItem: false,
+      interactive: true,
+      reduceMotion: false,
+      visible: true,
+    },
+    {
+      onMove: () => {},
+      onStopMove: () => {},
+      onMood: () => {},
+      onBurst: () => {},
+      onGaze: () => {},
+      onBlink: () => {},
+      onSingleBlink: (active) => singleBlinks.push([clk.now(), active]),
+    },
+    clk.timers,
+    () => 0.5,
+  );
+
+  // First blink begins at 93% of 5200 ms (4836 ms) and completes at 5200 ms.
+  const waitMs = AVATAR_IDLE_BLINK_PERIOD_MS - AVATAR_SINGLE_BLINK_MS;
+  clk.advance(waitMs - 1);
+  assert.equal(singleBlinks.length, 0);
+  clk.advance(1);
+  assert.deepEqual(singleBlinks, [[waitMs, true]]);
+  clk.advance(AVATAR_SINGLE_BLINK_MS);
+  assert.deepEqual(singleBlinks, [
+    [waitMs, true],
+    [AVATAR_IDLE_BLINK_PERIOD_MS, false],
+  ]);
+
+  // Second blink follows another full 5200 ms cycle later.
+  clk.advance(AVATAR_IDLE_BLINK_PERIOD_MS);
+  assert.deepEqual(singleBlinks, [
+    [waitMs, true],
+    [AVATAR_IDLE_BLINK_PERIOD_MS, false],
+    [AVATAR_IDLE_BLINK_PERIOD_MS + waitMs, true],
+    [AVATAR_IDLE_BLINK_PERIOD_MS * 2, false],
+  ]);
+
+  // Mid-blink transition to reduceMotion cancels immediately and clears timers.
+  clk.advance(waitMs);
+  assert.equal(singleBlinks[singleBlinks.length - 1][1], true);
+  controller.updatePolicy({
+    sizeVp: 36,
+    state: 'idle',
+    set: 'geo',
+    quiet: false,
+    listItem: false,
+    interactive: true,
+    reduceMotion: true,
+    visible: true,
+  });
+  assert.equal(singleBlinks[singleBlinks.length - 1][1], false);
+  assert.equal(clk.pending(), 0);
+  controller.dispose();
 });
 
 test('eye geometry and open-eye layer detection match shipped bot-figures.json for every preset', () => {

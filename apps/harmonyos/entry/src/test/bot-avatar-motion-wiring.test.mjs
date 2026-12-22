@@ -34,6 +34,8 @@ test('BotAvatarView wires AvatarMotionController, system reduce-motion, custom c
   assert.match(src, /loopInitialDelayMs\(/);
   assert.match(src, /paintGeoDizzyMouth\(/);
   assert.match(src, /doubleBlinkEyeScaleY\(/);
+  assert.match(src, /singleBlinkEyeScaleY\(/);
+  assert.match(src, /onSingleBlink:/);
   assert.match(src, /easeOutCubic\(/);
   assert.match(src, /shouldIgnoreAvatarTouchDown\(/);
   // Touch overlay is conditional on interactive, passes events through, and never calls stopPropagation.

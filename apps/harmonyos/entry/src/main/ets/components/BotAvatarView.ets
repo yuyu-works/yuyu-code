@@ -14,6 +14,7 @@ import {
   AVATAR_GAZE_GLIDE_MS,
   AVATAR_MIN_PARTICLE_SIZE_VP,
   AVATAR_PARTICLE_LIFETIME_MS,
+  AVATAR_SINGLE_BLINK_MS,
   AVATAR_TOUCH_SLOP_VP,
   AvatarMotionController,
   BOT_FIGURE_DONE_MS,
@@ -39,6 +40,7 @@ import {
   loopInitialDelayMs,
   resolveBotAvatarPreset,
   shouldIgnoreAvatarTouchDown,
+  singleBlinkEyeScaleY,
 } from '@yuyu/kit';
 import type {
   AvatarCubicCurve,
@@ -602,7 +604,11 @@ export struct BotFigureCanvas {
           this.animateGazeTo(gx, gy);
         },
         onBlink: (active: boolean): void => {
-          if (active) this.startBlinkGlide();
+          if (active) this.startBlinkGlide(false);
+          else this.stopBlinkGlide();
+        },
+        onSingleBlink: (active: boolean): void => {
+          if (active) this.startBlinkGlide(true);
           else this.stopBlinkGlide();
         },
       },
@@ -681,9 +687,10 @@ export struct BotFigureCanvas {
     if (!silent && changed) this.redraw();
   }
 
-  private startBlinkGlide(): void {
+  private startBlinkGlide(single: boolean): void {
     this.stopBlinkGlide(true);
     if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) return;
+    const durationMs = single ? AVATAR_SINGLE_BLINK_MS : AVATAR_DOUBLE_BLINK_MS;
     const startedAt = Date.now();
     this.blinkAnimTimer = setInterval((): void => {
       if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) {
@@ -691,11 +698,11 @@ export struct BotFigureCanvas {
         return;
       }
       const elapsed = Date.now() - startedAt;
-      if (elapsed >= AVATAR_DOUBLE_BLINK_MS) {
+      if (elapsed >= durationMs) {
         this.stopBlinkGlide();
         return;
       }
-      this.blinkScaleY = doubleBlinkEyeScaleY(elapsed);
+      this.blinkScaleY = single ? singleBlinkEyeScaleY(elapsed) : doubleBlinkEyeScaleY(elapsed);
       this.redraw();
     }, 16);
   }
@@ -807,12 +814,16 @@ export struct BotFigureCanvas {
   private syncMotionPolicy(): void {
     if (!this.alive || this.controller === null) return;
     const caps: AvatarMotionCapabilities = this.controller.updatePolicy(this.buildPolicy());
+    let needsEyeRedraw = false;
     if (!caps.allowsIdleBehaviors) {
-      const hadEye = this.renderGazeX !== 0 || this.renderGazeY !== 0 || this.blinkScaleY !== 1;
+      if (this.renderGazeX !== 0 || this.renderGazeY !== 0) needsEyeRedraw = true;
       this.stopGazeGlide(true);
-      this.stopBlinkGlide(true);
-      if (hadEye) this.redraw();
     }
+    if (!caps.allowsIdleBehaviors && !caps.allowsPeriodicBlink) {
+      if (this.blinkScaleY !== 1) needsEyeRedraw = true;
+      this.stopBlinkGlide(true);
+    }
+    if (needsEyeRedraw) this.redraw();
     this.updateLoop(caps.loop, caps.loopRepeat);
   }
 

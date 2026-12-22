@@ -14,6 +14,10 @@ export const AVATAR_MIN_IDLE_BEHAVIOR_SIZE_VP: number = 38;
 export const AVATAR_IDLE_MIN_MS: number = 2600;
 export const AVATAR_IDLE_MAX_MS: number = 7200;
 export const AVATAR_GAZE_GLIDE_MS: number = 160;
+/** Periodic idle single-blink cycle (5.2 s) matching desktop ym-blink and iOS. */
+export const AVATAR_IDLE_BLINK_PERIOD_MS: number = 5200;
+/** Active single-blink window (93%..100% of 5.2 s = 364 ms; 156 ms close + 208 ms open). */
+export const AVATAR_SINGLE_BLINK_MS: number = 364;
 export const AVATAR_DOUBLE_BLINK_MS: number = 600;
 export const AVATAR_TRIPLE_TAP_WINDOW_MS: number = 900;
 export const AVATAR_TRIPLE_TAP_COUNT: number = 3;
@@ -93,6 +97,7 @@ export interface AvatarMotionCapabilities {
   loop: AvatarLoopKind;
   loopRepeat: AvatarLoopRepeat;
   allowsTransitions: boolean;
+  allowsPeriodicBlink: boolean;
   allowsIdleBehaviors: boolean;
   allowsParticles: boolean;
   allowsInteraction: boolean;
@@ -187,6 +192,7 @@ export interface AvatarMotionCallbacks {
   onBurst: (kind: AvatarParticleKind) => void;
   onGaze: (gx: number, gy: number) => void;
   onBlink: (closed: boolean) => void;
+  onSingleBlink?: (active: boolean) => void;
 }
 
 const GEO_PERSONALITY: AvatarPersonality = {
@@ -219,7 +225,7 @@ const CONFETTI_COLORS: string[] = [
   '#2E9E64',
 ];
 
-export const AVATAR_HEART_COLOR: string = '#FF8A9E';
+export const AVATAR_HEART_COLOR: string = '#FF8FA3';
 
 const IDLE_BEHAVIORS_IDLE: AvatarIdleBehavior[] = [
   'glance',
@@ -407,6 +413,7 @@ export function resolveAvatarMotionCapabilities(input: AvatarMotionPolicyInput):
       loop: '',
       loopRepeat: 'none',
       allowsTransitions: false,
+      allowsPeriodicBlink: false,
       allowsIdleBehaviors: false,
       allowsParticles: false,
       allowsInteraction: false,
@@ -420,6 +427,7 @@ export function resolveAvatarMotionCapabilities(input: AvatarMotionPolicyInput):
       loop,
       loopRepeat: loop.length > 0 ? 'once' : 'none',
       allowsTransitions: true,
+      allowsPeriodicBlink: false,
       allowsIdleBehaviors: false,
       allowsParticles: false,
       allowsInteraction: false,
@@ -431,6 +439,7 @@ export function resolveAvatarMotionCapabilities(input: AvatarMotionPolicyInput):
     loop,
     loopRepeat: loop.length > 0 ? 'infinite' : 'none',
     allowsTransitions: true,
+    allowsPeriodicBlink: input.state === 'idle',
     allowsIdleBehaviors: input.sizeVp >= AVATAR_MIN_IDLE_BEHAVIOR_SIZE_VP &&
       idleBehaviorsForState(input.state).length > 0,
     allowsParticles: input.sizeVp >= AVATAR_MIN_PARTICLE_SIZE_VP,
@@ -470,6 +479,22 @@ export function easeOutCubic(t: number): number {
   const u = clampUnit(t);
   const inv = 1 - u;
   return 1 - inv * inv * inv;
+}
+
+/** Smooth vertical eye scale across the 364 ms periodic single-blink (mirrors desktop ym-blink 93%..100%). */
+export function singleBlinkEyeScaleY(elapsedMs: number): number {
+  const p = clampUnit(elapsedMs / AVATAR_SINGLE_BLINK_MS);
+  if (p <= 0 || p >= 1) return 1;
+  // 93%..96% closes (3/7 of the window); 96%..100% opens (4/7 of the window).
+  const split = 3 / 7;
+  if (p < split) {
+    const local = p / split;
+    const smooth = local * local * (3 - 2 * local);
+    return 1 - 0.92 * smooth;
+  }
+  const local = (p - split) / (1 - split);
+  const smooth = local * local * (3 - 2 * local);
+  return 0.08 + 0.92 * smooth;
 }
 
 /** Smooth vertical eye scale across the 600 ms double-blink (mirrors desktop ym-blink2). */
@@ -795,11 +820,13 @@ export class AvatarMotionController {
   private activeMove: AvatarMove | null = null;
   private activeMood: FigureMood | null = null;
   private blinking: boolean = false;
+  private singleBlinking: boolean = false;
   private gazeX: number = 0;
   private gazeY: number = 0;
   private moveToken: number = 0;
   private tapTimestamps: number[] = [];
   private idleTimer: number = -1;
+  private periodicBlinkTimer: number = -1;
   private moodTimer: number = -1;
   private confettiTimer: number = -1;
   private moveFinishTimer: number = -1;
@@ -845,6 +872,7 @@ export class AvatarMotionController {
       (): boolean => this.disposed || !this.caps.allowsInteraction,
     );
     this.syncIdleTimer();
+    this.syncPeriodicBlinkTimer();
   }
 
   get capabilities(): AvatarMotionCapabilities {
@@ -872,6 +900,7 @@ export class AvatarMotionController {
     if (!this.caps.live || !this.caps.allowsTransitions) {
       this.stopAllTransient();
       this.stopIdleTimer();
+      this.stopPeriodicBlink();
       return this.caps;
     }
 
@@ -902,6 +931,7 @@ export class AvatarMotionController {
     }
 
     this.syncIdleTimer();
+    this.syncPeriodicBlinkTimer();
     return this.caps;
   }
 
@@ -951,6 +981,7 @@ export class AvatarMotionController {
     if (this.disposed) return;
     this.disposed = true;
     this.stopIdleTimer();
+    this.stopPeriodicBlink();
     this.stopAllTransient();
   }
 
@@ -997,11 +1028,30 @@ export class AvatarMotionController {
     }
   }
 
+  private stopPeriodicBlinkTimer(): void {
+    if (this.periodicBlinkTimer >= 0) {
+      this.timers.clearTimeout(this.periodicBlinkTimer);
+      this.periodicBlinkTimer = -1;
+    }
+  }
+
+  private stopPeriodicBlink(): void {
+    this.stopPeriodicBlinkTimer();
+    if (this.singleBlinking) {
+      this.singleBlinking = false;
+      this.callbacks.onSingleBlink?.(false);
+    }
+  }
+
   private clearIdleEyeAux(): void {
     this.clearAuxTimers();
     if (this.blinking) {
       this.blinking = false;
       this.callbacks.onBlink(false);
+    }
+    if (this.singleBlinking) {
+      this.singleBlinking = false;
+      this.callbacks.onSingleBlink?.(false);
     }
     if (this.gazeX !== 0 || this.gazeY !== 0) {
       this.gazeX = 0;
@@ -1030,6 +1080,10 @@ export class AvatarMotionController {
 
   private setMood(next: FigureMood | null, durationMs: number): void {
     this.clearMoodTimer();
+    if (next !== null && this.singleBlinking) {
+      this.singleBlinking = false;
+      this.callbacks.onSingleBlink?.(false);
+    }
     if (this.activeMood !== next) {
       this.activeMood = next;
       this.callbacks.onMood(next);
@@ -1077,6 +1131,36 @@ export class AvatarMotionController {
     this.scheduleNextIdleTick();
   }
 
+  private syncPeriodicBlinkTimer(): void {
+    if (this.disposed || !this.caps.allowsPeriodicBlink) {
+      this.stopPeriodicBlink();
+      return;
+    }
+    if (this.periodicBlinkTimer >= 0 || this.singleBlinking) return;
+    const waitMs = AVATAR_IDLE_BLINK_PERIOD_MS - AVATAR_SINGLE_BLINK_MS;
+    this.periodicBlinkTimer = this.timers.setTimeout((): void => {
+      this.periodicBlinkTimer = -1;
+      if (this.disposed || !this.caps.allowsPeriodicBlink) return;
+      const busy = this.press.petting ||
+        this.activeMood !== null ||
+        this.blinking ||
+        this.singleBlinking;
+      if (!busy) {
+        this.singleBlinking = true;
+        this.callbacks.onSingleBlink?.(true);
+        this.scheduleAux(AVATAR_SINGLE_BLINK_MS, (): void => {
+          if (this.singleBlinking) {
+            this.singleBlinking = false;
+            this.callbacks.onSingleBlink?.(false);
+          }
+          this.syncPeriodicBlinkTimer();
+        });
+        return;
+      }
+      this.syncPeriodicBlinkTimer();
+    }, waitMs);
+  }
+
   private scheduleNextIdleTick(): void {
     if (this.disposed || !this.caps.allowsIdleBehaviors) return;
     const delay = nextIdleBehaviorDelayMs(this.rng());
@@ -1086,7 +1170,8 @@ export class AvatarMotionController {
       const busy = this.press.petting ||
         this.activeMove !== null ||
         this.activeMood !== null ||
-        this.blinking;
+        this.blinking ||
+        this.singleBlinking;
       if (!busy) {
         const behavior = pickIdleBehavior(this.policy.state, this.rng());
         if (behavior !== null) this.runIdleBehavior(behavior);
