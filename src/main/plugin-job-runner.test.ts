@@ -377,6 +377,40 @@ describe('PluginJobRunner', () => {
     })
   })
 
+  it('leaves dumps out until a response is parsed, not only while a request is sent', async () => {
+    const { dir, runner, row, sensitiveDumps } = await setupRunner()
+    const isOpen = async () => (await sensitiveDumps.windows()).some((w) => w.end === null)
+    const whileParsing: boolean[] = []
+    parseJobResponseInWorkerMock.mockImplementation(async () => {
+      whileParsing.push(await isOpen())
+      return { ok: true, items: [] }
+    })
+    const poll = template.operations[0]!.poll!
+    const job = drawing(row, dir)
+    for (const run of [
+      () => runner.execute(job),
+      () =>
+        runner.poll({
+          ...job,
+          type: 'host:plugin-job-poll',
+          pollPath: poll.path,
+          pollSpec: poll,
+          serverJobId: 'srv-1',
+        }),
+    ]) {
+      fakeChildren.length = 0
+      const answer = run()
+      await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
+      fakeChildren[0]!.emit('message', {
+        type: 'send-result',
+        result: { ok: true, status: 200, bytes: 2, contentEncoding: '', sent: true },
+      })
+      await answer
+      expect(await isOpen()).toBe(false)
+    }
+    expect(whileParsing).toEqual([true, true])
+  })
+
   it('starts no request for a job cancelled while its key is read', async () => {
     const { dir, profiles, runner, row } = await setupRunner()
     const approve = profiles.approve.bind(profiles)

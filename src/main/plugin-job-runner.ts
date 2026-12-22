@@ -158,7 +158,10 @@ export class PluginJobRunner {
     this.active.set(msg.callId, controller)
     const responseFile = path.join(msg.outputDir, `response-${randomUUID()}.bin`)
     let sent = false
+    let closeWindow: (() => Promise<void>) | undefined
     try {
+      // Parsing belongs to it as well: a response can hold signed links.
+      closeWindow = await this.deps.sensitiveDumps.enter()
       await mkdir(msg.outputDir, { recursive: true })
       const redeemer = await this.deps.profiles.approve(
         msg.pluginId,
@@ -220,6 +223,7 @@ export class PluginJobRunner {
     } finally {
       this.active.delete(msg.callId)
       await unlink(responseFile).catch(() => {})
+      await closeWindow?.().catch(() => {})
     }
   }
 
@@ -227,7 +231,9 @@ export class PluginJobRunner {
     const controller = new AbortController()
     this.active.set(msg.callId, controller)
     const responseFile = path.join(msg.outputDir, `poll-${randomUUID()}.bin`)
+    let closeWindow: (() => Promise<void>) | undefined
     try {
+      closeWindow = await this.deps.sensitiveDumps.enter()
       await mkdir(msg.outputDir, { recursive: true })
       const redeemer = await this.deps.profiles.approvePoll(
         msg.pluginId,
@@ -277,6 +283,7 @@ export class PluginJobRunner {
     } finally {
       this.active.delete(msg.callId)
       await unlink(responseFile).catch(() => {})
+      await closeWindow?.().catch(() => {})
     }
   }
 
