@@ -166,6 +166,7 @@ import {
   isBotWebhookAuthMode,
   parsePermissionRisk,
   parsePermissionRuleMeta,
+  parseRequestTexts,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 function isBotAvatarPalette(value: string): value is BotAvatarPalette {
@@ -2294,6 +2295,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
       reason: optStr(rawPerm.reason),
+      texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       options,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)

@@ -327,6 +327,7 @@ internal fun syntheticBotWorkToolEntry(entry: BotWorkRequestEntry): ToolEntry = 
     title = entry.toolTitle.ifBlank { entry.workSessionTitle },
     toolKind = entry.toolKind,
     status = if (entry.waits) ToolEntry.Status.PENDING else ToolEntry.Status.COMPLETED,
+    content = entry.content,
     locations = entry.locations,
     rawInput = entry.rawInput,
     description = entry.reason,
