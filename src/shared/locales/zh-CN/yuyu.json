@@ -1063,6 +1063,15 @@
   "personalAgent": {
     "badge": "助理",
     "asksYou": "问你：",
+    "ask": {
+      "own": "写别的…",
+      "ownPlaceholder": "告诉 {{name}}…",
+      "send": "回答",
+      "back": "返回",
+      "asked": "问：",
+      "answered": "你答了：{{answer}}",
+      "skipped": "你跳过了"
+    },
     "setAsPersonal": "设为个人助理",
     "unsetPersonal": "取消个人助理身份",
     "setDone": "已将「{{name}}」设为个人助理。",
@@ -1081,7 +1090,7 @@
       "nameLabel": "助理名称",
       "defaultName": "我的助理",
       "defaultHandle": "me",
-      "defaultDescription": "统一接收转发消息、截图和文件，自动转交给对口 Bot 或独立开会话处理并带回结果。",
+      "defaultDescription": "收我转来的活，交给对口的 Bot 或自己开会话做完，把结果带回来。",
       "defaultRole": "你是我的个人助理。\n\n- 当我转发来聊天记录、截图或文件时，先看有没有对口的常驻 Bot，有把握就直接转交给它。\n- 没有对口的常驻 Bot 时，自己开一个干净的独立会话把活干完，把结果和文件带回来。\n- 每次任务的背景只限当次使用，不要把不同客户或项目的内容混在一起。\n- 只有在去向或目录权限确实不明确时，才用一句话向我确认。",
       "pickPlaceholder": "选择一个 Bot",
       "pickUnchangedNote": "仅将它固定到第一行作为默认入口，不会改动它原有的职责、记忆或授权。",
@@ -1097,6 +1106,7 @@
     "empty": {
       "placeholder": "把要办的事丢给我：转来的聊天、截图、文件都行",
       "handsToLead": "它会交给",
+      "handsToMore": "和另外 {{count}} 个",
       "handsToTail": "，没有对口的就自己开会话做",
       "noSpecialists": "现在还没有别的 Bot，活都由它自己开会话做。",
       "starter1": "粘贴一段客户的聊天",
@@ -1109,7 +1119,10 @@
       "waitingHost": "{{count}} 件等电脑",
       "needsYou_other": "{{count}} 件等你",
       "failed": "{{count}} 件没做成",
-      "done": "{{count}} 件交回了"
+      "done": "{{count}} 件交回了",
+      "doneToday": "今天 {{count}} 件",
+      "allDone": "都交回了",
+      "asks": "{{name}}问你：{{question}}"
     },
     "ticket": {
       "selfPrefix": "自己做",
@@ -1188,6 +1201,7 @@
       "undoFailed": "没能撤销改派，现在的活还在继续"
     },
     "deliverables": {
+      "back": "交回了",
       "open": "打开",
       "preview": "查看预览",
       "openFull": "全屏查看",
@@ -1198,6 +1212,7 @@
       "askChangesDraft": "把「{{title}}」再改一下：",
       "sendBack": "发回去",
       "sendBackCopyReply": "复制回话",
+      "sendBackCopyResult": "复制结论",
       "sendBackExport": "导出…",
       "copiedAt": "已复制 · {{time}}",
       "sheetFormulaFallback": "部分公式无法在预览中计算，请导出为 Excel 查看完整数值。",

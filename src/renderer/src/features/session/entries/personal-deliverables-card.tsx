@@ -18,6 +18,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { HandoffReply } from '@shared/bot-handoff-reply'
 import type { BotDeliverable, BotDeliverableArtifactType } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -65,7 +66,7 @@ const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> 
   canvas: Layers01Icon,
 }
 
-/** The job's files that are still there by the artifact lists, which stay read while they show. */
+/** The job's files that are still there, by the artifact lists as they stand now. */
 function useVisibleDeliverables(
   items: readonly BotDeliverable[],
   botHome: string | null,
@@ -383,13 +384,14 @@ export function PersonalDeliverablesList({
   )
 }
 
-/** The foot of a result card of the Personal Agent: what to do with the result. */
+/** The foot of a result card of the Personal Agent: the words to send on, then what to do with the result. */
 export function PersonalResultFooter({
   botId,
   ownerBotId = botId,
   sessionId,
   title,
   summary,
+  reply,
   deliverables,
   failed,
   reassign,
@@ -399,6 +401,8 @@ export function PersonalResultFooter({
   sessionId: string
   title: string
   summary: string | null
+  /** The words the Bot wrote for the user to send on. */
+  reply?: HandoffReply
   deliverables: readonly BotDeliverable[]
   failed: boolean
   /** The way to give a failed job to another Bot. */
@@ -466,14 +470,14 @@ export function PersonalResultFooter({
     emitAppEvent({ kind: 'draft-written', draft: sessionId })
   }
 
-  const copySummary = () => {
-    if (!summary) return
-    const plain = markdownToPlainText(summary)
+  const words = useMemo(() => markdownToPlainText(reply?.text ?? ''), [reply])
+  const copyWords = () => {
+    const plain = words || markdownToPlainText(summary ?? '')
     if (!plain) return
-    void navigator.clipboard
-      ?.writeText(plain)
-      .then(() => setCopiedAt(Date.now()))
-      .catch(() => {})
+    void navigator.clipboard.writeText(plain).then(
+      () => setCopiedAt(Date.now()),
+      (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+    )
   }
 
   const openPrimary = () => {
@@ -512,76 +516,99 @@ export function PersonalResultFooter({
     )
   }
 
-  const hasSendBackActions = Boolean(summary || primaryArtifact || primaryFile)
+  const copyLabel = words
+    ? t('personalAgent.deliverables.sendBackCopyReply')
+    : t('personalAgent.deliverables.sendBackCopyResult')
+  const hasSendBackActions = Boolean(words || summary || primaryArtifact || primaryFile)
 
   return (
-    <div className="kpa-back-foot">
-      {!failed && hasSendBackActions && (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button type="button" size="dialog" data-personal-send-back="">
-                {t('personalAgent.deliverables.sendBack')}
-                <Glyph icon={ArrowDown01Icon} size={13} />
-              </Button>
-            }
-          />
-          <DropdownMenuContent align="start">
-            {summary && (
-              <DropdownMenuItem onClick={copySummary}>
-                <Glyph icon={Copy01Icon} size={14} />
-                {t('personalAgent.deliverables.sendBackCopyReply')}
-              </DropdownMenuItem>
-            )}
-            {(primaryArtifact || primaryFile) && (
-              <DropdownMenuItem
-                disabled={primaryArtifact ? primaryArtifactOffline : primaryFileOffline}
-                onClick={openPrimary}
-              >
-                <Glyph icon={ViewIcon} size={14} />
-                {t('personalAgent.deliverables.preview')}
-              </DropdownMenuItem>
-            )}
-            {primaryArtifact && !primaryArtifactFolderBlocked && (
-              <DropdownMenuItem
-                disabled={!primaryArtifactPlan?.canExport}
-                onClick={exportPrimaryArtifact}
-              >
-                <Glyph icon={Download04Icon} size={14} />
-                {t('personalAgent.deliverables.sendBackExport')}
-              </DropdownMenuItem>
-            )}
-            {canRevealFile && primaryFile && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={() => {
-                    void revealWorkspace(ownerBotId, primaryFile.relativePath).catch(
-                      (err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }),
-                    )
-                  }}
-                >
-                  <Glyph icon={FolderOpenIcon} size={14} />
-                  {t('personalAgent.deliverables.showInFolder', { name: fileManagerName() })}
+    <>
+      {words && (
+        <div className="kpa-reply" data-personal-reply="">
+          <div className="kpa-reply__main">
+            <span className="kpa-reply__label">{reply?.label}</span>
+            <p className="kpa-reply__words">{words}</p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={copyLabel}
+            title={copyLabel}
+            onClick={copyWords}
+          >
+            <Glyph icon={Copy01Icon} size={14} />
+          </Button>
+        </div>
+      )}
+      <div className="kpa-back-foot">
+        {!failed && hasSendBackActions && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button type="button" size="dialog" data-personal-send-back="">
+                  {t('personalAgent.deliverables.sendBack')}
+                  <Glyph icon={ArrowDown01Icon} size={13} />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="start">
+              {(words || summary) && (
+                <DropdownMenuItem onClick={copyWords}>
+                  <Glyph icon={Copy01Icon} size={14} />
+                  {copyLabel}
                 </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-      {!failed && (
-        <Button type="button" variant="outline" size="dialog" onClick={askForChanges}>
-          {t('personalAgent.deliverables.askChanges')}
-        </Button>
-      )}
-      {failed && reassign}
-      <span className="kpa-back-foot__grow" />
-      {!failed && copiedAt !== null && (
-        <span className="kpa-back-foot__sent" role="status">
-          <Glyph icon={Tick02Icon} size={13} />
-          {t('personalAgent.deliverables.copiedAt', { time: clockTime(copiedAt) })}
-        </span>
-      )}
-    </div>
+              )}
+              {(primaryArtifact || primaryFile) && (
+                <DropdownMenuItem
+                  disabled={primaryArtifact ? primaryArtifactOffline : primaryFileOffline}
+                  onClick={openPrimary}
+                >
+                  <Glyph icon={ViewIcon} size={14} />
+                  {t('personalAgent.deliverables.preview')}
+                </DropdownMenuItem>
+              )}
+              {primaryArtifact && !primaryArtifactFolderBlocked && (
+                <DropdownMenuItem
+                  disabled={!primaryArtifactPlan?.canExport}
+                  onClick={exportPrimaryArtifact}
+                >
+                  <Glyph icon={Download04Icon} size={14} />
+                  {t('personalAgent.deliverables.sendBackExport')}
+                </DropdownMenuItem>
+              )}
+              {canRevealFile && primaryFile && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => {
+                      void revealWorkspace(ownerBotId, primaryFile.relativePath).catch(
+                        (err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }),
+                      )
+                    }}
+                  >
+                    <Glyph icon={FolderOpenIcon} size={14} />
+                    {t('personalAgent.deliverables.showInFolder', { name: fileManagerName() })}
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {!failed && (
+          <Button type="button" variant="outline" size="dialog" onClick={askForChanges}>
+            {t('personalAgent.deliverables.askChanges')}
+          </Button>
+        )}
+        {failed && reassign}
+        <span className="kpa-back-foot__grow" />
+        {!failed && copiedAt !== null && (
+          <span className="kpa-back-foot__sent" role="status">
+            <Glyph icon={Tick02Icon} size={13} />
+            {t('personalAgent.deliverables.copiedAt', { time: clockTime(copiedAt) })}
+          </span>
+        )}
+      </div>
+    </>
   )
 }
