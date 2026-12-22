@@ -201,6 +201,30 @@
   --bot-figure-gold: #f5b321;
   /* The deep plum a plush toy's felt shades toward, which keeps its dye rich. */
   --bot-figure-felt-shade: #26142a;
+  --bot-figure-warm: #fff3c4;
+  --bot-figure-paper-2: #efe5da;
+  --bot-figure-spout: #8fb5ff;
+  --bot-figure-beak: #f5b000;
+  /* Declarative Bot avatar rig facial paints (features/bots/bot-rig.tsx). */
+  --bot-rig-white: #ffffff;
+  --bot-rig-screen-ink: #f8fafc;
+  --bot-rig-screen-mouth: #e2e8f0;
+  --bot-rig-ink: #1c2230;
+  --bot-rig-clay-ink: #1e2433;
+  --bot-rig-visor-bg: #1e293b;
+  --bot-rig-scanline: #3b4966;
+  --bot-rig-cyan: #38bdf8;
+  --bot-rig-cyan-deep: #0ea5e9;
+  --bot-rig-green: #4ade80;
+  --bot-rig-green-deep: #16a34a;
+  --bot-rig-orange: #fa5615;
+  --bot-rig-blush: #fb7185;
+  --bot-rig-felt-0: #fffdf6;
+  --bot-rig-felt-1: #f4ecd8;
+  --bot-rig-felt-2: #dfcfaf;
+  --bot-rig-felt-3: #c8b28e;
+  --bot-rig-felt-rim: rgb(255 253 246 / 48%);
+  --bot-rig-felt-shadow: rgb(12 34 30 / 30%);
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */
@@ -335,6 +359,12 @@
   --primary-foreground: #0a59cc;
   /* White on the red of a filled destructive button. */
   --destructive-foreground: #ffffff;
+  /* Destructive button tint: danger ink on a faint danger wash, shared by both button components. */
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: color-mix(in srgb, var(--danger) 8%, transparent);
+  --button-danger-hover-bg: color-mix(in srgb, var(--danger) 12%, transparent);
+  /* Recessed well for ledgers, lists, option rows and code blocks inside dialogs. */
+  --dialog-well: rgb(0 0 0 / 3.5%);
 
   /* On, checked and chosen controls in affectUI's blue: a switch, a check box, a radio, an option
      tile. Each reaches 3:1 on the page; the tint, which follows it, fills a chosen tile. */
@@ -426,6 +456,7 @@
   --brand-codex-2: #7a9dff;
   --brand-codex-3: #3941ff;
   --brand-opencode-frame: #17181c;
+  --brand-openai: #000000;
   /* Cloudflare's orange, on the account's tile in Settings › Sharing. */
   --brand-cloudflare: #f48120;
   --brand-opencode-fill: #e6e5e6;
@@ -991,6 +1022,52 @@
   --swarm-member-pink: rgb(238 62 158 / 78%);
   --swarm-av-bright: #ffffff;
   --swarm-you-ink: #ffffff;
+
+  /* yuyu: the letter New session's pet brings (features/session/letter), a picture of its own. The
+     dark theme only dims its sky and paper. */
+  --letter-glow: rgb(255 176 64 / 55%);
+  --letter-sky: #2a3f8a;
+  --letter-sky-mid: #14204f;
+  --letter-sky-deep: #080e2a;
+  --letter-halo: rgb(255 204 118 / 19%);
+  --letter-on-sky: #fff4de;
+  --letter-shade: #020516;
+  --letter-sheen: rgb(255 255 255 / 38%);
+  --letter-glint: #ffffff;
+  --letter-paper: #fffaf0;
+  --letter-paper-foot: #f6ecd8;
+  --letter-grain: #684e2c;
+  --letter-fold: #1a1206;
+  --letter-ink: #2c2116;
+  --letter-text: #3b2f22;
+  --letter-soft: #6b5a44;
+  --letter-line: rgb(110 80 40 / 18%);
+  --letter-gilt: #a87527;
+  --letter-gilt-deep: #8f6423;
+  --letter-gilt-pale: #e2b765;
+  --letter-gold: #eebc5c;
+  --letter-gold-deep: #d99a37;
+  --letter-gold-pale: #fff3cf;
+  --letter-spark: #ffd37a;
+  --letter-star: #9cc3ff;
+  --letter-star-deep: #5f93ff;
+  --letter-coral: #ffb08a;
+  --letter-coral-deep: #ff7a48;
+  --letter-wax: #e2543d;
+  --letter-wax-deep: #b52c1b;
+  --letter-wax-pale: #ff9a80;
+  --letter-wax-crack: #5c0f07;
+  --letter-ticket: #27408e;
+  --letter-ticket-mid: #13235c;
+  --letter-ticket-deep: #0a153d;
+  --letter-ticket-ink: #ffeec9;
+  --letter-foil-gold: rgb(255 210 110 / 34%);
+  --letter-foil-cyan: rgb(110 230 255 / 30%);
+  --letter-foil-violet: rgb(190 130 255 / 30%);
+  --letter-stamp: #ff8a66;
+  --letter-button: #1b2d6e;
+  --letter-button-hover: #233a8a;
+  --letter-button-ink: #fff4da;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1221,6 +1298,10 @@
     --primary-foreground: #a3c6ff;
     /* On the dark page's lighter red the ink reads, where white falls to 2.4:1. */
     --destructive-foreground: #121213;
+    --button-danger-fg: var(--danger);
+    --button-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+    --button-danger-hover-bg: color-mix(in srgb, var(--danger) 19%, transparent);
+    --dialog-well: rgb(255 255 255 / 4.5%);
 
     --control-on: #5b9aff;
     --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
@@ -1287,6 +1368,7 @@
     --code-danger: #ff7b72;
 
     --brand-opencode-frame: #ffffff;
+    --brand-openai: #ffffff;
     --brand-cloudflare: #f48120;
     --brand-opencode-fill: #5a5858;
     --brand-bob-violet: #bc93fd;
@@ -1636,6 +1718,13 @@
     --swarm-member-pink: rgb(238 62 158 / 78%);
     --swarm-av-bright: #ffffff;
     --swarm-you-ink: #ffffff;
+
+    /* yuyu: the letter New session's pet brings. */
+    --letter-sky: #1f3170;
+    --letter-sky-mid: #0e173d;
+    --letter-sky-deep: #060a1e;
+    --letter-paper: #f7efdf;
+    --letter-paper-foot: #eaddc3;
   }
 }
 
@@ -1865,6 +1954,10 @@
   --primary-foreground: #a3c6ff;
   /* On the dark page's lighter red the ink reads, where white falls to 2.4:1. */
   --destructive-foreground: #121213;
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+  --button-danger-hover-bg: color-mix(in srgb, var(--danger) 19%, transparent);
+  --dialog-well: rgb(255 255 255 / 4.5%);
 
   --control-on: #5b9aff;
   --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
@@ -1931,6 +2024,7 @@
   --code-danger: #ff7b72;
 
   --brand-opencode-frame: #ffffff;
+  --brand-openai: #ffffff;
   --brand-cloudflare: #f48120;
   --brand-opencode-fill: #5a5858;
   --brand-bob-violet: #bc93fd;
@@ -2278,6 +2372,13 @@
   --swarm-member-pink: rgb(238 62 158 / 78%);
   --swarm-av-bright: #ffffff;
   --swarm-you-ink: #ffffff;
+
+  /* yuyu: the letter New session's pet brings. */
+  --letter-sky: #1f3170;
+  --letter-sky-mid: #0e173d;
+  --letter-sky-deep: #060a1e;
+  --letter-paper: #f7efdf;
+  --letter-paper-foot: #eaddc3;
 }
 
 /* themes: an installed theme sets only the tokens a theme file may hold (THEME_TOKENS in
@@ -2476,6 +2577,16 @@
     var(--button-destructive-bg) 88%,
     var(--text-primary)
   );
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: light-dark(
+    color-mix(in srgb, var(--danger) 8%, transparent),
+    color-mix(in srgb, var(--danger) 13%, transparent)
+  );
+  --button-danger-hover-bg: light-dark(
+    color-mix(in srgb, var(--danger) 12%, transparent),
+    color-mix(in srgb, var(--danger) 19%, transparent)
+  );
+  --dialog-well: color-mix(in srgb, var(--fill-ink) 4%, transparent);
   --tab-active-bg: var(--pane-tab-card);
   --subagent-bg: var(--thread-card);
   --subagent-shadow: 0 0 0 var(--hairline) var(--subagent-border), var(--elevation-card);

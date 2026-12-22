@@ -5,7 +5,7 @@
 
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 import { compareVersions } from '../versions'
 import { MODE_OPTION } from './agy-plan'
 import { isValidAgyModelId } from './agy-model'
@@ -21,11 +21,20 @@ export const HELD_MODE = 'default'
  * where a request asks it to start the session's process with it (`SESSION_FLAG_META` there).
  */
 export const SESSION_FLAG_META = 'sh.kettu/session-flag'
+/** Set in `initialize._meta` when the router's `--help` probe failed transiently and will retry. */
+export const SESSION_FLAG_PENDING_META = 'sh.kettu/session-flag-pending'
+/** Notification the session router sends once a deferred `--help` probe completes cleanly. */
+export const ROUTER_CAPABILITIES_NOTIFICATION = '_kettu/router_capabilities'
 
-/** Whether agy offers full access: a version it was checked on, behind a router that found the flag. */
+/**
+ * Whether agy offers full access: a version it was checked on, behind a router that either found
+ * the flag in `--help` or reported a transient `--help` timeout (so later probes can verify it
+ * instead of locking full access off for the entire connection).
+ */
 export function offersFullAccess(version: string | null, meta: unknown): boolean {
   if (version === null || compareVersions(version, FULL_ACCESS_VERSION) < 0) return false
-  const flag = (meta as Record<string, unknown> | null | undefined)?.[SESSION_FLAG_META]
+  const record = meta as Record<string, unknown> | null | undefined
+  const flag = record?.[SESSION_FLAG_META] ?? record?.[SESSION_FLAG_PENDING_META]
   return typeof flag === 'string' && flag !== ''
 }
 
@@ -52,16 +61,15 @@ const AGY_MODE_KEYS: Readonly<Record<string, AgyModeKey>> = {
   'full-access': 'fullAccess',
 }
 
+const modeWords = (key: AgyModeKey) =>
+  named(`antigravity.mode.${key}.name`, `antigravity.mode.${key}.description`)
+
 function localizeModeChoice(
   choice: NonNullable<ConfigOption['choices']>[number],
 ): NonNullable<ConfigOption['choices']>[number] {
   const key = Object.hasOwn(AGY_MODE_KEYS, choice.value) ? AGY_MODE_KEYS[choice.value] : undefined
   if (!key) return choice
-  return {
-    ...choice,
-    name: t(`antigravity.mode.${key}.name`),
-    description: t(`antigravity.mode.${key}.description`),
-  }
+  return { ...choice, ...modeWords(key) }
 }
 
 /**
@@ -84,20 +92,12 @@ export function withAgyModes(
     // Add Kettu-managed Auto when agy omits it (e.g. enterprise accounts or no terminal sandbox).
     if (!choices.some((choice) => choice.value === AUTO_MODE)) {
       const insertAt = choices.findIndex((choice) => choice.value === 'plan')
-      const autoChoice = {
-        value: AUTO_MODE,
-        name: t('antigravity.mode.auto.name'),
-        description: t('antigravity.mode.auto.description'),
-      }
+      const autoChoice = { value: AUTO_MODE, ...modeWords('auto') }
       if (insertAt >= 0) choices.splice(insertAt, 0, autoChoice)
       else choices.push(autoChoice)
     }
     if (includeFull) {
-      choices.push({
-        value: FULL_ACCESS,
-        name: t('antigravity.mode.fullAccess.name'),
-        description: t('antigravity.mode.fullAccess.description'),
-      })
+      choices.push({ value: FULL_ACCESS, ...modeWords('fullAccess') })
     }
     const overrideValue = full ? FULL_ACCESS : managedAuto ? AUTO_MODE : undefined
     const next: ConfigOption = {

@@ -213,6 +213,8 @@ struct RequestCard: View {
       } else {
         RequestCommand(text: PermissionSubject.of(tool, folder: folder))
       }
+      AskedAccessRows(tool: tool)
+        .padding(.top, 8)
       if let reason = tool.description, !reason.isEmpty {
         RequestWhy(text: Text(verbatim: reason))
       }
@@ -601,6 +603,7 @@ struct LastAgentMessageBlock: View {
 /// The command a request would run (`.req-cmd`), as typed, on the code ground.
 struct RequestCommand: View {
   let text: String
+  var lines: Int? = 4
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -609,7 +612,7 @@ struct RequestCommand: View {
       .tracking(-0.27)
       .foregroundStyle(Palette.threadInk)
       .lineSpacing(2)
-      .lineLimit(4)
+      .lineLimit(lines)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 11)
       .padding(.vertical, 9)

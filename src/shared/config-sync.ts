@@ -456,7 +456,13 @@ export type SyncPutResult =
   | { ok: false; reason: 'etag_mismatch'; currentEtag?: string | null }
   | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
   | { ok: false; reason: 'pro_required' }
-  | { ok: false; reason: 'quota_exceeded'; usedBytes?: number; quotaBytes?: number | null }
+  | {
+      ok: false
+      reason: 'quota_exceeded'
+      usedBytes?: number
+      quotaBytes?: number | null
+      message?: string
+    }
   | { ok: false; reason: 'key_mismatch'; serverKeyId: string | null }
   | { ok: false; reason: 'item_too_large' | 'item_limit' | 'store_full' | 'invalid_request' }
 
@@ -814,6 +820,9 @@ export interface ConfigSyncApi {
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
 
+/** Placeholder sync account ID used in local (unauthenticated / cloud-off) mode with self-hosted or plugin backends. */
+export const LOCAL_SYNC_ACCOUNT_ID = '__local__'
+
 /** 官方默认云端密文存储后端 ID。 */
 export const OFFICIAL_SYNC_BACKEND_ID = 'kettu-cloud'
 
@@ -1062,6 +1071,15 @@ export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode
     return state.resumeAfterReset && !state.enabled ? 'resume' : 'active'
   }
   return 'free'
+}
+
+/**
+ * Returns whether Settings should show the live relay push acceleration toggle.
+ * Relay push only accelerates change wake-ups on top of an active sync backend with an
+ * initialized master key, so signed-out and onboarding views must not show it standalone.
+ */
+export function shouldShowSyncRelayPushRow(state: ConfigSyncState | null): boolean {
+  return resolveSyncPageMode(state) === 'active'
 }
 
 /** 推导未登录态下「自选存储后端」行应展示引导还是后端选择器。 */

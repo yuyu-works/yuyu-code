@@ -15,6 +15,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let questionReplyCategory = "question.reply"
   /// 常规会话事件分类（回合完成 / 报错 / Routine 完成）：打开 + 静音此会话。
   public static let sessionCategory = "session.mute"
+  /// Completed Bot deliverable notification category: View artifact + Open + Mute this session.
+  public static let deliverableCategory = "bot.deliverable"
   /// 套餐额度告警分类：直达用量页。
   public static let planLimitCategory = "plan.limit"
 
@@ -23,6 +25,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let denyAction = "deny"
   public static let openAction = "open"
   public static let muteAction = "mute"
+  public static let viewArtifactAction = "view.artifact"
   public static let questionOptionPrefix = "question."
   public static let questionReplyAction = "question.reply"
 
@@ -52,12 +55,25 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var allowsTextReply: Bool?
   /// Optional notification sound scenario override carried from the host (such as `bot` or `subtask`).
   public var soundScenario: YuyuNotificationSoundScenario?
+  /// Bot identifier for Bot completion pushes (`turn-ended`); nil for regular sessions or older hosts.
+  public var botId: String?
+  /// Display name of the Bot that returned deliverables; nil for regular sessions or older hosts.
+  public var botName: String?
+  /// Number of deliverables attached to a completed Bot work request.
+  public var deliverableCount: Int?
+  /// Primary deliverable metadata enabling a direct "View artifact" action from the notification.
+  public var primaryDeliverable: PushDeliverable?
+  /// Optional plan limit level (`"warning"`, `"reached"`, or `"reset"`) carried on `.planLimit` notices.
+  public var limitLevel: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
     requestId: String? = nil, deviceId: String? = nil, allow: String? = nil, deny: String? = nil,
     quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil,
-    soundScenario: YuyuNotificationSoundScenario? = nil
+    soundScenario: YuyuNotificationSoundScenario? = nil,
+    botId: String? = nil, botName: String? = nil, deliverableCount: Int? = nil,
+    primaryDeliverable: PushDeliverable? = nil,
+    limitLevel: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -72,6 +88,11 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.quickOptionIds = quickOptionIds
     self.allowsTextReply = allowsTextReply
     self.soundScenario = soundScenario
+    self.botId = botId
+    self.botName = botName
+    self.deliverableCount = deliverableCount
+    self.primaryDeliverable = primaryDeliverable
+    self.limitLevel = limitLevel
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -106,8 +127,12 @@ public struct PushNotice: Codable, Hashable, Sendable {
           }
         }
       }
-    case .turnEnded: kind = .turnEnded
-    case .error: kind = .error
+    case .turnEnded:
+      kind = .turnEnded
+      requestId = content.facts.requestId
+    case .error:
+      kind = .error
+      requestId = content.facts.requestId
     case .routineEnded: kind = .routineEnded
     case .routinePaused(let agent):
       kind = .routinePaused
@@ -132,11 +157,17 @@ public struct PushNotice: Codable, Hashable, Sendable {
       allowsTextReply = nil
     }
 
+    let detailsVisible = content.title != nil && content.body != nil && !content.facts.redacted
     self.init(
       host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
       agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
       deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply,
-      soundScenario: content.facts.soundScenario)
+      soundScenario: content.facts.soundScenario,
+      botId: content.facts.botId,
+      botName: detailsVisible ? content.facts.botName : nil,
+      deliverableCount: detailsVisible ? content.facts.deliverableCount : nil,
+      primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
+      limitLevel: content.facts.limitLevel)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.
@@ -155,7 +186,15 @@ public struct PushNotice: Codable, Hashable, Sendable {
         return deny == nil ? Self.allowOnlyCategory : Self.permissionCategory
       }
       return deny != nil ? Self.denyOnlyCategory : nil
-    case .turnEnded, .error, .routineEnded:
+    case .turnEnded:
+      guard sessionId != nil else { return nil }
+      if primaryDeliverable?.kind == .artifact,
+        let artifactId = primaryDeliverable?.artifactId, !artifactId.isEmpty
+      {
+        return Self.deliverableCategory
+      }
+      return Self.sessionCategory
+    case .error, .routineEnded:
       return sessionId != nil ? Self.sessionCategory : nil
     case .planLimit:
       return Self.planLimitCategory
@@ -235,7 +274,7 @@ public struct PushPresentation: Hashable, Sendable {
     guard let notice = PushNotice(content) else { return nil }
     let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
 
-    if let rawTitle = content.title, let rawBody = content.body {
+    if let rawTitle = content.title, let rawBody = content.body, !content.facts.redacted {
       self.title = rawTitle
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
       self.body = Self.buildBody(
@@ -269,7 +308,15 @@ public struct PushPresentation: Hashable, Sendable {
     case .permission:
       parts.append(isQuestion ? t("Question") : t("Needs approval"))
     case .turnEnded:
-      if let files = content.facts.changedFiles, files > 0 {
+      if let botName = content.facts.botName, !botName.isEmpty {
+        parts.append(ty("\(botName) returned"))
+        if let count = content.facts.deliverableCount, count > 0 {
+          parts.append(count == 1 ? ty("1 deliverable") : ty("\(count) deliverables"))
+        }
+      } else if let count = content.facts.deliverableCount, count > 0 {
+        parts.append(t("Turn finished"))
+        parts.append(count == 1 ? ty("1 deliverable") : ty("\(count) deliverables"))
+      } else if let files = content.facts.changedFiles, files > 0 {
         parts.append(files == 1 ? t("Turn finished · 1 file") : t("Turn finished · \(files) files"))
       } else {
         parts.append(t("Turn finished"))
@@ -299,7 +346,7 @@ public struct PushPresentation: Hashable, Sendable {
     if !content.hostName.isEmpty {
       parts.append(content.hostName)
     }
-    if let agent = Self.agentDisplayName(notice.agentId) {
+    if notice.botId == nil, let agent = Self.agentDisplayName(notice.agentId) {
       parts.append(agent)
     }
     return parts.joined(separator: " · ")

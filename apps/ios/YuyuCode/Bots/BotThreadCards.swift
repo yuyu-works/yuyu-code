@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Dispatch card inside a Bot's main conversation tracking a local or cross-computer work session.
 /// Merges live updates from `host.botRequests`, surfaces offline-queued and failure details, and
@@ -26,9 +26,9 @@ struct BotDispatchCard: View {
 
   private var status: BotRequestStatus { liveRequest?.status ?? entry.status }
   private var sessionId: String? { liveRequest?.sessionId ?? entry.sessionId }
-  private var summaryText: String? { liveRequest?.summary ?? entry.summary }
+  private var summaryText: String? { liveRequest?.shownSummary ?? entry.summary }
   private var errorText: String? {
-    let live = liveRequest?.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let live = liveRequest?.shownError?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let live, !live.isEmpty { return live }
     let staticErr = entry.error?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let staticErr, !staticErr.isEmpty { return staticErr }
@@ -75,8 +75,9 @@ struct BotDispatchCard: View {
     )
   }
   private var canRetry: Bool {
-    status == .waitingHost || status == .failed
+    isInterrupted || status == .waitingHost || status == .failed
   }
+  private var isInterrupted: Bool { liveRequest?.isInterruptedWaiting == true }
   private var showsActionBar: Bool {
     canOpenSession || canDetachToRegularSession || canRetry
   }
@@ -110,7 +111,7 @@ struct BotDispatchCard: View {
               .lineLimit(2)
               .multilineTextAlignment(.leading)
               .frame(maxWidth: .infinity, alignment: .leading)
-            BotRequestStatusPill(status: status)
+            BotRequestStatusPill(status: status, interrupted: isInterrupted)
           }
 
           Text(verbatim: metaLine)
@@ -184,7 +185,7 @@ struct BotDispatchCard: View {
       if showsActionBar {
         BotChipFlow(spacing: 7) {
           if canOpenSession {
-            if needsApproval {
+            if needsApproval && !isInterrupted {
               Button(action: openWorkSession) {
                 Label("Open session", image: .external)
               }
@@ -212,12 +213,12 @@ struct BotDispatchCard: View {
           }
 
           if canRetry {
-            if status == .waitingHost {
+            if isInterrupted || status == .waitingHost {
               Button(action: retryRequest) {
                 if busyAction == .retry {
                   ProgressView().controlSize(.mini)
                 } else {
-                  Label("Dispatch now", image: .play)
+                  Label(isInterrupted ? "Resume" : "Dispatch now", image: .play)
                 }
               }
               .buttonStyle(.primary(.small))
@@ -298,7 +299,11 @@ struct BotDispatchCard: View {
     }
     if canRetry {
       Button(action: retryRequest) {
-        Label(status == .waitingHost ? "Dispatch now" : "Retry", image: status == .waitingHost ? .play : .refresh)
+        if isInterrupted {
+          Label("Resume", image: .play)
+        } else {
+          Label(status == .waitingHost ? "Dispatch now" : "Retry", image: status == .waitingHost ? .play : .refresh)
+        }
       }
       .disabled(!model.host.state.isConnected || isBusy)
     }
@@ -369,7 +374,15 @@ struct BotHandoffRow: View {
   let model: SessionModel
   @Environment(AppModel.self) private var app
 
+  /// The job, where it was cancelled or expired.
+  private var ended: BotRoutingReceiptCard.JobPresentation? {
+    guard entry.status == .failed else { return nil }
+    let job = BotRoutingReceiptCard.JobPresentation(handoff: entry, model: model)
+    return job.endedEarly ? job : nil
+  }
+
   var body: some View {
+    let ended = ended
     Button {
       app.open(BotRef(hostId: model.host.id, botId: entry.botId))
     } label: {
@@ -395,8 +408,13 @@ struct BotHandoffRow: View {
             if entry.fromBot == true {
               BotMiniTag("Handoff")
             }
-            Text(statusWord)
-              .foregroundStyle(statusColor)
+            if let state = ended?.stateWords {
+              Text(verbatim: state)
+                .foregroundStyle(Palette.ink3)
+            } else {
+              Text(statusWord)
+                .foregroundStyle(statusColor)
+            }
           }
           .lineLimit(1)
           if let title = entry.title, !title.isEmpty {
@@ -405,7 +423,7 @@ struct BotHandoffRow: View {
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
           }
-          if let text = preview, !text.isEmpty {
+          if let text = preview(ended), !text.isEmpty {
             Text(verbatim: text)
               .foregroundStyle(Palette.threadMuted)
               .lineLimit(2)
@@ -431,7 +449,11 @@ struct BotHandoffRow: View {
     .padding(.vertical, 2)
   }
 
-  private var preview: String? {
+  private func preview(_ ended: BotRoutingReceiptCard.JobPresentation?) -> String? {
+    if let ended {
+      let words = BotDeliverableCard.words(entry.summary, failure: ended.failure)
+      return words.failure ?? words.summary ?? entry.prompt
+    }
     if let summary = entry.summary, !summary.isEmpty { return summary }
     return entry.prompt.isEmpty ? nil : entry.prompt
   }

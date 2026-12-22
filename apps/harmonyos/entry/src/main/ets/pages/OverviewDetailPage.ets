@@ -13,6 +13,7 @@
 import {
   agentInboxPreferredImageBlob,
   agentInboxRecommendedOption,
+  asksForAccess,
   batchAllowOnceOption,
   batchDenyOption,
   botDeliveryAvailableActions,
@@ -25,7 +26,9 @@ import {
   isSessionApproval,
   parseArtifactLink,
   parseMarkdown,
+  permissionReasons,
   permissionRiskOf,
+  permissionSubject,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
@@ -46,6 +49,7 @@ import type {
   DiffFile,
   ElicitationFormValue,
   GenUiStateMap,
+  HomeMessagePrimaryResolution,
   OpenRequest,
   PermissionOption,
   PermissionRequest,
@@ -59,6 +63,7 @@ import { stringsFor } from '../theme/Strings';
 import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
+import { AskedAccessRows, showsAskedAccess } from '../components/AskedAccessRows';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { BotChannelReplyCard, BotWorkRequestCard } from '../components/BotThreadCardsV2';
 import { DecisionCompareSheet } from '../components/DecisionCards';
@@ -73,6 +78,7 @@ import {
   buildUnifiedReviewItems,
   reviewItemArtifacts,
   reviewItemFullSessionId,
+  reviewItemIsMonoTitle,
   reviewItemProjectPath,
   reviewItemSubtitle,
   reviewItemTagLabel,
@@ -81,6 +87,7 @@ import {
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { QuestionCard } from '../components/QuestionCard';
+import { permissionOptionLabel } from '../components/RequestCardParts';
 import { RequestDock } from '../components/RequestDock';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -98,10 +105,11 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
 @Component
 export struct OverviewDetailPage {
   @ObjectLink store: AppStore;
+  /** Before `rowId`, which is looked up in it, since ArkUI hands changed props over in this order. */
+  @Prop hostScope: string | null = null;
   /** Key of the active unified review item (`need.id`, `bot-delivery:...`, or `msg:...`). */
   @Prop @Watch('onTargetChanged') rowId: string = '';
   @Prop hostId: string = '';
-  @Prop hostScope: string | null = null;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop embedded: boolean = false;
@@ -118,6 +126,8 @@ export struct OverviewDetailPage {
   onOpenLink?: (url: string) => void;
 
   @State currentKey: string = '';
+  /** The item on screen, if any. It stays until the reader moves on, so no other takes its place under a finger. */
+  @State shown: UnifiedReviewItem[] = [];
   @State selectedOptionId: string = '';
   @State noteText: string = '';
   @State submitting: boolean = false;
@@ -158,13 +168,14 @@ export struct OverviewDetailPage {
     return buildUnifiedReviewItems(this.store, this.hostScope, Date.now());
   }
 
+  /** Where the item on screen is, or -1 once it is answered. A session is listed by its requests once they are read. */
+  private indexIn(items: UnifiedReviewItem[]): number {
+    const key = this.currentKey;
+    return items.findIndex((it: UnifiedReviewItem): boolean => it.key === key || it.key.startsWith(`${key}::`));
+  }
+
   private activeIndexIn(items: UnifiedReviewItem[]): number {
-    if (items.length === 0) return -1;
-    if (this.currentKey.length > 0) {
-      const idx = items.findIndex((it: UnifiedReviewItem): boolean => it.key === this.currentKey);
-      if (idx >= 0) return idx;
-    }
-    return 0;
+    return items.length === 0 ? -1 : Math.max(0, this.indexIn(items));
   }
 
   private activeItemIn(items: UnifiedReviewItem[]): UnifiedReviewItem | undefined {
@@ -177,7 +188,9 @@ export struct OverviewDetailPage {
     this.selectedOptionId = '';
     const items = this.queueItems();
     const item = this.activeItemIn(items);
+    this.shown = item === undefined ? [] : [item];
     if (item === undefined) return;
+    this.currentKey = item.key;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
       if (msg.unread) {
@@ -208,6 +221,20 @@ export struct OverviewDetailPage {
     }
   }
 
+  /** An empty page takes up what came, and the item on screen what has been read of it since. */
+  private followQueue(items: UnifiedReviewItem[]): void {
+    const at = this.indexIn(items);
+    if (this.shown.length === 0) {
+      this.syncDraftForActiveItem();
+    } else if (at >= 0) {
+      this.currentKey = items[at].key;
+      this.shown = [items[at]];
+    }
+    if (this.onSelectKey !== undefined) {
+      this.onSelectKey(this.currentKey);
+    }
+  }
+
   private stepQueue(delta: number, items: UnifiedReviewItem[]): void {
     if (items.length <= 1) return;
     const idx = this.activeIndexIn(items);
@@ -228,7 +255,10 @@ export struct OverviewDetailPage {
       this.selectedOptionId = '';
       if (!this.embedded) {
         this.onBack();
-      } else if (this.onSelectKey !== undefined) {
+        return;
+      }
+      this.shown = [];
+      if (this.onSelectKey !== undefined) {
         this.onSelectKey('');
       }
       return;
@@ -268,13 +298,28 @@ export struct OverviewDetailPage {
     return undefined;
   }
 
+  /** Names the item and what it asks now: a builder keeps what it was first given until this changes. */
+  private shownKey(item: UnifiedReviewItem): string {
+    const request = item.needItem !== undefined ? this.activeRequestOf(item.needItem) : undefined;
+    const delivery = item.botRequest?.delivery;
+    return `${item.key}\n${request?.id ?? ''}${delivery !== undefined ? JSON.stringify(delivery) : ''}`;
+  }
+
   private inlineDiffOf(item: UnifiedReviewItem): DiffFile | undefined {
     if (item.kind !== 'blocking' || item.needItem === undefined) return undefined;
-    const perm = this.activeRequestOf(item.needItem)?.entry?.permission;
+    const req = this.activeRequestOf(item.needItem);
+    const perm = (req?.asks ?? req)?.entry?.permission;
     if (perm === undefined) return undefined;
     if (perm.diff !== undefined) return perm.diff;
     if (perm.diffs !== undefined && perm.diffs.length > 0) return perm.diffs[0];
     return undefined;
+  }
+
+  private artifactsLabel(artifacts: AgentInboxArtifact[]): string {
+    const s = overviewStrings(this.lang);
+    return artifacts.length === 1
+      ? s.ctxArtifact.replace('{title}', artifacts[0].title)
+      : fmtOverviewCount(s.ctxArtifacts, artifacts.length);
   }
 
   private lastAgentMsgOf(item: UnifiedReviewItem): string {
@@ -340,7 +385,7 @@ export struct OverviewDetailPage {
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       const answerLabel = option.label.length > 0
-        ? option.label
+        ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
       this.store.recordOverviewResolved({
         key: item.key,
@@ -555,12 +600,25 @@ export struct OverviewDetailPage {
     this.advanceAfterResolve(item.key);
   }
 
-  private handlePrimaryInboxSubmit(item: UnifiedReviewItem, msg: AgentInboxItem): void {
-    const s = overviewStrings(this.lang);
-    const res = resolveHomeMessagePrimary(msg, {
+  /** What the main button sends with the option and the note as they are now. */
+  private primaryAnswer(msg: AgentInboxItem): HomeMessagePrimaryResolution {
+    return resolveHomeMessagePrimary(msg, {
       option: this.selectedOptionId.length > 0 ? this.selectedOptionId : undefined,
       text: this.noteText,
     });
+  }
+
+  private primaryLabel(msg: AgentInboxItem): string {
+    const s = overviewStrings(this.lang);
+    const action = this.primaryAnswer(msg).action;
+    if (action === 'archive') return s.detailArchive;
+    if (action === 'approve') return s.detailApprove;
+    return action === 'keep_default' ? s.detailKeepDefault : s.detailSend;
+  }
+
+  private handlePrimaryInboxSubmit(item: UnifiedReviewItem, msg: AgentInboxItem): void {
+    const s = overviewStrings(this.lang);
+    const res = this.primaryAnswer(msg);
     if (!res.ready || res.answer === null) {
       this.store.showToast(res.nudge === 'write_answer' ? s.detailNudgeWriteAnswer : s.detailNudgePickOption);
       return;
@@ -606,36 +664,41 @@ export struct OverviewDetailPage {
   }
 
   build() {
-    this.PageRoot(this.queueItems());
+    this.PageRoot();
   }
 
   @Builder
-  private PageRoot(items: UnifiedReviewItem[]) {
+  private PageRoot() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         // Top bar with queue progress counter & up/down steppers
-        this.DetailTopBar(items);
+        ForEach([this.queueItems()], (items: UnifiedReviewItem[]) => {
+          this.DetailTopBar(items);
+        }, (items: UnifiedReviewItem[]): string => items.map((it: UnifiedReviewItem): string => this.shownKey(it)).join('\n'));
 
-        if (this.activeItemIn(items) === undefined) {
+        if (this.shown.length === 0) {
           this.EmptyStage();
-        } else {
-          this.DetailStageScroll(this.activeItemIn(items)!);
         }
+        ForEach(this.shown, (item: UnifiedReviewItem) => {
+          this.DetailStageScroll(item);
+        }, (item: UnifiedReviewItem): string => this.shownKey(item));
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette.app);
 
       // Sticky bottom unified action dock (for plain permission, plan, bot delivery, and agentInbox)
-      if (this.activeItemIn(items) !== undefined && this.showsUnifiedBottomDock(this.activeItemIn(items)!)) {
-        this.StickyActionDock(this.activeItemIn(items)!);
-      }
+      ForEach(this.shown, (item: UnifiedReviewItem) => {
+        if (this.showsUnifiedBottomDock(item)) {
+          this.StickyActionDock(item);
+        }
+      }, (item: UnifiedReviewItem): string => this.shownKey(item));
 
       // Half-screen native bindSheet context preview (`Changes diff` / `Artifacts` / `Recent thread`)
       Column()
         .width(0)
         .height(0)
-        .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(this.activeItemIn(items)), {
+        .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(this.shown[0]), {
           height: SheetSize.MEDIUM,
           dragBar: true,
           backgroundColor: this.palette.card,
@@ -751,9 +814,9 @@ export struct OverviewDetailPage {
 
       Blank();
 
-      if (this.activeItemIn(items) !== undefined) {
+      if (this.shown.length > 0) {
         Row({ space: 4 }) {
-          Text(this.openSourceLabel(this.activeItemIn(items)!))
+          Text(this.openSourceLabel(this.shown[0]))
             .fontSize(scaledFont(12.5, this.textStep()))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
@@ -762,7 +825,7 @@ export struct OverviewDetailPage {
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(999)
         .backgroundColor(this.palette.controlTint)
-        .onClick((): void => this.openItemSource(this.activeItemIn(items)!));
+        .onClick((): void => this.openItemSource(this.shown[0]));
       }
     }
     .width('100%')
@@ -774,7 +837,9 @@ export struct OverviewDetailPage {
     })
     .backgroundColor(this.palette.app)
     .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    // Drawn anew when the queue changes.
+    .onAppear((): void => this.followQueue(items));
   }
 
   @Builder
@@ -894,7 +959,10 @@ export struct OverviewDetailPage {
           .fontSize(scaledFont(19, this.textStep()))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
-          .lineHeight(scaledFont(25, this.textStep()));
+          .lineHeight(scaledFont(25, this.textStep()))
+          // A command is whole below, with its own line breaks.
+          .maxLines(reviewItemIsMonoTitle(item, this.lang) ? 3 : 500)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
       }
 
       if (reviewItemSubtitle(item, this.store.hosts.length > 1).length > 0) {
@@ -909,11 +977,6 @@ export struct OverviewDetailPage {
 
   @Builder
   private ContextChipsRow(item: UnifiedReviewItem) {
-    this.ContextChipsContent(item, reviewItemArtifacts(item, this.store));
-  }
-
-  @Builder
-  private ContextChipsContent(item: UnifiedReviewItem, artifacts: AgentInboxArtifact[]) {
     Scroll() {
       Row({ space: 8 }) {
         // Diff chip
@@ -937,14 +1000,10 @@ export struct OverviewDetailPage {
         }
 
         // Artifacts chip
-        if (artifacts.length > 0) {
+        if (reviewItemArtifacts(item, this.store).length > 0) {
           Row({ space: 5 }) {
             YuyuIcon({ icon: 'doc', iconSize: 13, tint: this.palette.control });
-            Text(
-              artifacts.length === 1
-                ? overviewStrings(this.lang).ctxArtifact.replace('{title}', artifacts[0].title)
-                : fmtOverviewCount(overviewStrings(this.lang).ctxArtifacts, artifacts.length)
-            )
+            Text(this.artifactsLabel(reviewItemArtifacts(item, this.store)))
               .fontSize(scaledFont(12.5, this.textStep()))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.control)
@@ -1087,13 +1146,16 @@ export struct OverviewDetailPage {
         lang: this.lang,
         onAnswered: (): void => this.advanceAfterResolve(item.key),
       });
-    } else if (req !== undefined && req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined) {
+    } else if (req !== undefined && req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined &&
+      need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
         hostId: need.hostId,
+        sessionId: need.sessionId,
         entry: req.entry.botWorkRequest,
         palette: this.palette,
         lang: this.lang,
+        isDark: this.isDark,
         onOpenSession: (fid: string): void => this.onOpenSession(fid),
         onAnswered: (): void => this.advanceAfterResolve(item.key),
       });
@@ -1137,6 +1199,70 @@ export struct OverviewDetailPage {
   }
 
   @Builder
+  private LastAgentMessage(item: UnifiedReviewItem) {
+    if (this.lastAgentMsgOf(item).length > 0) {
+      if (containsArtifactLink(this.lastAgentMsgOf(item))) {
+        MarkdownText({
+          blocks: parseMarkdown(this.lastAgentMsgOf(item)),
+          palette: this.palette,
+          language: this.lang,
+          textSizeIndex: this.textStep(),
+          isDark: this.isDark,
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
+          },
+        });
+      } else {
+        Text(this.lastAgentMsgOf(item))
+          .fontSize(scaledFont(14, this.textStep()))
+          .lineHeight(scaledFont(20.5, this.textStep()))
+          .fontColor(this.palette.prose);
+      }
+    }
+  }
+
+  @Builder
+  private PermissionFacts(need: NeedItem, perm: PermissionRequest) {
+    // Command / target facts
+    Column({ space: 8 }) {
+      if (perm.toolKind === 'execute') {
+        Text(permissionSubject(perm, need.folder, this.lang))
+          .fontSize(scaledFont(12.5, this.textStep()))
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink)
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.palette.codeBlock)
+          .borderRadius(10)
+          .border({ width: 0.5, color: this.palette.lineSubtle });
+      } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
+      }
+      if (need.folder.length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
+      }
+      ForEach(permissionReasons(perm, need.folder), (reason: string) => {
+        Text(reason.trim())
+          .fontSize(scaledFont(13.5, this.textStep()))
+          .lineHeight(scaledFont(19.5, this.textStep()))
+          .fontColor(this.palette.ink2);
+      }, (reason: string): string => reason);
+      if (showsAskedAccess(perm, this.lang)) {
+        AskedAccessRows({
+          permission: perm,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.textStep(),
+        });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
   private PlainPermissionBody(item: UnifiedReviewItem, need: NeedItem, perm: PermissionRequest) {
     Column({ space: 14 }) {
       if (permissionRiskOf(perm) === 'destructive') {
@@ -1163,47 +1289,14 @@ export struct OverviewDetailPage {
         .alignItems(VerticalAlign.Top);
       }
 
-      if (this.lastAgentMsgOf(item).length > 0) {
-        if (containsArtifactLink(this.lastAgentMsgOf(item))) {
-          MarkdownText({
-            blocks: parseMarkdown(this.lastAgentMsgOf(item)),
-            palette: this.palette,
-            language: this.lang,
-            textSizeIndex: this.textStep(),
-            isDark: this.isDark,
-            onOpenArtifactLink: (rawUrl: string): void => {
-              if (this.onOpenArtifactLink !== undefined) {
-                this.onOpenArtifactLink(rawUrl, item.hostId);
-              }
-            },
-          });
-        } else {
-          Text(this.lastAgentMsgOf(item))
-            .fontSize(scaledFont(14, this.textStep()))
-            .lineHeight(scaledFont(20.5, this.textStep()))
-            .fontColor(this.palette.prose);
-        }
+      if (asksForAccess(perm) || perm.toolKind === 'execute') {
+        // The answers stay in view below, so what they would allow comes before a long message.
+        this.PermissionFacts(need, perm);
+        this.LastAgentMessage(item);
+      } else {
+        this.LastAgentMessage(item);
+        this.PermissionFacts(need, perm);
       }
-
-      // Command / target facts
-      Column({ space: 8 }) {
-        if (perm.command !== undefined && perm.command.trim().length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactCommand, perm.command.trim(), true);
-        } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
-        }
-        if (need.folder.length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
-        }
-        if (perm.reason !== undefined && perm.reason.trim().length > 0) {
-          Text(perm.reason.trim())
-            .fontSize(scaledFont(13.5, this.textStep()))
-            .lineHeight(scaledFont(19.5, this.textStep()))
-            .fontColor(this.palette.ink2);
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start);
 
       if (perm.diff !== undefined) {
         DiffBlock({
@@ -1831,24 +1924,6 @@ export struct OverviewDetailPage {
 
   @Builder
   private AgentInboxDockButtons(item: UnifiedReviewItem, msg: AgentInboxItem) {
-    this.AgentInboxButtonsInner(
-      item,
-      msg,
-      resolveHomeMessagePrimary(msg, {
-        option: this.selectedOptionId.length > 0 ? this.selectedOptionId : undefined,
-        text: this.noteText,
-      }).action,
-      homeMessageViewModeOf(msg),
-    );
-  }
-
-  @Builder
-  private AgentInboxButtonsInner(
-    item: UnifiedReviewItem,
-    msg: AgentInboxItem,
-    primaryAction: string,
-    viewMode: string,
-  ) {
     Row({ space: 8 }) {
       Text(overviewStrings(this.lang).detailLater)
         .fontSize(scaledFont(13, this.textStep()))
@@ -1860,7 +1935,7 @@ export struct OverviewDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => { void this.deferActiveItem(item); });
 
-      if (viewMode === 'approval' || msg.kind === 'failed') {
+      if (homeMessageViewModeOf(msg) === 'approval' || msg.kind === 'failed') {
         Text(msg.kind === 'failed' ? overviewStrings(this.lang).detailArchive : overviewStrings(this.lang).detailDecline)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
@@ -1874,15 +1949,7 @@ export struct OverviewDetailPage {
           });
       }
 
-      Text(
-        primaryAction === 'archive'
-          ? overviewStrings(this.lang).detailArchive
-          : (primaryAction === 'approve'
-            ? overviewStrings(this.lang).detailApprove
-            : (primaryAction === 'keep_default'
-              ? overviewStrings(this.lang).detailKeepDefault
-              : overviewStrings(this.lang).detailSend))
-      )
+      Text(this.primaryLabel(msg))
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(FontWeight.Medium)
         .fontColor('#FFFFFF')

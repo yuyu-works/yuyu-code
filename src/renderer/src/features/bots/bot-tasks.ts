@@ -1,5 +1,6 @@
 // What a Bot's Tasks view lists, worked out from its stored requests.
 
+import type { TFunction } from 'i18next'
 import {
   botDeliveryMerged,
   botDeliveryPr,
@@ -9,15 +10,24 @@ import {
   type BotDeliveryStuck,
 } from '@shared/bot-delivery'
 import {
+  matchesBotWorkRecordQuery,
+  resolveBotRequestSource as resolveSharedBotRequestSource,
+  type BotRequestSourceLookup,
+  type BotRequestSourceTranslator,
+  type ResolvedBotRequestSource,
+} from '@shared/bot-work-source'
+import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_TERMINAL_STATUSES,
   compareBotQueue,
   groupBotAttempts,
+  holdsBotSlot,
   isBotRequestAwaitingApproval,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
+import { hostWords } from '@renderer/lib/host-words'
 
 /** How far back the done list reaches. */
 export const BOT_DONE_DAYS = 7
@@ -43,6 +53,14 @@ export function isInterruptedWaitingRequest(request: BotRequest): boolean {
     !request.waitingTitle &&
     request.waitingUserSince === undefined &&
     request.askedAt === undefined
+  )
+}
+
+/** Work that waits for the user with nothing left to answer, since a restart took its card. */
+export function isCutOffRequest(request: BotRequest): boolean {
+  return (
+    isInterruptedWaitingRequest(request) ||
+    (request.status === 'approval_timeout' && !request.escalatedEntryId)
   )
 }
 
@@ -180,11 +198,12 @@ export function botNotDoneBuckets(
     .slice(0, maxBuckets)
 }
 
-/** Collapses a raw error string into a single compact line suitable for list rows. */
-export function botErrorOneLine(error: string | null | undefined): string | null {
-  if (!error) return null
-  const flat = error.replace(/\s+/g, ' ').trim()
-  return flat.length > 0 ? flat : null
+/** Collapses a request's error into a single compact line suitable for list rows. */
+export function botErrorOneLine(
+  request: Pick<BotRequest, 'error' | 'errorCode' | 'errorParams'>,
+): string | null {
+  const error = hostWords(request.error, request.errorCode, request.errorParams)
+  return error?.replace(/\s+/g, ' ').trim() || null
 }
 
 /**
@@ -310,6 +329,26 @@ export function approvalMinutesLeft(request: BotRequest, now: number): number | 
   return Math.max(0, Math.ceil(left / 60_000))
 }
 
+/** How many of its Bot's jobs go before a queued one: those at work and those ahead in line. */
+export function jobsAhead(request: BotRequest, requests: Iterable<BotRequest>): number {
+  let ahead = 0
+  for (const other of requests) {
+    if (other.botId !== request.botId || other.id === request.id) continue
+    if (other.archivedAt !== null || other.supersededBy || other.reassignedTo) continue
+    const first =
+      other.status === 'queued' &&
+      (compareBotQueue(other, request) || other.id.localeCompare(request.id)) < 0
+    if (first || holdsBotSlot(other)) ahead++
+  }
+  return ahead
+}
+
+/** When work waiting for its computer expires; null when it waits for none. */
+export function hostWaitEnds(request: BotRequest): number | null {
+  if (request.status !== 'waiting_host' || request.waitingSince === undefined) return null
+  return request.waitingSince + HOST_WAIT_MS
+}
+
 /** Hours until work that gave its slot up expires, or work waiting for its computer does. */
 export function expiryHoursLeft(request: BotRequest, now: number): number | null {
   const since =
@@ -320,7 +359,8 @@ export function expiryHoursLeft(request: BotRequest, now: number): number | null
         : undefined
   if (since === undefined) return null
   const span = request.status === 'waiting_host' ? HOST_WAIT_MS : BOT_APPROVAL_EXPIRE_MS
-  return Math.max(0, Math.ceil((since + span - now) / 3_600_000))
+  // The page's clock ticks by the minute, so a wait that just began may start after it.
+  return Math.max(0, Math.ceil((since + span - Math.max(now, since)) / 3_600_000))
 }
 
 /** Where a delivered change stands, for the outcome a row shows. */
@@ -340,8 +380,10 @@ export function botDeliveryOutcome(
   const pr = botDeliveryPr(delivery)
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
+  if (delivery.passedAt !== undefined) return null
   if (botDeliveryWaits(delivery)) return { kind: 'choose', stuck: botDeliveryStuck(delivery) }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
+  if (steps.length === 0) return null
   // A rule that stops before merging leaves the merge to the user.
   if (!steps.some((step) => step.kind === 'merge') && !steps.some((s) => s.state === 'running')) {
     return { kind: 'waitsMerge', pr }
@@ -433,6 +475,34 @@ export function botLastLikeRun(
   return last
 }
 
+export type { BotRequestSourceLookup, ResolvedBotRequestSource }
+
+export interface BotWorkRecordSearchOptions extends BotRequestSourceLookup {
+  t?: TFunction<'bots'>
+}
+
+function sourceTranslator(
+  t: TFunction<'bots'> | undefined,
+): BotRequestSourceTranslator | undefined {
+  if (!t) return undefined
+  return (key, params) => t(key, params)
+}
+
+/**
+ * Resolves a request's historical origin name, display label, and searchable terms in one place so
+ * the work record list, task detail "From" row, and work record search stay strictly consistent.
+ */
+export function resolveBotRequestSource(
+  request: Pick<BotRequest, 'source'>,
+  lookup?: BotRequestSourceLookup,
+  options?: { t?: TFunction<'bots'>; variant?: 'record' | 'detail' },
+): ResolvedBotRequestSource {
+  return resolveSharedBotRequestSource(request, lookup, {
+    translate: sourceTranslator(options?.t),
+    variant: options?.variant,
+  })
+}
+
 /**
  * The work record: every job the Bot took, archived ones too, each task once as its latest
  * attempt, by the day it came in, newest first.
@@ -440,25 +510,15 @@ export function botLastLikeRun(
 export function botWorkRecord(
   requests: readonly BotRequest[],
   filter: BotRecordFilter,
+  options?: BotWorkRecordSearchOptions,
 ): BotRecordDay[] {
   const { rows } = groupBotAttempts(requests)
-  const words = filter.query.trim().toLowerCase()
+  const translate = sourceTranslator(options?.t)
   const byDay = new Map<number, BotRequest[]>()
   for (const request of rows) {
     if (filter.source !== 'all' && botRecordSource(request) !== filter.source) continue
     if (filter.result !== 'all' && botRecordResult(request) !== filter.result) continue
-    if (words) {
-      const text = [
-        request.title,
-        request.projectName,
-        request.source.channelTitle,
-        request.source.senderLabel,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      if (!text.includes(words)) continue
-    }
+    if (!matchesBotWorkRecordQuery(request, filter.query, options, { translate })) continue
     const day = startOfDay(request.createdAt)
     const list = byDay.get(day)
     if (list) list.push(request)

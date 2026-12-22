@@ -7,9 +7,12 @@ import type { TestFixtures } from '../../../packages/plugin-api/testing'
 import {
   missingPermission,
   optionalPermission,
+  SecretAnswer,
   type PluginApiCall,
+  type PluginInvocationContext,
 } from '../../agent-host/plugin-runtime/call'
 import { PluginFiles } from '../../agent-host/plugin-runtime/files'
+import { jobCalls } from '../../agent-host/plugin-runtime/jobs-api'
 import {
   FETCH_RESPONSE_BYTES,
   networkDownload,
@@ -18,6 +21,7 @@ import {
   type HttpTransport,
 } from '../../agent-host/plugin-runtime/network'
 import { ownCalls } from '../../agent-host/plugin-runtime/own-api'
+import { profileCalls } from '../../agent-host/plugin-runtime/profiles-api'
 import {
   isAnyPluginStartMode,
   parseSessionStartOptions,
@@ -28,6 +32,7 @@ import type { PluginStorage } from '../../agent-host/plugin-runtime/storage'
 import { yuyuCalls } from '../../agent-host/plugin-runtime/yuyu-api'
 import type { PluginManifest } from '../../agent-host/plugins/manifest'
 import { HOST_FUNCTIONS } from '../host-functions'
+import { TestJobs, type TestJobsDeps } from './jobs'
 
 export type { TestFixtures }
 
@@ -50,6 +55,7 @@ export function fixtureCalls(
   fixtures: TestFixtures,
   storage: PluginStorage,
   stats: TestStats,
+  run: Pick<TestJobsDeps, 'pluginId' | 'timeline' | 'dir' | 'deliver'>,
 ) {
   const files = new PluginFiles({ now: () => fixtures.now ?? Date.now() })
   const permissions = [
@@ -155,12 +161,39 @@ export function fixtureCalls(
       setStatus: () => {},
     }),
   }
-  if (!fixtures.legacy)
-    Object.assign(api, yuyuCalls([...Object.keys(HOST_FUNCTIONS), ...Object.keys(api)]))
+  const { platform } = manifest
+  const desktop = fixtures.desktop !== false
+  const jobs =
+    platform && desktop && !fixtures.legacy
+      ? new TestJobs({ ...run, title: manifest.name, platform, permissions, fixtures, stats })
+      : undefined
+  if (!fixtures.legacy) {
+    Object.assign(api, profileCalls(jobs?.profiles), jobCalls(jobs?.calls), {
+      'yuyu.pages.invalidate': {
+        permission: 'yuyu.pages',
+        run: (_, [input]) => {
+          if (!platform?.pages.some(({ id }) => id === Object(input).page))
+            throw new PluginCallError('invalid_params', 'page is not a page of the plugin')
+          return { queued: true }
+        },
+      },
+    } satisfies Record<string, PluginApiCall>)
+    const names = [...Object.keys(HOST_FUNCTIONS), ...Object.keys(api)]
+    Object.assign(
+      api,
+      yuyuCalls(names, undefined, () => desktop),
+    )
+  }
   return {
     files,
     answers,
-    async invoke(pluginId: string, name: string, args: unknown[]) {
+    jobs,
+    async invoke(
+      pluginId: string,
+      name: string,
+      args: unknown[],
+      invocation?: PluginInvocationContext,
+    ) {
       const start = performance.now()
       stats.calls++
       try {
@@ -177,7 +210,11 @@ export function fixtureCalls(
         }
         if (missingPermission(call.permission, permissions))
           throw new PluginCallError('permission_denied', 'Missing permission')
-        return await call.run({ pluginId, permissions }, args)
+        const answer = await call.run(
+          { pluginId, permissions, ...(invocation && { invocation }) },
+          args,
+        )
+        return answer instanceof SecretAnswer ? answer.result : answer
       } catch (error) {
         stats.denied++
         stats.lastError = error instanceof PluginCallError ? error.code : 'failed'

@@ -12,13 +12,14 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { AttachmentBytes } from '@shared/agent-host'
 import { mediaKindOfName, type CarriedMedia } from '@shared/media'
 import { Dialog, DialogPortal, DialogTitle } from '@renderer/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { isLocallyOpenablePath } from '@renderer/features/files/wsl-local'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { bytes as formatBytes, fileUrlPath, relativePath } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   fileManagerName,
   formatShortcut,
@@ -29,6 +30,7 @@ import {
 } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
+import { readPluginJobImage } from '@renderer/stores/plugin-jobs'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   closedViewer,
@@ -39,11 +41,17 @@ import {
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { BackgroundDots } from '../turn-dots'
 import { base64Bytes } from './carried'
-import { openMedia, subscribeMedia, type OpenMediaOptions } from './grants'
+import { openMedia, peekMedia, subscribeMedia, type OpenMediaOptions } from './grants'
 import { handleZoomKeys, type PictureControls } from './picture-zoom'
 import { showFileAction } from './show-file'
 import { placeOf } from './viewer-motion'
-import { draftItems, threadItems, type ViewerItem } from './viewer-items'
+import {
+  draftItems,
+  threadItems,
+  viewerProbeOrder,
+  type ViewerItem,
+  type ViewerSource,
+} from './viewer-items'
 import { StageItem, type ItemView, type Shown } from './viewer-stage'
 import { ZoomControls } from './zoom-controls'
 import type { Size } from './zoom'
@@ -71,6 +79,8 @@ const MAIN_DECODES = new Set(['image/png', 'image/jpeg'])
 const ACTION_DONE_MS = 1800
 const COPY_BUSY_DELAY_MS = 120
 const NOTICE_DONE_MS = 2500
+/** Caps background viewer probing so long remote threads stay well below host stream limits. */
+const MAX_VIEWER_PROBE_CONCURRENCY = 4
 
 function isSvgMimeType(mimeType: string): boolean {
   return (mimeType.split(';')[0] ?? '').trim().toLowerCase() === 'image/svg+xml'
@@ -183,6 +193,21 @@ async function fileSource(
   return sourceFromResult(await openMedia(projectPath, path, sessionId, options))
 }
 
+/** A picture the host holds the bytes of, rather than a file. */
+type HeldSource = Extract<ViewerSource, { kind: 'attachment' | 'stored' | 'job' }>
+
+const isHeld = (source: ViewerSource): source is HeldSource =>
+  source.kind === 'attachment' || source.kind === 'stored' || source.kind === 'job'
+
+function readHeld(source: HeldSource, sessionId: string | null): Promise<AttachmentBytes> {
+  if (source.kind === 'job') return readPluginJobImage(source.pluginId, source.job, source.index)
+  const hash = source.kind === 'stored' ? source.hash : source.attachment.blob
+  if (hash && sessionId) return host('sessions.blob', { sessionId, hash })
+  return source.kind === 'attachment'
+    ? host('attachments.read', { id: source.attachment.id })
+    : Promise.reject(new Error('The picture has no session to read it from'))
+}
+
 /**
  * The viewer over the window: the bar with the item's name and what is done with its file, and the
  * stage with the item and, under it, the steps and the zoom. It holds the session's images and
@@ -196,7 +221,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   )
   const draft = useAttachmentsStore(selectDraft(request.draft ?? ''))
   const all = useMemo(() => {
-    const items = [
+    const items = request.items ?? [
       ...(thread ? threadItems(thread, request.projectPath) : []),
       ...(request.draft ? draftItems(request.draft, draft) : []),
     ]
@@ -204,6 +229,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   }, [thread, draft, request])
 
   const [sources, setSources] = useState(() => new Map<string, Source>())
+  const mounted = useRef(true)
   const asked = useRef(new Set<string>())
   const retried = useRef(new Set<string>())
   const urls = useRef<string[]>([])
@@ -258,20 +284,65 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   const item = shown[index] ?? currentAt
   const source = sourceOf(item)
 
-  // Every file the thread names asks for its grant, so the count leaves out what cannot show.
-  // The item currently opened revalidates against disk so edits made in place show immediately.
+  // Every file the thread names asks for its grant so the count leaves out what cannot show,
+  // starting with the opened item and probing outward with bounded concurrency so large remote
+  // threads never saturate the host's media read limit.
   useEffect(() => {
-    for (const each of all) {
+    let cancelled = false
+    const ordered = viewerProbeOrder(all, request.item.key)
+    const queue: ViewerItem[] = []
+    const { projectPath, sessionId } = request
+
+    for (const each of ordered) {
       if (each.source.kind !== 'file' || asked.current.has(each.key)) continue
-      asked.current.add(each.key)
-      fileSource(
-        each.source.path,
-        request,
-        each.key === request.item.key ? { revalidate: true } : false,
-      ).then(
-        (found) => setSource(each.key, found),
-        (error: unknown) => setSource(each.key, { state: 'failed', message: errorMessage(error) }),
-      )
+      if (each.key === request.item.key) {
+        asked.current.add(each.key)
+        void fileSource(each.source.path, request, { revalidate: true, priority: 'high' }).then(
+          (found) => {
+            if (mounted.current) setSource(each.key, found)
+          },
+          (error: unknown) => {
+            if (mounted.current) {
+              setSource(each.key, { state: 'failed', message: errorMessage(error) })
+            }
+          },
+        )
+        continue
+      }
+      if (projectPath && sessionId) {
+        const cached = peekMedia(projectPath, each.source.path, sessionId)
+        if (cached) {
+          asked.current.add(each.key)
+          setSource(each.key, sourceFromResult(cached))
+          continue
+        }
+      }
+      queue.push(each)
+    }
+
+    if (queue.length === 0) return
+
+    let cursor = 0
+    const worker = async () => {
+      while (!cancelled && cursor < queue.length) {
+        const next = queue[cursor++]!
+        if (next.source.kind !== 'file' || asked.current.has(next.key)) continue
+        asked.current.add(next.key)
+        try {
+          const found = await fileSource(next.source.path, request, false)
+          if (mounted.current) setSource(next.key, found)
+        } catch (error: unknown) {
+          if (mounted.current) {
+            setSource(next.key, { state: 'failed', message: errorMessage(error) })
+          }
+        }
+      }
+    }
+    const workers = Math.min(MAX_VIEWER_PROBE_CONCURRENCY, queue.length)
+    for (let i = 0; i < workers; i++) void worker()
+
+    return () => {
+      cancelled = true
     }
   }, [all, request, setSource])
 
@@ -301,7 +372,20 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
       applySource(sourceFromResult(result))
     })
     if (stepped) {
-      void fileSource(currentFilePath, request, { revalidate: true }).then(applySource, () => {})
+      void fileSource(currentFilePath, request, { revalidate: true, priority: 'high' }).then(
+        applySource,
+        (error: unknown) => {
+          if (!active) return
+          setSources((map) =>
+            map.has(currentItemKey)
+              ? map
+              : new Map(map).set(currentItemKey, {
+                  state: 'failed',
+                  message: errorMessage(error),
+                }),
+          )
+        },
+      )
     }
     return () => {
       active = false
@@ -309,22 +393,12 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     }
   }, [currentItemKey, currentFilePath, request, setSource, stepped])
 
-  // An attachment's bytes, and a stored picture's, are read as it comes near: the item shown and
-  // those beside it.
+  // A held picture's bytes are read as it comes near: the item shown and those beside it.
   useEffect(() => {
     for (const each of [shown[index], shown[index + 1], shown[index - 1]]) {
-      if (!each || asked.current.has(each.key)) continue
-      const { source } = each
-      if (source.kind !== 'attachment' && source.kind !== 'stored') continue
+      if (!each || asked.current.has(each.key) || !isHeld(each.source)) continue
       asked.current.add(each.key)
-      const hash = source.kind === 'stored' ? source.hash : source.attachment.blob
-      const read =
-        hash && request.sessionId
-          ? host('sessions.blob', { sessionId: request.sessionId, hash })
-          : source.kind === 'attachment'
-            ? host('attachments.read', { id: source.attachment.id })
-            : Promise.reject(new Error('The picture has no session to read it from'))
-      read.then(
+      readHeld(each.source, request.sessionId).then(
         ({ mimeType, bytes }) => {
           const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }))
           urls.current.push(url)
@@ -431,7 +505,6 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   const saveRunning = useRef(false)
   const saveSeq = useRef(0)
   const savedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -607,8 +680,8 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     if (!path) return null
     const { projectPath } = request
     const inFiles = !!projectPath && relativePath(path, projectPath) !== path
-    // Neither a browser nor this computer has a file manager of another host's.
-    if (!inFiles && (isWeb || (!!projectPath && hostOfPath(projectPath) !== null))) return null
+    // Neither a browser nor this computer has a file manager of another host's (except local WSL 2 on Windows).
+    if (!inFiles && (isWeb || (!!projectPath && !isLocallyOpenablePath(projectPath)))) return null
     return {
       inFiles,
       show: () => openAttachmentPath({ type: 'file', uri }, projectPath),
@@ -669,9 +742,13 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     const key = item.key
     if (item.source.kind === 'file' && message === null && !retried.current.has(key)) {
       retried.current.add(key)
-      fileSource(item.source.path, request, true).then(
-        (found) => setSource(key, found),
-        (e: unknown) => setSource(key, { state: 'failed', message: errorMessage(e) }),
+      fileSource(item.source.path, request, { fresh: true, priority: 'high' }).then(
+        (found) => {
+          if (mounted.current) setSource(key, found)
+        },
+        (e: unknown) => {
+          if (mounted.current) setSource(key, { state: 'failed', message: errorMessage(e) })
+        },
       )
       return
     }
@@ -684,9 +761,13 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     say(null)
     if (item.source.kind === 'file') {
       setSource(key, { state: 'loading' })
-      fileSource(item.source.path, request, true).then(
-        (found) => setSource(key, found),
-        (e: unknown) => setSource(key, { state: 'failed', message: errorMessage(e) }),
+      fileSource(item.source.path, request, { fresh: true, priority: 'high' }).then(
+        (found) => {
+          if (mounted.current) setSource(key, found)
+        },
+        (e: unknown) => {
+          if (mounted.current) setSource(key, { state: 'failed', message: errorMessage(e) })
+        },
       )
       return
     }

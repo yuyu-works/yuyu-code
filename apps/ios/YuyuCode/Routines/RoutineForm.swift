@@ -25,7 +25,7 @@ struct RoutineWhereRows: View {
         Picker("Project", selection: Binding(get: { projectPath }, set: { setProject($0) })) {
           ForEach(host?.projects ?? []) { project in
             switch project.icon {
-            case nil, .image:
+            case nil:
               Label {
                 Text(verbatim: project.name)
               } icon: {
@@ -41,6 +41,24 @@ struct RoutineWhereRows: View {
               .tag(Optional(project.path))
             case .emoji(let emoji):
               Text(verbatim: "\(emoji) \(project.name)").tag(Optional(project.path))
+            case .image(let value, let dataUrl):
+              if let dataUrl,
+                let rendered = ProjectIconImageCache.menuImage(value: value, dataUrl: dataUrl, size: 18)
+              {
+                Label {
+                  Text(verbatim: project.name)
+                } icon: {
+                  Image(uiImage: rendered)
+                }
+                .tag(Optional(project.path))
+              } else {
+                Label {
+                  Text(verbatim: project.name)
+                } icon: {
+                  Image(icon: .folder)
+                }
+                .tag(Optional(project.path))
+              }
             }
           }
           // A project the computer no longer lists stays the routine's until another is chosen.
@@ -248,6 +266,13 @@ struct RoutineScopeRows: View {
     String(
       localized:
         "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.")
+  }
+
+  static var fullConfirmWarning: String {
+    String(
+      localized:
+        "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.",
+      table: "Yuyu")
   }
 
   private func choose(_ choice: Choice) {

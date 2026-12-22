@@ -4,12 +4,14 @@
 import {
   authorizedBotTargets,
   botPermissionCapInfo,
+  botRequestSummary,
   botTargetId,
   compactBotPath,
   derivedBotTaskTitle,
   normalizeBotHostId,
   normalizeBotProjectPath,
   unassignedRemoteBotHosts,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotDispatchParams,
@@ -273,7 +275,7 @@ export struct BotQuickDispatchSheet {
     } else if (request.status === 'failed') {
       this.queuedOfflineRequest = undefined;
       this.failedRequest = request;
-      const reason = (request.error ?? '').trim();
+      const reason = wordedText(request.errorMessage, request.error ?? '', this.lang).trim();
       this.errorMessage = reason.length > 0 ? reason : botStrings(this.lang).dispatchFailedFallback;
     } else {
       this.onDispatched(request);
@@ -500,7 +502,7 @@ export struct BotQuickDispatchSheet {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.warning);
               }
-              Text(this.queuedOfflineRequest.summary ?? (this.lang === 'zh-CN'
+              Text(botRequestSummary(this.queuedOfflineRequest, this.lang) ?? (this.lang === 'zh-CN'
                 ? `已保存在 ${this.homeHostName()}，目标电脑上线后即可派发。`
                 : `Saved locally on ${this.homeHostName()}. Dispatch once the computer is back online.`))
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))

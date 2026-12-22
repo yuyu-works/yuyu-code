@@ -2,11 +2,13 @@
 // Mirrors the desktop InstanceManager contract while using browser-scoped isolated storage,
 // same-origin discovery, strict policy enforcement, and egress guards.
 
+import type { WebTeamServerContext } from './teams'
 import {
   checkInstanceEgress,
   compareClientVersions,
   evaluateEffectivePolicy,
   isValidInstanceId,
+  MAX_COMPANY_SERVERS,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseClientVersion,
@@ -15,6 +17,8 @@ import {
   parseInstanceIdentityProviders,
   parseServerConfigImport,
   parseTeamInviteLink,
+  serverAddressError,
+  withinServerLimit,
   type CertificateSummary,
   type EffectiveInstancePolicy,
   type InstanceAccountSession,
@@ -32,6 +36,7 @@ import {
   type TrustServerInput,
   type TrustServerResult,
 } from '@shared/instances'
+import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 
 const REGISTRY_KEY = 'yuyu.instances.v1.registry'
 const PROBE_TTL_MS = 10 * 60_000
@@ -176,6 +181,7 @@ export class WebInstanceManager {
           if (typeof parsed.activeInstanceId === 'string') {
             this.activeInstanceId = parsed.activeInstanceId
           }
+          this.instances = withinServerLimit(this.instances, this.activeInstanceId)
         }
       }
     } catch {
@@ -383,13 +389,6 @@ export class WebInstanceManager {
     const imported = parseServerConfigImport(rawInput)
     const normalizedOrigin = imported?.origin ?? normalizeInstanceOrigin(rawInput)
     if (!normalizedOrigin) {
-      const trimmed = rawInput.trim()
-      const errorCode =
-        trimmed.startsWith('{') || /^yuyu:\/\//i.test(trimmed)
-          ? 'invalid-config'
-          : /^http:\/\//i.test(trimmed)
-            ? 'http-not-allowed'
-            : 'invalid-url'
       return {
         ok: false,
         normalizedOrigin: null,
@@ -401,13 +400,37 @@ export class WebInstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode,
+        errorCode: serverAddressError(rawInput),
       }
     }
 
+    const lockedOrigin = this.options.managedPolicy?.lockedInstanceOrigin
+    const refusal =
+      lockedOrigin && lockedOrigin !== normalizedOrigin
+        ? 'managed-mismatch'
+        : isYuyuServiceUrl(normalizedOrigin, [this.options.officialAccountOrigin])
+          ? 'official-service'
+          : null
+    if (refusal) {
+      return {
+        ok: false,
+        normalizedOrigin,
+        certificate: null,
+        previousCertificate: null,
+        comparison: null,
+        discovery: null,
+        existingInstanceId: null,
+        clientVersion: this.options.clientVersion,
+        versionSupported: false,
+        policyEvaluation: null,
+        errorCode: refusal,
+      }
+    }
+
+    // Say so before contacting a server that cannot be saved.
     if (
-      this.options.managedPolicy?.lockedInstanceOrigin &&
-      this.options.managedPolicy.lockedInstanceOrigin !== normalizedOrigin
+      this.instances.length >= MAX_COMPANY_SERVERS &&
+      !this.instances.some((item) => item.origin === normalizedOrigin)
     ) {
       return {
         ok: false,
@@ -420,7 +443,7 @@ export class WebInstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode: 'managed-mismatch',
+        errorCode: 'server-limit',
       }
     }
 
@@ -565,6 +588,9 @@ export class WebInstanceManager {
       this.instances.find(
         (item) => item.id === probe.discovery.instanceId || item.origin === normalizedOrigin,
       ) ?? null
+    if (!existing && this.instances.length >= MAX_COMPANY_SERVERS) {
+      return { ok: false, code: 'server-limit' }
+    }
     const policyEval = evaluateEffectivePolicy({
       activeInstance: existing,
       probedDiscovery: probe.discovery,
@@ -711,6 +737,24 @@ export class WebInstanceManager {
       return null
     }
     return entry.accessToken
+  }
+
+  /** Resolves active signed-in server transport for the web shrink-only team manager. */
+  resolveWebTeamServer(): WebTeamServerContext | null {
+    const active = this.activeInstance()
+    if (!active) return null
+    const bearer = this.getAccessToken(active.id)
+    const acct = this.accounts.get(active.id)?.account
+    if (!bearer || !acct) return null
+    return {
+      instanceId: active.id,
+      instanceName: active.name,
+      origin: active.origin,
+      company: active.mode === 'self-hosted',
+      accountId: acct.id,
+      bearer,
+      fetcher: (url, init) => this.guardedFetch(String(url), init),
+    }
   }
 
   /** Web company sign-in is status-only in Y1; users sign in via the desktop app. */

@@ -14,6 +14,7 @@ import {
   isBotGrantLevel,
   isBotChangeFailReason,
   isBotProposerInfo,
+  isBotReassignRef,
   isBotRequestSourceKind,
   isBotTargetAccessOutcome,
   type BotAvatar,
@@ -23,6 +24,7 @@ import {
   type BotDeliverable,
   type BotGrantLevel,
   type BotProposerInfo,
+  type BotReassignRef,
   type BotRequestSourceKind,
   type BotRequestStatus,
   type BotSessionRef,
@@ -30,6 +32,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import type { HandoffReply } from './bot-handoff-reply'
 import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
@@ -43,8 +46,22 @@ import type {
   SshLeaseDurationMinutes,
   SshServerTier,
 } from './ssh-vault'
+import {
+  isSessionFailureReason,
+  sanitizeRetryAt,
+  SESSION_FAILURE_REASONS,
+  type SessionEndedFailure,
+  type SessionFailureReason,
+} from './session-failure'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
 import { isThreadNoticeCopy, type ThreadNoticeCopy } from './yuyu/thread-notices'
+
+export {
+  isSessionFailureReason,
+  SESSION_FAILURE_REASONS,
+  type SessionEndedFailure,
+  type SessionFailureReason,
+}
 import type { BrowserOriginAnswer } from './browser'
 import {
   isControlOutcome,
@@ -89,12 +106,14 @@ import type { PluginConversion } from './plugin-convert'
 import type { ProjectConfigSkippedView } from './project-config-consent'
 import {
   isPermissionScope,
+  isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
   type RoutineRef,
+  type RoutineReportPolicy,
   type Schedule,
   type TimeLimitMinutes,
 } from './routines'
@@ -160,6 +179,7 @@ export {
   isDefaultAgent,
   isHarnessId,
   isMultiVendorAgent,
+  reorderAgentOrder,
   sortAgentIds,
   type AgentId,
   type HarnessId,
@@ -588,6 +608,13 @@ export interface PendingInterSessionTask {
   sourceHostName?: string
 }
 
+/**
+ * Delivery semantics for an inter-session prompt:
+ * - `'notification'`: passive child completion report or non-directive notification
+ * - `'directive'`: active follow-up task instruction (e.g. `send_message`)
+ */
+export type InterSessionKind = 'notification' | 'directive'
+
 export interface QueuedPrompt {
   id: string
   content: UserContent[]
@@ -604,6 +631,12 @@ export interface QueuedPrompt {
   comments?: QueuedComments
   /** Set for a message the owner sent from a Bot's chat channel. */
   channel?: FromChannel
+  /**
+   * Explicit inter-session delivery semantics when queued on `pendingInterSession`:
+   * `'notification'` for passive completion reports and non-directive notifications,
+   * `'directive'` for active follow-up task instructions (e.g. `send_message`).
+   */
+  interSessionKind?: InterSessionKind
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -640,6 +673,16 @@ export interface FromSessionEnded {
   entryId?: string
   /** Stored position of `entryId` in the child session, for paged loading on jump. */
   pos?: number
+  /**
+   * Allowlisted structured failure category when `stopReason === null` and the failure was reliably
+   * classified. Omitted for non-failed turns and unclassifiable errors.
+   */
+  failureReason?: SessionFailureReason
+  /**
+   * Explicit-source epoch ms when retrying is expected to succeed. Only set when
+   * `stopReason === null` and `failureReason` is present.
+   */
+  retryAt?: number
 }
 
 /** The session that started or messaged another one through the session tools. */
@@ -868,6 +911,8 @@ export interface FromHandoff {
   title: string
   status: 'completed' | 'failed'
   result: string | null
+  /** The words in `result` that the user may send on; only for jobs of the Personal Agent. */
+  replySuggestion?: HandoffReply
   tookMs: number
   files?: FromHandoffFile[]
   deliverables?: BotDeliverable[]
@@ -895,6 +940,14 @@ function parseFromHandoffFile(value: unknown): FromHandoffFile | undefined {
   return { name: raw.name, path: raw.path, bytes }
 }
 
+function parseHandoffReply(value: unknown): HandoffReply | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { label, text, rest } = value as Record<string, unknown>
+  return typeof label === 'string' && typeof text === 'string' && typeof rest === 'string' && text
+    ? { label, text, rest }
+    : undefined
+}
+
 function parseFromHandoff(value: unknown): FromHandoff | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
@@ -915,6 +968,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
         .slice(0, FROM_HANDOFF_MAX_FILES)
     : []
   const deliverables = normalizeBotDeliverables(raw.deliverables)
+  const replySuggestion = parseHandoffReply(raw.replySuggestion)
   return {
     id: raw.id,
     botId: raw.botId,
@@ -923,6 +977,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
     title: raw.title,
     status: raw.status,
     result: typeof raw.result === 'string' ? raw.result : null,
+    ...(replySuggestion ? { replySuggestion } : {}),
     tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
     ...(files.length > 0 ? { files } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
@@ -982,6 +1037,12 @@ export function parseFromSessionEnded(value: unknown): FromSessionEnded | undefi
     typeof raw.pos === 'number' && Number.isSafeInteger(raw.pos) && raw.pos >= 0
       ? raw.pos
       : undefined
+  const failureReason =
+    raw.stopReason === null && isSessionFailureReason(raw.failureReason)
+      ? raw.failureReason
+      : undefined
+  const retryAt =
+    failureReason !== undefined ? sanitizeRetryAt(raw.retryAt, completedAt) : undefined
   return {
     agent: raw.agent,
     stopReason: raw.stopReason,
@@ -989,6 +1050,8 @@ export function parseFromSessionEnded(value: unknown): FromSessionEnded | undefi
     ...(completedAt !== undefined ? { completedAt } : {}),
     ...(entryId !== undefined ? { entryId } : {}),
     ...(pos !== undefined ? { pos } : {}),
+    ...(failureReason !== undefined ? { failureReason } : {}),
+    ...(retryAt !== undefined ? { retryAt } : {}),
   }
 }
 
@@ -1108,6 +1171,8 @@ export interface SessionUsageCost {
 export interface SessionUsage {
   used: number // tokens in the context window now
   size: number // the context window
+  /** Auto-compact threshold in tokens when configured strictly below `size`. */
+  autoCompactWindow?: number
   cost: SessionUsageCost | null
   tokens: TokenTotals | null // session totals, when the agent reports them
   cache?: PromptCache // the main thread's prompt cache, from its first request on
@@ -1154,6 +1219,9 @@ export interface ConfigOption {
   id: string
   name: string
   description?: string
+  /** What Kettu wrote, for a viewer in another language; an agent's own words have none. */
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
   category: 'mode' | 'model' | 'model_config' | 'thought_level' | 'other'
   type: 'select' | 'boolean'
   value: string | boolean
@@ -1161,9 +1229,13 @@ export interface ConfigOption {
     value: string
     name: string
     description?: string
+    nameTemplate?: MessageTemplate
+    descriptionTemplate?: MessageTemplate
     group?: string
     /** An earlier version the agent still offers, which menus fold under More models. */
     older?: true
+    /** Part of the agent's primary model scope (such as Pi's enabledModels), kept ahead of other models. */
+    featured?: true
     /** The value of the choice this one is shown as, the same model under another name. */
     shownAs?: string
     /** The model id the choice stands for, as Claude Code's settings key models. */
@@ -1236,6 +1308,48 @@ export type CommandOrigin =
 /** What qualifies a command's name where two share it: `name:command`. */
 export function commandQualifier(origin: CommandOrigin): string {
   return origin.kind === 'plugin' ? origin.name : 'user'
+}
+
+/**
+ * The qualified invocation name of a Kettu file command: `qualifier:name`, or
+ * `qualifier:name#pluginId` when multiple commands share `qualifier:name`.
+ */
+export function qualifiedCommandName(
+  name: string,
+  origin: CommandOrigin,
+  disambiguate = false,
+): string {
+  const qualified = `${commandQualifier(origin)}:${name}`
+  return disambiguate && origin.kind === 'plugin' && origin.id !== ''
+    ? `${qualified}#${origin.id}`
+    : qualified
+}
+
+/** Parsed components of a typed slash command token (without its leading `/`). */
+export interface ParsedCommandInvocation {
+  qualifier: string | null
+  name: string
+  pluginId: string | null
+}
+
+/**
+ * Splits a slash command token (without its leading `/`) into optional qualifier, command name,
+ * and optional disambiguating plugin id (`qualifier:name#pluginId`).
+ */
+export function parseCommandInvocation(token: string): ParsedCommandInvocation {
+  const colon = token.indexOf(':')
+  if (colon <= 0) return { qualifier: null, name: token, pluginId: null }
+  const qualifier = token.slice(0, colon)
+  const rest = token.slice(colon + 1)
+  const hash = rest.indexOf('#')
+  if (hash > 0 && hash < rest.length - 1) {
+    return {
+      qualifier,
+      name: rest.slice(0, hash),
+      pluginId: rest.slice(hash + 1),
+    }
+  }
+  return { qualifier, name: rest, pluginId: null }
 }
 
 /** Where a command in the slash list comes from; `kettu` is one the app itself provides. */
@@ -2019,7 +2133,7 @@ export interface RemoteDelegationEntry {
   /** Shared id linking the `'started'` notice and its `'report'` outcome in this thread. */
   delegationId: string
   phase: RemoteDelegationPhase
-  /** Target computer id, or null when targeting the local host from a remote origin session. */
+  /** Target computer id in the origin host's perspective, or null when targeting the origin host itself. */
   targetHostId: string | null
   targetHostName: string
   targetHostPlatform?: string
@@ -2121,6 +2235,7 @@ export interface RoutineCardFields {
   scope: PermissionScope
   permissionMode?: WorkflowPermissionMode | null
   allowSubsessions?: boolean
+  reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   enabled: boolean
 }
@@ -2431,7 +2546,8 @@ export interface BotDispatchEntry {
 
 /**
  * Escalated work-session request (permission, question, plan review, or elicitation) shown inside
- * the owning Bot's main chat so the user answers there and Kettu forwards the answer back.
+ * the owning Bot's main chat so the user answers there and Kettu forwards the answer back. A job
+ * the assistant handed out asks in the assistant's chat instead.
  */
 export interface BotWorkRequestEntry {
   kind: 'bot_work_request'
@@ -2442,12 +2558,18 @@ export interface BotWorkRequestEntry {
   workHostId: string | null
   workHostName: string | null
   toolTitle: string
+  /** For a title Kettu wrote, for a viewer in another language. */
+  toolTitleTemplate?: MessageTemplate
   toolKind: ToolKind
   locations: { path: string; line?: number }[]
   rawInput?: string
+  /** The lists of the access it asks for; absent when it asks for none or its host sent no list. */
+  content?: ToolContent[]
   permission: PendingPermission | null
   permissionResult: ToolEntry['permissionResult']
   reason?: string
+  /** The Bot whose job asks, when that is not the chat's own Bot. */
+  askedBy?: { botId: string; botName: string }
   after: string | null
 }
 
@@ -2506,6 +2628,12 @@ export interface BotReceiptJob {
   waitsFor?: string
   /** Deliverables produced by this job. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this target was chosen. */
+  routingReason?: string
+  /** Set when this job was replaced by reassigning it elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this job was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
 }
 
 /**
@@ -2612,6 +2740,7 @@ export interface BotHandoffDispatchRef {
   status: BotRequestStatus
   sessionId: string | null
   targetHostId: string | null
+  targetHostName?: string
   projectPath: string
   projectName: string
 }
@@ -2620,6 +2749,8 @@ export interface BotHandoffDispatchRef {
 export interface BotHandoffEntry {
   kind: 'bot_handoff'
   id: string
+  /** Persistent handoff record ID (`ho-...`) used by `bots.reassign`. */
+  handoffId?: string
   botId: string
   botName: string
   botHandle: string
@@ -2631,6 +2762,22 @@ export interface BotHandoffEntry {
   dispatches?: BotHandoffDispatchRef[]
   /** Structured deliverables produced while fulfilling this handoff. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this Bot was selected. */
+  routingReason?: string
+  /** Target computer ID where the handed-off work runs (null = Home Host). */
+  targetHostId?: string | null
+  /** Display name of the target computer. */
+  targetHostName?: string
+  /** Target project path when known; empty when running in the Bot workspace. */
+  projectPath?: string
+  /** Target project or workspace display name. */
+  projectName?: string
+  /** True when running in the target Bot's own workspace rather than a project; false explicitly clears workspace on updates. */
+  workspace?: boolean
+  /** Set when this handoff was replaced by reassigning the job elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this handoff was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
   /** True when handed off from another Bot's main chat (renders compact inline event row). */
   fromBot?: true
   /** The job's short title; absent on rows written before titles. */
@@ -2811,6 +2958,8 @@ export interface ToolEntry {
   kind: 'tool'
   id: string
   title: string
+  /** For a title Kettu wrote; null once the agent gave the call one of its own. */
+  titleTemplate?: MessageTemplate | null
   toolKind: ToolKind
   // ACP has no cancelled status: the host sets it when a turn ends before the tool finished.
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
@@ -2830,6 +2979,7 @@ export interface ToolEntry {
         // A plugin relayed the answer, which the user gave where `from` says
         relayed?: { plugin: string; from: string | null }
         name?: string
+        nameTemplate?: MessageTemplate
         questions?: AnsweredQuestion[]
         // The note sent with the answer, such as what to change in a plan
         note?: string
@@ -2928,6 +3078,29 @@ export type ToolContent =
 /** `ToolContent` 中 `type: 'diff'` 分支的类型别名，便于全栈复用。 */
 export type DiffContent = Extract<ToolContent, { type: 'diff' }>
 
+/** Codex's allowing options for a request of access and nothing else, the same from every host. */
+const ACCESS_ALONE_OPTIONS: ReadonlySet<string> = new Set([
+  'allow_permissions_turn',
+  'allow_permissions_session',
+])
+
+/**
+ * The lists of the access a request asks for beyond its title and command: null when it asks for
+ * none, and empty when its host sent no list, which its card must say. What answers a request
+ * without showing them may allow it only when this is null.
+ */
+export function askedAccessOf(request: {
+  permission: Pick<PendingPermission, 'options'> | null
+  content?: readonly ToolContent[] | undefined
+}): ToolContent[] | null {
+  const alone = request.permission?.options.some(({ id }) => ACCESS_ALONE_OPTIONS.has(id)) ?? false
+  const texts = (request.content ?? []).filter((item) => item.type === 'markdown')
+  if (!alone && !texts.some((item) => item.permissionLines)) return null
+  // A host before 0.2.6 lists access in plain text. On a command, that cannot be told from what an
+  // agent says of it.
+  return texts.filter((item) => (alone || item.permissionLines) && item.markdown.trim() !== '')
+}
+
 export interface PendingPermission {
   requestId: string
   options: PermissionOption[]
@@ -2959,6 +3132,9 @@ export interface PermissionOption {
   kind: PermissionKind
   // What the option does, or what a question's answer means, in the agent's words
   description?: string
+  // What Kettu wrote, for a viewer in another language
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
   // The option a card that confirms starts with chosen, such as the mode a plan builds in
   preferred?: boolean
   // The option goes with a note the user writes in the card, such as what to change in a plan
@@ -3072,6 +3248,8 @@ export interface Attachment {
   sent: 'image' | 'embedded' | 'linked' | 'inline' | null // how it went; null until sent
   thumb: string | null // an image's thumbnail, a 224 px WebP data URL
   blob: string | null // SHA-256 of the bytes kept in the thread store: an image or a pasted text
+  /** True for multi-frame animated images (such as animated GIFs) kept unflattened and sent as links. */
+  animated?: true
 }
 
 export interface PlanItem {
@@ -4012,7 +4190,8 @@ export function isAttachment(value: unknown): value is Attachment {
     (value.size === null || typeof value.size === 'number') &&
     (value.sent === null || (typeof value.sent === 'string' && SENT_AS.has(value.sent))) &&
     isStringOrNull(value.thumb) &&
-    isStringOrNull(value.blob)
+    isStringOrNull(value.blob) &&
+    (value.animated === undefined || value.animated === true)
   )
 }
 
@@ -4599,6 +4778,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.toolTitle === 'string' &&
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
+        (value.content === undefined || isListOf(value.content, isToolContent)) &&
         (value.permission == null ||
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&
@@ -4609,10 +4789,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.permissionResult === 'withdrawn' ||
           isRecord(value.permissionResult)) &&
         (value.reason === undefined || typeof value.reason === 'string') &&
+        (value.askedBy === undefined ||
+          (isRecord(value.askedBy) &&
+            typeof value.askedBy.botId === 'string' &&
+            typeof value.askedBy.botName === 'string')) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_handoff':
       return (
+        (value.handoffId === undefined || typeof value.handoffId === 'string') &&
         typeof value.botId === 'string' &&
         typeof value.botName === 'string' &&
         typeof value.botHandle === 'string' &&
@@ -4622,6 +4807,16 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
         (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable)) &&
+        (value.routingReason === undefined || typeof value.routingReason === 'string') &&
+        (value.targetHostId === undefined ||
+          value.targetHostId === null ||
+          typeof value.targetHostId === 'string') &&
+        (value.targetHostName === undefined || typeof value.targetHostName === 'string') &&
+        (value.projectPath === undefined || typeof value.projectPath === 'string') &&
+        (value.projectName === undefined || typeof value.projectName === 'string') &&
+        (value.workspace === undefined || typeof value.workspace === 'boolean') &&
+        (value.reassignedTo === undefined || isBotReassignRef(value.reassignedTo)) &&
+        (value.reassignedFrom === undefined || isBotReassignRef(value.reassignedFrom)) &&
         (value.fromBot === undefined || value.fromBot === true) &&
         (value.title === undefined || typeof value.title === 'string') &&
         (value.endedAt === undefined || typeof value.endedAt === 'number') &&
@@ -5221,6 +5416,7 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
       value.permissionMode === 'auto' ||
       value.permissionMode === 'full-access') &&
     (value.allowSubsessions === undefined || typeof value.allowSubsessions === 'boolean') &&
+    (value.reportPolicy === undefined || isRoutineReportPolicy(value.reportPolicy)) &&
     isTimeLimit(value.timeLimitMinutes) &&
     typeof value.enabled === 'boolean'
   )
@@ -5280,7 +5476,10 @@ function isBotReceiptJob(value: unknown): value is BotReceiptJob {
     (value.level === undefined || isBotGrantLevel(value.level)) &&
     (value.sessionId === null || typeof value.sessionId === 'string') &&
     typeof value.status === 'string' &&
-    (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable))
+    (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable)) &&
+    (value.routingReason === undefined || typeof value.routingReason === 'string') &&
+    (value.reassignedTo === undefined || isBotReassignRef(value.reassignedTo)) &&
+    (value.reassignedFrom === undefined || isBotReassignRef(value.reassignedFrom))
   )
 }
 
@@ -5292,6 +5491,7 @@ function isBotHandoffDispatchRef(value: unknown): value is BotHandoffDispatchRef
     typeof value.status === 'string' &&
     (value.sessionId === null || typeof value.sessionId === 'string') &&
     (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+    (value.targetHostName === undefined || typeof value.targetHostName === 'string') &&
     typeof value.projectPath === 'string' &&
     typeof value.projectName === 'string'
   )
@@ -5593,6 +5793,7 @@ export function toPendingInterSessionTasks(
   const out: PendingInterSessionTask[] = []
   for (const item of items) {
     if (
+      item.interSessionKind === 'notification' ||
       item.from?.ended !== undefined ||
       item.from?.handoff !== undefined ||
       item.from?.event !== undefined ||

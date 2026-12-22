@@ -383,6 +383,7 @@ export function readPackage(
     botChannels: kettu?.botChannels ?? [],
     syncBackend: kettu?.syncBackend ?? null,
     memoryBackend: kettu?.memoryBackend ?? null,
+    quotaSource: kettu?.quotaSource ?? null,
     hooks,
     warnings,
   }

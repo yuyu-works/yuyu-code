@@ -224,6 +224,10 @@ export interface NativePluginRecord {
   installedVersion: string | null
   /** Previous working version retained for rollback on upgrade failure. */
   previousVersion: string | null
+  /** Epoch milliseconds when this native plugin was last updated on disk, or null. */
+  updatedAt?: number | null
+  /** True when the current version was restored via rollback rather than updated forward. */
+  rolledBack?: boolean
   /** Latest protocol-compatible version published on this plugin's release channel. */
   latestVersion?: string | null
   /** True when `installedVersion` is older than `latestVersion`. */
@@ -234,6 +238,8 @@ export interface NativePluginRecord {
   checkingUpdate?: boolean
   /** True when an update is queued to run automatically once active sessions end. */
   updateDeferred?: boolean
+  /** Error from the most recent failed update attempt while keeping the installed version active. */
+  updateError?: string | null
   /** Number of live sessions currently using this native plugin (e.g. Remote Desktop viewers). */
   activeSessionCount?: number
   /** Human-readable label for the active session (e.g. connected device name), when any. */
@@ -334,10 +340,12 @@ export function nativePluginLocaleText(
   }
 }
 
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?$/
+const SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?(?:\+([1-9]\d*))?$/
 
 /**
  * Compares two semver strings (`a` vs `b`); returns `-1`, `0`, or `1`.
+ * Unlike in semver, a build number counts: `1.1.2+2` is a new build of `1.1.2` and sorts after it.
  * Falls back to lexicographical ordering if either string is non-semver.
  */
 export function compareNativePluginVersions(a: string, b: string): number {
@@ -350,7 +358,7 @@ export function compareNativePluginVersions(a: string, b: string): number {
   }
   const pa = ma[4]
   const pb = mb[4]
-  if (pa === undefined && pb === undefined) return 0
+  if (pa === pb) return Math.sign(Number(ma[5] ?? 0) - Number(mb[5] ?? 0))
   if (pa === undefined) return 1
   if (pb === undefined) return -1
   const ia = pa.split('.')

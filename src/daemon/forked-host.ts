@@ -139,14 +139,23 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   post(message: ToChild): boolean {
     const child = this.child
     if (!child?.connected || this.status === 'stopping') return false
-    child.send(message as object)
-    return true
+    try {
+      child.send(message as object)
+      return true
+    } catch (error) {
+      this.config.log.warn(`Could not send message: ${(error as Error).message}`)
+      return false
+    }
   }
 
-  /** Kills a process that stopped answering; it restarts as after a crash. */
-  kill(): void {
+  /**
+   * Kills a process that stopped answering; it restarts as after a crash. With `blameless`, for
+   * one that hung in what it was given to run, it never counts as crashing too often.
+   */
+  kill(blameless = false): void {
     if (this.status !== 'ready' || !this.child) return
     this.config.log.error('It stopped answering; killing it')
+    if (blameless) this.policy.reset()
     this.child.kill('SIGKILL')
   }
 
@@ -304,20 +313,22 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.exited = null
     this.config.inspector?.(null)
     const clean = this.cleanStop
-    try {
-      this.config.onExit?.(clean)
-    } catch (error) {
-      this.config.log.error('Exit handler failed', error)
-    }
+    // Transition status before invoking onExit so callbacks and immediate retries see the
+    // non-ready state instead of a stale 'ready' with no child process.
     if (this.status === 'stopping' || this.shutDown) {
       this.status = 'stopped'
       this.config.log.info(
         `Stopped with ${detail}${clean ? '' : ' without reporting a clean stop'}`,
       )
-      return
+    } else {
+      this.config.log.error(`Exited unexpectedly with ${detail}`)
+      this.scheduleRestart()
     }
-    this.config.log.error(`Exited unexpectedly with ${detail}`)
-    this.scheduleRestart()
+    try {
+      this.config.onExit?.(clean)
+    } catch (error) {
+      this.config.log.error('Exit handler failed', error)
+    }
   }
 
   private scheduleRestart(): void {

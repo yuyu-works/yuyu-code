@@ -8,6 +8,7 @@ import {
   beginExtensionChangeAnswer,
   botGrantLevelsUpTo,
   botTargetAccessRequestedLevel,
+  botWorkRequestTitle,
   canSubmitExtensionChangeAnswer,
   classifyExtensionChangeError,
   createExtensionChangeAnswerState,
@@ -24,8 +25,10 @@ import {
   mcpChangeTurnsOn,
   parseMarkdown,
   permissionAllows,
+  permissionReasons,
   permissionRiskOf,
   permissionSubject,
+  permissionTarget,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
@@ -74,6 +77,7 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
@@ -85,7 +89,9 @@ import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
 import { sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
+import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
@@ -96,7 +102,13 @@ import { RoutineChangeDock } from './RoutineChangeCards';
 import { SshAccessDock, SshExecDock, SshRolloutDock } from './SshSessionCards';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
-import { permissionOptionLabel, planOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
+import {
+  permissionOptionLabel,
+  planOptionLabel,
+  RequestCountdown,
+  RequestReasonBar,
+  RequestSubject,
+} from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
@@ -316,14 +328,16 @@ export struct RequestDock {
       case 'permission': {
         const perm: PermissionRequest | undefined = req.entry?.permission;
         if (perm === undefined) return '';
-        const subj = permissionSubject(perm, this.folder);
+        const subj = permissionSubject(perm, this.folder, this.lang);
+        // A title the computer wrote says it all, so no verb goes before it.
+        if (perm.titleMessage !== undefined && permissionTarget(perm, this.folder) === undefined) return subj;
         if (perm.toolKind === 'execute') return this.lang === 'zh-CN' ? `运行 ${subj}` : `Run ${subj}`;
         if (perm.toolKind === 'edit') return this.lang === 'zh-CN' ? `编辑 ${subj}` : `Edit ${subj}`;
         if (perm.toolKind === 'delete') return this.lang === 'zh-CN' ? `删除 ${subj}` : `Delete ${subj}`;
         if (perm.toolKind === 'move') return this.lang === 'zh-CN' ? `移动 ${subj}` : `Move ${subj}`;
         if (perm.toolKind === 'read') return this.lang === 'zh-CN' ? `读取 ${subj}` : `Read ${subj}`;
         if (perm.toolKind === 'fetch') return this.lang === 'zh-CN' ? `访问 ${subj}` : `Fetch ${subj}`;
-        return subj.length > 0 ? subj : perm.title;
+        return subj;
       }
       case 'plan': {
         const md = req.entry?.permission?.plan?.markdown ?? '';
@@ -445,7 +459,7 @@ export struct RequestDock {
       case 'bot_work_request': {
         const e = req.entry?.botWorkRequest;
         if (e === undefined) return '';
-        return e.toolTitle.length > 0 ? e.toolTitle : e.workSessionTitle;
+        return e.askedBy === undefined ? botWorkRequestTitle(e, this.lang) : botAsksText(e.askedBy, '', this.lang);
       }
       case 'bot_delivery': {
         const e = req.entry?.botDelivery;
@@ -716,7 +730,7 @@ export struct RequestDock {
             if (opt !== undefined && permissionAllows(opt.kind) && (perm.elicitation?.url?.length ?? 0) > 0) {
               try {
                 const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                void ctx.openLink(perm.elicitation!.url!, { appLinkingOnly: false }).catch(() => {});
+                openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
               } catch { /* ignore */ }
             }
             await this.store.resolvePermission(this.sessionId, perm.requestId, actionId);
@@ -997,14 +1011,6 @@ export struct RequestDock {
     return '';
   }
 
-  private permissionDetailReason(perm: PermissionRequest): string {
-    const subj = permissionSubject(perm, this.folder);
-    if (perm.reason !== undefined && perm.reason.length > 0 && perm.reason !== subj) return perm.reason;
-    if (perm.description !== undefined && perm.description.length > 0 && perm.description !== subj) return perm.description;
-    if (perm.summary.length > 0 && perm.summary !== subj) return perm.summary;
-    return '';
-  }
-
   private mainAction(req: OpenRequest): DockActionSpec | undefined {
     return this.standardActions(req).find((a: DockActionSpec): boolean => a.role === 'main');
   }
@@ -1014,7 +1020,7 @@ export struct RequestDock {
     Column({ space: 8 }) {
       if (perm.diff !== undefined) {
         Row({ space: 6 }) {
-          Text(permissionSubject(perm, this.folder))
+          Text(permissionSubject(perm, this.folder, this.lang))
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontFamily(MONO_FONT_FAMILY)
             .fontColor(this.palette.ink)
@@ -1037,13 +1043,13 @@ export struct RequestDock {
         .width('100%')
         .constraintSize({ maxHeight: 150 })
         .clip(true);
-      } else if (permissionSubject(perm, this.folder).length > 0) {
-        Text(permissionSubject(perm, this.folder))
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.ink)
-          .maxLines(5)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      } else if (permissionSubject(perm, this.folder, this.lang).length > 0) {
+        RequestSubject({
+          subject: permissionSubject(perm, this.folder, this.lang),
+          palette: this.palette,
+          baseSize: 12.5,
+          textSizeIndex: this.textSizeIndex,
+        })
           .width('100%')
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .backgroundColor(this.palette.codeBlock)
@@ -1051,13 +1057,9 @@ export struct RequestDock {
           .border({ width: 0.5, color: this.palette.lineSubtle });
       }
 
-      if (this.permissionDetailReason(perm).length > 0) {
-        RequestReasonBar({
-          reason: this.permissionDetailReason(perm),
-          palette: this.palette,
-          textSizeIndex: this.textSizeIndex,
-        });
-      }
+      ForEach(permissionReasons(perm, this.folder), (reason: string) => {
+        RequestReasonBar({ reason, palette: this.palette, textSizeIndex: this.textSizeIndex });
+      }, (reason: string): string => reason);
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);
@@ -1140,6 +1142,22 @@ export struct RequestDock {
 
       if (this.inSheet && this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined) {
         this.SheetPermissionPreview(this.current()!.entry!.permission!);
+      }
+
+      if (this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined &&
+        showsAskedAccess(this.current()!.entry!.permission!, this.lang)) {
+        // However long the list is, the answers stay below it at the thumb.
+        Scroll() {
+          AskedAccessRows({
+            permission: this.current()!.entry!.permission!,
+            palette: this.palette,
+            lang: this.lang,
+            textSizeIndex: this.textSizeIndex,
+          });
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 260 })
+        .scrollBar(BarState.On);
       }
 
       if (this.inSheet && this.current()!.kind === 'plan' &&

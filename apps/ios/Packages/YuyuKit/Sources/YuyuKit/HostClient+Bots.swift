@@ -127,6 +127,39 @@ extension HostClient {
     try await call("bots.resetMain", ["botId": .string(botId)])
   }
 
+  /// Designates or clears the host's Personal Agent Bot and optionally updates its routing mode (`bots.setPersonal`).
+  public func setPersonalBot(
+    _ botId: String?,
+    routingMode: BotRoutingMode? = nil
+  ) async throws -> BotPersonalState {
+    var params: JSONObject = [
+      "botId": botId.map(JSONValue.string) ?? .null
+    ]
+    if let routingMode {
+      params["routingMode"] = .string(routingMode.rawValue)
+    }
+    return try await call("bots.setPersonal", .object(params))
+  }
+
+  /// Puts the host's Bots in the user's order and returns the one it keeps now (`bots.setOrder`),
+  /// nil on a host from before it kept one. `ifUnset` hands over the order this device kept
+  /// itself, which never replaces one the host has.
+  public func setBotOrder(_ botIds: [String], ifUnset: Bool = false) async throws -> [String]? {
+    struct Answer: Decodable { var order: [String] }
+    var params: JSONObject = ["order": .array(botIds.map(JSONValue.string))]
+    if ifUnset { params["ifUnset"] = true }
+    do {
+      return try await call("bots.setOrder", .object(params), as: Answer.self).order
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return nil
+    }
+  }
+
+  /// Reassigns a Bot work request or handoff to another Bot or to self, optionally remembering the rule (`bots.reassign`).
+  public func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    try await call("bots.reassign", params.json)
+  }
+
   // MARK: - 多对话管理
 
   /// 在主对话之外新建一条并行对话，或复用已有的空白新对话（`bots.newChat`）。
@@ -247,10 +280,15 @@ extension HostClient {
     return try await call("bots.uploadAvatar", .object(params))
   }
 
-  /// 读取自定义上传的 Bot 头像数据 URL（`bots.readAvatar`）。
-  public func readBotAvatar(_ botId: String) async throws -> String? {
+  /// Reads a custom uploaded or installed pack Bot avatar asset data URL (`bots.readAvatar`).
+  /// Pass `file` to request a specific state file of a `kind: "pack"` avatar; omit for the primary file.
+  public func readBotAvatar(_ botId: String, file: String? = nil) async throws -> String? {
+    var params: JSONObject = ["botId": .string(botId)]
+    if let file, !file.isEmpty {
+      params["file"] = .string(file)
+    }
     do {
-      let result = try await channel.request("bots.readAvatar", ["botId": .string(botId)])
+      let result = try await channel.request("bots.readAvatar", .object(params))
       if result == .null { return nil }
       return result["dataUrl"]?.stringValue
     } catch let error as HostRequestError where error.isMethodUnavailable {

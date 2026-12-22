@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { ed25519, x25519 } from '@noble/curves/ed25519.js'
+import { fingerprint } from '../team-crypto/identity'
 import {
   buildInstanceOidcStartUrl,
   classifyCertificate,
   compareClientVersions,
   fingerprintsMatch,
   formatCertificateFingerprintLines,
+  isPageFingerprint,
+  markPageFingerprint,
   normalizeFingerprintInput,
   normalizeInstanceOrigin,
   parseInstanceDiscovery,
@@ -57,6 +61,16 @@ describe('normalizeInstanceOrigin', () => {
     expect(normalizeInstanceOrigin('https://yuyu.shanque.example?x=1')).toBeNull()
     expect(normalizeInstanceOrigin('https://yuyu.shanque.example#frag')).toBeNull()
     expect(normalizeInstanceOrigin('https://user:pass@yuyu.shanque.example')).toBeNull()
+  })
+
+  it('takes no text for a host name that could not be one, as setup text cut off early', () => {
+    for (const text of ['{"origin":', '{"origin"', '{"origin":443', '{', '"origin":']) {
+      expect(normalizeInstanceOrigin(text), text).toBeNull()
+    }
+    expect(normalizeInstanceOrigin('10.0.0.8:8443')).toBe('https://10.0.0.8:8443')
+    expect(normalizeInstanceOrigin('[FD00::8]')).toBe('https://[fd00::8]')
+    expect(normalizeInstanceOrigin('yuyu_dev.corp')).toBe('https://yuyu_dev.corp')
+    expect(normalizeInstanceOrigin('bücher.example')).toBe('https://xn--bcher-kva.example')
   })
 })
 
@@ -113,6 +127,74 @@ describe('parseInstanceDiscovery', () => {
     )
     expect(res.ok).toBe(false)
   })
+
+  it('validates receiptPk, receiptVerifyKeys, and companyRecoveryKey in discovery documents', () => {
+    const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+    const receiptPkBytes = ed25519.getPublicKey(new Uint8Array(32).fill(11))
+    const oldReceiptPkBytes = ed25519.getPublicKey(new Uint8Array(32).fill(12))
+    const companySign = ed25519.getPublicKey(new Uint8Array(32).fill(21))
+    const companyKem = x25519.getPublicKey(new Uint8Array(32).fill(22))
+    const companyFp = fingerprint({ sign: companySign, kem: companyKem })
+
+    const ok = parseInstanceDiscovery(
+      baseDiscovery({
+        recovery: 'company-optional',
+        receiptPk: b64(receiptPkBytes),
+        receiptVerifyKeys: [b64(oldReceiptPkBytes)],
+        companyRecoveryKey: {
+          signPk: b64(companySign),
+          kemPk: b64(companyKem),
+          fingerprint: companyFp,
+        },
+      }),
+      'https://yuyu.shanque.example',
+    )
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.document.receiptPk).toBe(b64(receiptPkBytes))
+      expect(ok.document.receiptVerifyKeys).toEqual([b64(oldReceiptPkBytes)])
+      expect(ok.document.companyRecoveryKey).toEqual({
+        signPk: b64(companySign),
+        kemPk: b64(companyKem),
+        fingerprint: companyFp,
+      })
+    }
+
+    // Rejects small-order Ed25519 receiptPk (all zeros).
+    const badReceipt = parseInstanceDiscovery(
+      baseDiscovery({ receiptPk: b64(new Uint8Array(32)) }),
+      'https://yuyu.shanque.example',
+    )
+    expect(badReceipt.ok).toBe(false)
+
+    // Rejects companyRecoveryKey when recovery is members-only.
+    const unexpectedCompanyKey = parseInstanceDiscovery(
+      baseDiscovery({
+        recovery: 'members-only',
+        companyRecoveryKey: {
+          signPk: b64(companySign),
+          kemPk: b64(companyKem),
+          fingerprint: companyFp,
+        },
+      }),
+      'https://yuyu.shanque.example',
+    )
+    expect(unexpectedCompanyKey.ok).toBe(false)
+
+    // Rejects companyRecoveryKey with mismatched fingerprint.
+    const badFp = parseInstanceDiscovery(
+      baseDiscovery({
+        recovery: 'company-optional',
+        companyRecoveryKey: {
+          signPk: b64(companySign),
+          kemPk: b64(companyKem),
+          fingerprint: '00000 00000 00000 00000 00000 00000',
+        },
+      }),
+      'https://yuyu.shanque.example',
+    )
+    expect(badFp.ok).toBe(false)
+  })
 })
 
 describe('compareClientVersions', () => {
@@ -133,6 +215,17 @@ describe('certificate fingerprints and classification', () => {
     expect(normalizeFingerprintInput(`SHA256:${line1.toUpperCase()}:${line2}`)).toBe(SAMPLE_FP)
     expect(fingerprintsMatch(`sha256: ${line1} ${line2}`, SAMPLE_FP)).toBe(true)
     expect(fingerprintsMatch('0'.repeat(64), SAMPLE_FP)).toBe(false)
+  })
+
+  it('never takes a fingerprint copied from the page that shows it as the one from IT', () => {
+    const copied = markPageFingerprint(`Received SHA-256: ${SAMPLE_FP}`)
+    // IT still gets the fingerprint to compare.
+    expect(copied).toContain(SAMPLE_FP)
+    expect(isPageFingerprint(copied)).toBe(true)
+    // Mail and chat apps rewrap lines and may change the case.
+    expect(isPageFingerprint(copied.replace(/ /g, '\r\n').toUpperCase())).toBe(true)
+    expect(fingerprintsMatch(markPageFingerprint(SAMPLE_FP), SAMPLE_FP)).toBe(false)
+    expect(isPageFingerprint(`SHA-256: ${SAMPLE_FP}`)).toBe(false)
   })
 
   it('detects invalid hostname, expired certs, new self-signed certs, and fingerprint changes', () => {

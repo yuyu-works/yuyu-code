@@ -16,15 +16,25 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   buildNotificationDeepLinkUri,
+  buildPersonalAgentNotificationSpec,
   parseHostSoundScenario,
+  permissionTitle,
   resolveTurnEventSoundScenario,
   resolveWaitingItemSoundScenario,
+  encodeNotificationSounds,
+  NOTIFICATION_SOUND_SCENARIOS,
+  notificationSoundPlan,
+  notificationToneFile,
+  parseNotificationSounds,
   unifiedWaitingCount,
 } from '@yuyu/kit';
 import type {
   NotificationDeepLinkParams,
+  NotificationSoundChoice,
+  NotificationSoundPlan,
   NotificationSoundScenario,
   PairingQueueNotificationSummary,
+  PrimaryDeliverable,
 } from '@yuyu/kit';
 import { NotificationButtons, notificationPermissionOption } from './NotificationActions';
 import type { NotificationApprovalPolicy } from './NotificationActions';
@@ -33,6 +43,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 export const NOTIFICATION_STATE_KEY: string = 'kettu_notification_state';
 export const NOTIFICATION_INLINE_REPLY_KEY: string = 'kettuReplyText';
@@ -42,6 +53,9 @@ const KEY_REQUESTS: string = 'notifRequests';
 const KEY_TURN_ENDED: string = 'notifTurnEnded';
 const KEY_ERRORS: string = 'notifErrors';
 const KEY_LIVE_UPDATES: string = 'notifLiveUpdates';
+const KEY_SOUNDS: string = 'notifSounds';
+/** How long a tone waits for the notification of the same news, which then brings the sound itself. */
+const TONE_WAIT_MS: number = 800;
 const KEY_SHOW_DETAILS: string = 'notifShowDetails';
 const KEY_REQUIRE_AUTH_ALLOW: string = 'notifRequireAuthAllow';
 const KEY_REQUESTED_ONCE: string = 'notifRequestedOnce';
@@ -84,6 +98,13 @@ export interface TurnEventNoticeInput {
   isRoutine?: boolean;
   isSubtask?: boolean;
   isBot?: boolean;
+  botId?: string;
+  chatId?: string;
+  botName?: string;
+  requestId?: string;
+  deliverableCount?: number;
+  primaryDeliverable?: PrimaryDeliverable;
+  supportsPersonalAgent?: boolean;
   sessionOrigin?: string;
   parentId?: string;
   soundScenario?: NotificationSoundScenario;
@@ -128,6 +149,8 @@ class NotificationController {
   private context: common.UIAbilityContext | undefined;
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
+  private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
+  private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
   private enabled: boolean = false;
   private permissionRequested: boolean = false;
@@ -148,6 +171,7 @@ class NotificationController {
       this.prefsStore = undefined;
     }
     this.prefs = this.readPrefs();
+    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
     this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
     this.loaded = true;
     this.syncEnabledSync();
@@ -321,7 +345,7 @@ class NotificationController {
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, alreadyPublished);
       }
     }
     this.lastPublishedLanguage = language;
@@ -347,37 +371,95 @@ class NotificationController {
       return;
     }
     const copy = systemTabletStrings(language);
-    const notifId = stableNotificationId(`turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
-    const title = this.prefs.showDetails
-      ? (input.sessionTitle.length > 0 ? input.sessionTitle : input.hostName)
-      : input.hostName;
-    const prefix = input.isError
-      ? copy.notifError
-      : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
-    const meta = input.agentName !== undefined && input.agentName.length > 0
-      ? `${prefix} · ${input.hostName} · ${input.agentName}`
-      : `${prefix} · ${input.hostName}`;
-    const body = this.prefs.showDetails
-      ? (input.summaryText.length > 0 ? input.summaryText : meta)
-      : copy.notifHiddenBody;
+    // A Bot's plain reply in its chat is a turn like any other.
+    const isPersonalAgentCompletion = input.isBot === true &&
+      input.supportsPersonalAgent === true && input.requestId !== undefined;
+    const notifId = stableNotificationId(isPersonalAgentCompletion
+      ? `bot-done:${input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
+      : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
 
-    const openLink: NotificationDeepLinkParams = input.isRoutine === true
-      ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId, notificationId: notifId }
-      : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId, notificationId: notifId };
-    const tapAgent = await this.createWantAgent(openLink);
+    let title: string;
+    let body: string;
+    let meta: string;
+    let tapAgent: WantAgent | undefined;
     const buttons: notificationManager.NotificationActionButton[] = [];
-    if (tapAgent !== undefined) {
-      buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
-    }
-    const muteAgent = await this.createWantAgent({
-      kind: 'notification_action',
-      action: 'mute',
-      hostId: input.hostId,
-      sessionId: input.sessionId,
-      notificationId: notifId,
-    }, 1);
-    if (muteAgent !== undefined) {
-      buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+
+    if (isPersonalAgentCompletion) {
+      const paCopy = personalAgentCopy(language);
+      const spec = buildPersonalAgentNotificationSpec(
+        {
+          hostId: input.hostId,
+          hostName: input.hostName,
+          sessionId: input.sessionId,
+          sessionTitle: input.sessionTitle,
+          botId: input.botId,
+          chatId: input.chatId,
+          botName: input.botName,
+          requestId: input.requestId,
+          summaryText: input.summaryText,
+          isError: input.isError,
+          deliverableCount: input.deliverableCount,
+          primaryDeliverable: input.primaryDeliverable,
+          supportsPersonalAgent: true,
+        },
+        this.prefs.showDetails,
+        language === 'zh-CN',
+        notifId,
+      );
+      title = spec.title;
+      body = spec.body;
+      meta = spec.meta;
+      tapAgent = await this.createWantAgent(spec.primaryLink, 0);
+      const artifactAgent = spec.artifactLink !== undefined
+        ? await this.createWantAgent(spec.artifactLink, 1) : undefined;
+      if (artifactAgent !== undefined) {
+        buttons.push({ title: paCopy.notifViewArtifactAction, wantAgent: artifactAgent });
+      } else if (tapAgent !== undefined) {
+        buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
+      }
+      if (input.sessionId.length > 0) {
+        const muteAgent = await this.createWantAgent({
+          kind: 'notification_action',
+          action: 'mute',
+          hostId: input.hostId,
+          sessionId: input.sessionId,
+          notificationId: notifId,
+        }, 2);
+        if (muteAgent !== undefined) {
+          buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+        }
+      }
+    } else {
+      title = this.prefs.showDetails
+        ? (input.sessionTitle.length > 0 ? input.sessionTitle : input.hostName)
+        : input.hostName;
+      const prefix = input.isError
+        ? copy.notifError
+        : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
+      meta = input.agentName !== undefined && input.agentName.length > 0
+        ? `${prefix} · ${input.hostName} · ${input.agentName}`
+        : `${prefix} · ${input.hostName}`;
+      body = this.prefs.showDetails
+        ? (input.summaryText.length > 0 ? input.summaryText : meta)
+        : copy.notifHiddenBody;
+
+      const openLink: NotificationDeepLinkParams = input.isRoutine === true
+        ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId, notificationId: notifId }
+        : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId, notificationId: notifId };
+      tapAgent = await this.createWantAgent(openLink);
+      if (tapAgent !== undefined) {
+        buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
+      }
+      const muteAgent = await this.createWantAgent({
+        kind: 'notification_action',
+        action: 'mute',
+        hostId: input.hostId,
+        sessionId: input.sessionId,
+        notificationId: notifId,
+      }, 1);
+      if (muteAgent !== undefined) {
+        buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+      }
     }
 
     const request: notificationManager.NotificationRequest = {
@@ -396,25 +478,80 @@ class NotificationController {
       wantAgent: tapAgent,
       actionButtons: buttons.length > 0 ? buttons : undefined,
     };
-    const ok = await this.publishRequest(request);
-    if (ok) {
-      const scenario = resolveTurnEventSoundScenario({
-        isError: input.isError,
-        isSubtask: input.isSubtask,
-        isRoutine: input.isRoutine,
-        isBot: input.isBot,
-        sessionOrigin: input.sessionOrigin,
-        parentId: input.parentId,
-        soundScenario: input.soundScenario,
-      });
+    const scenario = resolveTurnEventSoundScenario({
+      isError: input.isError,
+      isSubtask: input.isSubtask,
+      isRoutine: input.isRoutine,
+      isBot: input.isBot,
+      sessionOrigin: input.sessionOrigin,
+      parentId: input.parentId,
+      soundScenario: input.soundScenario,
+    });
+    await this.publishWithSound(request, scenario, false);
+  }
+
+  soundChoice(scenario: NotificationSoundScenario): NotificationSoundChoice {
+    return this.sounds.get(scenario) ?? 'auto';
+  }
+
+  setSoundChoice(scenario: NotificationSoundScenario, choice: NotificationSoundChoice): void {
+    const next: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
+    this.sounds.forEach((value: NotificationSoundChoice, key: NotificationSoundScenario): void => {
+      next.set(key, value);
+    });
+    next.set(scenario, choice);
+    this.sounds = next;
+    this.writeText(KEY_SOUNDS, encodeNotificationSounds(next));
+    this.publishState();
+  }
+
+  private soundPlan(scenario: NotificationSoundScenario): NotificationSoundPlan {
+    return notificationSoundPlan(this.soundChoice(scenario), themeSoundPlayer.hasSound(scenario));
+  }
+
+  /** Plays what is chosen for news from a computer. The system's own sound comes only with a notification. */
+  private playSound(scenario: NotificationSoundScenario): void {
+    const plan = this.soundPlan(scenario);
+    if (plan.source === 'theme') {
       void themeSoundPlayer.playScenario(scenario);
+    } else if (plan.source === 'app' && !plan.silent) {
+      const heard = Date.now();
+      setTimeout((): void => {
+        if (this.context === undefined || (this.soundedAt.get(scenario) ?? 0) >= heard - TONE_WAIT_MS) return;
+        void themeSoundPlayer.playAppTone(this.context, plan.file);
+      }, TONE_WAIT_MS);
     }
   }
 
-  /** Plays the theme sound cue for a completed subagent, workflow step, or scheduled routine. */
-  async playSubtaskCompletedSound(): Promise<boolean> {
-    if (!this.prefs.turnEnded) return false;
-    return themeSoundPlayer.playSubtask();
+  /** Plays the choice for `scenario` at once, for the settings page. */
+  previewSound(scenario: NotificationSoundScenario): void {
+    const plan = this.soundPlan(scenario);
+    if (plan.source === 'theme') {
+      void themeSoundPlayer.playScenario(scenario);
+    } else if (plan.source === 'app' && !plan.silent && this.context !== undefined) {
+      void themeSoundPlayer.playAppTone(this.context, plan.file);
+    }
+  }
+
+  /** Publishes with the sound chosen for `scenario`; the system plays the app's tone, or its own without one. */
+  private async publishWithSound(
+    request: notificationManager.NotificationRequest,
+    scenario: NotificationSoundScenario,
+    silent: boolean,
+  ): Promise<boolean> {
+    const plan = this.soundPlan(scenario);
+    if (plan.source === 'app') {
+      request.sound = plan.file;
+      if (await this.publishRequest(request, true)) {
+        if (!silent) this.soundedAt.set(scenario, Date.now());
+        return true;
+      }
+      // A device that refuses the tone still shows the notification.
+      request.sound = undefined;
+    }
+    const ok = await this.publishRequest(request);
+    if (ok && !silent && plan.source === 'theme') void themeSoundPlayer.playScenario(scenario);
+    return ok;
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
@@ -426,7 +563,7 @@ class NotificationController {
     if ((scenario === 'turnEnded' || scenario === 'subtask' || scenario === 'bot') && !this.prefs.turnEnded) {
       return false;
     }
-    void themeSoundPlayer.playScenario(scenario);
+    this.playSound(scenario);
     return true;
   }
 
@@ -525,11 +662,12 @@ class NotificationController {
 
   private async publishWaitingItem(
     item: NeedItem,
+    language: AppLanguage,
     copy: SystemTabletStrings,
     silent: boolean = false,
   ): Promise<void> {
     const notifId = stableNotificationId(`need:${item.id}`);
-    const openReq = item.request;
+    const openReq = item.request?.asks ?? item.request;
     const permission = openReq?.entry?.permission;
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
@@ -545,8 +683,8 @@ class NotificationController {
     let expandedText = copy.notifHiddenBody;
     if (showDetails) {
       if (isPermission && permission !== undefined) {
-        const cmd = (permission.command ?? permission.summary ?? permission.title).trim();
-        bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permission.title;
+        const cmd = (permission.toolKind === 'execute' ? permission.command ?? '' : permission.summary).trim();
+        bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permissionTitle(permission, language);
         expandedText = permission.description !== undefined && permission.description.length > 0
           ? `${bodyText}\n${permission.description}`
           : bodyText;
@@ -689,12 +827,9 @@ class NotificationController {
       actionButtons: actionButtons.length > 0 ? actionButtons : undefined,
     };
 
-    const ok = await this.publishRequest(request);
+    const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
+    const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
-      if (!silent) {
-        const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
-        void themeSoundPlayer.playScenario(scenario);
-      }
       this.publishedWaitingIds.set(item.id, notifId);
       if (item.sessionId !== undefined && item.sessionId.length > 0) {
         let set = this.publishedSessionKeys.get(item.sessionId);
@@ -716,7 +851,8 @@ class NotificationController {
     let body = copy.notifHiddenSummary.replace('{n}', String(totalWaiting));
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
-      const permCmd = first.request?.entry?.permission?.command ?? first.request?.entry?.question?.prompt ?? '';
+      const asked = (first.request?.asks ?? first.request)?.entry;
+      const permCmd = asked?.permission?.command ?? asked?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
     const overviewAgent = await this.createWantAgent({
@@ -745,6 +881,8 @@ class NotificationController {
       wantAgent: overviewAgent,
       actionButtons: buttons.length > 0 ? buttons : undefined,
     };
+    // Each request rings with its own tone, or not at all; the system's sound here would be heard over it.
+    if (this.soundPlan('approval').source === 'app') request.sound = notificationToneFile('none');
     const ok = await this.publishRequest(request);
     if (ok) {
       this.summaryPublished = true;
@@ -814,13 +952,17 @@ class NotificationController {
     }
   }
 
-  private async publishRequest(request: notificationManager.NotificationRequest): Promise<boolean> {
+  /** Its buttons stop working once it could not be shown, unless it is about to be published again. */
+  private async publishRequest(
+    request: notificationManager.NotificationRequest,
+    willRetry: boolean = false,
+  ): Promise<boolean> {
     try {
       await notificationManager.publish(request);
       return true;
     } catch (err) {
       const biz = err as BusinessError;
-      if (request.id !== undefined) this.buttons.cancel(request.id);
+      if (request.id !== undefined && !willRetry) this.buttons.cancel(request.id);
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'publish notification %{public}d failed code %{public}d',
         request.id ?? 0, biz.code ?? 0);
       return false;
@@ -923,6 +1065,25 @@ class NotificationController {
       return typeof val === 'boolean' ? val : fallback;
     } catch {
       return fallback;
+    }
+  }
+
+  private readText(key: string): string {
+    try {
+      const val = this.prefsStore?.getSync(key, '');
+      return typeof val === 'string' ? val : '';
+    } catch {
+      return '';
+    }
+  }
+
+  private writeText(key: string, value: string): void {
+    if (this.prefsStore === undefined) return;
+    try {
+      this.prefsStore.putSync(key, value);
+      void this.prefsStore.flush().catch((): void => {});
+    } catch {
+      // Ignore transient preference flush failures.
     }
   }
 

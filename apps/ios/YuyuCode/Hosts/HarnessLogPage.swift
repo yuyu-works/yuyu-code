@@ -183,7 +183,8 @@ struct HarnessLogPage: View {
           if let error = task.error {
             Text(verbatim: error).font(Typography.facts).foregroundStyle(Palette.ink3).textSelection(.enabled)
           }
-          if updating {
+          // yuyu: What a failed update left may not run, which the error above says.
+          if updating, harness.state != "not-installed" {
             Text("The current version still works.").font(Typography.facts).foregroundStyle(Palette.ink3)
           }
         }
@@ -234,9 +235,11 @@ struct HarnessLogPage: View {
       .joined(separator: "\n")
   }
 
-  /// The ways the computer can install the program besides the one that failed.
+  /// The ways the computer can install the program besides the one that failed; none while one that
+  /// does not run is there, which another way would leave in place.
   private func otherMethods(_ harness: AgentStatus) -> [AgentStatus.InstallMethod] {
-    (harness.installMethods ?? []).filter { $0.available && $0.id != work(harness)?.method }
+    guard harness.cli?.canReinstall != true else { return [] }
+    return (harness.installMethods ?? []).filter { $0.available && $0.id != work(harness)?.method }
   }
 
   /// Runs it again the way it ran: an update with a route is the program's own.

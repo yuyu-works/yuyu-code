@@ -433,7 +433,7 @@ test('LiveSessions parses session.computer from snapshot and live session.patche
         title: 'Test',
         agentId: 'claude',
         status: 'running',
-        computer: { app: 'Safari', windowTitle: 'Docs', action: 'clicking', heldByYou: false },
+        computer: { app: 'Safari', window: { id: 4, title: 'Docs' }, action: 'act', control: 'agent' },
       },
       entries: [],
     },
@@ -449,7 +449,7 @@ test('LiveSessions parses session.computer from snapshot and live session.patche
         sessionId: 's-1',
         seq: 2,
         patches: [
-          { op: 'session.update', changes: { computer: { app: 'Safari', windowTitle: 'Docs', heldByYou: true } } },
+          { op: 'session.update', changes: { computer: { app: 'Safari', window: { id: 4, title: 'Docs' }, control: 'you' } } },
         ],
       },
     },

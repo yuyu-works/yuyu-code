@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.welcome
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.Manifest
@@ -6,13 +7,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -35,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -78,7 +78,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -89,7 +91,9 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -206,6 +210,7 @@ fun WelcomeScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val resumedSignIn by app.resumedSignIn.collectAsState()
+    val companySignIn by app.companySignIn.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
@@ -229,6 +234,7 @@ fun WelcomeScreen(
     var scannerVisible by remember { mutableStateOf(false) }
     var scannerSubmission by remember { mutableStateOf<String?>(null) }
     var scannerOpens by remember { mutableIntStateOf(0) }
+    var addCompanyServerVisible by remember { mutableStateOf(false) }
 
     // Notifications step preferences (4 switches matching g13-system/notify.html)
     var notifyPermissions by remember { mutableStateOf(true) }
@@ -249,10 +255,7 @@ fun WelcomeScreen(
 
     fun openGitHubStar() {
         app.dismissStar()
-        runCatching {
-            CustomTabsIntent.Builder().setShowTitle(true).build()
-                .launchUrl(activity, Uri.parse(GITHUB_REPO_URL))
-        }
+        openExternalUrl(activity, GITHUB_REPO_URL, inAppTab = true)
     }
 
     fun applyNotificationChoicesToHosts() {
@@ -308,12 +311,16 @@ fun WelcomeScreen(
         }
     }
 
-    BackHandler(enabled = scannerVisible) {
+    BackHandler(enabled = addCompanyServerVisible) {
+        addCompanyServerVisible = false
+    }
+
+    BackHandler(enabled = !addCompanyServerVisible && scannerVisible) {
         scannerVisible = false
         scannerSubmission = null
     }
 
-    BackHandler(enabled = !scannerVisible && backStack.size > 1) {
+    BackHandler(enabled = !addCompanyServerVisible && !scannerVisible && backStack.size > 1) {
         pop()
     }
 
@@ -475,6 +482,11 @@ fun WelcomeScreen(
                                 }
                             }
                         },
+                        onAddCompanyServer = if (YuyuBrand.TEAM_INSTANCES) {
+                            { addCompanyServerVisible = true }
+                        } else {
+                            null
+                        },
                     )
 
                     WelcomeStep.SignIn -> WelcomeStepSignIn(
@@ -487,11 +499,7 @@ fun WelcomeScreen(
                             scope.launch { signedIn(app.signInWithBrowser(activity)) }
                         },
                         onManageDevices = {
-                            val url = app.account.page("/account/devices/")
-                            runCatching {
-                                CustomTabsIntent.Builder().setShowTitle(true).build()
-                                    .launchUrl(activity, Uri.parse(url))
-                            }
+                            openExternalUrl(activity, app.account.page("/account/devices/"), inAppTab = true)
                         },
                         onUseLocalInstead = {
                             deviceLimitHit = false
@@ -635,6 +643,11 @@ fun WelcomeScreen(
                     .topSafeInsetPadding()
                     .padding(end = 16.dp, top = 8.dp),
             )
+        }
+
+        // Full-screen company server setup flow (only reachable when TEAM_INSTANCES is enabled)
+        if (YuyuBrand.TEAM_INSTANCES && (addCompanyServerVisible || companySignIn != null)) {
+            AddCompanyServerScreen(app = app, onBack = { addCompanyServerVisible = false })
         }
 
         // Full-screen QR scanner & link connector
@@ -1503,6 +1516,7 @@ private fun WelcomeStepChooseMode(
     selected: OnboardingModeChoice,
     onSelect: (OnboardingModeChoice) -> Unit,
     onContinue: () -> Unit,
+    onAddCompanyServer: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val totalSteps = if (selected == OnboardingModeChoice.Local) 3 else 4
@@ -1601,6 +1615,25 @@ private fun WelcomeStepChooseMode(
                 ),
                 footer = null,
             )
+            if (onAddCompanyServer != null) {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClick = onAddCompanyServer)
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = YuyuInstanceStrings.t("Add company server…"),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(4.dp))
         }
 

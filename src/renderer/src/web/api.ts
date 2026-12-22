@@ -56,6 +56,7 @@ import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
   type DiagnosticsStatus,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -63,11 +64,12 @@ import {
   type HostInfo,
 } from '@shared/remote/host-admin'
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
+import { alertText } from '@shared/template-text'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
 import { copyPath } from '@renderer/lib/copy-path'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
-import { devicePlatform, pageAddress } from './browser-env'
+import { devicePlatform, pageAddress, pageLocale } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
@@ -75,6 +77,7 @@ import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
 import { HOSTED, accountUrl, relayUrl } from './hosted/config'
 import { WebInstanceManager } from './instances'
+import { WebTeamManager } from './teams'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -101,6 +104,7 @@ import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { webReports } from './report'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
+import { createWebUpdateController } from './update-restart'
 
 function unsupported(what: string): Promise<never> {
   const error: LinkError = {
@@ -296,6 +300,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         officialAccountOrigin: accountUrl,
       })
     : null
+  const teams =
+    TEAM_INSTANCES && instances
+      ? new WebTeamManager({
+          resolveServer: () => instances.resolveWebTeamServer(),
+        })
+      : null
   const guardedWebFetch = (source: string, init?: RequestInit): Promise<Response> => {
     if (instances && /^https?:/i.test(source)) {
       return instances.guardedFetch(source, init)
@@ -317,7 +327,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
-    ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+    ...params: HostAdminArgs<M>
   ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
   const adminEvent = <T extends HostAdminEvent['type']>(
     type: T,
@@ -422,6 +432,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   adminEvent('diagnostics.changed', ({ status }) => {
     void syncWebDiagnostics(status)
   })
+  const webUpdates = createWebUpdateController({
+    admin,
+    onAdminChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+    getHostInfo: () => hostInfo().catch(() => null),
+    getCachedHostInfo: () => useWebHostStore.getState().info,
+    getSelfDeviceId: () =>
+      link.state.kind === 'connected'
+        ? link.state.welcome.device.id
+        : (useWebHostStore.getState().host?.device.id ?? null),
+  })
   const themesApi = webThemes({
     admin,
     onHostChanged: (listener) => adminEvent('themes.changed', ({ themes }) => listener(themes)),
@@ -461,8 +481,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       return false
     }
   }
-  adminEvent('attention', ({ attention }) => {
+  adminEvent('attention', ({ attention: sent }) => {
     const currentSettings = settings.current()
+    // The host writes in its own language.
+    const attention = alertText(sent, pageLocale(currentSettings.general.language))
     const isPushed =
       document.visibilityState === 'hidden' &&
       context.push?.active === true &&
@@ -516,6 +538,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       getInfo: () => hostInfo(),
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
+      // macOS Dock tile and bundle icon inspection apply only to the macOS desktop app.
+      dockIconStatus: async () => 'unsupported',
+      bundleIconStatus: async () => 'unsupported',
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
@@ -617,15 +642,82 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           },
         }
       : {}),
+    ...(teams
+      ? {
+          teams: {
+            snapshot: () => Promise.resolve(teams.snapshot()),
+            syncAll: () => teams.syncAll(),
+            syncTeam: (instanceId, teamId) => teams.syncTeam(instanceId, teamId),
+            setActiveTeam: (teamId) => teams.setActiveTeam(teamId),
+            prepareRecoveryCode: (kind) => teams.prepareRecoveryCode(kind),
+            cancelRecoveryDraft: (draftToken) => teams.cancelRecoveryDraft(draftToken),
+            createTeam: (input) => teams.createTeam(input),
+            createInvite: (input) => teams.createInvite(input),
+            revokeInvite: (teamId, inviteId) => teams.revokeInvite(teamId, inviteId),
+            previewInviteWithChain: (rawInput, explicitInstanceId) =>
+              teams.previewInviteWithChain(rawInput, explicitInstanceId),
+            joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
+              teams.joinAndEnrollFromInvite(rawInput, explicitInstanceId),
+            startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
+              teams.startOwnDeviceEnrollment(teamId, explicitInstanceId),
+            startSasChallenge: (teamId, requestId) => teams.startSasChallenge(teamId, requestId),
+            lockAndRevealSas: (teamId, approverDeviceId) =>
+              teams.lockAndRevealSas(teamId, approverDeviceId),
+            approveDeviceRequest: (params) => teams.approveDeviceRequest(params),
+            confirmMethod4Join: (teamId, accept) => teams.confirmMethod4Join(teamId, accept),
+            changeMemberRole: (teamId, accountId, newRole) =>
+              teams.changeMemberRole(teamId, accountId, newRole),
+            removeOrSuspendMember: (params) => teams.removeOrSuspendMember(params),
+            togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
+              teams.togglePostRemovalExternalItem(teamId, memberAccountId, itemId),
+            revokeDevice: (teamId, deviceId, last) => teams.revokeDevice(teamId, deviceId, last),
+            rotateScopeKeys: (teamId, projectId) => teams.rotateScopeKeys(teamId, projectId),
+            recoverTeamWithCode: (params) => teams.recoverTeamWithCode(params),
+            rotateTeamRecoveryCode: (params) => teams.rotateTeamRecoveryCode(params),
+            recoverEmptyProjectWithCode: (params) => teams.recoverEmptyProjectWithCode(params),
+            prepareTransferAccept: (params) => teams.prepareTransferAccept(params),
+            revokeTransferAccept: (teamId) => teams.revokeTransferAccept(teamId),
+            executeOwnerTransfer: (params) => teams.executeOwnerTransfer(params),
+            replayRestoreHistory: (teamId, projectId) =>
+              teams.replayRestoreHistory(teamId, projectId),
+            createProject: (input) => teams.createProject(input),
+            setProjectMemberRole: (params) => teams.setProjectMemberRole(params),
+            removeProjectMember: (teamId, projectId, accountId) =>
+              teams.removeProjectMember(teamId, projectId, accountId),
+            rotateProjectRecoveryCode: (params) => teams.rotateProjectRecoveryCode(params),
+            registerProjectRepo: (input) => teams.registerProjectRepo(input),
+            inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
+              teams.inspectLocalRepoFolder(teamId, projectId, folderPath),
+            bindLocalRepoFolder: (teamId, projectId, folderPath) =>
+              teams.bindLocalRepoFolder(teamId, projectId, folderPath),
+            unbindLocalRepoFolder: (teamId, projectId) =>
+              teams.unbindLocalRepoFolder(teamId, projectId),
+            publishResourceVersion: (input) => teams.publishResourceVersion(input),
+            activateProjectResources: (params) => teams.activateProjectResources(params),
+            withdrawResourceVersion: (input) => teams.withdrawResourceVersion(input),
+            resyncScope: (teamId, projectId) => teams.resyncScope(teamId, projectId),
+            dismissRemovedTeam: (teamId) => teams.dismissRemovedTeam(teamId),
+            onChanged: (listener) => teams.onChanged(listener),
+          },
+        }
+      : {}),
     sharing: {
       status: () => admin('sharing.status'),
       refresh: () => admin('sharing.refresh'),
       connect: (token, accountId) => admin('sharing.connect', { token, accountId }),
       remove: () => admin('sharing.remove'),
-      publish: (id, version, target, access) =>
-        admin('sharing.publish', { id, version, target, access }),
+      publish: (id, version, target, access, code) =>
+        admin('sharing.publish', {
+          id,
+          version,
+          target,
+          access,
+          ...(code ? { code } : {}),
+        }),
       update: (id, version) => admin('sharing.update', { id, version }),
-      setAccess: (id, access) => admin('sharing.setAccess', { id, access }),
+      setAccess: (id, access, code) =>
+        admin('sharing.setAccess', { id, access, ...(code ? { code } : {}) }),
+      setCode: (id, code) => admin('sharing.setCode', { id, code }),
       newCode: (id) => admin('sharing.newCode', { id }),
       openLink: (id) => admin('sharing.openLink', { id }),
       visitors: (id) => admin('sharing.visitors', { id }),
@@ -850,6 +942,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       changeSsh: () => unsupported('connect to other hosts'),
       reconnect: () => unsupported('connect to other hosts'),
       uninstall: () => unsupported('connect to other hosts'),
+      wslDistros: () => unsupported('connect to other hosts'),
+      addWsl: () => unsupported('connect to other hosts'),
+      updateWsl: () => unsupported('connect to other hosts'),
+      wakeWsl: () => unsupported('connect to other hosts'),
+      disconnectWsl: () => unsupported('connect to other hosts'),
+      setWslStartup: () => unsupported('connect to other hosts'),
+      uninstallWsl: () => unsupported('connect to other hosts'),
       onChanged: never,
       onPairing: never,
       request: () => unsupported('connect to other hosts'),
@@ -886,7 +985,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return admin('avatars.load', { url }).catch(() => null)
       },
     },
-    loginItem: { getStatus: async () => ({ available: false, requiresApproval: false }) },
+    loginItem: {
+      getStatus: async () => ({
+        available: false,
+        enabled: null,
+        requiresApproval: false,
+        error: null,
+      }),
+    },
     // A browser has no system dialog for the host's files, so the path is typed in the page.
     dialogs: {
       // Beside the project opened last, as projects tend to share a folder.
@@ -1057,6 +1163,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     pluginProfiles: {
       read: () => unsupported('read desktop plugin profiles'),
       save: () => unsupported('edit desktop plugin profiles'),
+      checkAddress: async () => ({ restricted: false }),
       onManage: never,
     },
     island: {
@@ -1078,16 +1185,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onChanged: never,
     },
     updates: {
-      getStatus: () => admin('updates.status'),
-      check: () => admin('updates.check'),
-      download: () => done(admin('updates.download')),
-      cancel: () => done(admin('updates.cancel')),
-      restart: () => done(admin('updates.restart')),
+      getStatus: () => webUpdates.getStatus(),
+      check: () => webUpdates.check(),
+      download: () => webUpdates.download(),
+      cancel: () => webUpdates.cancel(),
+      restart: () => webUpdates.restart(),
       runningWork: () =>
         admin('updates.runningWork').catch(() => ({ sessions: [], terminals: [] })),
-      restartConfirmed: () => done(admin('updates.restart')),
-      restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
-      cancelRestartWhenIdle: () => done(admin('updates.cancel')),
+      restartConfirmed: () => webUpdates.restartConfirmed(),
+      restartWhenIdle: () => webUpdates.restartWhenIdle(),
+      cancelRestartWhenIdle: () => webUpdates.cancelRestartWhenIdle(),
       dismiss: () => done(admin('updates.dismiss')),
       releaseNotes: (version, options) =>
         admin(
@@ -1170,7 +1277,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         cloudEnabled: false,
         status: null,
       }),
-      onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+      onChanged: (listener) => webUpdates.onChanged(listener),
       onBetaChanged: () => () => {},
     },
     // Computer use drives the apps of the host; paired devices can only read its status.
@@ -1221,6 +1328,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       transfer: async () => false,
       answerAsk: () => unsupported('show the browser'),
       answerOrigin: () => unsupported('show the browser'),
+      answerDialog: () => unsupported('show the browser'),
+      acceptCertError: () => unsupported('show the browser'),
+      revokeCertException: () => unsupported('show the browser'),
       allowedSites: async () => [],
       removeAllowedSite: () => unsupported('show the browser'),
       clearData: () => unsupported('show the browser'),
@@ -1510,6 +1620,7 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
     return {
       code: error.code,
       message: error.message,
+      ...(typeof data?.reason === 'string' ? { reason: data.reason, params: data.params } : {}),
       ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
       ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
@@ -1579,11 +1690,23 @@ function openWebRemoteDesktopBinaryViewer(
   }
 
   void (async () => {
-    const features = link.welcomeFeatures
-    if (!officialRelayOnly && features.length > 0 && !features.includes(DATA_LANE_FEATURE)) {
+    // Yield one microtask so callers registering `onMessage` immediately after
+    // `openBinaryViewer()` always receive synchronous fallback/phase events before `cleanup()`.
+    await Promise.resolve()
+    if (closed) return
+
+    const canFallbackToControlRpc = (): boolean => {
+      if (officialRelayOnly) return false
+      const state = link.state
+      return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
+    }
+    const fallbackRoute = (): RemoteDesktopRouteKind =>
+      dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
+
+    if (canFallbackToControlRpc()) {
       emit({
         type: 'fallback-rpc',
-        routeKind: dataLane.routeKind ?? 'direct',
+        routeKind: fallbackRoute(),
       })
       cleanup()
       return
@@ -1625,8 +1748,12 @@ function openWebRemoteDesktopBinaryViewer(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      if (!officialRelayOnly && error instanceof PortRequestError && error.code === 'unavailable') {
-        emit({ type: 'fallback-rpc', routeKind: 'direct' })
+      if (
+        error instanceof PortRequestError &&
+        error.code === 'unavailable' &&
+        canFallbackToControlRpc()
+      ) {
+        emit({ type: 'fallback-rpc', routeKind: fallbackRoute() })
         cleanup()
         return
       }

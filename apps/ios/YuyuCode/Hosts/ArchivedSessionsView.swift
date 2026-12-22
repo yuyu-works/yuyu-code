@@ -140,7 +140,8 @@ struct ArchivedSessionsView: View {
       Text("The conversation is deleted from \(host.displayName). This can\u{2019}t be undone.")
     }
     .alert(
-      Text("Delete ^[\(activeSelectedIds.count) archived session](inflect: true)?"),
+      // An alert's title shows inflection markup as typed.
+      String(localized: "Delete ^[\(activeSelectedIds.count) archived session](inflect: true)?"),
       isPresented: $confirmingBatchDelete
     ) {
       Button("Delete", role: .destructive) { deleteSelected() }

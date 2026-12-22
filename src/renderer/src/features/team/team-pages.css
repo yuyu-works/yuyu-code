@@ -38,7 +38,17 @@
   display: grid;
   gap: 12px;
   align-content: start;
-  margin-top: 52px;
+}
+
+/* Beside a form, the cards start level with its first card, which may stand under a heading. */
+@container k-page (min-width: 901px) {
+  .yy-team-aside {
+    margin-top: 12px;
+  }
+
+  .k-routine__form:has(> .ui-sg-head:first-child) + .yy-team-aside {
+    margin-top: 52px;
+  }
 }
 
 .yy-team-aside > .yy-team-side.k-runs {
@@ -114,7 +124,7 @@
   font-family: var(--code-face);
   font-size: calc(12px * var(--type-scale-caption));
   color: var(--ink);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .yy-team-val {
@@ -171,7 +181,6 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  max-width: 420px;
 }
 
 .yy-team-input-row > input {
@@ -179,9 +188,60 @@
   min-width: 0;
 }
 
+.ui-sg-control.yy-team-input-row,
+.ui-sg-control > .yy-team-input-row {
+  max-width: 420px;
+}
+
+/* A row's only field has one width, room for an account ID, so that fields line up down a card. */
+.yy-team-page .ui-sg-control > .k-input.ui-sg-input:only-child,
+.yy-team-page .ui-sg-control > .ui-as-anchor:only-child > .k-select.ui-ss-select {
+  width: 300px;
+  max-width: 100%;
+}
+
+/* A row that only names the block under it stands close to it. */
+.yy-team-page
+  .k-row:has(+ :is(.yy-team-radio-group, .yy-team-checklist, .yy-team-fields))
+  > .ui-sg-row {
+  min-height: 0;
+  padding-block: 14px 8px;
+}
+
+/* Where the kit lays a row's control under its text, a row without one keeps its text in the
+   middle, every row keeps the edges of the blocks between them, and a field takes the whole line. */
+@container ui-as-main (max-width: 600px) {
+  .yy-team-page .ui-sg-row {
+    justify-content: center;
+    padding: 12px 12px 12px 16px;
+  }
+
+  .yy-team-page .k-row > .ui-sg-row > :is(.ui-sg-label, .k-thing) {
+    flex-grow: 0;
+  }
+
+  .yy-team-page .ui-sg-control > .k-input.ui-sg-input:only-child,
+  .yy-team-page .ui-sg-control > .ui-as-anchor:only-child,
+  .yy-team-page .ui-sg-control > .ui-as-anchor:only-child > .k-select.ui-ss-select {
+    width: 100%;
+  }
+}
+
+/* Fields under the row that names them: choices share a line, a text field and its button the next. */
+.yy-team-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 12px 16px 16px;
+}
+
+.yy-team-fields > .ui-as-anchor {
+  flex: 1 1 200px;
+}
+
 .yy-team-paste {
-  width: calc(100% - 32px);
-  margin: 0 16px 14px;
+  width: calc(100% - 28px);
+  margin: 0 12px 14px 16px;
   padding: 8px 12px;
   min-height: 58px;
   resize: vertical;
@@ -249,6 +309,10 @@
   color: var(--muted);
 }
 
+.yy-team-dock-error {
+  color: var(--tone-red);
+}
+
 .yy-team-dock-actions {
   display: flex;
   flex: none;
@@ -298,7 +362,7 @@
 .yy-team-status-hero {
   display: grid;
   gap: 12px;
-  padding: 24px 20px;
+  padding: 24px 12px 24px 16px;
 }
 
 .yy-team-status-hero__head {
@@ -336,7 +400,6 @@
 }
 
 .yy-team-status-hero__sub {
-  margin: 0;
   font-size: var(--text-small);
   line-height: 19px;
   color: var(--muted);
@@ -448,6 +511,10 @@
   color: var(--muted);
 }
 
+.yy-team-remove-box > .yy-team-remove-box__keys {
+  color: var(--ink);
+}
+
 .yy-team-details {
   font-size: var(--text-small);
   color: var(--muted);
@@ -538,6 +605,345 @@
   gap: 10px;
 }
 
+/* Y3 Team workspace primitives: recovery code grids, 3-group SAS inputs, QR box, plain-text
+   diff/preview, segmented tabs, and post-removal checklists — theme tokens only. */
+
+.yy-team-code-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 12px 14px 16px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+
+.yy-team-code-box__text {
+  font-family: var(--code-face);
+  font-size: calc(13px * var(--type-scale-caption));
+  line-height: 21px;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+  word-break: break-word;
+  user-select: all;
+}
+
+.yy-team-verify-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 12px 14px 16px;
+}
+
+.yy-team-verify-cell {
+  display: grid;
+  gap: 4px;
+}
+
+.yy-team-verify-cell > label {
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
+.yy-team-verify-cell > input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  border: calc(var(--border-width) * 0.5) solid var(--line-strong);
+  background: var(--bg-app);
+  font-family: var(--code-face);
+  font-size: var(--ui-size);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+}
+
+.yy-team-verify-cell > input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.yy-team-sas-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.yy-team-sas-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 84px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  font-family: var(--code-face);
+  font-size: calc(var(--ui-size) + 4px);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.12em;
+  color: var(--ink);
+}
+
+.yy-team-sas-input {
+  width: 96px;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  border: calc(var(--border-width) * 0.5) solid var(--line-strong);
+  background: var(--bg-app);
+  font-family: var(--code-face);
+  font-size: var(--ui-size);
+  letter-spacing: 0.08em;
+  text-align: center;
+  color: var(--ink);
+}
+
+.yy-team-sas-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.yy-team-qr-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.yy-team-qr-box {
+  flex: none;
+  padding: 10px;
+  border-radius: var(--radius);
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+
+/* Large enough for a phone to read its small squares off the screen. */
+.yy-team-qr-box > svg {
+  display: block;
+  width: 200px;
+  height: 200px;
+}
+
+.yy-team-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-size: var(--text-small);
+  line-height: 19px;
+  color: var(--text);
+}
+
+.yy-team-banner[data-tone='warn'] {
+  background: color-mix(in srgb, var(--tone-amber) 10%, var(--bg-app));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--tone-amber) 35%, transparent);
+}
+
+.yy-team-banner[data-tone='bad'] {
+  background: var(--tone-red-fill);
+  box-shadow: inset 0 0 0 0.5px var(--tone-red-edge);
+}
+
+.yy-team-banner[data-tone='ok'] {
+  background: color-mix(in srgb, var(--tone-green) 10%, var(--bg-app));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--tone-green) 35%, transparent);
+}
+
+.yy-team-banner > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.yy-team-banner__content {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.yy-team-banner__content > b {
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+
+.yy-team-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+.yy-team-tab {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-small);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+
+.yy-team-tab[data-active='true'] {
+  background: var(--bg-app);
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.yy-team-tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.yy-team-editor {
+  width: calc(100% - 28px);
+  margin: 0 12px 12px 16px;
+  padding: 10px 12px;
+  min-height: 160px;
+  resize: vertical;
+  border-radius: var(--radius);
+  border: calc(var(--border-width) * 0.5) solid var(--line-strong);
+  background: var(--bg-app);
+  font-family: var(--code-face);
+  font-size: calc(12px * var(--type-scale-caption));
+  line-height: 19px;
+  color: var(--ink);
+}
+
+.yy-team-editor:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.yy-team-preview-box {
+  margin: 0 12px 12px 16px;
+  padding: 12px 14px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-family: var(--code-face);
+  font-size: calc(12px * var(--type-scale-caption));
+  line-height: 19px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink);
+}
+
+.yy-team-diff {
+  margin: 0 12px 12px 16px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-family: var(--code-face);
+  font-size: calc(12px * var(--type-scale-caption));
+  line-height: 19px;
+}
+
+.yy-team-diff__row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.yy-team-diff__row[data-kind='add'] {
+  background: color-mix(in srgb, var(--tone-green) 14%, transparent);
+  color: var(--ink);
+}
+
+.yy-team-diff__row[data-kind='remove'] {
+  background: var(--tone-red-fill);
+  color: var(--ink);
+}
+
+.yy-team-diff__row[data-kind='same'] {
+  color: var(--muted);
+}
+
+.yy-team-radio-group {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 14px 16px;
+}
+
+.yy-team-radio-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: calc(var(--border-width) * 0.5) solid var(--line);
+  background: var(--bg-app);
+  cursor: pointer;
+}
+
+.yy-team-radio-option[data-checked='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-app));
+}
+
+.yy-team-radio-option > input {
+  margin-top: 3px;
+}
+
+.yy-team-radio-option__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.yy-team-radio-option__text > b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+
+.yy-team-radio-option__text > small {
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.yy-team-checklist {
+  display: grid;
+  gap: 6px;
+  padding: 0 16px 14px;
+  list-style: none;
+  margin: 0;
+}
+
+.yy-team-checklist > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  color: var(--text);
+}
+
 .yy-team-page-fade {
   animation: yy-team-fade-in var(--duration-base) ease both;
 }
@@ -548,12 +954,13 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .yy-team-aside {
-    margin-top: 16px;
+  .ui-sg-control.yy-team-input-row,
+  .ui-sg-control > .yy-team-input-row {
+    max-width: none;
   }
 
-  .yy-team-input-row {
-    max-width: none;
+  .yy-team-verify-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .yy-team-page .ui-sg-row {
@@ -569,6 +976,7 @@
 @media (prefers-reduced-motion: reduce) {
   .yy-team-fp-pill,
   .yy-team-page-fade,
+  .yy-team-tab,
   .yy-team-details__summary,
   .yy-team-details__summary > svg {
     transition: none;
@@ -578,6 +986,7 @@
 
 :root[data-reduce-motion='always'] .yy-team-fp-pill,
 :root[data-reduce-motion='always'] .yy-team-page-fade,
+:root[data-reduce-motion='always'] .yy-team-tab,
 :root[data-reduce-motion='always'] .yy-team-details__summary,
 :root[data-reduce-motion='always'] .yy-team-details__summary > svg {
   transition: none;

@@ -8,6 +8,7 @@ import {
   isBotSessionDetachEligible,
   isExternalBotSource,
   parseMarkdown,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotChangeDecision,
@@ -119,7 +120,8 @@ export struct BotDispatchCard {
   }
 
   private errorText(): string {
-    const live = (this.liveRequest()?.error ?? '').trim();
+    const request = this.liveRequest();
+    const live = wordedText(request?.errorMessage, request?.error ?? '', this.lang).trim();
     if (live.length > 0) return live;
     return (this.entry.error ?? '').trim();
   }
@@ -251,7 +253,7 @@ export struct BotDispatchCard {
       async (): Promise<void> => {
         const updated = await this.store.retryBotRequest(this.hostId, this.entry.requestId);
         if (updated.status === 'failed' && updated.error !== undefined && updated.error.length > 0) {
-          this.actionError = updated.error;
+          this.actionError = wordedText(updated.errorMessage, updated.error, this.lang);
         }
       },
       {

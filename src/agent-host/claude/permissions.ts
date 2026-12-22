@@ -5,9 +5,9 @@ import { template } from '@shared/message-templates'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { PendingPermission, PendingQuestion, QuestionAnswer } from '@shared/thread'
 import { unsafeCommand, unsafeCommandPrefix } from '../command-safety'
-import { currentLocale, t } from '../i18n'
+import { currentLocale, named, t } from '../i18n'
 import { answerWords } from '../question-answers'
-import { modeDescription, modeName } from './config'
+import { modeName, modeWords } from './config'
 import type { AskedQuestion } from './tools'
 import type {
   PermissionMode,
@@ -182,20 +182,16 @@ export function planOptions(modes: readonly string[], preferred: PermissionMode)
   const offered = Object.entries(EXIT_PLAN_MODES).filter(([, mode]) => modes.includes(mode))
   const chosen = offered.some(([, mode]) => mode === preferred) ? preferred : 'default'
   return [
-    ...offered.map(([id, mode]) => {
-      const description = modeDescription(mode)
-      return {
-        id,
-        name: modeName(mode),
-        // Kinds as the ACP adapter gave them, which stored answers keep.
-        kind: mode === 'default' ? ('allow_once' as const) : ('allow_always' as const),
-        ...(description ? { description } : {}),
-        ...(mode === chosen ? { preferred: true } : {}),
-      }
-    }),
+    ...offered.map(([id, mode]) => ({
+      id,
+      ...modeWords(mode),
+      // Kinds as the ACP adapter gave them, which stored answers keep.
+      kind: mode === 'default' ? ('allow_once' as const) : ('allow_always' as const),
+      ...(mode === chosen ? { preferred: true } : {}),
+    })),
     {
       id: OPTION.reject,
-      name: t('permission.exitPlan.keepPlanning'),
+      ...named('permission.exitPlan.keepPlanning'),
       kind: 'reject_once',
       note: true,
     },

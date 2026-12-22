@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.main
+import com.anzhiyu.yuyucode.android.ui.common.HeldBackLinkDialog
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -169,6 +170,7 @@ import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewBlockingBadgeStat
 import com.anzhiyu.yuyucode.android.ui.overview.countOverviewBlockingEntries
 import com.anzhiyu.yuyucode.android.ui.overview.resolveScopedHosts
 import com.anzhiyu.yuyucode.android.ui.overview.scopeWaitingEntries
+import com.anzhiyu.yuyucode.android.ui.plugins.PluginPanelScreen
 import com.anzhiyu.yuyucode.android.ui.requests.FloatingRequestBar
 import com.anzhiyu.yuyucode.android.ui.requests.RequestSheetHost
 import com.anzhiyu.yuyucode.android.ui.requests.RequestStoreObserver
@@ -182,10 +184,11 @@ import com.anzhiyu.yuyucode.android.ui.settings.YouSubPageScreen
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmPanelScreen
 import com.anzhiyu.yuyucode.android.ui.welcome.WelcomeScreen
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchArtifactsPane
-import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchPane
+import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchContent
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchSheet
 import com.anzhiyu.yuyucode.android.ui.workbench.WorkbenchPanel
 import com.anzhiyu.yuyucode.android.ui.workbench.WorkbenchSessionAction
+import com.anzhiyu.yuyucode.android.ui.workbench.toSessionPanelKind
 import com.anzhiyu.yuyucode.kit.account.AccountProfile
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 
@@ -227,6 +230,16 @@ fun YuyuAppRoot(
 
     // 为 4 个主 Tab 各自维护独立的返回栈
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
+
+    // Clear host-scoped routes whenever the active server instance switches so no screen from the
+    // previous server remains mounted against a new isolated scope.
+    var lastActiveInstanceKey by remember { mutableStateOf(ui.activeInstance.key) }
+    LaunchedEffect(ui.activeInstance.key) {
+        if (lastActiveInstanceKey != ui.activeInstance.key) {
+            lastActiveInstanceKey = ui.activeInstance.key
+            AppSection.entries.forEach { sec -> backStacks[sec] = emptyList() }
+        }
+    }
 
     val currentStack = backStacks[ui.section].orEmpty()
     val activeRoute = currentStack.lastOrNull()
@@ -351,6 +364,7 @@ fun YuyuAppRoot(
     // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
+        if (t.staysUp) return@LaunchedEffect
         val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {
@@ -516,15 +530,17 @@ fun YuyuAppRoot(
         // 崩溃报告提示横幅（隔离 barHeightDp 订阅，常态无崩溃提示时零监听、零根部重组）
         CrashReportBannerOverlay(
             app = app,
-            visible = ui.phase == AppPhase.Main && activeRoute == null && crashNotice,
+            visible = ui.phase == AppPhase.Main && activeRoute == null && crashNotice && ui.instancePolicy.allowProblemReportUpload,
             tabRootInFront = tabRootInFront,
             onSend = remember(pushRoute) { { pushRoute(AppRoute.PhoneReport(includeCrash = true)) } },
             onDismiss = remember(app) { { app.crashReports.closeNotice() } },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        // 全局应用内在线更新对话框（支持下载进度、SHA-256 校验与系统安装权限引导）
-        AppUpdateDialogHost(updater = app.updater)
+        // 全局应用内在线更新对话框（支持下载进度、SHA-256 校验与系统安装权限引导；私有实例下严禁展示）
+        if (ui.instancePolicy.allowUpdateChecks) {
+            AppUpdateDialogHost(updater = app.updater)
+        }
 
         // Global downloaded APK install action / permission guidance / error dialog host.
         ApkInstallDialogHost(apkInstaller = app.apkInstaller)
@@ -536,6 +552,9 @@ fun YuyuAppRoot(
 
         // Global host action error alert isolated so host streaming updates never recompose YuyuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)
+
+        // A link kept in by the active server's policy, whatever screen it was tapped on.
+        HeldBackLinkDialog()
 
         // Full-screen touch-passthrough dust particle dissolve overlay.
         RowDustHostOverlay(coordinator = dustCoordinator)
@@ -916,9 +935,6 @@ private val TabDockPillSpring = spring<Float>(
     dampingRatio = 0.78f,
     stiffness = 430f,
 )
-
-private val TabDockSelectedLabelStyle = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold)
-private val TabDockUnselectedLabelStyle = YuyuType.tag.copy(fontWeight = FontWeight.Medium)
 
 private fun AppSection.tabOrder(): Int = when (this) {
     AppSection.Sessions -> 0
@@ -1504,7 +1520,9 @@ private fun RowScope.PhoneDockTabItem(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = label,
-                    style = if (selected) TabDockSelectedLabelStyle else TabDockUnselectedLabelStyle,
+                    style = YuyuType.tag.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
                     color = contentTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1553,7 +1571,12 @@ private fun TabletMainShell(
     val showingYouSidebar = detailRoute is AppRoute.You ||
         detailRoute is AppRoute.YouPage ||
         detailRoute is AppRoute.Language ||
-        detailRoute is AppRoute.ThemeLibrary
+        detailRoute is AppRoute.ThemeLibrary ||
+        ((detailRoute is AppRoute.CompanyServer ||
+            detailRoute is AppRoute.Servers ||
+            detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.VerifyServerCertificate) &&
+            currentStack.any { it is AppRoute.You })
 
     val isFullScreenArtifact = detailRoute is AppRoute.Artifact || detailRoute is AppRoute.RemoteDesktop
     val hasDetailRoute = detailRoute != null
@@ -1585,12 +1608,24 @@ private fun TabletMainShell(
             )
         }
         is AppRoute.BotPage -> {
-            val botName = app.hostById(detailRoute.hostId)?.state?.value?.bot(detailRoute.botId)?.name
-            TabletColumn3Context.Bot(hostId = detailRoute.hostId, botId = detailRoute.botId, name = botName)
+            val hostState = app.hostById(detailRoute.hostId)?.state?.value
+            val botName = hostState?.bot(detailRoute.botId)?.name
+            TabletColumn3Context.Bot(
+                hostId = detailRoute.hostId,
+                botId = detailRoute.botId,
+                name = botName,
+                hostName = hostState?.name,
+            )
         }
         is AppRoute.BotChat -> {
-            val botName = app.hostById(detailRoute.hostId)?.state?.value?.bot(detailRoute.botId)?.name
-            TabletColumn3Context.Bot(hostId = detailRoute.hostId, botId = detailRoute.botId, name = botName)
+            val hostState = app.hostById(detailRoute.hostId)?.state?.value
+            val botName = hostState?.bot(detailRoute.botId)?.name
+            TabletColumn3Context.Bot(
+                hostId = detailRoute.hostId,
+                botId = detailRoute.botId,
+                name = botName,
+                hostName = hostState?.name,
+            )
         }
         is AppRoute.Overview -> TabletColumn3Context.None
         else -> TabletColumn3Context.None
@@ -1614,7 +1649,12 @@ private fun TabletMainShell(
     val showMediumDrawer = mode == TabletLayoutMode.Medium && workbenchState.sidebarOpenMedium
     val effectiveDetailStack = if (newSessionRoute != null) currentStack.dropLast(1) else currentStack
     val detailHasBack = if (sidebarShowsYou) {
-        detailRoute is AppRoute.Language || detailRoute is AppRoute.ThemeLibrary
+        detailRoute is AppRoute.Language ||
+            detailRoute is AppRoute.ThemeLibrary ||
+            detailRoute is AppRoute.CompanyServer ||
+            detailRoute is AppRoute.Servers ||
+            detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.VerifyServerCertificate
     } else {
         effectiveDetailStack.size > 1
     }
@@ -1841,29 +1881,27 @@ private fun TabletMainShell(
                     )
                 }
             },
-            workbenchGridContent = { ref, _ ->
+            workbenchGridContent = { ref, onOpenPanel ->
                 val host = app.hostById(ref.hostId)
                 if (host != null) {
-                    val hostUi by host.state.collectAsState()
                     val summary = host.sessionSummary(ref.sessionId)
-                    val sessionModel = remember(host.id, ref.sessionId) { host.sessionModel(ref.sessionId) }
-                    val sessionUi by sessionModel.state.collectAsState()
-                    val projectPath = summary?.folder
-                        ?: sessionUi.sessionView?.projectPath
-                        ?: hostUi.projects.firstOrNull()?.path
-                        ?: ""
                     val title = summary?.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Session")
-                    SessionWorkbenchPane(
+                    SessionWorkbenchContent(
                         app = app,
                         host = host,
                         sessionRef = ref,
-                        projectPath = projectPath,
                         title = title,
-                        showGridHeader = false,
+                        showHeader = false,
+                        onSelectPanel = { panel ->
+                            when (panel) {
+                                is WorkbenchPanel.PluginPanel -> workbenchState.openPluginPanel(panel.panelId)
+                                else -> panel.toSessionPanelKind()?.let(onOpenPanel)
+                            }
+                        },
                         onSelectAction = { action -> dispatchWorkbenchSessionAction(action, sessionActionBridge) },
-                        onNavigate = onNavigate,
-                        onOpenPluginSettings = { pid -> onNavigate(AppRoute.PluginHome(host.id, pid)) },
-                        onClosePane = { workbenchState.close() },
+                        onOpenMarketplace = { onNavigate(AppRoute.Marketplace(host.id)) },
+                        onClose = { workbenchState.close() },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             },
@@ -1887,6 +1925,7 @@ private fun TabletMainShell(
                             onBack = backToGrid,
                             onNavigate = onNavigate,
                             sessionRef = ref,
+                            embedded = true,
                         )
                         SessionPanelKind.Changes -> ChangesPanelScreen(
                             app = app,
@@ -1895,6 +1934,7 @@ private fun TabletMainShell(
                             onBack = backToGrid,
                             onNavigate = onNavigate,
                             sessionRef = ref,
+                            embedded = true,
                         )
                         SessionPanelKind.Terminal -> SurfacesPanelScreen(
                             app = app,
@@ -1932,6 +1972,7 @@ private fun TabletMainShell(
                             sessionRef = ref,
                             onBack = backToGrid,
                             onNavigate = onNavigate,
+                            embedded = true,
                         )
                         SessionPanelKind.SubSessions -> SubSessionsPanelScreen(
                             app = app,
@@ -1939,12 +1980,14 @@ private fun TabletMainShell(
                             sessionRef = ref,
                             onBack = backToGrid,
                             onNavigate = onNavigate,
+                            embedded = true,
                         )
                         SessionPanelKind.Requests -> ModelRequestsPanelScreen(
                             app = app,
                             host = host,
                             sessionRef = ref,
                             onBack = backToGrid,
+                            embedded = true,
                         )
                         SessionPanelKind.Artifacts -> SessionWorkbenchArtifactsPane(
                             app = app,
@@ -1966,6 +2009,31 @@ private fun TabletMainShell(
                     }
                 }
             },
+            workbenchPluginPanelContent = { ref, panelId ->
+                val host = app.hostById(ref.hostId)
+                if (host != null) {
+                    val hostUi by host.state.collectAsState()
+                    val summary = host.sessionSummary(ref.sessionId)
+                    val sessionModel = remember(host.id, ref.sessionId) { host.sessionModel(ref.sessionId) }
+                    val sessionUi by sessionModel.state.collectAsState()
+                    val projectPath = summary?.folder
+                        ?: sessionUi.sessionView?.projectPath
+                        ?: hostUi.projects.firstOrNull()?.path
+                        ?: ""
+                    val backToGrid = { workbenchState.backToGrid() }
+                    PluginPanelScreen(
+                        app = app,
+                        host = host,
+                        panelId = panelId,
+                        onBack = backToGrid,
+                        sessionRef = ref,
+                        projectPath = projectPath,
+                        onOpenPluginSettings = { pid -> onNavigate(AppRoute.PluginHome(host.id, pid)) },
+                        onRemovedFromWorkbench = backToGrid,
+                        embedded = true,
+                    )
+                }
+            },
             botColumnContent = { hostId, botId, tab ->
                 val host = app.hostById(hostId)
                 if (host != null) {
@@ -1976,6 +2044,7 @@ private fun TabletMainShell(
                         section = tab,
                         onNavigate = onNavigate,
                         onBack = { workbenchState.close() },
+                        embedded = true,
                     )
                 }
             },
@@ -1986,6 +2055,7 @@ private fun TabletMainShell(
                     parentId = sel.parentId,
                     onBack = { workbenchState.close() },
                     onNavigate = onNavigate,
+                    embedded = true,
                 )
             },
         )

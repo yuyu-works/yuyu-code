@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -36,6 +37,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -170,6 +172,10 @@ class RemoteDesktopSessionControllerTest {
 
         fun count(method: String): Int = callCounts[method]?.get() ?: 0
 
+        fun emit(payload: JsonObject) {
+            _events.tryEmit(HostEvent(name = "event", payload = payload))
+        }
+
         override suspend fun request(method: String, params: JsonObject): JsonElement? {
             val call = callCounts.computeIfAbsent(method) { AtomicInteger(0) }.incrementAndGet()
             if (method == "remoteDesktop.pause") {
@@ -259,6 +265,66 @@ class RemoteDesktopSessionControllerTest {
         session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(viewerId)))
         session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
         runCurrent()
+    }
+
+    @Test
+    fun `a host status clears the controlling device once that device has left`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = h.transport!!.openedSessions[0]
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.ModeChanged(
+                        viewerId = session.viewerId,
+                        mode = RemoteDesktopMode.VIEW,
+                        activeController = RemoteDesktopControllerInfo("rd_other", "tablet", "Tablet"),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertEquals("Tablet", h.controller.uiState.value.activeController?.deviceName)
+
+            h.channel.emit(
+                buildJsonObject {
+                    put("type", "remoteDesktop.status")
+                    put("status", buildJsonObject { put("activeController", JsonNull) })
+                },
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.activeController)
+            assertEquals(RemoteDesktopMode.VIEW, h.controller.uiState.value.mode)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `every way to open a session keeps the host from swapping Ctrl and Command`() = runTest {
+        val binary = createHarness()
+        try {
+            binary.controller.start()
+            runCurrent()
+            assertEquals(false, binary.transport!!.openedSessions[0].openParams.mapPrimaryModifier)
+        } finally {
+            binary.tearDown()
+        }
+
+        var asked: JsonObject? = null
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
+            asked = params
+            CompletableDeferred<JsonElement>().await()
+        }
+        val rpc = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            rpc.controller.start()
+            runCurrent()
+            assertEquals(JsonPrimitive(false), asked?.get("mapPrimaryModifier"))
+        } finally {
+            rpc.tearDown()
+        }
     }
 
     // ==================== Defect 1: Background Disconnect Recovery ====================

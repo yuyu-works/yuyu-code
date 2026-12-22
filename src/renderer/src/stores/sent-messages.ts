@@ -3,6 +3,7 @@
 
 import { create } from 'zustand'
 import type { UserContent } from '@shared/thread'
+import { emitAppEvent } from '@renderer/app/events'
 import { isAnswerLost } from '@renderer/lib/host'
 import { hasSent, sendPoint, showSending, suppressSuggestion, useThreadsStore } from './threads'
 
@@ -44,6 +45,7 @@ export function followMessage(
   /** Whether the message is to be put back: false when only the answer to it was lost. */
   failed: (error: unknown) => boolean
 } {
+  emitAppEvent({ kind: 'message-sent', sessionId, content })
   // The draft goes whole, with what was put back in it.
   const earlier = arrived ? unansweredIn(sessionId) : []
   if (earlier.length > 0) {

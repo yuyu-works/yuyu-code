@@ -77,6 +77,9 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      # Android 8 and 9 throw on \p{Is...}, and no test here runs on them. \p{sc=Han} works on all.
+      - name: Check Android's regular expressions
+        run: "! git grep -nE '\\\\[pP]\\{\\^?Is' -- apps/android tools/yuyu/android-strings.mjs"
       - name: Check what plugins rely on
         run: node tools/yuyu/plugin-contract.mjs
       # A pull request into dev that leaves the bridge alone must not fail for one that did not.
@@ -119,6 +122,10 @@ jobs:
       - name: Check the phones' Bot figures
         if: steps.changes.outputs.code == 'true'
         run: node tools/yuyu/bot-figures.mjs --check
+      # The phone apps word what a host sends by key from the desktop's own text.
+      - name: Check the phones' host messages
+        if: steps.changes.outputs.code == 'true'
+        run: node tools/yuyu/host-messages.mjs --check
       # compat.test.ts installs every plugin of the Marketplace. The commit is pinned, so that a change
       # there cannot fail a pull request here; raise it when the Marketplace gets a new plugin.
       - name: Check out the Marketplace's plugins

@@ -20,6 +20,8 @@ export type ViewerSource =
   // a picture the thread store keeps, by the hash of its bytes
   | { kind: 'stored'; hash: string }
   | { kind: 'attachment'; attachment: Attachment } // the user's, from the thread store or a draft
+  // a picture a plugin's managed job drew, which the host keeps for a short while
+  | { kind: 'job'; pluginId: string; job: string; index: number }
 
 export interface ViewerItem {
   /** The item's place in the thread carries the same key, as `data-viewer-key`. */
@@ -305,4 +307,22 @@ export function draftItems(draft: string, attachments: readonly DraftAttachment[
         ]
       : [],
   )
+}
+
+/**
+ * Orders viewer items starting from `currentKey` and expanding outward (`+1, -1, +2, -2, ...`)
+ * so the opened item and its immediate neighbors are probed before distant entries in long threads.
+ */
+export function viewerProbeOrder<T extends { key: string }>(
+  items: readonly T[],
+  currentKey: string,
+): T[] {
+  const start = items.findIndex((item) => item.key === currentKey)
+  if (start < 0) return [...items]
+  const ordered: T[] = [items[start]!]
+  for (let delta = 1; start + delta < items.length || start - delta >= 0; delta++) {
+    if (start + delta < items.length) ordered.push(items[start + delta]!)
+    if (start - delta >= 0) ordered.push(items[start - delta]!)
+  }
+  return ordered
 }

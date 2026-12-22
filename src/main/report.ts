@@ -3,7 +3,7 @@
 // the recording of steps to reproduce.
 
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { app, type BrowserWindow, dialog, type NativeImage } from 'electron'
 import JSZip from 'jszip'
@@ -26,6 +26,7 @@ import type { SettingsFile } from '@shared/settings'
 import type { ReportRecording } from '@shared/ipc'
 import type { DeviceReport } from '@shared/remote/host-admin'
 import type { ReportUpload } from './account/service'
+import { copyExportFileAtomic } from './export-write'
 import { t } from './i18n'
 import { createLogger } from './log'
 
@@ -51,11 +52,14 @@ export interface ReportDeps {
     parent: Record<string, unknown>
     settings: SettingsFile | null
     crashDir: string | null
+    sensitiveDumpWindows?: readonly { start: number; end: number | null }[]
     screenshot: string | null
   }): Promise<
     | { ok: true; file: string; files: ReportFileInfo[]; size: number }
     | { ok: false; reason: 'too_large' | 'failed'; message: string }
   >
+  /** Time windows when sensitive credentials or job requests ran, whose raw dumps stay excluded. */
+  sensitiveDumpWindows?(): Promise<readonly { start: number; end: number | null }[]>
   parent(): Record<string, unknown>
   settings(): SettingsFile
   /** Turns detailed records on until `until`, or off with null. */
@@ -122,6 +126,7 @@ export class Reports {
       parent: this.deps.parent(),
       settings: this.deps.settings(),
       crashDir: app.getPath('crashDumps'),
+      sensitiveDumpWindows: await this.dumpWindows(),
       screenshot: null,
     })
     if (!built.ok) log.warn(`No problem report for a device: ${built.message}`)
@@ -196,7 +201,7 @@ export class Reports {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return null
-    await copyFile(kept.file, result.filePath)
+    await copyExportFileAtomic(kept.file, result.filePath)
     log.info('Saved a problem report', { files: kept.files.length, size: kept.size })
     return result.filePath
   }
@@ -275,6 +280,15 @@ export class Reports {
     return span
   }
 
+  /** When dumps are to stay out of a bundle: always, if that cannot be told. */
+  private async dumpWindows(): Promise<readonly { start: number; end: number | null }[]> {
+    try {
+      return (await this.deps.sensitiveDumpWindows?.()) ?? []
+    } catch {
+      return [{ start: 0, end: null }]
+    }
+  }
+
   private async build(request: ReportRequest, window: BrowserWindow | null) {
     await flushLog()
     const result = await this.deps.build({
@@ -282,6 +296,7 @@ export class Reports {
       parent: this.deps.parent(),
       settings: this.deps.settings(),
       crashDir: app.getPath('crashDumps'),
+      sensitiveDumpWindows: await this.dumpWindows(),
       screenshot:
         window && request.extras.includes('screenshot')
           ? (this.shots.get(window.id)?.toPNG().toString('base64') ?? null)

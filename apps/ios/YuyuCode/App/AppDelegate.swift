@@ -1,6 +1,6 @@
-import YuyuKit
 import UIKit
 import UserNotifications
+import YuyuKit
 import os
 
 /// What iOS tells the app about its notifications: the APNs token, background pushes, and what
@@ -49,15 +49,61 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
     -> UNNotificationPresentationOptions
   {
-    if let notice = NotificationsModel.notice(of: notification.request.content) {
-      let context = NotificationsModel.shared.sessionSoundContext(for: notice)
-      if ThemeSoundManager.shared.playForegroundSound(
-        for: notice,
-        sessionOrigin: context.origin,
-        hasParentSession: context.hasParent)
-      {
-        return [.banner, .list]
+    let content = notification.request.content
+    if content.interruptionLevel == .passive && content.sound == nil {
+      return [.banner, .list]
+    }
+    guard let notice = NotificationsModel.notice(of: content) else {
+      return [.banner, .list, .sound]
+    }
+
+    let notifications = NotificationsModel.shared
+    let now = Date.now
+    // Layer 1 foreground deduplication: skip sound if Live Activity already alerted this event.
+    if notifications.hasRecentLiveActivitySound(for: notice, now: now) {
+      return [.banner, .list]
+    }
+
+    let context = notifications.sessionSoundContext(for: notice)
+    let baseLevel: PushInterruptionLevel =
+      switch content.interruptionLevel {
+      case .timeSensitive: .timeSensitive
+      case .passive: .passive
+      default: .active
       }
+    let preferences = notifications.soundPreferences
+    let themeManager = ThemeSoundManager.shared
+    let decision = NotificationSoundResolver.resolvePushNotification(
+      notice: notice,
+      baseInterruptionLevel: baseLevel,
+      isStale: false,
+      preferences: preferences,
+      themeSounds: themeManager.currentSnapshot,
+      sessionOrigin: context.origin,
+      hasParentSession: context.hasParent)
+
+    if decision.sound.isSilent {
+      return [.banner, .list]
+    }
+
+    notifications.recordPushSounded(for: notice, now: now)
+
+    // Security/pairing notices (scenario == nil) always play via system default notification sound.
+    guard let scenario = decision.scenario else {
+      return [.banner, .list, .sound]
+    }
+
+    // Play locally via AVAudioPlayer when following a theme sound (which may be .mp3/.m4a) or when
+    // local session context remapped the scenario from what the Notification Service Extension saw.
+    let extensionScenario = YuyuNotificationSoundScenario.scenario(for: notice)
+    let needsLocalPlayback =
+      (!preferences.hasOverride(for: scenario) && themeManager.hasActiveThemeSound(for: scenario))
+      || extensionScenario != scenario
+      || content.sound == nil
+    if needsLocalPlayback,
+      themeManager.playResolvedForegroundSound(decision.sound, scenario: scenario, preferences: preferences)
+    {
+      return [.banner, .list]
     }
     return [.banner, .list, .sound]
   }
@@ -79,6 +125,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true)
     case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false)
     case PushNotice.muteAction: await NotificationsModel.shared.muteFromNotification(notice)
+    case PushNotice.viewArtifactAction: await NotificationsModel.shared.openDeliverableArtifact(notice)
     case UNNotificationDefaultActionIdentifier, PushNotice.openAction: await NotificationsModel.shared.open(notice)
     default: break
     }

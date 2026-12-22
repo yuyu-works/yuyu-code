@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.android.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -12,6 +15,7 @@ import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -39,6 +43,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.BuildConfig
+import com.anzhiyu.yuyucode.android.share.PendingBotShare
+import com.anzhiyu.yuyucode.android.share.PendingBotShareDeliveryResult
+import com.anzhiyu.yuyucode.android.share.PendingBotShareDispatcher
+import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
+import com.anzhiyu.yuyucode.android.share.SubmitBotShareOutcome
+import com.anzhiyu.yuyucode.android.share.discard
+import com.anzhiyu.yuyucode.android.share.isAmbiguousPostSendError
+import com.anzhiyu.yuyucode.android.share.isTransientShareError
+import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
+import com.anzhiyu.yuyucode.android.share.readPrepared
+import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
+import com.anzhiyu.yuyucode.kit.client.addAttachment
+import com.anzhiyu.yuyucode.kit.model.ContentRef
+import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.system.ApkInstallController
 import com.anzhiyu.yuyucode.android.system.AppIconSwitcher
@@ -96,6 +114,21 @@ import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
+import com.anzhiyu.yuyucode.kit.account.SignInFailure
+import com.anzhiyu.yuyucode.kit.account.SignedOutReason
+import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
+import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
+import com.anzhiyu.yuyucode.kit.instance.EgressCategory
+import com.anzhiyu.yuyucode.kit.instance.EgressDecision
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
+import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateProbe
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
+import com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator
+import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.client.AccountAttachResult
 import com.anzhiyu.yuyucode.kit.client.BenchThread
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -131,6 +164,7 @@ import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionView
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -168,7 +202,9 @@ import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import java.io.File
 import java.util.Locale
 
@@ -206,7 +242,10 @@ data class AppUiState(
     val homeFlatProjectOrder: List<String> = emptyList(),
     val pinnedBots: Set<String> = emptySet(),
     val botSortMode: BotSortMode = BotSortMode.LastConversation,
-    /** Per-device ordered Bot keys (`"$hostId/$botId"`) for Home's horizontal Bots strip. */
+    /**
+     * Bot keys (`"$hostId/$botId"`) in this device's own order, which says how several computers' Bots
+     * mix on Home. Each computer keeps the order of its own; this is all there is for one that does not.
+     */
     val homeBotOrder: List<String> = emptyList(),
     val localMode: Boolean = false,
     val relayEnabled: Boolean = true,
@@ -233,6 +272,16 @@ data class AppUiState(
     val scannerRequest: Long? = null,
     val hosts: List<HostModel> = emptyList(),
     val otherAccountHostCount: Int = 0,
+    val activeInstance: ServerInstance = ServerInstance.official(),
+    val instances: List<ServerInstance> = listOf(ServerInstance.official()),
+    val instancePolicy: EffectiveInstancePolicy = InstancePolicyEvaluator.evaluate(
+        instance = ServerInstance.official(),
+        clientVersion = InstanceManager.effectiveClientVersion(),
+        nowMs = 0L,
+    ),
+    val pendingCertificateChange: PendingCertificateChange? = null,
+    /** This device's management settings, or null when nobody manages it. */
+    val managedPolicy: ManagedInstancePolicy? = null,
 ) {
     /** 查询首页指定折叠键当前是否处于展开状态（未记录时采用 [defaultOpen]）。 */
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -246,24 +295,23 @@ data class ExternalNavCommand(
     val needsBackfill: Boolean = false,
 )
 
+/** A browser sign-in to a company server: the one under way, or how the last one failed. */
+internal data class CompanySignIn(
+    val instanceKey: String,
+    val phase: Phase = Phase.Waiting(),
+    /** The page the browser was sent to. */
+    val address: String? = null,
+) {
+    sealed interface Phase {
+        /** Without a browser on this device the user has to open the address on their own. */
+        data class Waiting(val hasBrowser: Boolean = true) : Phase
+        data object TimedOut : Phase
+        data class Failed(val failure: SignInFailure) : Phase
+    }
+}
+
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
-
-/**
- * 基于 AndroidKeyStore 的 `SecretStore` 适配，对接 `:yuyu-kit` 的设备私钥与账号令牌管理。
- */
-private class KeyStoreSecretBridge(private val vault: AndroidSecureStore) : SecretStore {
-    private val lock = Any()
-    override fun read(account: String): ByteArray? = synchronized(lock) { vault.getBytes(account) }
-    override fun add(secret: ByteArray, account: String): ByteArray = synchronized(lock) {
-        val existing = vault.getBytes(account)
-        if (existing != null) return existing
-        vault.putBytes(account, secret)
-        secret.copyOf()
-    }
-    override fun write(secret: ByteArray, account: String) = synchronized(lock) { vault.putBytes(account, secret) }
-    override fun delete(account: String) = synchronized(lock) { vault.remove(account) }
-}
 
 /**
  * Kettu Android 全局根状态管理器（1:1 复刻 iOS AppModel.swift）。
@@ -319,46 +367,34 @@ class AppModel(val context: Context) {
         },
     )
 
-    val secureStore = AndroidSecureStore(context)
-    private val secretBridge = KeyStoreSecretBridge(secureStore)
-    /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
-    val voiceSecrets = VoiceInputSecretStore(
-        object : SecretStore by secretBridge {
-            override fun delete(account: String) = secureStore.checkedRemove(account)
+    val instanceManager = InstanceManager(
+        context = context,
+        scope = scope,
+        chosenDeviceNameProvider = { prefs.getString("chosenDeviceName", null) },
+        initialRelayPreferenceProvider = {
+            RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)).normalizeOfficialOnly()
         },
+        initialOfficialOnlyProvider = { prefs.getBoolean("officialNodesOnly", false) },
+        resetVoiceEngine = { prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) } },
+        onCertificateChanged = { change -> reportCertificateChange(change) },
     )
-    val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretBridge)
-    val deviceKeyStore = DeviceKeyStore(secretBridge)
-    val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
-    val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
-    val drafts = DraftStore(File(context.filesDir, "drafts"))
-    val siteIcons: SiteIconStore = run {
-        val validator: (ByteArray) -> Boolean = { bytes ->
-            runCatching {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                opts.outWidth > 0 && opts.outHeight > 0
-            }.getOrDefault(false)
-        }
-        val httpClient = SiteIconStore.defaultHttpClient()
-        SiteIconStore(
-            folder = File(context.cacheDir, "favicons"),
-            validate = validator,
-            scope = scope,
-            fetch = SiteIconStore.okHttpFetcher(client = httpClient, validate = validator),
-        )
-    }
-    val accountAvatars: AccountAvatarStore = run {
-        val validator: (ByteArray) -> Boolean = ::isDecodableAvatarImage
-        // Stored under filesDir rather than cacheDir so OS cache cleaners or expired third-party
-        // HTTP Cache-Control headers never drop a signed-in user's avatar.
-        AccountAvatarStore(
-            folder = File(context.filesDir, "account_avatars"),
-            validate = validator,
-            scope = scope,
-            fetch = AccountAvatarStore.okHttpFetcher(validate = validator),
-        )
-    }
+
+    @Volatile
+    private var activeScope: InstanceScope = instanceManager.createScope(instanceManager.initialActiveInstance())
+
+    val secureStore: AndroidSecureStore get() = activeScope.secureStore
+    /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
+    val voiceSecrets: VoiceInputSecretStore get() = activeScope.voiceSecrets
+    val ownRelayDiscoveryStore: OwnRelayDiscoveryStore get() = activeScope.ownRelayDiscoveryStore
+    val deviceKeyStore: DeviceKeyStore get() = activeScope.deviceKeyStore
+    val knownHostStore: KnownHostStore get() = activeScope.knownHostStore
+    val deviceCache: DeviceCache get() = activeScope.deviceCache
+    val drafts: DraftStore get() = activeScope.drafts
+    /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
+    val pendingBotShares: PendingBotShareStore get() = activeScope.pendingBotShares
+    private var pendingBotShareDispatcher: PendingBotShareDispatcher = shareDispatcherFor(activeScope)
+    val siteIcons: SiteIconStore get() = activeScope.siteIcons
+    val accountAvatars: AccountAvatarStore get() = activeScope.accountAvatars
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = YuyuNotificationManager(context, soundManager = themeStore.soundManager)
@@ -375,6 +411,7 @@ class AppModel(val context: Context) {
     val updater = AppUpdateController(
         context = context,
         isAppInForeground = { foregroundState.isInForeground() },
+        updatesAllowed = { currentInstancePolicy().allowUpdateChecks },
     )
     val apkInstaller = ApkInstallController(
         context = context,
@@ -402,33 +439,11 @@ class AppModel(val context: Context) {
         },
     )
 
-    private val accountDeviceId by lazy { loadAccountDeviceId(context.noBackupFilesDir) }
-    val accountService = AccountService()
-    val account = YuyuAccount(
-        service = accountService,
-        store = AccountStore(secretBridge, voiceSecrets) {
-            prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) }
-        },
-        clientProvider = {
-            buildAccountClientInfo(
-                chosenDeviceName = prefs.getString("chosenDeviceName", null),
-                deviceId = withContext(Dispatchers.IO) { accountDeviceId },
-            )
-        },
-        language = { if (YuyuStrings.isChinese()) "zh-CN" else "en" },
-    )
-    val regions = RelayRegionService(
-        file = File(context.filesDir, "relay_regions.json"),
-        accessToken = { refused -> account.accessToken(refused) },
-        exchangeRelayToken = { account.relayToken(rd = true) },
-        rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
-        accountSession = { account.sessionGeneration },
-        initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
-            .normalizeOfficialOnly(),
-        initialOfficialOnly = prefs.getBoolean("officialNodesOnly", false),
-    )
+    val accountService: AccountService get() = activeScope.accountService
+    val account: YuyuAccount get() = activeScope.account
+    val regions: RelayRegionService get() = activeScope.regions
     private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
-        regions.stunServers()
+        if (currentInstancePolicy().allowPublicStun) regions.stunServers() else emptyList()
     }
 
     val clientInfo: ClientInfo
@@ -525,26 +540,51 @@ class AppModel(val context: Context) {
     private var pendingWidgetSync: PendingWidgetSync? = null
     private var widgetSyncJob: Job? = null
 
+    private var scopeObserversJob: Job? = null
+
+    private val companyServerMonitor = CompanyServerMonitor(
+        scope = scope,
+        isDeviceOnline = ::isDeviceOnline,
+        discover = { server -> InstanceDiscoveryClient.fetch(server.origin, activeScope.accountFetcher) },
+        probe = ::probeServerCertificate,
+        record = { server, discovery ->
+            withContext(Dispatchers.IO) {
+                instanceManager.registry.recordAnswer(server.key, discovery, System.currentTimeMillis())
+            }
+        },
+        onCertificateChanged = ::reportCertificateChange,
+        onAnswered = ::onCompanyServerAnswered,
+    )
+
+    /** How the company server in use answers, kept up to date while the app is in front. */
+    internal val companyServerWatch: StateFlow<CompanyServerWatch> get() = companyServerMonitor.watch
+
     init {
         YuyuStrings.currentLocale = _state.value.language
+        HostMessage.showsChinese = YuyuStrings::isChinese
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
+        syncExternalLinkPolicy()
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
-        BotAvatarRegistry.attach(context.cacheDir)
+        BotAvatarRegistry.attach(activeScope.layout.cacheRoot)
+        ServerCache.attach(activeScope.layout.cacheRoot)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
         wireLiveUpdatesHooks()
-        observeRegions()
-        observeAccountAndHosts()
+        attachScopeObservers(activeScope)
+        followActiveServer(hasJustAnswered = false)
         observeNetworkChanges()
-        // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制）
+        observeManagedSettings()
+        // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制；私有实例严禁发官方更新请求）
         scope.launch {
             // A bench build never asks, so no update dialog covers what the benches tap.
             if (BuildConfig.BENCH) return@launch
+            if (!currentInstancePolicy().allowUpdateChecks) return@launch
             delay(2_500L)
+            if (!currentInstancePolicy().allowUpdateChecks) return@launch
             updater.checkForUpdates(manual = false)
         }
     }
@@ -560,6 +600,7 @@ class AppModel(val context: Context) {
             ?.split('\n')
             ?.filter { it.isNotBlank() }
             .orEmpty()
+        val savedOwnRelays = ownRelayDiscoveryStore.summaries()
         return AppUiState(
             phase = if (welcomeDone) AppPhase.Main else AppPhase.Welcome,
             hostFilter = savedComputerFilter,
@@ -591,8 +632,8 @@ class AppModel(val context: Context) {
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
             officialNodesOnly = prefs.getBoolean("officialNodesOnly", false),
-            ownRelayDiscovery = ownRelayDiscoveryStore.summary(),
-            ownRelayDiscoveries = ownRelayDiscoveryStore.summaries(),
+            ownRelayDiscovery = savedOwnRelays.firstOrNull(),
+            ownRelayDiscoveries = savedOwnRelays,
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
@@ -607,6 +648,10 @@ class AppModel(val context: Context) {
                 prefs.getString(RunningSendMode.STORAGE_KEY, null),
             ),
             starDismissed = prefs.getBoolean("starDismissed", false),
+            activeInstance = activeScope.instance,
+            instances = instanceManager.registry.currentState.instances,
+            instancePolicy = currentInstancePolicy(),
+            managedPolicy = instanceManager.managedPolicy,
         )
     }
 
@@ -718,6 +763,7 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
                         allowOnce = effectiveAllowOnce,
                         summary = cleanBody,
+                        summaryTemplate = attention.bodyTemplate,
                         isDestructive = isDestructive,
                         denyRequestId = denyRequestId,
                     )
@@ -738,6 +784,28 @@ class AppModel(val context: Context) {
                     questionSpec = questionSpec,
                     soundScenario = soundScenario,
                 )
+            } else if (
+                attention.kind == HostAttention.Kind.TURN_ENDED &&
+                (attention.botId != null ||
+                    attention.requestId != null ||
+                    attention.deliverableCount != null ||
+                    attention.primaryDeliverable != null)
+            ) {
+                notifications.showBotDeliveryNotification(
+                    hostId = host.id,
+                    hostName = hostName,
+                    sessionId = attention.sessionId,
+                    title = attention.title,
+                    body = attention.body,
+                    botId = attention.botId,
+                    botName = attention.botName,
+                    requestId = attention.requestId,
+                    deliverableCount = attention.deliverableCount,
+                    primaryDeliverable = attention.primaryDeliverable,
+                    details = choices.details,
+                    agentName = agentName,
+                    soundScenario = soundScenario,
+                )
             } else {
                 notifications.showSessionNotification(
                     hostId = host.id,
@@ -755,82 +823,404 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun observeRegions() {
-        scope.launch {
-            _regionSnapshot.value = regions.snapshot()
-            regions.changes().collect {
-                _regionSnapshot.value = regions.snapshot()
+    private fun attachScopeObservers(targetScope: InstanceScope) {
+        scopeObserversJob?.cancel()
+        scopeObserversJob = scope.launch {
+            launch {
+                _regionSnapshot.value = targetScope.regions.snapshot()
+                targetScope.regions.changes().collect {
+                    if (activeScope === targetScope) {
+                        _regionSnapshot.value = targetScope.regions.snapshot()
+                    }
+                }
+            }
+            val initialRegionsReady = CompletableDeferred<Unit>()
+            launch {
+                var lastSettledAccountId: String? = (targetScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+                var initialized = false
+                targetScope.account.status.collect { status ->
+                    if (activeScope !== targetScope) return@collect
+                    externalPairing.invalidateSession()
+                    val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
+                    if (transition.ignoreTransitional) {
+                        if (!initialized) {
+                            applyRegionsActive()
+                            initialRegionsReady.complete(Unit)
+                            rebuildVisibleHosts()
+                            initialized = true
+                        }
+                        return@collect
+                    }
+                    val signedIn = status is AccountStatus.SignedIn
+                    val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
+                        previousAccountId = lastSettledAccountId,
+                        nextStatus = status,
+                    )
+                    if (transition.refreshLocalStateOnSignIn) {
+                        // Keep the name and relays set before the sign-in, and read them before the
+                        // account is told about this device.
+                        ensurePreSignInDeviceNamePreserved()
+                        refreshOwnRelayDiscoveries()
+                    }
+                    if (signedIn && _state.value.localMode) {
+                        prefs.edit().putBoolean("localMode", false).apply()
+                        _state.update { it.copy(localMode = false) }
+                    }
+                    val signedOutReason = (status as? AccountStatus.SignedOut)?.reason
+                    if (signedOutReason != null) {
+                        crashReports.log("account", "signed_out reason=${signedOutReason.rawValue}")
+                    }
+                    applyRegionsActive()
+                    initialRegionsReady.complete(Unit)
+                    rebuildVisibleHosts(clearBotAvatars = clearBotAvatars)
+                    // Leaves the official relays of the account before, keeps LAN and self-hosted
+                    // connections, and lets disconnected computers dial with the new account.
+                    if (transition.notifyAccountChanged) {
+                        hostModels.values.toList().forEach { it.remote?.accountChanged() }
+                    }
+                    if (signedIn && !targetScope.accountService.isSelfHosted) {
+                        scope.launch { targetScope.account.syncClientMetadata() }
+                    }
+                    lastSettledAccountId = transition.nextSettledAccountId
+                    initialized = true
+                }
+            }
+            launch {
+                targetScope.account.status
+                    .map { status ->
+                        val profile = (status as? AccountStatus.SignedIn)?.account?.profile
+                        profile?.id to profile?.avatarUrl
+                    }
+                    .distinctUntilChanged()
+                    .collectLatest { (accountId, avatarUrl) ->
+                        if (activeScope === targetScope) {
+                            AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
+                        }
+                    }
+            }
+            launch {
+                initialRegionsReady.await()
+                targetScope.knownHostStore.hostsFlow.collect {
+                    if (activeScope === targetScope && !publishingPairing) rebuildVisibleHosts()
+                }
             }
         }
     }
 
-    private fun observeAccountAndHosts() {
-        val initialRegionsReady = CompletableDeferred<Unit>()
-        scope.launch {
-            var lastAccountId: String? = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
-            account.status.collect { status ->
-                val signedIn = status is AccountStatus.SignedIn
-                val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
-                val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
-                    previousAccountId = lastAccountId,
-                    nextStatus = status,
-                )
-                externalPairing.invalidateSession()
-                if (signedIn && _state.value.localMode) {
-                    prefs.edit().putBoolean("localMode", false).apply()
-                    _state.update { it.copy(localMode = false) }
-                }
-                val signedOutReason = (status as? AccountStatus.SignedOut)?.reason
-                if (signedOutReason != null) {
-                    crashReports.log("account", "signed_out reason=${signedOutReason.rawValue}")
-                }
-                // Wait for regions.setActive before rebuilding host channels so initial relay
-                // dials never observe active == false on cold start or sign-in.
-                applyRegionsActive()
-                initialRegionsReady.complete(Unit)
-                rebuildVisibleHosts(clearBotAvatars = clearBotAvatars)
-                // Disconnect remaining channels from official Kettu relays on sign-out while
-                // leaving direct LAN and owner-hosted relay sessions intact.
-                if (!signedIn) {
-                    hostModels.values.toList().forEach { it.remote?.relayChanged() }
-                } else if (newAccountId != lastAccountId) {
-                    // Retry offline/failed hosts immediately once the user signs in or switches accounts.
-                    hostModels.values.toList().forEach { it.remote?.retry() }
-                }
-                // 应用启动恢复登录态、完成登录或切换账号后，按快照去重同步本机最新客户端元数据。
-                if (signedIn) {
-                    scope.launch { account.syncClientMetadata() }
-                }
-                if (status !is AccountStatus.SigningIn) {
-                    lastAccountId = newAccountId
-                }
+    /** Evaluates the effective security & egress policy for the active server instance. */
+    fun currentInstancePolicy(): EffectiveInstancePolicy = activeScope.policyProvider()
+
+    /**
+     * Sends what waits for Bots on [owner]'s computers, only while that server is in use: the same computer
+     * can be paired on two servers, and neither may send what waits on the other.
+     */
+    private fun shareDispatcherFor(owner: InstanceScope) = PendingBotShareDispatcher(
+        store = owner.pendingBotShares,
+        isHostOnline = { hostId -> activeScope === owner && hostById(hostId)?.isOnline == true },
+        deliver = { item -> deliverPendingBotShare(item, owner.layout.filesRoot) },
+        discardFiles = { files ->
+            scope.launch(Dispatchers.IO) {
+                files.forEach { it.discard(context, owner.layout.filesRoot) }
             }
+        },
+        onDelivered = { item, _ ->
+            showToast(YuyuStrings.tf("Handed over to %@", item.botName))
+        },
+        onFailed = { item, reason ->
+            showToast(YuyuStrings.tf("Couldn't send to %@: %@", item.botName, reason))
+        },
+        uncertainDeliveryMessage = YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+    )
+
+    /** True when opening [url] in an external browser is allowed under the active server policy. */
+    fun canOpenExternalUrl(url: String): Boolean =
+        InstanceEgressGuard.canOpenLink(url, activeScope.instance, currentInstancePolicy())
+
+    private fun syncExternalLinkPolicy() {
+        InstanceExternalLinkPolicy.isAllowed = { url -> canOpenExternalUrl(url) }
+    }
+
+    /** Probes a server's TLS leaf certificate without sending any HTTP request or credentials. */
+    suspend fun probeServerCertificate(origin: String): CertificateProbeResult =
+        InstanceCertificateProbe.probe(origin)
+
+    /** Fetches and validates `GET /api/v1/instance` using a verified certificate trust record. */
+    suspend fun fetchServerDiscovery(
+        origin: String,
+        trust: CertificateTrustRecord,
+    ): InstanceDiscoveryResult = instanceManager.fetchDiscovery(origin, trust)
+
+    /**
+     * Saves a company server the user has checked and trusts. It is not in use before a sign-in there
+     * has worked, see [startCompanySignIn].
+     */
+    fun saveCompanyServer(
+        origin: String,
+        discovery: InstanceDiscovery,
+        trust: CertificateTrustRecord,
+    ): ServerInstance {
+        require(instanceManager.isOriginAllowedByManagedPolicy(origin)) {
+            "Server origin is blocked by managed device policy"
         }
+        val saved = instanceManager.save(companyServer(origin, discovery, trust))
+        syncInstanceRegistryState()
+        return saved
+    }
+
+    /** The entry a server that answers with [discovery] at [origin] would get. */
+    internal fun companyServer(
+        origin: String,
+        discovery: InstanceDiscovery,
+        trust: CertificateTrustRecord,
+    ): ServerInstance {
+        val now = System.currentTimeMillis()
+        return ServerInstance(
+            key = ServerInstance.deriveCompanyKey(origin, discovery.instanceId),
+            instanceId = discovery.instanceId,
+            origin = origin,
+            mode = discovery.mode,
+            name = discovery.name,
+            discovery = discovery,
+            certificateTrust = trust,
+            addedAtMs = now,
+            lastVerifiedAtMs = now,
+            lastPolicyVersion = discovery.policy?.version ?: 0L,
+        )
+    }
+
+    /** Records an updated user-confirmed certificate for an existing server and rebuilds its TLS scope. */
+    fun confirmUpdatedCertificate(
+        instanceKey: String,
+        trust: CertificateTrustRecord,
+    ): ServerInstance? {
+        val updated = instanceManager.registry.updateCertificateTrust(instanceKey, trust) ?: return null
+        if (_state.value.pendingCertificateChange?.instanceKey == instanceKey) {
+            _state.update { it.copy(pendingCertificateChange = null) }
+        }
+        if (activeScope.instance.key == instanceKey) {
+            activateInstance(updated)
+        } else {
+            syncInstanceRegistryState()
+        }
+        return updated
+    }
+
+    /** Switches the active server instance, clearing in-memory state and isolating all storage. */
+    fun switchInstance(instanceKey: String): Boolean {
+        if (!YuyuBrand.TEAM_INSTANCES && instanceKey != ServerInstance.OFFICIAL_KEY) return false
+        if (instanceKey == ServerInstance.OFFICIAL_KEY && !currentInstancePolicy().allowPersonalOfficialInstance) {
+            return false
+        }
+        val target = instanceManager.registry.select(instanceKey) ?: return false
+        cancelCompanySignIn()
+        if (activeScope.instance.key == target.key) {
+            syncInstanceRegistryState()
+            return true
+        }
+        activateInstance(target)
+        return true
+    }
+
+    /** Removes a company server and destroys its isolated Keystore key, prefs, and caches. */
+    fun removeCompanyServer(instanceKey: String): Boolean {
+        val wasActive = activeScope.instance.key == instanceKey
+        val removed = instanceManager.registry.remove(instanceKey) ?: return false
+        if (_companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
+        if (wasActive) {
+            // Its data goes once the outgoing scope has let go of the sign-in, before the server is told.
+            activateInstance(
+                target = instanceManager.registry.activeInstance,
+                onPreviousSignedOut = { instanceManager.destroyCompanyInstanceStorage(removed.key) },
+            )
+        } else {
+            syncInstanceRegistryState()
+            instanceManager.destroyCompanyInstanceStorage(removed.key)
+        }
+        if (_state.value.pendingCertificateChange?.instanceKey == instanceKey) {
+            _state.update { it.copy(pendingCertificateChange = null) }
+        }
+        return true
+    }
+
+    fun reportCertificateChange(change: PendingCertificateChange) {
+        _state.update { it.copy(pendingCertificateChange = change) }
+    }
+
+    fun clearPendingCertificateChange() {
+        _state.update { it.copy(pendingCertificateChange = null) }
+    }
+
+    private fun syncInstanceRegistryState() {
+        val registry = instanceManager.registry
+        val policy = currentInstancePolicy()
+        syncExternalLinkPolicy()
+        _state.update { cur ->
+            cur.copy(
+                activeInstance = registry.findByKey(activeScope.instance.key) ?: activeScope.instance,
+                instances = registry.currentState.instances,
+                instancePolicy = policy,
+                managedPolicy = instanceManager.managedPolicy,
+            )
+        }
+    }
+
+    /** Looks at this device's management settings now, and again whenever the system says they changed. */
+    private fun observeManagedSettings() {
+        if (!YuyuBrand.TEAM_INSTANCES) return
+        ContextCompat.registerReceiver(
+            context,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = refreshManagedPolicy()
+            },
+            IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    /** Reads this device's management settings again and follows them. */
+    internal fun refreshManagedPolicy() {
+        if (!YuyuBrand.TEAM_INSTANCES) return
         scope.launch {
-            account.status
-                .map { status ->
-                    val profile = (status as? AccountStatus.SignedIn)?.account?.profile
-                    profile?.id to profile?.avatarUrl
-                }
-                .distinctUntilChanged()
-                .collectLatest { (accountId, avatarUrl) ->
-                    AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
-                }
+            withContext(Dispatchers.IO) { instanceManager.refreshManagedPolicy() }
+            applyCurrentPolicy()
         }
+    }
+
+    /**
+     * Brings the server in use, what is shown and what is connected in line with the policy in force
+     * now, which changes with the management settings, with what the server answers and with time.
+     */
+    private fun applyCurrentPolicy() {
+        val target = instanceManager.registry.activeInstance
+        val inUse = activeScope.instance
+        val sameWays = target.endpoints == inUse.endpoints &&
+            target.discovery?.oidcProvider?.start == inUse.discovery?.oidcProvider?.start
+        if (target.key != inUse.key || !sameWays) {
+            if (target.key != inUse.key) cancelCompanySignIn()
+            activateInstance(target)
+            return
+        }
+        val isPolicyNew = _state.value.instancePolicy != currentInstancePolicy()
+        syncInstanceRegistryState()
+        if (isPolicyNew) {
+            rebuildVisibleHosts()
+            syncRegionsActive()
+        }
+    }
+
+    private fun followActiveServer(hasJustAnswered: Boolean) {
+        companyServerMonitor.follow(
+            activeScope.instance.takeIf { it.isSelfHosted && !it.isRecoveryBlocked },
+            hasJustAnswered = hasJustAnswered,
+        )
+    }
+
+    /** The certificate of a saved server is the trusted one after all, so nothing is left to settle. */
+    internal fun onCertificateFoundUnchanged(instanceKey: String) {
+        if (_state.value.pendingCertificateChange?.instanceKey != instanceKey) return
+        clearPendingCertificateChange()
+        if (activeScope.instance.key == instanceKey) companyServerMonitor.checkNow()
+    }
+
+    /** Looks again now at how the company server in use answers. */
+    internal fun recheckActiveCompanyServer() {
+        refreshManagedPolicy()
+        companyServerMonitor.checkNow(isAskedFor = true)
+    }
+
+    /** Follows what the company server in use said about itself, and returns how long its sign-in still lasts. */
+    private suspend fun onCompanyServerAnswered(): Long? {
+        val answering = activeScope
+        if (_state.value.pendingCertificateChange?.instanceKey == answering.instance.key) clearPendingCertificateChange()
+        applyCurrentPolicy()
+        if (activeScope !== answering) return null
+        val signedIn = answering.account.check() as? AccountStatus.SignedIn
+        return signedIn?.account?.accessExpiresAtMs?.let { it - System.currentTimeMillis() }
+    }
+
+    internal fun isDeviceOnline(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+        return runCatching { cm.activeNetwork != null }.getOrDefault(true)
+    }
+
+    private fun activateInstance(
+        target: ServerInstance,
+        prepared: InstanceScope? = null,
+        onPreviousSignedOut: () -> Unit = {},
+    ) {
+        val previousScope = activeScope
+        cancelPendingOAuth()
+        externalPairing.clear()
+        incomingLinkJob?.cancel()
+        regionsSyncJob?.cancel()
+        scopeObserversJob?.cancel()
+        offlineAutoHealJob?.cancel()
+
+        // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
+        val previousHostIds = hostModels.keys.toList()
+        for (id in previousHostIds) {
+            pairingRequests.onHostDropped(id)
+            clearLiveUpdateStateForHost(id)
+            taskScreenState.clearInMemoryForHost(id)
+            hostModels.remove(id)?.stop()
+        }
+        demoHostIds.clear()
+        demoChannel = null
+        clearAllLiveDigests()
+        liveUpdateReducer.reset()
+        liveUpdates.cancel()
+
+        val nextScope = prepared ?: instanceManager.createScope(target)
+        activeScope = nextScope
+        pendingBotShareDispatcher = shareDispatcherFor(nextScope)
+        // Leaving a company server also signs out of it, unseen here, so another account may be the one back on it.
+        if (prepared != null) currentSignedInAccountId()?.let(pendingBotShareDispatcher::pruneForAccountChange)
+        syncExternalLinkPolicy()
+        SiteIconRegistry.attach(nextScope.siteIcons)
+        AccountAvatarRegistry.attach(nextScope.accountAvatars)
+        BotAvatarRegistry.clear()
+        BotAvatarRegistry.attach(nextScope.layout.cacheRoot)
+        ServerCache.attach(nextScope.layout.cacheRoot)
+        nextScope.drafts.warmUpAsync()
+
         scope.launch {
-            initialRegionsReady.await()
-            knownHostStore.hostsFlow.collect {
-                // A synchronous emission during commit is handled by the explicit rebuild below.
-                if (!publishingPairing) rebuildVisibleHosts()
-            }
+            previousScope.deactivateForSwitch(
+                keepSignIn = previousScope.instance.key == target.key,
+                onSignedOut = onPreviousSignedOut,
+            )
+            AccountAvatarRegistry.clear()
+            SiteIconRegistry.clear()
+            val profile = (nextScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile
+            AccountAvatarRegistry.syncForAccount(accountId = profile?.id, rawUrl = profile?.avatarUrl)
         }
+
+        val regState = instanceManager.registry.currentState
+        val policy = currentInstancePolicy()
+        _state.update { cur ->
+            cur.copy(
+                activeInstance = target,
+                instances = regState.instances,
+                instancePolicy = policy,
+                managedPolicy = instanceManager.managedPolicy,
+                hosts = emptyList(),
+                hostFilter = null,
+                otherAccountHostCount = 0,
+                ownRelayDiscovery = nextScope.ownRelayDiscoveryStore.summary(),
+                ownRelayDiscoveries = nextScope.ownRelayDiscoveryStore.summaries(),
+                pendingCertificateChange = cur.pendingCertificateChange?.takeIf { it.instanceKey == target.key },
+            )
+        }
+        attachScopeObservers(nextScope)
+        rebuildVisibleHosts(removedHostIds = previousHostIds)
+        followActiveServer(hasJustAnswered = prepared != null)
     }
 
     private var regionsSyncJob: Job? = null
 
     private suspend fun applyRegionsActive() {
+        val policy = currentInstancePolicy()
         val signedIn = account.status.value is AccountStatus.SignedIn
-        val active = signedIn && !_state.value.localMode && _state.value.relayEnabled
+        val active = policy.allowOfficialRelay && signedIn && !_state.value.localMode && _state.value.relayEnabled
         regions.setActive(active)
         hostModels.values.forEach {
             it.refreshRelayPolicy()
@@ -854,7 +1244,9 @@ class AppModel(val context: Context) {
     ) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
-        val desiredIds = groups.current.map { it.id }.toSet()
+        // Locked down, no saved computer is reached either, however it would be.
+        val visible = if (currentInstancePolicy().isLockedDown) emptyList() else groups.current
+        val desiredIds = visible.map { it.id }.toSet()
 
         // Stop host channels that are no longer visible under the active account.
         val toRemove = hostModels.keys.filter { it !in desiredIds && it !in demoHostIds }
@@ -862,19 +1254,24 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
+            // Locked down or signed out, a computer is out of reach but still paired, and so is what waits for it.
+            if (knownHostStore.hosts.none { it.id == id }) pendingBotShareDispatcher.removeHost(id)
             hostModels.remove(id)?.stop()
             BotAvatarRegistry.evictHost(id)
         }
         if (clearBotAvatars) {
             BotAvatarRegistry.clear()
+            if (!isCompanySignInExpired(activeScope.instance, account.status.value)) {
+                pendingBotShareDispatcher.pruneForAccountChange(currentAccountId)
+            }
         }
 
         // Freshly paired channels are already installed by pairComputer.
-        for (known in groups.current) {
+        for (known in visible) {
             if (known.id !in hostModels) {
                 val ch = RemoteChannel(
                     host = known,
-                    client = clientInfo,
+                    clientProvider = { clientInfo },
                     deviceKey = { deviceKeyStore.key() },
                     store = knownHostStore,
                     relay = buildRelayAccess(),
@@ -906,15 +1303,8 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications()
     }
 
-    fun buildRelayAccess(): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
-        main = regions.main,
-        // Matches iOS AccountModel: always obtain short-lived relay tokens through regions.token()
-        // instead of sending account access tokens directly to relays.
-        token = { refused -> regions.token(refused) },
-        regions = regions,
-        allowed = { !_state.value.localMode && _state.value.relayEnabled },
-        isSignedIn = { account.status.value is AccountStatus.SignedIn },
-    )
+    fun buildRelayAccess(): RemoteChannel.RelayAccess =
+        activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
 
     @Volatile
     private var lastCellularOnly: Boolean = false
@@ -950,6 +1340,7 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.IO) {
             runCatching { OkHttpRelaySocket.evictConnections() }
             runCatching { AccountService.evictConnections() }
+            runCatching { activeScope.evictConnections() }
             runCatching { AccountAvatarStore.evictConnections() }
             runCatching { RelayRegionService.evictConnections() }
             runCatching { Discovery.evictConnections() }
@@ -959,6 +1350,7 @@ class AppModel(val context: Context) {
             }
         }
         scope.launch {
+            companyServerMonitor.checkNow()
             hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = decision.cellularOnly) }
             if (recoveredOrChanged) {
                 lastAutoHealAtMs = 0L
@@ -1045,6 +1437,7 @@ class AppModel(val context: Context) {
             nowMs = nowMs,
             bench = bench,
             includeInboxSamples = !bench,
+            chinese = YuyuStrings.isChinese(),
         )
         this.demoChannel = demoChannel
         val demoKnown = KnownHost(
@@ -1132,11 +1525,21 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Persists a new per-device order for Home's horizontal Bots strip. */
+    /** Persists this device's own order for Home's horizontal Bots strip. */
     fun setHomeBotOrder(keys: List<String>) {
         val cleaned = keys.filter { it.isNotBlank() }.distinct()
         prefs.edit().putString(KEY_HOME_BOT_ORDER, cleaned.joinToString("\n")).apply()
         _state.update { it.copy(homeBotOrder = cleaned) }
+    }
+
+    /** Whether [hostId] has yet to take the last move of its Bots made here. */
+    internal fun isBotOrderUnsent(hostId: String): Boolean =
+        hostId in prefs.getStringSet(KEY_HOME_BOT_ORDER_UNSENT, null).orEmpty()
+
+    internal fun setBotOrderUnsent(hostId: String, unsent: Boolean) {
+        val saved = prefs.getStringSet(KEY_HOME_BOT_ORDER_UNSENT, null).orEmpty()
+        val next = if (unsent) saved + hostId else saved - hostId
+        prefs.edit().putStringSet(KEY_HOME_BOT_ORDER_UNSENT, next).apply()
     }
 
     /** Moves [key] immediately before [beforeKey] (or to end when null) in Home's Bots strip. */
@@ -1364,7 +1767,13 @@ class AppModel(val context: Context) {
 
     /** Clears removed hosts and registers all active paired host own-relay endpoints with the region service. */
     fun syncOwnRelays(removedHostIds: Collection<String> = emptyList()) {
-        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
+        val policy = currentInstancePolicy()
+        val inst = activeScope.instance
+        val endpoints = hostModels.values
+            .flatMap { it.ownRelayEndpoints }
+            .filter { ep ->
+                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
+            }
         val removed = removedHostIds.toList()
         scope.launch {
             for (id in removed) {
@@ -1376,10 +1785,16 @@ class AppModel(val context: Context) {
 
     /** Refreshes latency measurements across all official regions and known own relays. */
     suspend fun refreshRelaySpeeds() {
-        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
+        val policy = currentInstancePolicy()
+        val inst = activeScope.instance
+        val endpoints = hostModels.values
+            .flatMap { it.ownRelayEndpoints }
+            .filter { ep ->
+                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
+            }
         regions.registerOwnRelays(endpoints)
         syncRegionsActive()
-        regions.setForeground(true)
+        regions.setForeground(policy.allowOfficialRelay)
         regions.failed()
         regions.measureAll()
     }
@@ -1449,13 +1864,63 @@ class AppModel(val context: Context) {
     }
 
     fun setChosenDeviceName(name: String?) {
-        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
-        prefs.edit().putString("chosenDeviceName", trimmed).apply()
+        val trimmed = name?.let { com.anzhiyu.yuyucode.kit.remote.normalizedDeviceName(it) }
+        prefs.edit().apply {
+            if (trimmed != null) {
+                putString("chosenDeviceName", trimmed)
+                putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+            } else {
+                remove("chosenDeviceName")
+                putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, true)
+            }
+        }.commit()
         _state.update { it.copy(chosenDeviceName = trimmed) }
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch { account.syncClientMetadata() }
         }
     }
+
+    /**
+     * Adopts a custom device name chosen on a paired computer (e.g. post-pairing sheet or device
+     * rename) into `chosenDeviceName` when no global device name has been set yet, so first sign-in
+     * retains the user's chosen phone name.
+     */
+    fun adoptDeviceNameIfUnset(name: String?) {
+        val adopted = PreSignInLocalState.resolveAdoptedDeviceName(
+            currentChosen = _state.value.chosenDeviceName,
+            renamedTo = name,
+            defaultModel = Build.MODEL,
+        ) ?: return
+        setChosenDeviceName(adopted)
+    }
+
+    /**
+     * Preserves any existing `chosenDeviceName`, or adopts an unambiguous custom device name from
+     * anonymous (`accountId == null`) paired hosts when unset and not explicitly reset.
+     */
+    private fun ensurePreSignInDeviceNamePreserved() {
+        val existing = prefs.getString("chosenDeviceName", null)
+        val explicitlyReset = prefs.getBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+        val resolved = PreSignInLocalState.inferDeviceNameForSignIn(
+            chosenDeviceName = existing,
+            explicitlyReset = explicitlyReset,
+            hosts = knownHostStore.hosts,
+            defaultModel = Build.MODEL,
+        )
+        if (resolved != null && existing != resolved) {
+            prefs.edit()
+                .putString("chosenDeviceName", resolved)
+                .putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+                .commit()
+            _state.update { it.copy(chosenDeviceName = resolved) }
+        } else if (existing != null && _state.value.chosenDeviceName != existing) {
+            _state.update { it.copy(chosenDeviceName = existing) }
+        }
+    }
+
+    /** Renames [host] on the computer, or only here when it is not connected. Throws when the computer refuses. */
+    suspend fun renameComputer(host: HostModel, name: String): ComputerRename =
+        host.renameComputer(name).also { syncWidgetsAndLiveNotifications() }
 
     /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
     fun setPlanLimitDisplayMode(mode: PlanLimitDisplayMode) {
@@ -1565,6 +2030,65 @@ class AppModel(val context: Context) {
     /** Keeps [AppModel] informed of the active Compose back stacks for warm-launch preservation. */
     fun updateActiveNavigationSnapshot(stacks: Map<AppSection, List<AppRoute>>) {
         activeTabStacks = stacks.mapValues { it.value.toList() }
+    }
+
+    /**
+     * Opens a Bot delivery card (or directly its primary artifact when invoked from the notification
+     * quick action), degrading gracefully to [openExternalSession] on legacy hosts or unknown Bots.
+     */
+    fun openExternalBotDelivery(
+        hostId: String,
+        botId: String?,
+        sessionId: String?,
+        requestId: String?,
+        artifactId: String? = null,
+        deliverableHostId: String? = null,
+        openArtifactDirectly: Boolean = false,
+    ) {
+        if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
+            finishWelcome()
+        }
+        val hostStatesById = hostModels.mapValues { it.value.state.value }
+        val onlineHostIds = hostModels.filterValues { it.isOnline }.keys
+        when (
+            val target = resolveBotDeliveryDeepLinkTarget(
+                hostId = hostId,
+                botId = botId,
+                sessionId = sessionId,
+                requestId = requestId,
+                artifactId = artifactId,
+                deliverableHostId = deliverableHostId,
+                openArtifactDirectly = openArtifactDirectly,
+                hostStatesById = hostStatesById,
+                onlineHostIds = onlineHostIds,
+            )
+        ) {
+            is BotDeliveryDeepLinkTarget.OpenArtifact -> {
+                navigateTo(
+                    AppRoute.Artifact(
+                        hostId = target.viewerHostId,
+                        artifactId = target.artifactId,
+                        sourceHostId = target.proxySourceHostId,
+                        sourceSessionId = sessionId?.takeIf { it.isNotBlank() },
+                        sourceBotId = target.sourceBotId,
+                    ),
+                )
+            }
+            is BotDeliveryDeepLinkTarget.OpenBotChat -> {
+                navigateTo(
+                    AppRoute.BotChat(
+                        hostId = target.hostId,
+                        botId = target.botId,
+                        chatId = target.chatId,
+                        focusRequestId = target.focusRequestId,
+                    ),
+                )
+            }
+            is BotDeliveryDeepLinkTarget.OpenSessionFallback -> {
+                openExternalSession(target.hostId, target.sessionId)
+            }
+            BotDeliveryDeepLinkTarget.None -> Unit
+        }
     }
 
     /**
@@ -1779,6 +2303,212 @@ class AppModel(val context: Context) {
         }
     }
 
+    private fun currentSignedInAccountId(): String? =
+        (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+
+    /** Drains locally queued shares addressed to Bots on [host] as soon as it reconnects. */
+    fun onHostConnectedForPendingShares(host: HostModel) {
+        scope.launch {
+            pendingBotShareDispatcher.flushHost(host.id)
+        }
+    }
+
+    /** Clears pending shares when a host forgets this device. */
+    fun onHostForgotten(hostId: String) {
+        pendingBotShareDispatcher.removeHost(hostId)
+    }
+
+    /** Clears pending shares targeting a deleted or migrated Bot. */
+    fun onHostBotRemoved(hostId: String, botId: String) {
+        pendingBotShareDispatcher.removeBot(hostId, botId)
+    }
+
+    /** Prunes pending shares for Bots no longer present after a full Bot sync. */
+    fun onHostBotsSynced(hostId: String, validBotIds: Set<String>) {
+        pendingBotShareDispatcher.pruneMissingBots(hostId, validBotIds)
+    }
+
+    /**
+     * Submits a share directly to a Bot (Personal Agent or persistent Bot). When the host is
+     * offline or drops mid-send, persists the payload and files locally until the computer is back.
+     */
+    suspend fun submitShareToBot(
+        hostId: String,
+        botId: String,
+        text: String,
+        sharedFiles: List<SharedFile>,
+    ): SubmitBotShareOutcome {
+        val host = hostById(hostId)
+        val hostName = host?.state?.value?.name ?: hostId
+        val botName = host?.state?.value?.bot(botId)?.name ?: YuyuStrings.t("Assistant")
+        // Copying takes a while, and the share goes on with the server it was meant for.
+        val filesRoot = activeScope.layout.filesRoot
+        val dispatcher = pendingBotShareDispatcher
+        val accountId = currentSignedInAccountId()
+        val persistentFiles = withContext(Dispatchers.IO) {
+            sharedFiles.map { it.promoteToPersistentShareCopy(context, filesRoot) }
+        }
+        val outcome = dispatcher.submit(
+            hostId = hostId,
+            hostName = hostName,
+            botId = botId,
+            botName = botName,
+            text = text,
+            sharedFiles = persistentFiles,
+            accountId = accountId,
+        )
+        // Once sent or persisted in the outbox, discard the temporary cacheDir copies (keeping them
+        // intact on immediate failure so ShareActivity can retry or switch destination safely).
+        if (outcome !is SubmitBotShareOutcome.Failed && sharedFiles.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                sharedFiles.forEachIndexed { idx, src ->
+                    if (persistentFiles.getOrNull(idx)?.path != src.path) {
+                        src.discard(context)
+                    }
+                }
+            }
+        }
+        return outcome
+    }
+
+    /** Retries a queued or failed locally stored Bot share on demand. */
+    fun retryPendingBotShare(shareId: String) {
+        scope.launch {
+            when (val res = pendingBotShareDispatcher.retry(shareId)) {
+                is SubmitBotShareOutcome.QueuedOffline -> {
+                    showToast(
+                        YuyuStrings.t(
+                            "Computers are offline. It will send next time you open Yuyu Code when a computer is online.",
+                        ),
+                    )
+                }
+                is SubmitBotShareOutcome.Failed -> {
+                    showToast(res.reason)
+                }
+                is SubmitBotShareOutcome.Sent, null -> Unit
+            }
+        }
+    }
+
+    /** Cancels a queued or failed locally stored Bot share and deletes its copied files. */
+    fun cancelPendingBotShare(shareId: String) {
+        if (pendingBotShareDispatcher.cancel(shareId)) {
+            showToast(YuyuStrings.t("Removed from outbox"))
+        }
+    }
+
+    /** Takes a share that could not be sent out of the outbox again, as the share page still holds it. */
+    internal fun takeBackBotShare(shareId: String, stillNeeded: List<SharedFile>) {
+        pendingBotShareDispatcher.cancel(shareId, keep = stillNeeded)
+    }
+
+    /** Saves shared text and files for a Bot's draft. They wait on the device until its chat has taken them. */
+    fun saveBotDraft(hostId: String, botId: String, text: String, sharedFiles: List<SharedFile>) {
+        if (text.isBlank() && sharedFiles.isEmpty()) return
+        val host = hostById(hostId)
+        val filesRoot = activeScope.layout.filesRoot
+        val dispatcher = pendingBotShareDispatcher
+        val accountId = currentSignedInAccountId()
+        launchPersistentAction {
+            try {
+                val kept = withContext(Dispatchers.IO) {
+                    sharedFiles.map { it.promoteToPersistentShareCopy(context, filesRoot) }
+                }
+                dispatcher.saveForDraft(
+                    PendingBotShare(
+                        accountId = accountId,
+                        hostId = hostId,
+                        hostName = host?.state?.value?.name ?: hostId,
+                        botId = botId,
+                        botName = host?.state?.value?.bot(botId)?.name ?: YuyuStrings.t("Assistant"),
+                        text = text,
+                        sharedFiles = kept,
+                        createdAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                withContext(Dispatchers.IO) { (sharedFiles - kept.toSet()).forEach { it.discard(context) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showToast(YuyuStrings.t("Couldn't save this to the draft. Check the free space on this phone."))
+            }
+        }
+    }
+
+    /** See [PendingBotShareDispatcher.moveDrafts]. A chat left on screen as its server was left takes nothing. */
+    internal suspend fun moveBotDrafts(
+        host: HostModel,
+        botId: String,
+        addText: (String) -> Unit,
+        attach: suspend (load: suspend () -> Triple<ByteArray, String, String>) -> String?,
+    ) {
+        if (hostById(host.id) !== host) return
+        val filesRoot = activeScope.layout.filesRoot
+        pendingBotShareDispatcher.moveDrafts(host.id, botId, addText) { file ->
+            attach { withContext(Dispatchers.IO) { file.readPrepared(context, filesRoot) } }
+        }
+    }
+
+    private suspend fun deliverPendingBotShare(item: PendingBotShare, filesRoot: File): PendingBotShareDeliveryResult {
+        val activeAccountId = currentSignedInAccountId()
+        // With no account signed in, a computer that is still paired is reached without one.
+        if (item.accountId != null && activeAccountId != null && item.accountId != activeAccountId) {
+            return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Computer is no longer paired"))
+        }
+        val host = hostById(item.hostId)
+            ?: return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Computer is no longer paired"))
+        if (!host.isOnline) {
+            return PendingBotShareDeliveryResult.RetryWhenOnline()
+        }
+        if (host.hasSyncedBotList && host.state.value.bot(item.botId) == null) {
+            onHostBotRemoved(item.hostId, item.botId)
+            return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Bot not found"))
+        }
+        var sendMainDispatched = false
+        return try {
+            val uploaded = mutableListOf<com.anzhiyu.yuyucode.kit.model.Attachment>()
+            for (file in item.sharedFiles) {
+                val (bytes, mime, name) = withContext(Dispatchers.IO) { file.readPrepared(context, filesRoot) }
+                val thumb = withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mime) }
+                uploaded += host.client.addAttachment(bytes = bytes, mimeType = mime, name = name, thumb = thumb)
+            }
+            val trimmed = item.text.trim()
+            val content = buildList<UserContent> {
+                if (trimmed.isNotEmpty()) add(UserContent.Text(trimmed))
+                uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+            }
+            sendMainDispatched = true
+            val result = host.sendBotMain(
+                botId = item.botId,
+                text = trimmed,
+                content = content.takeIf { it.isNotEmpty() },
+            ).getOrThrow()
+            PendingBotShareDeliveryResult.Sent(result.sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (!sendMainDispatched && isTransientShareError(e, host.isOnline)) {
+                PendingBotShareDeliveryResult.RetryWhenOnline(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        e,
+                        YuyuStrings.t("The computer did not respond. Check its connection and try again."),
+                    ),
+                )
+            } else if (sendMainDispatched && isAmbiguousPostSendError(e, host.isOnline)) {
+                PendingBotShareDeliveryResult.PermanentFailure(
+                    YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+                )
+            } else {
+                PendingBotShareDeliveryResult.PermanentFailure(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        e,
+                        YuyuStrings.t("Failed to send message"),
+                    ),
+                )
+            }
+        }
+    }
+
     /** Applies live `themes.changed` push updates from a connected computer. */
     fun onHostThemesChanged(host: HostModel, themes: HostThemes) {
         themeStore.receive(themes = themes, host = host)
@@ -1812,19 +2542,128 @@ class AppModel(val context: Context) {
 
     /** 通过系统 Chrome Custom Tabs 发起 Kettu 账号 OAuth PKCE 登录。 */
     suspend fun signInWithBrowser(activityContext: Context): AccountStatus {
-        return account.signIn { authUrl ->
-            oauthResumeCancelJob?.cancel()
-            val deferred = CompletableDeferred<String>()
-            pendingOAuthCallback = deferred
-            try {
-                val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
-                customTabs.launchUrl(activityContext, Uri.parse(authUrl))
-                deferred.await()
-            } finally {
-                // Its page went away: a callback that comes later completes from the kept sign-in.
-                if (pendingOAuthCallback === deferred) pendingOAuthCallback = null
-            }
+        // The sign-in address carries this device's name, so save the one set before the sign-in first.
+        ensurePreSignInDeviceNamePreserved()
+        return account.signIn { authUrl -> awaitCallback { openSignInPage(activityContext, authUrl) } }
+    }
+
+    /** Waits for the browser to come back from the page that [open] shows. */
+    private suspend fun awaitCallback(open: () -> Unit): String {
+        oauthResumeCancelJob?.cancel()
+        val deferred = CompletableDeferred<String>()
+        pendingOAuthCallback = deferred
+        try {
+            open()
+            return deferred.await()
+        } finally {
+            // Its page went away: a callback that comes later completes from the kept sign-in.
+            if (pendingOAuthCallback === deferred) pendingOAuthCallback = null
         }
+    }
+
+    private fun openSignInPage(activityContext: Context, address: String) {
+        CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activityContext, Uri.parse(address))
+    }
+
+    private val _companySignIn = MutableStateFlow<CompanySignIn?>(null)
+
+    /**
+     * The browser sign-in to a company server that is under way, or how the last one failed, for
+     * whichever page shows that server. It goes on while the browser covers the app.
+     */
+    internal val companySignIn: StateFlow<CompanySignIn?> = _companySignIn.asStateFlow()
+
+    private class CompanySignInAttempt(val account: YuyuAccount)
+
+    /** The sign-in under way. Another one takes its place at once. */
+    private var companySignInAttempt: CompanySignInAttempt? = null
+
+    /**
+     * Signs in to the saved company server behind [instanceKey] in the browser. A server that is not in
+     * use becomes it only once that has worked, so the user's own computers stay connected until then.
+     */
+    internal fun startCompanySignIn(activityContext: Context, instanceKey: String) {
+        val instance = instanceManager.registry.findByKey(instanceKey)?.takeIf { it.isSelfHosted } ?: return
+        cancelCompanySignIn()
+        val target = activeScope.takeIf { it.instance.key == instanceKey } ?: instanceManager.createScope(instance)
+        val attempt = CompanySignInAttempt(target.account)
+        companySignInAttempt = attempt
+        _companySignIn.value = CompanySignIn(instanceKey)
+        scope.launch {
+            // One that was cancelled a moment ago gives the account up before the next one takes it.
+            target.account.cancelSignIn()
+            var timedOut = false
+            val status = target.account.signIn { address ->
+                if (companySignInAttempt !== attempt) throw SignInCancelledException()
+                withTimeoutOrNull(COMPANY_SIGN_IN_TIMEOUT_MS) {
+                    awaitCallback { showCompanySignInPage(activityContext, CompanySignIn(instanceKey, address = address)) }
+                } ?: run {
+                    timedOut = true
+                    throw SignInCancelledException()
+                }
+            }
+            if (companySignInAttempt === attempt) finishCompanySignIn(target, status, timedOut)
+        }
+    }
+
+    private fun showCompanySignInPage(activityContext: Context, signIn: CompanySignIn) {
+        val opened = runCatching { openSignInPage(activityContext, checkNotNull(signIn.address)) }.isSuccess
+        _companySignIn.value = signIn.copy(phase = CompanySignIn.Phase.Waiting(hasBrowser = opened))
+    }
+
+    /** Shows the browser again for the sign-in under way, or starts over after one that failed. */
+    internal fun retryCompanySignIn(activityContext: Context) {
+        val signIn = _companySignIn.value ?: return
+        if (signIn.phase is CompanySignIn.Phase.Waiting && signIn.address != null) {
+            oauthResumeCancelJob?.cancel()
+            showCompanySignInPage(activityContext, signIn)
+        } else {
+            startCompanySignIn(activityContext, signIn.instanceKey)
+        }
+    }
+
+    /** Ends the sign-in under way without a word, or puts away how the last one failed. */
+    internal fun cancelCompanySignIn() {
+        _companySignIn.value = null
+        val attempt = companySignInAttempt ?: return
+        companySignInAttempt = null
+        cancelPendingOAuth()
+        scope.launch { attempt.account.cancelSignIn() }
+    }
+
+    private suspend fun finishCompanySignIn(target: InstanceScope, status: AccountStatus, timedOut: Boolean = false) {
+        companySignInAttempt = null
+        val key = target.instance.key
+        if (status is AccountStatus.SignedIn) {
+            if (activeScope !== target) {
+                val chosen = instanceManager.registry.select(key)
+                if (chosen == null) {
+                    target.account.signOut()
+                    _companySignIn.value =
+                        CompanySignIn(key, CompanySignIn.Phase.Failed(SignInFailure.POLICY_BLOCKED))
+                    return
+                }
+                activateInstance(chosen, prepared = target)
+            }
+            _companySignIn.value = null
+            if (_state.value.phase == AppPhase.Welcome) finishWelcome()
+            return
+        }
+        val failure = (status as? AccountStatus.SignedOut)?.failure
+        _companySignIn.value = when {
+            timedOut -> CompanySignIn(key, CompanySignIn.Phase.TimedOut)
+            failure != null -> CompanySignIn(key, CompanySignIn.Phase.Failed(failure))
+            else -> null
+        }
+    }
+
+    /** Ends a sign-in to [instance] whose page is gone, as after Android ended the app behind the browser. */
+    private suspend fun resumeCompanySignIn(instance: ServerInstance, callback: String) {
+        val target = activeScope.takeIf { it.instance.key == instance.key } ?: instanceManager.createScope(instance)
+        _companySignIn.value = CompanySignIn(instance.key)
+        if (target !== activeScope && _state.value.phase == AppPhase.Main) navigateTo(AppRoute.AddServer())
+        val status = target.account.completeSignIn(callback)
+        if (status == null) _companySignIn.value = null else finishCompanySignIn(target, status)
     }
 
     private val _resumedSignIn = MutableStateFlow<AccountStatus?>(null)
@@ -1951,7 +2790,14 @@ class AppModel(val context: Context) {
         val waiting = pendingOAuthCallback
         pendingOAuthCallback = null
         if (waiting == null || !waiting.complete(rawUri)) {
-            scope.launch { account.completeSignIn(rawUri)?.let { _resumedSignIn.value = it } }
+            scope.launch {
+                val companyServer = withContext(Dispatchers.IO) { instanceManager.instanceAwaitingCallback(rawUri) }
+                if (companyServer != null) {
+                    resumeCompanySignIn(companyServer, rawUri)
+                } else {
+                    account.completeSignIn(rawUri)?.let { _resumedSignIn.value = it }
+                }
+            }
         }
     }
 
@@ -1963,24 +2809,37 @@ class AppModel(val context: Context) {
         }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
-            // On cold start from an external link, wait briefly for paired hosts to finish connecting.
-            val scopedArtifact = preferredHostId != null && parsed is YuyuLink.Artifact
-            if (!scopedArtifact && hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
-                val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
-                while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
-                    delay(100L)
-                }
+            val hosts = { hostModels.values.map(::HostModelLinkHandle) }
+            var opening: YuyuToast? = null
+            val onWait = {
+                val toast = YuyuToast(
+                    message = when (parsed) {
+                        is YuyuLink.Artifact -> YuyuStrings.t("Opening artifact…")
+                        is YuyuLink.Session -> YuyuStrings.t("Opening session…")
+                        else -> YuyuStrings.t("Connecting…")
+                    },
+                    actionLabel = YuyuStrings.t("Cancel"),
+                    onAction = ::cancelIncomingLink,
+                    staysUp = true,
+                )
+                opening = toast
+                _state.update { it.copy(toast = toast) }
             }
-            val handles = hostModels.values.map(::HostModelLinkHandle)
-            when (
-                val resolution = resolveYuyuLink(
+            val resolution = try {
+                awaitLinkHosts(parsed, hosts, onWait)
+                resolveYuyuLink(
                     rawUri = rawUri,
-                    hosts = handles,
+                    hosts = hosts,
                     preferredHostId = preferredHostId,
                     hostFilter = _state.value.hostFilter,
                     otherAccountHostCount = _state.value.otherAccountHostCount,
+                    onWait = onWait,
                 )
-            ) {
+            } finally {
+                // Another notice may have taken its place.
+                if (opening != null && _state.value.toast == opening) dismissToast()
+            }
+            when (resolution) {
                 is YuyuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
                 is YuyuLinkResolution.OpenRoute -> {
                     val notice = resolution.noticeKey?.let { key ->
@@ -2006,10 +2865,23 @@ class AppModel(val context: Context) {
                 is YuyuLinkResolution.Notice -> {
                     val msg = resolution.arg?.let { YuyuStrings.tf(resolution.messageKey, it) }
                         ?: YuyuStrings.t(resolution.messageKey)
-                    showToast(msg)
+                    if (resolution.canRetry) {
+                        showToast(msg, YuyuStrings.t("Try again")) {
+                            // By itself the app waits longer each time before it dials a computer again.
+                            hostModels.values.filter { !it.isOnline && !it.isConnecting }.forEach { it.remote?.retry() }
+                            handleYuyuDeepLink(rawUri, preferredHostId)
+                        }
+                    } else {
+                        showToast(msg)
+                    }
                 }
             }
         }
+    }
+
+    /** Drops a link that is still waiting for its computer, for the user or for what is opened after it. */
+    fun cancelIncomingLink() {
+        incomingLinkJob?.cancel()
     }
 
     /** Transient in-memory holder for `kettu://provider/import` drafts (never persisted to disk). */
@@ -2052,6 +2924,8 @@ class AppModel(val context: Context) {
         updater.onActivityResumed()
         apkInstaller.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
+        // Without a browser of its own the user goes back and forth to open the address elsewhere.
+        if ((_companySignIn.value?.phase as? CompanySignIn.Phase.Waiting)?.hasBrowser == false) return
         oauthResumeCancelJob?.cancel()
         oauthResumeCancelJob = scope.launch {
             delay(600L)
@@ -2223,8 +3097,23 @@ class AppModel(val context: Context) {
             runCatching { knownHostStore.save(host) }.isSuccess
         } == true
 
-    private suspend fun redeemShortCode(shortCode: String): Result<PairingCode> =
-        when (val redeemed = ShortPairingCode.redeem(shortCode, baseUrl = accountService.baseUrl)) {
+    private suspend fun redeemShortCode(shortCode: String): Result<PairingCode> {
+        if (!currentInstancePolicy().allowShortPairingCodes) {
+            return Result.failure(
+                IllegalStateException(
+                    YuyuInstanceStrings.t(
+                        "Short pairing codes aren’t used on company servers. Scan the QR code or paste a pairing link instead.",
+                    ),
+                ),
+            )
+        }
+        return when (
+            val redeemed = ShortPairingCode.redeem(
+                rawCode = shortCode,
+                baseUrl = accountService.baseUrl,
+                fetcher = activeScope.accountFetcher,
+            )
+        ) {
             is ShortPairingCode.RedeemResult.Ok -> Result.success(redeemed.code)
             is ShortPairingCode.RedeemResult.Failed -> Result.failure(
                 when (redeemed.reason) {
@@ -2237,6 +3126,7 @@ class AppModel(val context: Context) {
                 },
             )
         }
+    }
 
     private suspend fun pairComputer(
         parsed: PairingCode,
@@ -2246,6 +3136,7 @@ class AppModel(val context: Context) {
         onRollback: (PairingRollbackOutcome) -> Unit,
     ): Result<KnownHost> {
         fun accountId() = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+        if (currentInstancePolicy().isLockedDown) return Result.failure(PairingException.NotAllowed())
         val owner = accountId()
         if (account.sessionGeneration != session) return Result.failure(PairingException.WrongAccount())
         if (parsed.needsAccount(regions.main) && owner == null) return Result.failure(PairingException.SignedOut())
@@ -2255,7 +3146,7 @@ class AppModel(val context: Context) {
         val ch = RemoteChannel(
             pairingCode = parsed,
             device = PairingDevice(name = request.deviceName ?: _state.value.chosenDeviceName ?: model, model = model),
-            client = clientInfo,
+            clientProvider = { clientInfo },
             deviceKey = { deviceKeyStore.key() },
             relay = buildRelayAccess(),
             nowMonotonicMs = { SystemClock.elapsedRealtime() },
@@ -2344,6 +3235,10 @@ class AppModel(val context: Context) {
      * at once; null when the account's clients could not be read.
      */
     suspend fun accountComputers(): AccountComputerList? = coroutineScope {
+        val server = activeScope
+        if (accountService.isSelfHosted || !currentInstancePolicy().allowOfficialRelay) {
+            return@coroutineScope null
+        }
         val listing = async { accountHosts() }
         val reading = async {
             try {
@@ -2356,6 +3251,8 @@ class AppModel(val context: Context) {
         }
         val relay = listing.await()
         val clients = reading.await() ?: return@coroutineScope null
+        // Another server is in use by now, and these are none of its computers.
+        if (activeScope !== server) return@coroutineScope null
         val accountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         AccountComputerList(
             rows = AccountComputer.merge(
@@ -2375,33 +3272,13 @@ class AppModel(val context: Context) {
     /** The account's computers the relay lists, the ones this device has among them. */
     private suspend fun accountHosts(): AccountHosts {
         if (_state.value.localMode || !_state.value.relayEnabled) return AccountHosts.Unavailable
-        val snapshot = regions.snapshot()
-        val mainOrigin = Relay.origin(regions.main) ?: regions.main
-        val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
-            .associateByTo(LinkedHashMap()) { it.origin }
-        val token = regions.token()
-        // A region relay never gets the account's own token, only a relay token.
-        val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
-        val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
-        val result = Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
-        if (result is AccountHosts.Listed) {
-            OfflineRelayAutoHeal.heal(
-                discovered = result.hosts,
-                knownHostStore = knownHostStore,
-                regions = regions,
-                main = mainOrigin,
-                channelFor = { hostId ->
-                    val model = hostModels[hostId]
-                    val remote = model?.remote
-                    if (remote != null) {
-                        OfflineRelayAutoHeal.handle(remote) { model.isOnline }
-                    } else {
-                        null
-                    }
-                },
-            )
-        }
-        return result
+        return listAccountHosts(
+            serverInUse = { activeScope },
+            channelFor = { hostId ->
+                val model = hostModels[hostId]
+                model?.remote?.let { remote -> OfflineRelayAutoHeal.handle(remote) { model.isOnline } }
+            },
+        )
     }
 
     /**
@@ -2411,8 +3288,7 @@ class AppModel(val context: Context) {
     fun saveOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.save(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
         }
         return result
     }
@@ -2421,8 +3297,7 @@ class AppModel(val context: Context) {
     fun addOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.addOrUpdate(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
         }
         return result
     }
@@ -2430,8 +3305,22 @@ class AppModel(val context: Context) {
     /** Removes a single saved self-hosted relay discovery entry by ID or URL. */
     fun removeOwnRelayDiscovery(idOrUrl: String) {
         if (ownRelayDiscoveryStore.remove(idOrUrl)) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
+        }
+    }
+
+    /**
+     * Reloads saved self-hosted relay discovery summaries from secure storage, leaving existing
+     * in-memory summaries intact if AndroidKeyStore experiences a transient read error.
+     */
+    fun refreshOwnRelayDiscoveries() {
+        val fresh = ownRelayDiscoveryStore.summariesOrNull() ?: return
+        _state.update { cur ->
+            if (cur.ownRelayDiscoveries == fresh && cur.ownRelayDiscovery == fresh.firstOrNull()) {
+                cur
+            } else {
+                cur.copy(ownRelayDiscovery = fresh.firstOrNull(), ownRelayDiscoveries = fresh)
+            }
         }
     }
 
@@ -2447,7 +3336,11 @@ class AppModel(val context: Context) {
      * [OfflineRelayAutoHeal].
      */
     suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
-        val links = ownRelayDiscoveryStore.readAll()
+        val policy = currentInstancePolicy()
+        val inst = activeScope.instance
+        val links = ownRelayDiscoveryStore.readAll().filter { link ->
+            InstanceEgressGuard.check(link.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
+        }
         if (links.isEmpty()) return null
         val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
         return Discovery.ownRelayHostsMany(links = links, pairedPublicKeys = pairedPublicKeys)
@@ -2468,7 +3361,13 @@ class AppModel(val context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (lastAutoHealAtMs != 0L && (now - lastAutoHealAtMs) < lastAutoHealCooldownMs) return
         offlineAutoHealJob = scope.launch {
-            val outcome = runCatching { accountHosts() }.getOrNull()
+            val outcome = try {
+                accountHosts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             val finishedAt = SystemClock.elapsedRealtime()
             when (outcome) {
                 is AccountHosts.Listed -> {
@@ -2489,6 +3388,7 @@ class AppModel(val context: Context) {
         pairingRequests.onHostDropped(hostId)
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
+        pendingBotShareDispatcher.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()
@@ -2499,6 +3399,7 @@ class AppModel(val context: Context) {
         drafts.remove(hostId)
         BotAvatarRegistry.evictHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
+        setBotOrderUnsent(hostId, false)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
         val nextHostOrder = HomeSequenceOrder.removing(hostId, curState.hostOrder)
@@ -2535,7 +3436,10 @@ class AppModel(val context: Context) {
         foregroundState.onEnterForeground()
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        refreshManagedPolicy()
+        companyServerMonitor.setInFront(true)
         pairingRequests.expire()
+        refreshOwnRelayDiscoveries()
         syncOwnRelays()
         val regionsForegroundJob = scope.launch { regions.setForeground(true) }
         // 若当前挂有活跃流体云卡片或跟踪中的运行会话，回到前台强制拉取增量列表以立即核销已结束任务
@@ -2589,6 +3493,7 @@ class AppModel(val context: Context) {
 
     fun onEnterBackground() {
         foregroundState.onEnterBackground()
+        companyServerMonitor.setInFront(false)
         lock.onEnterBackground()
         externalPairing.clear()
         scope.launch { regions.setForeground(false) }
@@ -2620,10 +3525,16 @@ class AppModel(val context: Context) {
         val keepAliveEnabled = notifications.keepAliveInBackgroundEnabled
         val manuallyStopped = keepAliveManuallyStoppedInBackground
 
+        // A question a Bot's chat asks for its work is one question, so the work itself counts as running.
+        val askedInChats = allHosts.flatMapTo(HashSet()) { it.state.value.workAskedInChats }
+        fun sessionsOf(h: HostModel): List<SessionSummary> = h.state.value.sessions.map { s ->
+            if ("${h.id}/${s.id}" !in askedInChats) s else s.copy(status = SessionStatus.RUNNING, permissionCount = 0)
+        }
+
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     it.permissionCount > 0 &&
                         it.prepared == null &&
@@ -2635,7 +3546,7 @@ class AppModel(val context: Context) {
         val runningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     it.status.isRunning &&
                         it.prepared == null &&
@@ -2647,7 +3558,7 @@ class AppModel(val context: Context) {
         val keepAliveRunningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     (it.status.isRunning || it.status == SessionStatus.STARTING) &&
                         it.prepared == null &&
@@ -2720,7 +3631,7 @@ class AppModel(val context: Context) {
             val hostHasLive = h.hasLiveListsSnapshot
             val hostDisconnectedAt = hostState.disconnectedAtMs
             val hostLastSyncAt = h.lastLiveSyncTimestampMs
-            for (s in hostState.sessions) {
+            for (s in sessionsOf(h)) {
                 val key = "${h.id}:${s.id}"
                 val isSessionWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
                 if (isSessionWaiting) {
@@ -2739,6 +3650,7 @@ class AppModel(val context: Context) {
                         LivePendingApproval(
                             allowOnce = null,
                             summary = base?.summary,
+                            summaryTemplate = base?.summaryTemplate,
                             isDestructive = true,
                             denyRequestId = base?.denyRequestId ?: cachedDestructive.permission.requestId,
                         )
@@ -2880,7 +3792,7 @@ class AppModel(val context: Context) {
                     ?: livePending?.allowOnce?.requestId
                     ?: firstPerm?.permission?.requestId
                     ?: cachedPending?.requestId
-                val allowOptId = if (isDestructive) {
+                val allowOptId = if (isDestructive || firstPerm?.tool?.asksForAccess == true) {
                     null
                 } else {
                     livePending?.allowOnce?.optionId
@@ -3204,15 +4116,18 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Clears a local cache bucket (only local copies; never affects remote sessions or settings). */
+    /** Clears a local cache bucket for the active instance (never touches other instances). */
     fun clearCache(kind: String) {
+        val layout = activeScope.layout
         when (kind) {
             "sessions" -> deviceCache.removeAll()
-            "artifacts" -> File(context.cacheDir, "artifacts").deleteRecursively()
+            "artifacts" -> layout.artifactsCacheDir.deleteRecursively()
             "favicons" -> {
-                File(context.cacheDir, "image_cache").deleteRecursively()
-                File(context.cacheDir, "favicons").deleteRecursively()
-                File(context.cacheDir, BotAvatarRegistry.CACHE_DIR).deleteRecursively()
+                if (activeScope.instance.isOfficial) {
+                    File(context.cacheDir, "image_cache").deleteRecursively()
+                }
+                layout.faviconsDir.deleteRecursively()
+                File(layout.cacheRoot, BotAvatarRegistry.CACHE_DIR).deleteRecursively()
                 BotAvatarRegistry.clear()
                 scope.launch { SiteIconRegistry.clear() }
             }
@@ -3221,14 +4136,20 @@ class AppModel(val context: Context) {
     }
 
     fun cacheSizeBytes(kind: String): Long {
+        val layout = activeScope.layout
         if (kind == "favicons") {
-            return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons")) +
-                directoryBytes(File(context.cacheDir, BotAvatarRegistry.CACHE_DIR))
+            val sharedImg = if (activeScope.instance.isOfficial) {
+                directoryBytes(File(context.cacheDir, "image_cache"))
+            } else {
+                0L
+            }
+            return sharedImg +
+                directoryBytes(layout.faviconsDir) +
+                directoryBytes(File(layout.cacheRoot, BotAvatarRegistry.CACHE_DIR))
         }
         val target = when (kind) {
-            "sessions" -> File(context.cacheDir, "kettu_device_cache")
-            "artifacts" -> File(context.cacheDir, "artifacts")
+            "sessions" -> layout.deviceCacheDir
+            "artifacts" -> layout.artifactsCacheDir
             else -> File(context.cacheDir, "image_cache")
         }
         return directoryBytes(target)
@@ -3242,8 +4163,10 @@ class AppModel(val context: Context) {
     companion object {
         const val DEMO_HOST_ID = "demo-local-host"
         private const val ONBOARDING_STEPS = "onboardingSteps"
+        private const val KEY_CHOSEN_DEVICE_NAME_RESET = "chosenDeviceNameExplicitlyReset"
         private const val KEY_COMPUTER_FILTER = "computerFilter"
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
+        private const val KEY_HOME_BOT_ORDER_UNSENT = "homeBotOrderUnsent"
         private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
@@ -3253,7 +4176,7 @@ class AppModel(val context: Context) {
         private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
-        private const val COLD_START_LINK_WAIT_MS = 2_500L
+        private const val COMPANY_SIGN_IN_TIMEOUT_MS = 10 * 60_000L
     }
 }
 
@@ -3269,6 +4192,130 @@ private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
     ExternalNavTab.ARTIFACTS -> AppSection.Artifacts
     ExternalNavTab.ROUTINES -> AppSection.Routines
     ExternalNavTab.USAGE -> AppSection.Usage
+}
+
+/** Resolved navigation target for a tapped delivery completion notification. */
+internal sealed class BotDeliveryDeepLinkTarget {
+    data class OpenArtifact(
+        val viewerHostId: String,
+        val artifactId: String,
+        val proxySourceHostId: String? = null,
+        val sourceBotId: String? = null,
+    ) : BotDeliveryDeepLinkTarget()
+
+    data class OpenBotChat(
+        val hostId: String,
+        val botId: String,
+        val chatId: String,
+        val focusRequestId: String? = null,
+    ) : BotDeliveryDeepLinkTarget()
+
+    data class OpenSessionFallback(
+        val hostId: String,
+        val sessionId: String,
+    ) : BotDeliveryDeepLinkTarget()
+
+    data object None : BotDeliveryDeepLinkTarget()
+}
+
+/**
+ * Pure deep-link resolver for delivery completion notifications:
+ * - Quick-action "View deliverable" opens the primary artifact directly (preferring a paired
+ *   online computer, otherwise proxying via the Home Host with `sourceHostId`).
+ * - Tapping the notification opens the Bot's conversation scrolled to [requestId].
+ * - Missing Bot metadata falls back to [OpenSessionFallback].
+ */
+internal fun resolveBotDeliveryDeepLinkTarget(
+    hostId: String,
+    botId: String?,
+    sessionId: String?,
+    requestId: String?,
+    artifactId: String?,
+    deliverableHostId: String?,
+    openArtifactDirectly: Boolean,
+    hostStatesById: Map<String, HostUiState>,
+    onlineHostIds: Set<String>,
+): BotDeliveryDeepLinkTarget {
+    val cleanHostId = hostId.trim()
+    if (cleanHostId.isEmpty()) return BotDeliveryDeepLinkTarget.None
+
+    val hostState = hostStatesById[cleanHostId]
+    val resolvedBot = botId?.takeIf { it.isNotBlank() }?.let { id -> hostState?.bot(id) }
+        ?: sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+            hostState?.bots?.firstOrNull { bot ->
+                bot.chatForSessionId(sid) != null || bot.mainSessionId == sid
+            }
+        }
+    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() }
+
+    if (openArtifactDirectly && !artifactId.isNullOrBlank()) {
+        val inferredHostId = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val matchingReq = requestId?.takeIf { it.isNotBlank() }?.let { rid ->
+                    hostState?.botRequests?.firstOrNull { it.id == rid || it.source?.handoffId == rid }
+                }
+                val fromReq = matchingReq?.let { req ->
+                    req.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: req.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val fromAnyReq = fromReq ?: hostState?.botRequests.orEmpty().firstNotNullOfOrNull { req ->
+                    val art = req.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?: return@firstNotNullOfOrNull null
+                    art.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: req.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val handoffsToSearch = resolvedBot?.handoffs
+                    ?: hostState?.bots.orEmpty().flatMap { it.handoffs.orEmpty() }
+                fromAnyReq ?: handoffsToSearch.firstNotNullOfOrNull { ho ->
+                    val art = ho.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?: return@firstNotNullOfOrNull null
+                    art.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: ho.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        val remoteHost = inferredHostId?.takeIf { it != cleanHostId }
+        return if (remoteHost != null && remoteHost in onlineHostIds) {
+            BotDeliveryDeepLinkTarget.OpenArtifact(
+                viewerHostId = remoteHost,
+                artifactId = artifactId,
+                proxySourceHostId = null,
+                sourceBotId = resolvedBotId,
+            )
+        } else {
+            BotDeliveryDeepLinkTarget.OpenArtifact(
+                viewerHostId = cleanHostId,
+                artifactId = artifactId,
+                proxySourceHostId = remoteHost,
+                sourceBotId = resolvedBotId,
+            )
+        }
+    }
+
+    if (resolvedBotId != null) {
+        val chatId = sessionId?.let { sid -> resolvedBot?.chatForSessionId(sid)?.id }
+            ?: resolvedBot?.defaultChat?.id
+            ?: "main"
+        return BotDeliveryDeepLinkTarget.OpenBotChat(
+            hostId = cleanHostId,
+            botId = resolvedBotId,
+            chatId = chatId,
+            focusRequestId = requestId?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+    return if (cleanSessionId != null) {
+        BotDeliveryDeepLinkTarget.OpenSessionFallback(cleanHostId, cleanSessionId)
+    } else {
+        BotDeliveryDeepLinkTarget.None
+    }
 }
 
 internal fun resolveExternalSessionContext(
@@ -3591,3 +4638,10 @@ internal fun shouldClearBotAvatarsOnAccountChange(
     if (previousAccountId != nextAccountId) return true
     return nextStatus is AccountStatus.SignedOut && nextStatus.reason != null
 }
+
+/**
+ * Whether a sign-in to a company server ran out by itself, which it does soon. The user is asked to sign in
+ * again, so what the account left waiting stays, unlike when the user or the server ends the sign-in.
+ */
+internal fun isCompanySignInExpired(instance: ServerInstance, status: AccountStatus): Boolean =
+    instance.isSelfHosted && (status as? AccountStatus.SignedOut)?.reason == SignedOutReason.EXPIRED

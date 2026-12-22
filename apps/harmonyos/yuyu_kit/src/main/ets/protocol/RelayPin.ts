@@ -348,11 +348,27 @@ export function buildPinnedGetRequest(
   path: string,
   headers?: Record<string, string>
 ): Uint8Array {
+  return buildPinnedHttpRequest(target, 'GET', path, headers);
+}
+
+/** Builds a minimal HTTP/1.1 request (GET/POST/DELETE) for a pinned HTTPS socket, rejecting header injection. */
+export function buildPinnedHttpRequest(
+  target: PinnedTarget,
+  method: string,
+  path: string,
+  headers?: Record<string, string>,
+  body?: Uint8Array
+): Uint8Array {
+  const upperMethod = method.toUpperCase();
+  if (upperMethod !== 'GET' && upperMethod !== 'POST' && upperMethod !== 'DELETE') {
+    throw new Error('invalid pinned request method');
+  }
   if (!path.startsWith('/') || /[\r\n\s]/.test(path)) {
     throw new Error('invalid pinned request path');
   }
+  const payload = body !== undefined ? body : new Uint8Array(0);
   const lines: string[] = [
-    `GET ${path} HTTP/1.1`,
+    `${upperMethod} ${path} HTTP/1.1`,
     `Host: ${target.hostHeader}`,
     'Connection: close',
   ];
@@ -362,7 +378,7 @@ export function buildPinnedGetRequest(
       const name = keys[i];
       const value = headers[name];
       const lower = name.toLowerCase();
-      if (lower === 'host' || lower === 'connection') {
+      if (lower === 'host' || lower === 'connection' || lower === 'content-length') {
         continue;
       }
       if (!/^[A-Za-z0-9-]+$/.test(name) || /[\r\n]/.test(value)) {
@@ -371,5 +387,9 @@ export function buildPinnedGetRequest(
       lines.push(`${name}: ${value}`);
     }
   }
-  return utf8Encode(lines.join('\r\n') + '\r\n\r\n');
+  if (upperMethod === 'POST' || payload.length > 0) {
+    lines.push(`Content-Length: ${payload.length}`);
+  }
+  const headBytes = utf8Encode(lines.join('\r\n') + '\r\n\r\n');
+  return payload.length > 0 ? concatBytes([headBytes, payload]) : headBytes;
 }

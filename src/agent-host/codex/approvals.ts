@@ -1,26 +1,30 @@
 // The requests `codex app-server` sends for the user to answer, as Kettu's permission requests:
 // each option is a decision the request lists, under the option ids codex-acp used.
 
-import { template, type MessageTemplate } from '@shared/message-templates'
+import { template } from '@shared/message-templates'
 import type {
   FormValues,
   PendingPermission,
   PendingQuestion,
   PermissionKind,
   QuestionAnswer,
-  ToolContent,
   ToolEntry,
 } from '@shared/thread'
 import { commandSteps, unsafeArgvPrefix, unsafeCommand } from '../command-safety'
-import type { OptionAnswer, PermissionAnswer, PermissionRequest } from '../connection'
+import {
+  optionAnswer,
+  type OptionAnswer,
+  type PermissionAnswer,
+  type PermissionRequest,
+} from '../connection'
 import { formFields, isWebUrl } from '../elicitation'
-import { t } from '../i18n'
+import { named, t, titled } from '../i18n'
 import { answerWords } from '../question-answers'
 import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
+import { askedAccess } from './asked-access'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
 import { commandFacts, type ThreadMapper } from './mapper'
 import type {
-  AdditionalPermissions,
   CommandExecutionApprovalDecision,
   CommandExecutionRequestApprovalParams,
   FileChangeRequestApprovalParams,
@@ -67,22 +71,14 @@ function output(): MapperOutput {
   return { patches: [], effects: [] }
 }
 
-function permissionsText(permissions: AdditionalPermissions | null | undefined): ToolContent[] {
-  const permissionLines: MessageTemplate[] = []
-  const lines: string[] = []
-  if (permissions?.network?.enabled) permissionLines.push(template('codex.approval.network'))
-  if (permissions?.network?.enabled) lines.push(t('codex.approval.network'))
-  for (const file of permissions?.fileSystem?.read ?? []) {
-    permissionLines.push(template('codex.approval.read', { path: file }))
-    lines.push(t('codex.approval.read', { path: file }))
-  }
-  for (const file of permissions?.fileSystem?.write ?? []) {
-    permissionLines.push(template('codex.approval.write', { path: file }))
-    lines.push(t('codex.approval.write', { path: file }))
-  }
-  return lines.length > 0
-    ? [{ type: 'markdown', permissionLines, markdown: lines.map((l) => `- ${l}`).join('\n') }]
-    : []
+/** A request's options: only those for this time when its card cannot list all that they give. */
+function offered(
+  options: Option[],
+  unlisted: boolean,
+): Pick<PermissionRequest, 'options' | 'risk' | 'unlisted'> {
+  if (!unlisted) return { options }
+  const once = options.filter((option) => option.kind !== 'allow_always')
+  return { options: once, risk: 'risky', unlisted: true }
 }
 
 /**
@@ -113,7 +109,7 @@ function commandOption(
 ): { option: Option; decision: CommandExecutionApprovalDecision } | null {
   if (decision === 'accept') {
     return {
-      option: { id: 'allow_once', name: t('codex.approval.allowOnce'), kind: 'allow_once' },
+      option: { id: 'allow_once', ...named('codex.approval.allowOnce'), kind: 'allow_once' },
       decision,
     }
   }
@@ -122,7 +118,7 @@ function commandOption(
     return {
       option: {
         id: 'allow_for_session',
-        name: t('codex.approval.allowSession'),
+        ...named('codex.approval.allowSession'),
         kind: 'allow_always',
       },
       decision,
@@ -130,13 +126,13 @@ function commandOption(
   }
   if (decision === 'decline') {
     return {
-      option: { id: 'decline', name: t('codex.approval.decline'), kind: 'reject_once' },
+      option: { id: 'decline', ...named('codex.approval.decline'), kind: 'reject_once' },
       decision,
     }
   }
   if (decision === 'cancel') {
     return {
-      option: { id: 'cancel', name: t('codex.approval.cancel'), kind: 'reject_once' },
+      option: { id: 'cancel', ...named('codex.approval.cancel'), kind: 'reject_once' },
       decision,
     }
   }
@@ -204,20 +200,27 @@ export function commandApproval(
   const facts = params.command
     ? commandFacts(params.command, params.cwd ?? '', params.commandActions)
     : null
+  const access = askedAccess(params.additionalPermissions)
   const content = [
     ...(network
-      ? [{ type: 'markdown' as const, markdown: t('codex.approval.networkHost', network) }]
+      ? [
+          {
+            type: 'markdown' as const,
+            markdown: t('codex.approval.networkHost', network),
+            permissionLines: [template('codex.approval.networkHost', network)],
+          },
+        ]
       : []),
-    ...permissionsText(params.additionalPermissions),
+    ...access.content,
   ]
   const started = findActiveToolEntryId(ctx, params.itemId) !== null
   const entryId = mapper.tool(ctx, out, params.itemId, {
     ...(started
       ? {}
       : {
-          title: network
-            ? t('codex.approval.networkTitle', network)
-            : (facts?.title ?? t('codex.tool.runCommand')),
+          ...(network
+            ? titled('codex.approval.networkTitle', network)
+            : { title: facts?.title ?? t('codex.tool.runCommand') }),
           toolKind: facts?.toolKind ?? 'execute',
           status: 'pending',
           locations: facts?.locations ?? [],
@@ -232,7 +235,12 @@ export function commandApproval(
     .filter((choice) => choice !== null)
   const options = ordered(choices.map((choice) => choice.option))
   return {
-    request: { toolCallId: params.itemId, toolEntryId: entryId, output: out, options },
+    request: {
+      toolCallId: params.itemId,
+      toolEntryId: entryId,
+      output: out,
+      ...offered(options, access.unlisted),
+    },
     respond: (answer) => {
       const chosen =
         answer === 'cancelled'
@@ -255,10 +263,10 @@ export function fileChangeApproval(
     ...(params.reason ? { description: params.reason } : {}),
   })
   const options: Option[] = ordered([
-    { id: 'allow_once', name: t('codex.approval.allowEdit'), kind: 'allow_once' },
-    { id: 'allow_for_session', name: t('codex.approval.allowSession'), kind: 'allow_always' },
-    { id: 'decline', name: t('codex.approval.decline'), kind: 'reject_once' },
-    { id: 'cancel', name: t('codex.approval.cancel'), kind: 'reject_once' },
+    { id: 'allow_once', ...named('codex.approval.allowEdit'), kind: 'allow_once' },
+    { id: 'allow_for_session', ...named('codex.approval.allowSession'), kind: 'allow_always' },
+    { id: 'decline', ...named('codex.approval.decline'), kind: 'reject_once' },
+    { id: 'cancel', ...named('codex.approval.cancel'), kind: 'reject_once' },
   ])
   const decisions: Record<string, string> = {
     allow_once: 'accept',
@@ -280,25 +288,31 @@ export function permissionsApproval(
   ctx: MapperContext,
 ): Approval {
   const out = output()
+  const access = askedAccess(params.permissions, true)
   const entryId = mapper.tool(ctx, out, params.itemId, {
-    title: t('codex.approval.permissionsTitle'),
+    ...titled('codex.approval.permissionsTitle'),
     // Never an edit or a command, so a routine's scope never answers it.
     toolKind: 'other',
     status: 'pending',
-    content: permissionsText(params.permissions),
+    content: access.content,
     ...(params.reason ? { description: params.reason } : {}),
   })
   const options: Option[] = [
-    { id: 'allow_permissions_turn', name: t('codex.approval.allowTurn'), kind: 'allow_once' },
+    { id: 'allow_permissions_turn', ...named('codex.approval.allowTurn'), kind: 'allow_once' },
     {
       id: 'allow_permissions_session',
-      name: t('codex.approval.allowSession'),
+      ...named('codex.approval.allowSession'),
       kind: 'allow_always',
     },
-    { id: 'reject_permissions', name: t('codex.approval.decline'), kind: 'reject_once' },
+    { id: 'reject_permissions', ...named('codex.approval.decline'), kind: 'reject_once' },
   ]
   return {
-    request: { toolCallId: params.itemId, toolEntryId: entryId, output: out, options },
+    request: {
+      toolCallId: params.itemId,
+      toolEntryId: entryId,
+      output: out,
+      ...offered(options, access.unlisted),
+    },
     respond: (answer) => {
       const id = answer === 'cancelled' ? 'reject_permissions' : answer.optionId
       if (id === 'allow_permissions_turn') return { permissions: params.permissions, scope: 'turn' }
@@ -306,6 +320,13 @@ export function permissionsApproval(
         return { permissions: params.permissions, scope: 'session' }
       }
       return { permissions: {}, scope: 'turn' }
+    },
+    // Codex sends no item for the request itself, so nothing else would settle its entry.
+    settled: (answer) => {
+      const chosen = optionAnswer(answer)
+      return chosen === 'cancelled' || chosen.optionId === 'reject_permissions'
+        ? 'cancelled'
+        : 'completed'
     },
   }
 }
@@ -435,7 +456,7 @@ export function asyncQuestionApproval(
       nonBlocking: true,
     },
     reply: (answer) => {
-      if (answer === 'cancelled') return null
+      if (answer === 'cancelled' || 'unsupported' in answer) return null
       const given: QuestionReply[] = []
       if ('answers' in answer) {
         for (const picked of answer.answers) {
@@ -463,7 +484,7 @@ export function asyncQuestionApproval(
 
 /** The status an MCP server's request leaves its entry in; Codex reports no page as done. */
 function elicitationStatus(answer: PermissionAnswer): ToolEntry['status'] {
-  return answer === 'cancelled' ? 'cancelled' : 'completed'
+  return answer === 'cancelled' || 'unsupported' in answer ? 'cancelled' : 'completed'
 }
 
 const APPROVAL_KIND_KEY = 'codex_approval_kind'
@@ -533,7 +554,7 @@ export function elicitationApproval(
     if (!isWebUrl(params.url)) return null
     const out = output()
     const entryId = mapper.tool(ctx, out, toolCallId, {
-      title: t('elicitation.urlTitle', { server }),
+      ...titled('elicitation.urlTitle', { server }),
       toolKind: 'other',
       status: 'pending',
       content: params.message ? [{ type: 'markdown', markdown: params.message }] : [],
@@ -566,7 +587,7 @@ export function elicitationApproval(
     if (!fields) return null
     const out = output()
     const entryId = mapper.tool(ctx, out, toolCallId, {
-      title: t('elicitation.formTitle', { server }),
+      ...titled('elicitation.formTitle', { server }),
       toolKind: 'other',
       status: 'pending',
       content: params.message ? [{ type: 'markdown', markdown: params.message }] : [],
@@ -608,10 +629,10 @@ export function elicitationApproval(
     (approvalOptions?.allowAlways ?? true) && supportsPersistMode(meta, PERSIST_ALWAYS)
   const out = output()
   const entryId = mapper.tool(ctx, out, toolCallId, {
-    title:
-      mcpToolApproval && toolName
-        ? t('codex.approval.mcpToolTitle', { server, tool: toolName })
-        : t('codex.approval.elicitationTitle', { server }),
+    ...(mcpToolApproval && toolName
+      ? // Without a key: a viewer gives Kettu's own tools the product's name by this title.
+        { title: t('codex.approval.mcpToolTitle', { server, tool: toolName }) }
+      : titled('codex.approval.elicitationTitle', { server })),
     toolKind: 'other',
     status: 'pending',
     content: message ? [{ type: 'markdown', markdown: message }] : [],
@@ -620,14 +641,14 @@ export function elicitationApproval(
   const options: Option[] = ordered([
     {
       id: 'allow_once',
-      name: mcpToolApproval ? t('codex.approval.allowOnce') : t('codex.approval.accept'),
+      ...named(mcpToolApproval ? 'codex.approval.allowOnce' : 'codex.approval.accept'),
       kind: 'allow_once',
     },
     ...(allowSession
       ? [
           {
             id: 'allow_session',
-            name: t('codex.approval.allowSession'),
+            ...named('codex.approval.allowSession'),
             kind: 'allow_always' as const,
           },
         ]
@@ -636,13 +657,13 @@ export function elicitationApproval(
       ? [
           {
             id: 'allow_always',
-            name: t('codex.approval.allowAlways'),
+            ...named('codex.approval.allowAlways'),
             kind: 'allow_always' as const,
           },
         ]
       : []),
-    { id: 'decline', name: t('codex.approval.decline'), kind: 'reject_once' },
-    { id: 'dismiss', name: t('codex.approval.dismiss'), kind: 'reject_once' },
+    { id: 'decline', ...named('codex.approval.decline'), kind: 'reject_once' },
+    { id: 'dismiss', ...named('codex.approval.dismiss'), kind: 'reject_once' },
   ])
   const mcpRawInput =
     meta && 'tool_arguments' in meta

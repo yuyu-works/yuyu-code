@@ -2,10 +2,13 @@
 // Negotiates ACP v2 automatically and falls back to ACP v1 for v1-only agents.
 
 import { randomBytes } from 'node:crypto'
+import type { ChildProcess } from 'node:child_process'
+import path from 'node:path'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentDefinition } from '../catalog'
+import { STOP_TIMINGS } from '../agent-process'
 import type { ConnectionHooks } from '../connection'
 import type {
   AgentTransport,
@@ -16,7 +19,10 @@ import type {
 } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
+import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
+import type { AcpHooks } from './connection'
+import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
 
@@ -33,10 +39,15 @@ function mergeEnv(
   return merged
 }
 
-function connect(transport: AgentTransport, context: DriverContext): DualAcpConnection {
+function connect(
+  transport: AgentTransport,
+  context: DriverContext,
+  extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
+): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
   return DualAcpConnection.connect(transport, {
     ...hooks,
+    ...(extraHooks ?? {}),
     agentId: def.id,
     name: def.name,
     ...(def.movedAccounts ? { movedAccounts: def.movedAccounts } : {}),
@@ -46,6 +57,89 @@ function connect(transport: AgentTransport, context: DriverContext): DualAcpConn
     ...(platform ? { platform } : {}),
     ...(process ? { process } : {}),
   })
+}
+
+function geminiDirFromArgs(args: readonly string[] | undefined): string | undefined {
+  if (!args) return undefined
+  let found: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if ((arg === '--gemini-dir' || arg === '--gemini_dir') && i + 1 < args.length) {
+      found = args[++i]
+    } else if (arg.startsWith('--gemini-dir=')) {
+      found = arg.slice('--gemini-dir='.length)
+    } else if (arg.startsWith('--gemini_dir=')) {
+      found = arg.slice('--gemini_dir='.length)
+    }
+  }
+  return found || undefined
+}
+
+/**
+ * Maximum time to wait for a provider child process to exit after its ACP connection closes before
+ * tearing down its private run directory. Covers `STOP_TIMINGS.eofMs` plus termination fallback
+ * (`taskkill /T /F` on Windows or SIGTERM/SIGKILL on POSIX).
+ */
+export const PROVIDER_CHILD_EXIT_WAIT_MS = STOP_TIMINGS.eofMs + STOP_TIMINGS.termMs * 2
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+interface ChildExitTracker {
+  wait(timeoutMs: number): Promise<void>
+}
+
+function trackChildExit(child: ChildProcess | undefined): ChildExitTracker {
+  if (
+    !child ||
+    typeof child.once !== 'function' ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  ) {
+    return { wait: () => Promise.resolve() }
+  }
+  let exited = false
+  let onWaitDone: (() => void) | null = null
+  const cleanup = (): void => {
+    child.removeListener?.('exit', onExit)
+    child.removeListener?.('close', onExit)
+    child.removeListener?.('error', onError)
+  }
+  const onExit = (): void => {
+    if (exited) return
+    exited = true
+    cleanup()
+    const resolve = onWaitDone
+    onWaitDone = null
+    resolve?.()
+  }
+  const onError = (): void => {
+    // 'error' without a pid means spawn itself failed and 'exit' will not follow.
+    if (!child.pid) onExit()
+  }
+  child.once('exit', onExit)
+  child.once('close', onExit)
+  if (typeof child.on === 'function') child.on('error', onError)
+  return {
+    wait(timeoutMs: number): Promise<void> {
+      if (exited || child.exitCode !== null || child.signalCode !== null || timeoutMs <= 0) {
+        cleanup()
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) => {
+        const finishWait = (): void => {
+          clearTimeout(timer)
+          onWaitDone = null
+          cleanup()
+          resolve()
+        }
+        const timer = setTimeout(finishWait, timeoutMs)
+        timer.unref?.()
+        onWaitDone = finishWait
+      })
+    },
+  }
 }
 
 function restoreConfig(
@@ -78,10 +172,22 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
       cwd?: string,
       signal?: AbortSignal,
       extraArgs?: readonly string[],
-      serves: ServedSessions = 'all', // yuyu: for the shortage notice
+      options: {
+        serves?: ServedSessions
+        argsBefore?: readonly string[]
+        hooks?: ConnectionHooks
+        onSpawn?: (child: ChildProcess) => void
+      } = {},
     ) => {
       const startedAt = Date.now()
-      const args = extraArgs?.length ? [...context.spec.args, ...extraArgs] : context.spec.args
+      const args = options.argsBefore?.length
+        ? [
+            ...withArgsBefore(context.spec.args, context.def.launch, options.argsBefore),
+            ...(extraArgs ?? []),
+          ]
+        : extraArgs?.length
+          ? [...context.spec.args, ...extraArgs]
+          : context.spec.args
       const launchEnv = context.spec.env ? mergeEnv(env, context.spec.env, platform) : env
       const child = context.spawn({
         command: context.spec.command,
@@ -101,12 +207,14 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
               )
             : launchEnv,
         ...(signal ? { signal } : {}),
-        serves,
+        serves: options.serves ?? 'all',
       })
+      options.onSpawn?.(child)
       return connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
           ...context,
+          ...(options.hooks ? { hooks: options.hooks } : {}),
           env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
@@ -117,15 +225,31 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         held
           ? start(mergeEnv(context.env, off, platform), undefined, undefined, offArgs)
           : start(context.env),
-      makeForProvider: (held, launch, cwd, signal) => {
-        const base = held ? mergeEnv(context.env, off, platform) : context.env
-        const args = held ? [...offArgs, ...(launch.args ?? [])] : launch.args
-        const env = mergeEnv(base, launch.env, platform)
-        const own: ReturnType<typeof start> = start(env, cwd, signal, args, () =>
-          folders.sessionOn(own),
-        )
-        return own
-      },
+      makeForProvider: (held, launch, cwd, signal) =>
+        startOnRun(
+          context.providerRuns,
+          launch,
+          platform,
+          (resolved, onSpawn) => {
+            const base = held ? mergeEnv(context.env, off, platform) : context.env
+            const args = held ? [...offArgs, ...(resolved.args ?? [])] : resolved.args
+            const own: ReturnType<typeof start> = start(
+              mergeEnv(base, resolved.env, platform),
+              cwd,
+              signal,
+              args,
+              {
+                ...(resolved.argsBefore ? { argsBefore: resolved.argsBefore } : {}),
+                // The process runs on the provider's key, so it says nothing of the user's account.
+                hooks: providerHooks(context.hooks),
+                serves: () => folders.sessionOn(own),
+                onSpawn,
+              },
+            )
+            return own
+          },
+          { cwd, log: context.hooks.log },
+        ),
     })
     return folders
   },
@@ -138,6 +262,128 @@ function needsPrivateRun(launch: ProviderProcessLaunch): boolean {
     (launch.mirrors?.length ?? 0) > 0 ||
     (launch.checks?.length ?? 0) > 0
   )
+}
+
+export interface StartOnRunOptions {
+  cwd?: string
+  log?: ConnectionHooks['log']
+  stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>
+  /** Injectable private-run factory, for deterministic cleanup tests. */
+  createRun?: typeof createPrivateRun
+  /** Maximum time (ms) to wait for the spawned child to exit before removing the private run dir. */
+  childExitTimeoutMs?: number
+}
+
+/**
+ * Starts the process of a session on a model provider. A launch with files, mirrors or checks
+ * gets a folder of a run of its own, which replaces the token in its environment and arguments and
+ * is removed once the process ends. A daemon the process leaves running is stopped first, with
+ * `stopDaemon`, since it still reads that folder.
+ */
+export async function startOnRun<C extends { closed: Promise<void> }>(
+  runs: string | undefined,
+  launch: ProviderProcessLaunch,
+  platform: Platform,
+  start: (
+    resolved: {
+      env: Readonly<Record<string, string>>
+      argsBefore: readonly string[] | undefined
+      args: readonly string[] | undefined
+    },
+    onSpawn: (child: ChildProcess) => void,
+  ) => C,
+  options: StartOnRunOptions = {},
+): Promise<C> {
+  const {
+    log,
+    stopDaemon,
+    createRun = createPrivateRun,
+    childExitTimeoutMs = PROVIDER_CHILD_EXIT_WAIT_MS,
+  } = options
+  let run: PrivateRun | null = null
+  let childSpawned = false
+  let childTracker: ChildExitTracker | undefined
+  if (needsPrivateRun(launch)) {
+    if (!runs) {
+      throw new Error('This host has no folder for the files of a session on a model provider')
+    }
+    run = await createRun(runs, {
+      files: launch.files ?? {},
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
+      ...(launch.checks ? { checks: launch.checks } : {}),
+      env: launch.env,
+      argsBefore: launch.argsBefore ?? [],
+      args: launch.args ?? [],
+      platform,
+    })
+  }
+  let finishing: Promise<void> | null = null
+  const finish = (owned: PrivateRun): Promise<void> => {
+    finishing ??= (async () => {
+      // Wait for the child to exit so any mirrored SQLite WAL flushes cleanly and Windows file
+      // handles release before removing the private run folder.
+      await childTracker?.wait(childExitTimeoutMs)
+      if (launch.daemon && stopDaemon) {
+        await Promise.resolve()
+          .then(() => stopDaemon(launch.daemon!, owned))
+          .catch((error: unknown) => {
+            log?.('warn', `Failed to stop provider daemon: ${errorMessage(error)}`)
+          })
+      }
+      await Promise.resolve()
+        .then(() => owned.remove())
+        .catch((error: unknown) => {
+          log?.('warn', `Failed to remove private provider run folder: ${errorMessage(error)}`)
+        })
+    })()
+    return finishing
+  }
+  try {
+    const connection = start(
+      {
+        env: run?.env ?? launch.env,
+        argsBefore: run?.argsBefore ?? launch.argsBefore,
+        args: run?.args ?? launch.args,
+      },
+      (child) => {
+        childSpawned = true
+        if (run) childTracker = trackChildExit(child)
+      },
+    )
+    const owned = run
+    if (owned) {
+      void connection.closed
+        .catch(() => {})
+        .then(() => finish(owned))
+        .catch((error: unknown) => {
+          log?.('warn', `Failed to clean up private provider run folder: ${errorMessage(error)}`)
+        })
+    }
+    return connection
+  } catch (error) {
+    if (run) {
+      const owned = run
+      if (childSpawned) {
+        // FolderConnections aborts the spawn signal once makeForProvider rejects; wait for exit
+        // and clean up without blocking that abort.
+        void finish(owned).catch((cleanupError: unknown) => {
+          log?.(
+            'warn',
+            `Failed to clean up private provider run folder: ${errorMessage(cleanupError)}`,
+          )
+        })
+      } else {
+        await finish(owned).catch((cleanupError: unknown) => {
+          log?.(
+            'warn',
+            `Failed to clean up private provider run folder: ${errorMessage(cleanupError)}`,
+          )
+        })
+      }
+    }
+    throw error
+  }
 }
 
 /**
@@ -158,6 +404,20 @@ function withArgsBefore(
   const at = args.length - words.length
   const atEnd = at >= 0 && words.every((word, index) => args[at + index] === word)
   return atEnd ? [...args.slice(0, at), ...before, ...args.slice(at)] : [...before, ...args]
+}
+
+/**
+ * The launch arguments without the words the catalog launches the harness with, its subcommand
+ * such as `acp`, for a command of the same harness that goes before another subcommand. Nothing
+ * but the subcommand is kept when the launch was changed so that it does not end with them.
+ */
+function launchPrefix(args: readonly string[], launch: AgentDefinition['launch']): string[] {
+  const words =
+    launch.kind === 'binary' || launch.kind === 'package' || launch.kind === 'uvx'
+      ? (launch.args ?? [])
+      : []
+  const at = args.length - words.length
+  return at >= 0 && words.every((word, index) => args[at + index] === word) ? args.slice(0, at) : []
 }
 
 /**
@@ -196,6 +456,8 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       signal?: AbortSignal
       serves?: ServedSessions
       hooks?: ConnectionHooks
+      onSpawn?: (child: ChildProcess) => void
+      agyGeminiDir?: string
     }) => {
       const startedAt = Date.now()
       const args = [
@@ -205,7 +467,11 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       const base = context.spec.env
         ? mergeEnv(options.env, context.spec.env, platform)
         : options.env
-      const launchEnv = options.overrides ? mergeEnv(base, options.overrides, platform) : base
+      const mergedEnv = options.overrides ? mergeEnv(base, options.overrides, platform) : base
+      const isCrow = harnessOf(context.def.id) === 'crow-cli'
+      const launchEnv = isCrow
+        ? ensureBinaryDirOnPath(mergedEnv, context.spec.command, platform)
+        : mergedEnv
       const child = context.spawn({
         command: context.spec.command,
         args,
@@ -214,7 +480,14 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
         serves: options.serves ?? 'all',
         ...(options.signal ? { signal: options.signal } : {}),
       })
-      return connect(
+      options.onSpawn?.(child)
+      const stderr = isCrow
+        ? createAcpStderrTracker(child.stderr, { platform, env: launchEnv })
+        : undefined
+      const effectiveAgyGeminiDir =
+        options.agyGeminiDir ??
+        (harnessOf(context.def.id) === 'antigravity' ? geminiDirFromArgs(args) : undefined)
+      const connection = connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
           ...context,
@@ -222,49 +495,69 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
           env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
+        effectiveAgyGeminiDir || stderr
+          ? {
+              ...(effectiveAgyGeminiDir ? { agyGeminiDir: effectiveAgyGeminiDir } : {}),
+              ...(stderr ? { stderr } : {}),
+            }
+          : undefined,
       )
+      if (stderr) {
+        const scheduleDispose = (): void => {
+          const timer = setTimeout(() => stderr.dispose(), 250)
+          timer.unref?.()
+        }
+        void connection.closed.then(scheduleDispose, scheduleDispose)
+      }
+      return connection
     }
     const folders: FolderConnections<ReturnType<typeof start>> = new FolderConnections({
       shared: true,
       make: () => start({ env: context.env }),
-      makeForProvider: async (_held, launch, cwd, signal) => {
-        let run: PrivateRun | null = null
-        if (needsPrivateRun(launch)) {
-          if (!context.providerRuns) {
-            throw new Error(
-              'This host has no folder for the files of a session on a model provider',
-            )
-          }
-          run = await createPrivateRun(context.providerRuns, {
+      makeForProvider: (_held, launch, cwd, signal) =>
+        startOnRun(
+          context.providerRuns,
+          launch,
+          platform,
+          (resolved, onSpawn) => {
+            const agyGeminiDir =
+              harnessOf(context.def.id) === 'antigravity'
+                ? geminiDirFromArgs(resolved.args)
+                : undefined
+            const own: ReturnType<typeof start> = start({
+              env: context.env,
+              overrides: resolved.env,
+              argsBefore: resolved.argsBefore,
+              args: resolved.args,
+              cwd,
+              signal,
+              hooks: providerHooks(context.hooks),
+              serves: () => folders.sessionOn(own),
+              onSpawn,
+              ...(agyGeminiDir ? { agyGeminiDir } : {}),
+            })
+            return own
+          },
+          {
             cwd,
-            files: launch.files ?? {},
-            ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
-            ...(launch.checks ? { checks: launch.checks } : {}),
-            env: launch.env,
-            argsBefore: launch.argsBefore ?? [],
-            args: launch.args ?? [],
-            platform,
-          })
-        }
-        try {
-          const connection: ReturnType<typeof start> = start({
-            serves: () => folders.sessionOn(connection),
-            env: context.env,
-            overrides: run?.env ?? launch.env,
-            argsBefore: run?.argsBefore ?? launch.argsBefore,
-            args: run?.args ?? launch.args,
-            cwd,
-            signal,
-            hooks: providerHooks(context.hooks),
-          })
-          const owned = run
-          if (owned) void connection.closed.then(() => owned.remove())
-          return connection
-        } catch (error) {
-          await run?.remove().catch(() => {})
-          throw error
-        }
-      },
+            log: context.hooks.log,
+            stopDaemon: (daemon, run) =>
+              stopHermesGateway({
+                home: path.join(run.dir, daemon.home),
+                command: context.spec.command,
+                args: launchPrefix(context.spec.args, context.def.launch),
+                env: mergeEnv(
+                  context.spec.env
+                    ? mergeEnv(context.env, context.spec.env, platform)
+                    : context.env,
+                  run.env,
+                  platform,
+                ),
+                platform,
+                log: (level, message) => context.hooks.log(level, message),
+              }),
+          },
+        ),
     })
     return folders
   },

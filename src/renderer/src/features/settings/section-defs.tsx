@@ -21,6 +21,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
@@ -34,7 +35,7 @@ import {
 import { hostDisplayName } from '@shared/remote/hosts'
 import { localizeUpstreamTitlesState, orderAgentSessionRows } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
-import type { AgentId, HarnessId } from '@shared/thread'
+import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
 import { updatePreferenceAccess } from '@shared/yuyu/update-preferences'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -75,6 +76,7 @@ import {
   openAgentSettings,
   openHarnessSettings,
   openSettingsItem,
+  openSettingsRow,
   useViewStore,
 } from '@renderer/stores/view'
 import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
@@ -94,6 +96,7 @@ import {
 } from './about-section'
 import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { EffortStyleSection } from './effort-style-section'
+import { PetRow } from './pet-row'
 import { TrayIconSection } from './tray-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandManageRow } from './island-row'
@@ -109,6 +112,7 @@ import {
   AgentPage,
   AgentsFooter,
   AgentsGroupActions,
+  AgentsSortableCard,
   NoAgents,
 } from './agents-section'
 import {
@@ -119,7 +123,7 @@ import {
   HarnessPage,
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
-import { CloudSwitchRow, OtherConnections } from './cloud-section'
+import { CloudSwitchRow, MarketplaceCatalogRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
@@ -148,6 +152,7 @@ import {
   ThisComputerNameChoice,
 } from './hosts-section'
 import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
+import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import { OfficialNodesOnlySwitch, PlanDetails } from './yuyu-nodes' // yuyu
 import { useSponsorNodes } from './use-sponsor-nodes'
@@ -221,6 +226,7 @@ import {
   AgentInstallLocation,
   SidebarActivityTime,
   SidebarAutoFollow,
+  SidebarBots,
   SidebarHover,
   SidebarPins,
   TerminalCtrlCopyPaste,
@@ -247,6 +253,8 @@ import {
   UsageIndicatorsChoice,
 } from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
+import { WebLockAutoLockRow, WebLockPasswordRow } from './web-lock-section'
+import { useWebLockStore } from '@renderer/stores/web-lock'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
 // the page draws.
@@ -288,7 +296,11 @@ export function useGeneralSection(): SectionDef {
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
-  const loginItem = useLoginItemStatus()
+  const cloudOn = useSettingsStore((s) => s.settings.cloud.enabled)
+  const security = group('security', t('general.groups.security'))
+  const webLockAvailable = useWebLockStore((s) => s.available)
+  const webLockEnabled = useWebLockStore((s) => s.enabled)
+  const { status: loginItem, refresh: refreshLoginItem } = useLoginItemStatus()
   const openAtLoginDescription = loginItem
     ? !loginItem.available
       ? t('general.openAtLogin.unavailable')
@@ -302,6 +314,26 @@ export function useGeneralSection(): SectionDef {
     description: t('pages.general'),
     icon: Settings02Icon,
     rows: [
+      ...(isWeb && webLockAvailable
+        ? ([
+            {
+              id: 'web-lock',
+              setting: 'general.web-lock',
+              group: security,
+              render: () => <WebLockPasswordRow />,
+            },
+            ...(webLockEnabled
+              ? ([
+                  {
+                    id: 'web-lock-timeout',
+                    setting: 'general.web-lock-timeout',
+                    group: security,
+                    render: () => <WebLockAutoLockRow />,
+                  },
+                ] satisfies RowDef[])
+              : []),
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'language',
         setting: 'general.language',
@@ -419,8 +451,14 @@ export function useGeneralSection(): SectionDef {
         setting: 'general.open-at-login',
         description: openAtLoginDescription,
         group: startup,
-        render: () => (
-          <OpenAtLogin label={t('general.openAtLogin.name')} disabled={!loginItem?.available} />
+        layout: 'bare',
+        render: (text) => (
+          <OpenAtLogin
+            text={text}
+            label={t('general.openAtLogin.name')}
+            status={loginItem}
+            onRefresh={refreshLoginItem}
+          />
         ),
       },
       {
@@ -436,6 +474,17 @@ export function useGeneralSection(): SectionDef {
         layout: 'custom',
         render: () => <CloudSwitchRow />,
       },
+      ...(!cloudOn
+        ? ([
+            {
+              id: 'marketplace-catalog',
+              setting: 'general.marketplace-catalog',
+              group: cloud,
+              layout: 'custom',
+              render: () => <MarketplaceCatalogRow />,
+            },
+          ] as const)
+        : []),
       {
         id: 'other-connections',
         setting: 'general.other-connections',
@@ -569,6 +618,9 @@ export function useAppearanceSection(): SectionDef {
     card: (rows) => <SidebarCard rows={rows} />,
   })
   const sidebarOrder = useHostScope().useSettingsStore((s) => s.settings.appearance.sidebarOrder)
+  const sidebarStyle = useHostScope().useSettingsStore(
+    (s) => s.settings.appearance.sidebarStyle ?? DEFAULT_SETTINGS.appearance.sidebarStyle,
+  )
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
   const visibleSidebarOrder = remoteDesktopAvailable
     ? sidebarOrder
@@ -634,6 +686,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => null,
       },
       // Yuyu Code ships one icon, the fish, so there is no picker (AppIconTiles).
+      {
+        id: 'mac-sync-app-bundle-icon',
+        setting: 'appearance.mac-sync-app-bundle-icon',
+        searchOnly: true,
+        render: () => null,
+      },
       {
         id: 'tray-icon-style',
         setting: 'appearance.tray-icon-style',
@@ -732,8 +790,18 @@ export function useAppearanceSection(): SectionDef {
           render: () => null,
         })),
       {
+        id: 'sidebar-style',
+        setting: 'appearance.sidebar-style',
+        group: sidebar,
+        render: () => null,
+      },
+      {
         id: 'sidebar-hover',
         setting: 'appearance.sidebar-hover',
+        description:
+          sidebarStyle === 'activity'
+            ? t('appearance.sidebarHover.descriptionActivity')
+            : undefined,
         group: sidebar,
         render: () => <SidebarHover label={t('appearance.sidebarHover.name')} />,
       },
@@ -763,6 +831,12 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
       },
+      {
+        id: 'sidebar-bots',
+        setting: 'appearance.sidebar-bots',
+        group: sidebar,
+        render: () => <SidebarBots label={t('appearance.sidebarBots.name')} />,
+      },
       // Drawn by the group's card, which puts them in the sidebar's order.
       ...visibleSidebarOrder.map((page) => ({
         id: pageRow(page),
@@ -770,6 +844,21 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => null,
       })),
+      {
+        id: 'show-pet',
+        setting: 'appearance.show-pet',
+        group: group('new-session', t('appearance.groups.newSession')),
+        layout: 'block',
+        render: (text) => <PetRow text={text} />,
+      },
+      {
+        id: 'pet',
+        setting: 'appearance.pet',
+        // Drawn by the row above.
+        searchOnly: true,
+        open: () => openSettingsRow('appearance', null, 'show-pet'),
+        render: () => null,
+      },
       {
         id: 'reduce-motion',
         setting: 'appearance.reduce-motion',
@@ -1050,14 +1139,14 @@ export function useUsageSection(): SectionDef {
 }
 
 export function useAgentsSection(): SectionDef {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   const onHost = useHostContext()
   const { useAgentsStore, useSettingsStore } = useHostScope()
   const sessionTitles = useSettingsStore(
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
   )
   const agentMetaKey = useAgentsStore((s) =>
-    usableAgents(s.order, s.byId)
+    sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map((status) => {
         const aliases = harnessSearchAliases(status.harnessId).join(' ')
         const email = status.account?.kind === 'none' ? '' : (status.account?.email ?? '')
@@ -1091,7 +1180,8 @@ export function useAgentsSection(): SectionDef {
         id: 'default-agent',
         setting: 'general.default-agent',
         group: sessions,
-        render: () => <DefaultAgent />,
+        layout: 'block',
+        render: (text) => <DefaultAgent text={text} />,
       },
       'session-titles': {
         id: 'session-titles',
@@ -1189,7 +1279,9 @@ export function useAgentsSection(): SectionDef {
             id: 'agents',
             label: t('agents.groups.list', onHost),
             count: agentMeta.length,
+            description: t('agents.order.caption'),
             actions: <AgentsGroupActions />,
+            card: (rows) => <AgentsSortableCard rows={rows} />,
             note: <AgentsFooter />,
           }
     const row = (item: (typeof agentMeta)[number]): RowDef => ({
@@ -1204,6 +1296,21 @@ export function useAgentsSection(): SectionDef {
       layout: 'custom',
       render: () => <AgentListItemById agentId={item.id} />,
       open: () => openAgentSettings(item.id),
+    })
+    // The icon is on each agent's page. The agents of one harness share it, so the first stands for
+    // them.
+    const iconRow = (item: (typeof agentMeta)[number]): RowDef => ({
+      id: `icon:${item.id}`,
+      setting: 'agents.icon',
+      item: {
+        name: t('yuyu:agentIcon.of', { name: item.name }),
+        description: t('yuyu:agentIcon.description'),
+        keywords: item.keywords,
+      },
+      group: list,
+      searchOnly: true,
+      render: () => null,
+      open: () => openSettingsRow('agents', item.id, 'icon'),
     })
     return {
       id: 'agents',
@@ -1224,10 +1331,24 @@ export function useAgentsSection(): SectionDef {
             ] satisfies RowDef[])
           : ([
               ...agentMeta.map(row),
+              ...agentMeta
+                .filter(
+                  ({ id }, at) =>
+                    agentMeta.findIndex((other) => harnessOf(other.id) === harnessOf(id)) === at,
+                )
+                .map(iconRow),
               {
                 // Search still finds it; the list's head carries the one Add agent.
                 id: 'add-agent',
                 setting: 'agents.add-agent',
+                group: list,
+                searchOnly: true,
+                layout: 'custom' as const,
+                render: () => null,
+              },
+              {
+                id: 'agent-order',
+                setting: 'agents.order',
                 group: list,
                 searchOnly: true,
                 layout: 'custom' as const,
@@ -1325,7 +1446,11 @@ export function useHarnessesSection(): SectionDef {
     const row = (item: (typeof items)[number], grp: GroupDef): RowDef => {
       const aliases = harnessSearchAliases(item.harnessId).join(' ')
       const description =
-        item.harnessId === 'trae' ? i18n.t('yuyu:harnesses.about.trae') : undefined
+        item.harnessId === 'doubao'
+          ? i18n.t('yuyu:harnesses.about.doubao')
+          : item.harnessId === 'trae'
+            ? i18n.t('yuyu:harnesses.about.trae')
+            : undefined
       return {
         id: item.harnessId,
         setting: 'harnesses.installed',
@@ -1854,7 +1979,7 @@ function useWebHostsSection(): SectionDef {
   const showRelayNodes =
     isHosted && relayNodes !== null && hasRelayRegionChoice(relayNodes.official)
   const relayNodesGroup = showRelayNodes
-    ? group('relay-nodes', t('hosts.relayNodes.group'), {
+    ? group('relay-nodes', t('hosts.relayNodes.groupWeb'), {
         note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
       })
     : null
@@ -1976,6 +2101,7 @@ function useDesktopHostsSection(): SectionDef {
       ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
       : s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
   )
+  const workspaceCount = useSettingsStore((s) => s.settings.hostWorkspaces.length)
   // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
     if (!active) return
@@ -2076,6 +2202,18 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <HostsLoading />,
       })
     }
+    const workspacesGroup = group('workspaces', t('hosts.workspaces.group'), {
+      count: workspaceCount > 0 ? workspaceCount : undefined,
+      actions: <AddWorkspaceButton />,
+      note: <GroupNote>{t('hosts.workspaces.note')}</GroupNote>,
+    })
+    rows.push({
+      id: 'workspaces',
+      setting: 'hosts.workspaces',
+      group: workspacesGroup,
+      layout: 'custom',
+      render: () => <HostWorkspacesCard />,
+    })
     const found = discovered?.state === 'ok' ? discovered.hosts : []
     const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
     const accountTotal = found.length + computers.length
@@ -2169,7 +2307,7 @@ function useDesktopHostsSection(): SectionDef {
       rows,
       itemPage: (id: string) => <HostPage id={id} />,
     }
-  }, [hostsMetaKey, discovered, cloudOff, sponsorNodes, ownRelayActive, t])
+  }, [hostsMetaKey, discovered, cloudOff, sponsorNodes, ownRelayActive, workspaceCount, t])
 }
 
 export { useRemoteSection } from './remote-section-def'

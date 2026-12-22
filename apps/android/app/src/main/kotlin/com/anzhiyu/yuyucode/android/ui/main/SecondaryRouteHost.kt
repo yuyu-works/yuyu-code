@@ -76,6 +76,10 @@ import com.anzhiyu.yuyucode.android.ui.hosts.HostsListScreen
 import com.anzhiyu.yuyucode.android.ui.hosts.ModelProvidersScreen
 import com.anzhiyu.yuyucode.android.ui.hosts.PairingScreen
 import com.anzhiyu.yuyucode.android.ui.hosts.SshServersScreen
+import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
+import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerScreen
+import com.anzhiyu.yuyucode.android.ui.instances.ServersScreen
+import com.anzhiyu.yuyucode.android.ui.instances.VerifyServerCertificateScreen
 import com.anzhiyu.yuyucode.android.ui.live.BrowserLiveScreen
 import com.anzhiyu.yuyucode.android.ui.live.ComputerLiveScreen
 import com.anzhiyu.yuyucode.android.ui.live.SurfaceInitialFocus
@@ -111,6 +115,7 @@ import com.anzhiyu.yuyucode.android.ui.usage.PlanLimitsDetailScreen
 import com.anzhiyu.yuyucode.android.ui.usage.UsageTabScreen
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchArtifactsPane
 import com.anzhiyu.yuyucode.kit.model.PluginPanelId
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
 /**
  * 全量主 Tab 内容分发入口（Sessions / Artifacts / Routines / Usage 全部已真实接线）。
@@ -396,6 +401,34 @@ fun SecondaryRouteHost(
                 onBack = onBack,
                 onNavigate = onNavigate,
             )
+        }
+
+        is AppRoute.CompanyServer -> if (YuyuBrand.TEAM_INSTANCES) {
+            CompanyServerScreen(app = app, onBack = onBack, onNavigate = onNavigate)
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
+        is AppRoute.Servers -> if (YuyuBrand.TEAM_INSTANCES) {
+            ServersScreen(
+                app = app,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
+        is AppRoute.AddServer -> if (YuyuBrand.TEAM_INSTANCES) {
+            AddCompanyServerScreen(app = app, onBack = onBack, initialOrigin = route.initialOrigin)
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
+        is AppRoute.VerifyServerCertificate -> if (YuyuBrand.TEAM_INSTANCES) {
+            VerifyServerCertificateScreen(app = app, instanceKey = route.instanceKey, onBack = onBack)
+        } else {
+            HostMissingFallback(onBack = onBack)
         }
 
         is AppRoute.Host -> {
@@ -843,6 +876,11 @@ fun SecondaryRouteHost(
                     artifactId = route.artifactId,
                     initialSheet = route.initialSheet,
                     initialPlace = route.initialPlace,
+                    sourceHostId = route.sourceHostId,
+                    sourceSessionId = route.sourceSessionId,
+                    sourceBotId = route.sourceBotId,
+                    sourceTitle = route.sourceTitle,
+                    sourceArtifactType = route.sourceArtifactType,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )
@@ -921,6 +959,7 @@ fun SecondaryRouteHost(
                     botId = route.botId,
                     chatId = route.chatId,
                     draftQuote = route.draftQuote,
+                    focusRequestId = route.focusRequestId,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

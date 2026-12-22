@@ -11,7 +11,6 @@ import {
   botChannelTitle,
   botChatCeiling,
   botMemoryScope,
-  botTotalWaitingCount,
   defaultBotChat,
   emptyBotSpaceList,
   isBotChatOutsideGroup,
@@ -75,6 +74,7 @@ export struct BotPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
   onBack: () => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string, draftQuote?: string) => void = () => {};
   onOpenPanel: (hostId: string, botId: string, tab: BotPanelTab) => void = () => {};
   onOpenSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
@@ -228,7 +228,7 @@ export struct BotPage {
   private waitingTaskCount(): number {
     const bot = this.liveBot();
     if (bot === undefined) return 0;
-    return Math.max(botTotalWaitingCount(bot), this.store.waitingBotWorkCount(bot.id));
+    return this.store.botPageWaitingCount(bot);
   }
 
   private hasSettingsAttention(): boolean {
@@ -1125,6 +1125,7 @@ export struct BotPage {
                   isDark: this.isDark,
                   onOpenAll: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
                   onOpenSession: (fid: string): void => this.onOpenSession(fid),
+                  onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
                   onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
                   onInspectRequest: (req: BotRequest): void => { this.inspectingRequest = req; },
                   onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },

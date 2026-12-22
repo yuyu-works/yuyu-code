@@ -580,9 +580,10 @@ extension PlanLimit {
   /// Its reset has passed, so the window has started again.
   public func isStale(now: Double) -> Bool { resetsAt.map { $0 <= now } ?? false }
 
-  /// Used up and not yet reset.
+  /// Used up and not yet reset, so it holds sessions back. A quota pool may not say when it
+  /// resets, and an account with extra usage goes on past a used-up window.
   public func isReached(now: Double) -> Bool {
-    guard resetsAt != nil, !isStale(now: now) else { return false }
+    guard extraUsage != true, !isStale(now: now) else { return false }
     return state == .reached || (usedPercent ?? 0).rounded() >= 100
   }
 

@@ -15,8 +15,8 @@ import type { CommentAnchor } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { snippet } from '@shared/artifact-runtime/page-messages'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import { host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { artifactProxyCacheKey, callArtifactFile, type ArtifactReadProxy } from './proxy'
 
 export interface DeckSlide {
   /** From 1, as links and the host's thumbnails number them. */
@@ -58,11 +58,15 @@ function outlineOf(version: number, deck: Deck): DeckOutline {
 const KEPT = 40
 const read = new Map<string, Promise<DeckOutline | null>>()
 
-function readDeck(id: string, version: number): Promise<DeckOutline | null> {
-  const key = `${id}:${version}`
+function readDeck(
+  id: string,
+  version: number,
+  proxy?: ArtifactReadProxy | null,
+): Promise<DeckOutline | null> {
+  const key = `${artifactProxyCacheKey(proxy)}${id}:${version}`
   let found = read.get(key)
   if (!found) {
-    found = host('artifacts.file', { id, version, path: CONTENT_ENTRIES.slides }).then(
+    found = callArtifactFile(id, version, CONTENT_ENTRIES.slides, proxy).then(
       ({ bytes }) => {
         const parsed = parseDeck(new TextDecoder().decode(bytes))
         return 'deck' in parsed ? outlineOf(version, parsed.deck) : null
@@ -82,18 +86,33 @@ function readDeck(id: string, version: number): Promise<DeckOutline | null> {
  * The deck of `version`, read once it is asked for: the last one read stays while the next loads,
  * so a new version changes nothing on screen until it is in; null when it cannot be read.
  */
-export function useDeck(id: string, version: number | null): DeckOutline | null | undefined {
+export function useDeck(
+  id: string,
+  version: number | null,
+  proxy?: ArtifactReadProxy | null,
+): DeckOutline | null | undefined {
   const [deck, setDeck] = useState<DeckOutline | null | undefined>(undefined)
+  const proxyVia = proxy?.viaHostId ?? null
+  const proxyTarget = proxy?.hostId ?? null
+  const proxySession = proxy?.sessionId ?? null
   useEffect(() => {
     if (version === null) return
     let live = true
-    void readDeck(id, version).then((outline) => {
+    const activeProxy: ArtifactReadProxy | null =
+      proxyTarget !== null
+        ? {
+            viaHostId: proxyVia,
+            hostId: proxyTarget,
+            ...(proxySession ? { sessionId: proxySession } : {}),
+          }
+        : null
+    void readDeck(id, version, activeProxy).then((outline) => {
       if (live) setDeck((was) => outline ?? was ?? null)
     })
     return () => {
       live = false
     }
-  }, [id, version])
+  }, [id, version, proxyVia, proxyTarget, proxySession])
   return deck
 }
 

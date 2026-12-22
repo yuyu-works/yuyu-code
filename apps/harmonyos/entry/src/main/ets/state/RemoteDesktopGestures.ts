@@ -4,16 +4,33 @@ import {
 import type {
   RemoteDesktopInputEvent, RemoteDesktopMouseAction, RemoteDesktopMouseButton, TrackpadPoint,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { DesktopKeyboardMap } from './RemoteDesktopKeyboard';
+import { desktopLift, desktopPicture } from './RemoteDesktopLayout';
+import type { DesktopRect } from './RemoteDesktopLayout';
 
 export interface DesktopGestureSink {
   input: (event: RemoteDesktopInputEvent) => void;
   release: () => void;
   toggleChrome: () => void;
   changed: () => void;
+  // A long press took hold.
+  held: () => void;
 }
 
 const TAP_WINDOW = 320;
+const HOLD = 420;
+const SECOND_HOLD = 220;
+const BUTTON_HOLD = 180;
+const BUTTON_WINDOW = 250;
 const SLOP = 6;
+
+// With direct touch the finger is the pointer, except for the on-screen mouse buttons, which act at the pointer.
+// A viewer follows the computer's own, unless the picture has it.
+export function showsDesktopPointer(
+  trackpad: boolean, control: boolean, cursorIncluded: boolean, buttons: boolean,
+): boolean {
+  return trackpad || (control ? buttons : !cursorIncluded);
+}
 
 function distance(a: TrackpadPoint, b: TrackpadPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -22,18 +39,27 @@ function distance(a: TrackpadPoint, b: TrackpadPoint): number {
 // All touch and pointer positions are in local vp. Only relative motion uses desktop pixels.
 export class RemoteDesktopGestures {
   viewport = new TrackpadViewport();
+  // Where the picture is without zoom.
+  picture: DesktopRect = { x: 0, y: 0, width: 1, height: 1 };
+  // The computer is a Mac, which has other shortcut keys.
+  mac = false;
+  // How far the picture is moved up to make room for the keyboard.
+  lift = 0;
   private readonly sink: DesktopGestureSink;
   private readonly keys = new RemoteDesktopKeyTracker();
+  private readonly keyboard = new DesktopKeyboardMap();
+  // Down on the computer, and down on the screen of the phone.
   private readonly buttons = new Set<RemoteDesktopMouseButton>();
+  private readonly pressed = new Set<RemoteDesktopMouseButton>();
   private width = 1;
   private height = 1;
   private desktopWidth = 1;
   private desktopHeight = 1;
-  private left = 0;
-  private top = 0;
+  private laidOut = '';
   private pad = true;
   private control = false;
   private ime = false;
+  private shown = false;
   private positioned = false;
   private fingers = 0;
   private origin: TrackpadPoint = { x: 0, y: 0 };
@@ -42,39 +68,60 @@ export class RemoteDesktopGestures {
   private moved = false;
   private second = false;
   private held = false;
+  // The finger holds the left button itself, or only moves the pointer for an on-screen button.
+  private grabbing = false;
+  private steering = false;
   private pinchActive = false;
   private span = 0;
   private initialSpan = 0;
   private clickTimer = -1;
+  // Where the waiting click goes. An on-screen button clicks at the pointer.
+  private clickAt: TrackpadPoint | undefined = undefined;
+  private clickByButton = false;
   private holdTimer = -1;
+  private buttonTimer = -1;
+  private buttonAgain = false;
 
   constructor(sink: DesktopGestureSink) {
     this.sink = sink;
   }
 
   get dragging(): boolean { return this.buttons.size > 0; }
-  private get videoWidth(): number { return this.width - 2 * this.left; }
-  private get videoHeight(): number { return this.height - 2 * this.top; }
 
-  layout(width: number, height: number, desktopWidth: number, desktopHeight: number): void {
+  // Without the free part of the screen, nothing covers any of it.
+  layout(
+    width: number, height: number, desktopWidth: number, desktopHeight: number,
+    free: DesktopRect = { x: 0, y: 0, width, height },
+  ): void {
     if (width <= 0 || height <= 0) return;
+    const sizes = [width, height, desktopWidth, desktopHeight, free.x, free.y, free.width, free.height].join();
+    if (sizes === this.laidOut) return;
+    this.laidOut = sizes;
     if (this.fingers || this.dragging || this.clickTimer !== -1) this.cancel();
     this.width = width;
     this.height = height;
     this.desktopWidth = desktopWidth > 0 ? desktopWidth : 16;
     this.desktopHeight = desktopHeight > 0 ? desktopHeight : 9;
-    const aspect = this.desktopWidth / this.desktopHeight;
-    this.left = Math.max(0, (width - height * aspect) / 2);
-    this.top = Math.max(0, (height - width / aspect) / 2);
-    this.sink.changed();
+    const picture = desktopPicture(width, height, this.desktopWidth / this.desktopHeight, free);
+    this.picture = picture;
+    const viewport = this.viewport.withFrame({
+      left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
+      right: (free.x + free.width - picture.x) / picture.width,
+      bottom: (free.y + free.height - picture.y) / picture.height,
+    });
+    // Turning the phone must not leave the pointer out of sight.
+    this.update(this.pad && this.control ? viewport.withEdgeFollowPan() : viewport);
   }
 
-  mode(trackpad: boolean, control: boolean, ime: boolean): void {
-    if (this.pad === trackpad && this.control === control && this.ime === ime) return;
+  mode(trackpad: boolean, control: boolean, ime: boolean, buttons = false): void {
+    if (this.pad === trackpad && this.control === control && this.ime === ime && this.shown === buttons) return;
+    // Opening the keyboard right after a tap must not lose the click.
+    if (this.control && control) this.flushClick();
     this.cancel();
     this.pad = trackpad;
     this.control = control;
     this.ime = ime;
+    this.shown = buttons;
     this.sink.changed();
   }
 
@@ -88,11 +135,31 @@ export class RemoteDesktopGestures {
     this.update(this.viewport.withRemoteCursor(x, y, this.pad && this.control));
   }
 
+  // Keeps the pointer in the part of the screen that the keyboard leaves. A finger that points at the
+  // picture itself must not have it move away.
+  raise(visible: number): void {
+    const point = this.cursor();
+    if (!point || (!this.pad && this.fingers > 0)) return;
+    this.lift = desktopLift(point.y, this.zoomed(), visible);
+  }
+
+  // The picture as it is shown, which can reach past the screen.
+  zoomed(): DesktopRect {
+    const start = this.project(0, 0);
+    const zoom = this.viewport.zoom;
+    return { x: start.x, y: start.y, width: this.picture.width * zoom, height: this.picture.height * zoom };
+  }
+
+  // Counts from the picture's own place, before it moves up for the keyboard.
   cursor(): TrackpadPoint | null {
-    if (!this.pad && !this.positioned) return null;
-    const point = this.viewport.desktopToViewportNormalized(this.viewport.cursorX, this.viewport.cursorY);
-    if (point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) return null;
-    return { x: this.left + this.videoWidth * point.x, y: this.top + this.videoHeight * point.y };
+    if (!this.pad && !this.positioned && !(this.control && this.shown)) return null;
+    const point = this.project(this.viewport.cursorX, this.viewport.cursorY);
+    return point.x < 0 || point.x > this.width || point.y < 0 || point.y > this.height + this.lift ? null : point;
+  }
+
+  private project(x: number, y: number): TrackpadPoint {
+    const point = this.viewport.desktopToViewportNormalized(x, y);
+    return { x: this.picture.x + this.picture.width * point.x, y: this.picture.y + this.picture.height * point.y };
   }
 
   private update(viewport: TrackpadViewport): void {
@@ -101,13 +168,15 @@ export class RemoteDesktopGestures {
   }
 
   private inside(point: TrackpadPoint): boolean {
-    return point.x >= this.left && point.x <= this.width - this.left &&
-      point.y >= this.top && point.y <= this.height - this.top;
+    const picture = this.zoomed();
+    const top = picture.y - this.lift;
+    return point.x >= picture.x && point.x <= picture.x + picture.width &&
+      point.y >= top && point.y <= top + picture.height;
   }
 
   private target(point: TrackpadPoint): TrackpadPoint {
-    return this.viewport.screenToDesktopNormalized(point.x, point.y, this.left, this.top,
-      this.videoWidth, this.videoHeight);
+    return this.viewport.screenToDesktopNormalized(point.x, point.y, this.picture.x, this.picture.y - this.lift,
+      this.picture.width, this.picture.height);
   }
 
   private absolute(point: TrackpadPoint): void {
@@ -118,7 +187,10 @@ export class RemoteDesktopGestures {
   }
 
   private button(button: RemoteDesktopMouseButton, action: RemoteDesktopMouseAction): void {
-    if (action === 'down') this.buttons.add(button);
+    if (action === 'down') {
+      if (this.buttons.has(button)) return;
+      this.buttons.add(button);
+    }
     if (action === 'up' && !this.buttons.delete(button)) return;
     // Without a target the host can act on a different display under its system cursor.
     this.sink.input({ kind: 'mouseButton', button, action, x: this.viewport.cursorX, y: this.viewport.cursorY });
@@ -137,28 +209,78 @@ export class RemoteDesktopGestures {
     this.sink.input({ kind: 'wheel', deltaX, deltaY, x: p.x, y: p.y });
   }
 
+  // The on-screen wheel.
+  scroll(deltaY: number): void {
+    if (!this.control) return;
+    this.sink.input({ kind: 'wheel', deltaX: 0, deltaY, x: this.viewport.cursorX, y: this.viewport.cursorY });
+  }
+
+  // The on-screen mouse buttons. A host takes every press as the first of its own, so a quick pair
+  // on the left button goes out as one double click, and a press held longer as a press.
+  press(button: RemoteDesktopMouseButton, down: boolean): void {
+    if (!down) {
+      if (!this.pressed.delete(button)) return;
+      if (button === 'left' && this.buttonTimer !== -1) this.clickButton();
+      else this.button(button, 'up');
+      return;
+    }
+    if (!this.control) return;
+    const again = button === 'left' && this.clickTimer !== -1 && this.clickByButton;
+    if (again) this.clearClick();
+    else this.flushClick();
+    this.pressed.add(button);
+    if (this.fingers > 0) {
+      this.clearHold();
+      // The button takes over a drag that the finger began.
+      if (button === 'left') this.grabbing = false;
+      this.steering = !this.grabbing;
+    }
+    if (button !== 'left' || this.buttons.has('left')) {
+      this.button(button, 'down');
+      return;
+    }
+    this.buttonAgain = again;
+    this.buttonTimer = setTimeout((): void => this.holdButton(), BUTTON_HOLD);
+  }
+
+  private clickButton(): void {
+    this.clearButton();
+    if (this.buttonAgain) this.click('doubleClick');
+    else this.clickLater(undefined, true, BUTTON_WINDOW);
+  }
+
+  private holdButton(): void {
+    this.clearButton();
+    if (this.buttonAgain) this.click('click');
+    this.button('left', 'down');
+  }
+
   key(code: number, down: boolean, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): boolean {
     const mapped = harmonyKeyCodeToW3C(code);
     if (!this.control || this.ime || !mapped) return false;
     const plan = this.keys.plan(down ? 'down' : 'up', {
       code: mapped, ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta,
     }, { mode: 'control', captureShortcuts: true });
-    for (const event of plan.events) this.sink.input(event);
+    for (const event of plan.events) this.sink.input(this.keyboard.apply(event, this.mac));
     return plan.intercept;
   }
 
   pinch(point: TrackpadPoint, factor: number, dx = 0, dy = 0): void {
     this.update(this.viewport.applyPinchZoom(factor,
-      (point.x - this.left) / this.videoWidth, (point.y - this.top) / this.videoHeight,
-      dx / this.videoWidth, dy / this.videoHeight));
+      (point.x - this.picture.x) / this.picture.width, (point.y - this.picture.y + this.lift) / this.picture.height,
+      dx / this.picture.width, dy / this.picture.height));
   }
 
   // The session owns the wire key ledger and handles legacy per-key releases.
   cancel(): void {
     this.clearHold();
     this.clearClick();
+    this.clearButton();
     this.fingers = 0;
+    this.grabbing = this.steering = false;
+    this.pressed.clear();
     this.keys.clear();
+    this.keyboard.clear();
     for (const button of Array.from(this.buttons)) this.button(button, 'up');
     if (this.control) this.sink.release();
   }
@@ -166,7 +288,7 @@ export class RemoteDesktopGestures {
   reset(): void {
     this.cancel();
     this.positioned = false;
-    this.update(new TrackpadViewport());
+    this.update(new TrackpadViewport({ frame: this.viewport.frame }));
   }
 
   private clearHold(): void {
@@ -179,52 +301,82 @@ export class RemoteDesktopGestures {
     this.clickTimer = -1;
   }
 
-  private click(action: 'click' | 'doubleClick', right = false): void {
-    if (!this.pad) this.absolute(this.origin);
+  private clearButton(): void {
+    if (this.buttonTimer !== -1) clearTimeout(this.buttonTimer);
+    this.buttonTimer = -1;
+  }
+
+  // Direct touch clicks where the finger is. Everything else clicks at the pointer.
+  private click(action: 'click' | 'doubleClick', at?: TrackpadPoint, right = false): void {
+    if (at) this.absolute(at);
     this.button(right ? 'right' : 'left', action);
   }
 
+  private clickLater(at: TrackpadPoint | undefined, byButton: boolean, wait: number): void {
+    this.clickAt = at;
+    this.clickByButton = byButton;
+    this.clickTimer = setTimeout((): void => this.flushClick(), wait);
+  }
+
+  private flushClick(): void {
+    if (this.clickTimer === -1) return;
+    this.clearClick();
+    this.click('click', this.clickAt);
+  }
+
+  private grab(): void {
+    this.grabbing = true;
+    this.button('left', 'down');
+  }
+
+  private letGo(): void {
+    if (this.grabbing) this.button('left', 'up');
+    this.grabbing = false;
+  }
+
   private begin(point: TrackpadPoint): void {
-    this.second = this.clickTimer !== -1 && distance(this.origin, point) < 36;
-    if (this.clickTimer !== -1) {
-      this.clearClick();
-      if (!this.second) this.click('click');
-    }
+    this.second = this.clickTimer !== -1 && !this.clickByButton && distance(this.origin, point) < 36;
+    if (this.second) this.clearClick();
+    else this.flushClick();
     this.fingers = 1;
     this.previous = this.origin = point;
     this.started = Date.now();
     this.moved = this.held = false;
-    if (!this.control || (!this.pad && !this.inside(point))) return;
-    if ((!this.pad && !this.second) || (this.pad && this.second)) {
+    this.steering = this.pressed.size > 0;
+    if (this.steering || !this.control || (!this.pad && !this.inside(point))) return;
+    if (this.pad || !this.second) {
       this.holdTimer = setTimeout((): void => {
         this.holdTimer = -1;
         this.held = true;
-        if (this.pad) this.button('left', 'down');
-        else this.click('click', true);
-      }, this.pad ? 220 : 420);
+        if (this.pad) this.grab();
+        else this.click('click', this.origin, true);
+        this.sink.held();
+      }, this.pad && this.second ? SECOND_HOLD : HOLD);
     }
   }
 
   private move(point: TrackpadPoint): void {
-    if (this.held && !this.pad) return;
+    if (this.held && !this.pad && !this.steering) return;
     if (!this.moved) {
-      if (distance(point, this.origin) < (this.second ? 2 : SLOP)) return;
+      if (distance(point, this.origin) < (this.second || this.steering ? 2 : SLOP)) return;
       this.moved = true;
       this.clearHold();
-      if (this.control && !this.held) {
+      if (this.control && !this.held && !this.steering) {
         if (!this.pad && this.inside(this.origin)) {
           this.absolute(this.origin);
-          this.button('left', 'down');
+          this.grab();
         } else if (this.pad && this.second) {
-          this.button('left', 'down');
+          this.grab();
         }
       }
     }
+    // The button has to be down where the drag starts.
+    if (this.buttonTimer !== -1) this.holdButton();
     const dx = point.x - this.previous.x;
     const dy = point.y - this.previous.y;
     this.previous = point;
     if (!this.control) {
-      this.update(this.viewport.applyDirectPan(dx / this.videoWidth, dy / this.videoHeight));
+      this.update(this.viewport.applyDirectPan(dx / this.picture.width, dy / this.picture.height));
     } else if (this.pad) {
       const result = this.viewport.applyTrackpadDelta(dx, dy, this.width, this.height,
         this.desktopWidth, this.desktopHeight);
@@ -232,7 +384,14 @@ export class RemoteDesktopGestures {
       if (result.remoteDx || result.remoteDy) {
         this.sink.input({ kind: 'mouseMoveRel', dx: result.remoteDx, dy: result.remoteDy });
       }
-    } else if (this.dragging) {
+    } else if (this.steering) {
+      // By the finger's own distance: a jump to the finger would drop what is dragged somewhere else.
+      const zoom = this.viewport.zoom;
+      this.positioned = true;
+      this.update(this.viewport.withRemoteCursor(this.viewport.cursorX + dx / this.picture.width / zoom,
+        this.viewport.cursorY + dy / this.picture.height / zoom));
+      this.sink.input({ kind: 'mouseMove', x: this.viewport.cursorX, y: this.viewport.cursorY });
+    } else if (this.grabbing) {
       this.absolute(point);
     }
   }
@@ -244,8 +403,7 @@ export class RemoteDesktopGestures {
     const span = Math.max(1, distance(a, b));
     if (points.length > this.fingers) {
       this.clearHold();
-      this.clearClick();
-      if (this.dragging) this.button('left', 'up');
+      this.letGo();
       this.fingers = points.length;
       this.started = Date.now();
       this.previous = this.origin = center;
@@ -266,10 +424,12 @@ export class RemoteDesktopGestures {
       this.pinch(this.previous, span / (this.pinchActive ? this.span : this.initialSpan), dx, dy);
       this.pinchActive = true;
     } else if (!this.control || (!this.pad && this.viewport.zoom > 1)) {
-      this.update(this.viewport.applyDirectPan(dx / this.videoWidth, dy / this.videoHeight));
+      this.update(this.viewport.applyDirectPan(dx / this.picture.width, dy / this.picture.height));
     } else if (dx || dy) {
       const target = this.pad ? { x: this.viewport.cursorX, y: this.viewport.cursorY } : this.target(center);
-      this.sink.input({ kind: 'wheel', deltaX: dx * 1.35, deltaY: dy * 1.35, x: target.x, y: target.y });
+      // The page follows the fingers, so fingers that move up scroll down.
+      this.sink.input({ kind: 'wheel', x: target.x, y: target.y,
+        deltaX: (this.previous.x - center.x) * 1.35, deltaY: (this.previous.y - center.y) * 1.35 });
     }
     this.previous = center;
     this.span = span;
@@ -278,27 +438,24 @@ export class RemoteDesktopGestures {
   private end(): void {
     this.clearHold();
     const count = this.fingers;
+    const quick = Date.now() - this.started < TAP_WINDOW;
     this.fingers = 0;
-    if (this.dragging) {
-      this.button('left', 'up');
-    } else if (!this.moved && !this.held) {
-      if (count === 3 && Date.now() - this.started < TAP_WINDOW) {
+    if (this.grabbing) {
+      this.letGo();
+    } else if (!this.moved && !this.held && !this.steering) {
+      const at = this.pad ? undefined : this.origin;
+      if (count === 3 && quick) {
         this.sink.toggleChrome();
-      } else if (count === 2 && this.control && this.pad && Date.now() - this.started < TAP_WINDOW) {
-        this.click('click', true);
-      } else if (count === 1) {
-        if (!this.control || (!this.pad && !this.inside(this.origin))) {
-          this.sink.toggleChrome();
-        } else if (this.second) {
-          this.click('doubleClick');
-        } else {
-          this.clickTimer = setTimeout((): void => {
-            this.clickTimer = -1;
-            this.click('click');
-          }, TAP_WINDOW);
-        }
+      } else if (count === 2 && this.control && this.pad && quick) {
+        this.click('click', undefined, true);
+      } else if (count === 1 && !this.control) {
+        this.sink.toggleChrome();
+      } else if (count === 1 && (this.pad || this.inside(this.origin))) {
+        if (this.second) this.click('doubleClick', at);
+        else this.clickLater(at, false, TAP_WINDOW);
       }
     }
+    this.steering = false;
   }
 
   // Ignore remaining fingers after a multi-touch gesture until the final lift.

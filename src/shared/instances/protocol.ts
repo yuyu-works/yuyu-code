@@ -1,10 +1,13 @@
 // Pure protocol parsing and validation for C1 instance discovery, version floors,
 // certificate fingerprints, config imports, and team invite links.
 
+import { fingerprint, parseInvite } from '../team-crypto/identity'
+import { validKEMKey, validSigningKey } from '../team-crypto/suite'
 import type {
   CertificateComparison,
   CertificateSummary,
   CertificateTrustRecord,
+  InstanceCompanyRecoveryKey,
   InstanceDiscoveryDocument,
   InstanceEgress,
   InstanceEndpoints,
@@ -13,7 +16,12 @@ import type {
   InstancePolicyDocument,
   InstanceRecovery,
   ManagedDevicePolicy,
+  SavedInstanceRecord,
+  ServerProbeErrorCode,
 } from './types'
+
+/** Company servers a client saves at most, the same on every client. The official service is extra. */
+export const MAX_COMPANY_SERVERS = 31
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
@@ -64,6 +72,16 @@ export interface NormalizeOriginOptions {
   allowLoopbackHttp?: boolean
 }
 
+/** Bare hostnames (e.g. `yuyu.company.example`) default to https:// for convenience. */
+function parseAddress(trimmed: string): URL | null {
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
+  const parsed = URL.parse(
+    /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`,
+  )
+  // URL also takes the `{"origin"` of cut-off setup text for a host, which would then be contacted.
+  return parsed && /^(?:[a-z\d._-]+|\[[a-f\d:]+\])$/.test(parsed.hostname) ? parsed : null
+}
+
 /**
  * Normalizes a server address into a canonical origin (`https://host[:port]`), rejecting
  * credentials, non-root paths, query strings, fragments, and plaintext non-loopback HTTP.
@@ -72,15 +90,10 @@ export function normalizeInstanceOrigin(
   raw: string,
   options?: NormalizeOriginOptions,
 ): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
-  // Bare hostnames (e.g. `yuyu.company.example`) default to https:// for convenience.
-  const withScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`
-  const parsed = URL.parse(withScheme)
+  const parsed = parseAddress(raw.trim())
   if (!parsed) return null
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
   if (parsed.pathname !== '/' && parsed.pathname !== '') return null
-  if (!parsed.hostname) return null
   if (parsed.protocol === 'https:') {
     const port = parsed.port && parsed.port !== '443' ? `:${parsed.port}` : ''
     return `https://${parsed.hostname.toLowerCase()}${port}`
@@ -94,6 +107,15 @@ export function normalizeInstanceOrigin(
     return `http://${parsed.hostname.toLowerCase()}${port}`
   }
   return null
+}
+
+/** What to tell the user about text that is neither a server address nor setup text. */
+export function serverAddressError(raw: string): ServerProbeErrorCode {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('{') || /^yuyu:\/\//i.test(trimmed)) return 'invalid-config'
+  if (/^http:\/\//i.test(trimmed)) return 'http-not-allowed'
+  // An https address is refused only for what surrounds its origin: a path, a query or a user name.
+  return parseAddress(trimmed)?.protocol === 'https:' ? 'has-path' : 'invalid-url'
 }
 
 /** Parses three-part numeric semver (`major.minor.patch`) into integers, or null. */
@@ -425,6 +447,40 @@ export function parseInstanceDiscovery(
     policy = parsedPolicy
   }
 
+  let receiptPk: string | undefined
+  if (raw.receiptPk !== undefined) {
+    const parsedKey = parseReceiptSigningKey(raw.receiptPk)
+    if (!parsedKey) {
+      return { ok: false, code: 'invalid-discovery', reason: 'Invalid receiptPk' }
+    }
+    receiptPk = parsedKey
+  }
+
+  let receiptVerifyKeys: string[] | undefined
+  if (raw.receiptVerifyKeys !== undefined) {
+    const parsedKeys = parseReceiptVerifyKeyList(raw.receiptVerifyKeys)
+    if (!parsedKeys) {
+      return { ok: false, code: 'invalid-discovery', reason: 'Invalid receiptVerifyKeys' }
+    }
+    receiptVerifyKeys = parsedKeys
+  }
+
+  let companyRecoveryKey: InstanceCompanyRecoveryKey | undefined
+  if (raw.companyRecoveryKey !== undefined) {
+    if (mode !== 'self-hosted' || recovery !== 'company-optional') {
+      return {
+        ok: false,
+        code: 'invalid-discovery',
+        reason: 'companyRecoveryKey is only allowed for self-hosted company-optional instances',
+      }
+    }
+    const parsedCompany = parseCompanyRecoveryKey(raw.companyRecoveryKey)
+    if (!parsedCompany) {
+      return { ok: false, code: 'invalid-discovery', reason: 'Invalid companyRecoveryKey' }
+    }
+    companyRecoveryKey = parsedCompany
+  }
+
   return {
     ok: true,
     document: {
@@ -438,8 +494,113 @@ export function parseInstanceDiscovery(
       modules,
       egress: egress as InstanceEgress,
       recovery: recovery as InstanceRecovery,
+      ...(receiptPk ? { receiptPk } : {}),
+      ...(receiptVerifyKeys ? { receiptVerifyKeys } : {}),
+      ...(companyRecoveryKey ? { companyRecoveryKey } : {}),
       ...(policy ? { policy } : {}),
     },
+  }
+}
+
+/** Decodes a canonical 44-char standard base64 string into 32 bytes, or returns null. */
+export function decodeCanonicalBase64Key32(raw: unknown): Uint8Array | null {
+  if (typeof raw !== 'string' || raw.length !== 44 || !/^[A-Za-z0-9+/]{43}=$/.test(raw)) {
+    return null
+  }
+  try {
+    const bin = atob(raw)
+    if (bin.length !== 32) return null
+    const out = new Uint8Array(32)
+    for (let i = 0; i < 32; i++) out[i] = bin.charCodeAt(i)
+    if (btoa(bin) !== raw) return null
+    return out
+  } catch {
+    return null
+  }
+}
+
+/** Validates a canonical base64 Ed25519 receipt verification public key against prime-order checks. */
+export function parseReceiptSigningKey(raw: unknown): string | null {
+  const key = decodeCanonicalBase64Key32(raw)
+  if (!key || !validSigningKey(key)) return null
+  return raw as string
+}
+
+/** Validates an array of historical receipt verification public keys. */
+export function parseReceiptVerifyKeyList(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_ARRAY_ITEMS) return null
+  const out: string[] = []
+  for (const item of raw) {
+    const key = parseReceiptSigningKey(item)
+    if (!key) return null
+    out.push(key)
+  }
+  return out
+}
+
+/** Validates discovery `companyRecoveryKey` public keys and recomputes its 6-group fingerprint. */
+export function parseCompanyRecoveryKey(raw: unknown): InstanceCompanyRecoveryKey | null {
+  if (!isRecord(raw)) return null
+  const sign = decodeCanonicalBase64Key32(raw.signPk)
+  const kem = decodeCanonicalBase64Key32(raw.kemPk)
+  if (!sign || !kem || !validSigningKey(sign) || !validKEMKey(kem)) return null
+  if (typeof raw.fingerprint !== 'string') return null
+  const expected = fingerprint({ sign, kem })
+  if (raw.fingerprint !== expected) return null
+  return {
+    signPk: raw.signPk as string,
+    kemPk: raw.kemPk as string,
+    fingerprint: expected,
+  }
+}
+
+export interface ParsedNativeTeamInviteDeepLink {
+  instanceId: string
+  token: string
+  method: 3 | 4
+  secret?: string
+  seq?: number
+  hash?: string
+  rawFragment: string
+}
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+/**
+ * Parses a native deep-link team invite (`yuyu://team/invite/<instanceId>#<token>[.<v>.<seq>.<hash>]`).
+ * Only 1-part (method 4 SAS) and 4-part (method 3 directed link verification) fragments are accepted.
+ */
+export function parseNativeTeamInviteDeepLink(raw: string): ParsedNativeTeamInviteDeepLink | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
+  const match = /^yuyu:\/\/team\/invite\/([0-9a-f-]{36})#([^\s]+)$/.exec(trimmed)
+  if (!match) return null
+  const instanceId = match[1]!
+  const rawFragment = match[2]!
+  if (!UUID_V4_RE.test(instanceId)) return null
+  const parts = rawFragment.split('.')
+  if (parts.length !== 1 && parts.length !== 4) return null
+  try {
+    const parsed = parseInvite(trimmed, instanceId, parts.length === 4)
+    if (parsed.method === 3) {
+      return {
+        instanceId,
+        token: parts[0]!,
+        method: 3,
+        secret: parts[1]!,
+        seq: parsed.anchor[0],
+        hash: parts[3]!,
+        rawFragment,
+      }
+    }
+    return {
+      instanceId,
+      token: parts[0]!,
+      method: 4,
+      rawFragment,
+    }
+  } catch {
+    return null
   }
 }
 
@@ -451,6 +612,28 @@ export function normalizeFingerprintInput(raw: string): string | null {
     .replace(/[\s:-]+/g, '')
     .toLowerCase()
   return SHA256_HEX_RE.test(stripped) ? stripped : null
+}
+
+/** The 30 digits of a company recovery key's fingerprint, in whatever way they were written down. */
+export function companyFingerprintDigits(raw: string): string | null {
+  const digits = raw.replace(/\D+/g, '')
+  return digits.length === 30 ? digits : null
+}
+
+/** The line that marks copied text as coming from a page that shows the server's fingerprint. */
+const PAGE_FINGERPRINT_MARK = 'Copied from Yuyu Code, not a fingerprint from IT'
+
+/**
+ * Marks a fingerprint the user copies before checking it. Pasted back, it would only compare the
+ * server with itself, so `isPageFingerprint` has to recognize it.
+ */
+export function markPageFingerprint(text: string): string {
+  return `${text}\n${PAGE_FINGERPRINT_MARK}`
+}
+
+/** Whether pasted text came from the page that shows the fingerprint, instead of from IT. */
+export function isPageFingerprint(raw: string): boolean {
+  return raw.replace(/\s+/g, ' ').toLowerCase().includes(PAGE_FINGERPRINT_MARK.toLowerCase())
 }
 
 /** Formats a 64-char SHA-256 hex digest into two lines of eight 4-char groups. */
@@ -481,6 +664,20 @@ export function fingerprintsMatch(
     diff |= left.charCodeAt(i) ^ right.charCodeAt(i)
   }
   return diff === 0
+}
+
+/**
+ * The saved servers within the limit, in their order. No client writes more, so a longer list was
+ * edited by hand: the server in use and the ones the company locked stay.
+ */
+export function withinServerLimit(
+  servers: SavedInstanceRecord[],
+  activeInstanceId: string,
+): SavedInstanceRecord[] {
+  const rank = (server: SavedInstanceRecord): number =>
+    server.id === activeInstanceId ? 0 : server.managedLocked ? 1 : 2
+  const kept = new Set([...servers].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_COMPANY_SERVERS))
+  return servers.filter((server) => kept.has(server))
 }
 
 /** Classifies a probed peer certificate against validity checks and any previously trusted record. */

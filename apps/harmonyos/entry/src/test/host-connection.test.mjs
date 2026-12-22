@@ -1046,6 +1046,33 @@ test('a list lost while offline is fetched on resume and stale failures cannot u
   assert.deepEqual(f.store.failedListHosts, []);
 });
 
+test('global resync reloads the session list even while on Home with no open session', async () => {
+  const f = storeFixture();
+  const h = listHost(f, 'one', async () => {});
+  h.client.receive = () => {};
+  h.link.callbacks.onConnected(h.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 1);
+  f.store.activeSessionId = null;
+  h.link.callbacks.onReceive(JSON.stringify({ type: 'resync' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 2);
+});
+
+test('returning to foreground reloads the session list when baseline sync is pending', async () => {
+  const f = storeFixture();
+  const h = listHost(f, 'one', async () => {});
+  h.client.wire.needsSessionsSync = false;
+  h.link.callbacks.onConnected(h.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 1);
+  h.client.wire.needsSessionsSync = true;
+  f.store.setForeground(false);
+  f.store.setForeground(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 2);
+});
+
 test('host region adoption notifies the current connection after completion and ignores a replaced link', async () => {
   const f = storeFixture();
   const link = f.store.newLink('host');
@@ -1447,7 +1474,6 @@ test('UI route labels and ArkUI ForEach keys never misclassify official bare-IP 
   const hostViewSrc = read('pages/HostViewPage.ets');
   const homeSessionsSrc = read('pages/HomeSessionsTab.ets');
   const hostsViewSrc = read('pages/HostsView.ets');
-  const remoteActivitySrc = read('pages/HostRemoteActivityPage.ets');
 
   // HomeHostGroups must not classify own relays via isOwnRelayOrigin or relayPreference === 'own'.
   assert.doesNotMatch(homeHostGroupsSrc, /isOwnRelayOrigin/);
@@ -1468,10 +1494,6 @@ test('UI route labels and ArkUI ForEach keys never misclassify official bare-IP 
   assert.match(homeSessionsSrc, /group\.host\.relayOrigin[\s\S]*group\.host\.relayRegion[\s\S]*group\.host\.relayIsOwn/);
   assert.match(homeSessionsSrc, /host\.relayOrigin[\s\S]*host\.relayRegion[\s\S]*host\.relayIsOwn/);
   assert.match(hostsViewSrc, /host\.relayIsOwn[\s\S]*caps\.ownOrigin/);
-
-  // HostRemoteActivityPage sanitizes relay measure samples and never renders raw sample.url/sample.id directly.
-  assert.match(remoteActivitySrc, /sanitizeOfficialRegionLabel/);
-  assert.doesNotMatch(remoteActivitySrc, /Text\(sample\.label \?\? sample\.id\)/);
 
   // Execute compactHeaderConnection and pickerConnectionText directly for official bare-IP vs own relay.
   const compactMatch = homeHostGroupsSrc.match(/export function compactHeaderConnection[\s\S]*?\n}/);

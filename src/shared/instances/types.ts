@@ -91,6 +91,15 @@ export interface ManagedDevicePolicy {
   requiredCapabilities?: string[]
 }
 
+export interface InstanceCompanyRecoveryKey {
+  /** Standard base64-encoded 32-byte Ed25519 public key (44 chars). */
+  signPk: string
+  /** Standard base64-encoded 32-byte X25519 public key (44 chars). */
+  kemPk: string
+  /** 6 groups of 5 decimal digits matching `fingerprint({ sign, kem })`. */
+  fingerprint: string
+}
+
 export interface InstanceDiscoveryDocument {
   schemaVersion: 1
   instanceId: string
@@ -102,6 +111,12 @@ export interface InstanceDiscoveryDocument {
   modules: string[]
   egress: InstanceEgress
   recovery: InstanceRecovery
+  /** Standard base64-encoded 32-byte Ed25519 receipt verification key. */
+  receiptPk?: string
+  /** Historical standard base64-encoded 32-byte Ed25519 receipt verification keys. */
+  receiptVerifyKeys?: string[]
+  /** Present only on self-hosted instances with `recovery: 'company-optional'`. */
+  companyRecoveryKey?: InstanceCompanyRecoveryKey
   policy?: InstancePolicyDocument
 }
 
@@ -232,6 +247,9 @@ export interface SavedInstanceRecord {
   identityProviders: InstanceIdentityProvider[]
   endpoints: InstanceEndpoints
   modules: string[]
+  receiptPk?: string
+  receiptVerifyKeys?: string[]
+  companyRecoveryKey?: InstanceCompanyRecoveryKey
   certificate: CertificateTrustRecord | null
   policy: InstancePolicyDocument | null
   lastPolicyVersion: number
@@ -255,6 +273,8 @@ export interface InstancesSnapshot {
 export type ServerProbeErrorCode =
   | 'invalid-url'
   | 'http-not-allowed'
+  | 'has-path'
+  | 'official-service'
   | 'invalid-config'
   | 'unreachable'
   | 'redirect-refused'
@@ -262,6 +282,7 @@ export type ServerProbeErrorCode =
   | 'origin-mismatch'
   | 'certificate-invalid'
   | 'managed-mismatch'
+  | 'server-limit'
   | 'timeout'
 
 export interface ServerProbeResult {
@@ -308,6 +329,7 @@ export type TrustServerResult =
         | 'version-too-old'
         | 'policy-blocked'
         | 'managed-mismatch'
+        | 'server-limit'
       message?: string
     }
 

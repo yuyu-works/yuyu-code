@@ -23,7 +23,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { brand } from './ios-strings.mjs'
+import { brand, MAC_CONTROL, MAC_PERMISSION_TEXT, MAC_SCREEN } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
 
@@ -107,7 +107,7 @@ const FORMATTER = [
     }
 
     /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
-    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{sc=Han}) +(?=\\p{sc=Han})""")
 `,
   ],
 ]
@@ -122,6 +122,19 @@ function closeHanGaps(text) {
 }
 
 const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
+
+// Android's own keys about the permissions a Mac asks for, beside those it shares with iOS.
+const ANDROID_MAC_PERMISSION_TEXT = [
+  ['Mac control permission', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['Mac screen permission', MAC_SCREEN.en, MAC_SCREEN.zh],
+  ['Accessibility permission', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['Screen recording permission', MAC_SCREEN.en, MAC_SCREEN.zh],
+  [
+    'Screen Recording or Accessibility permission was revoked on the computer.',
+    'Permission to record the screen or control the computer was revoked.',
+    '电脑上的录屏或控制电脑权限已被撤销。',
+  ],
+]
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
 function brandTable(source) {
@@ -361,7 +374,16 @@ function brandTable(source) {
       '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
     ],
     ['with a code', '需访问密码'],
+    ['Edit access code', '修改访问密码'],
+    [
+      'Leave blank for a random 4-character code, or enter 4–16 letters or numbers.',
+      '留空就随机生成 4 位访问密码，也可以自己定 4–16 位字母或数字。',
+    ],
     ['Always deny', '始终拒绝'],
+    [
+      'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
+      '这里没列出它要哪些权限，弄清楚再允许。',
+    ],
     ['None', '无'],
     [PUBLISHING_AS, '将以 %@ 身份发布。'],
     ["A publisher name can't be only digits and hyphens.", '发布者名不能只有数字和连字符。'],
@@ -430,15 +452,15 @@ function brandTable(source) {
     ],
     [
       'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.',
-      '请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。',
+      '请在 Mac「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许鱼鱼 Code 录屏。',
     ],
     [
-      'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
-      '当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许鱼鱼 Code。',
+      `View only. To take over, open System Settings → Privacy & Security on the Mac and allow Yuyu Code under ${MAC_CONTROL.en}.`,
+      `当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性」的${MAC_CONTROL.zh}中允许鱼鱼 Code。`,
     ],
     [
-      'Check Screen Recording and Accessibility permissions on the computer, then try again.',
-      '请在电脑上检查屏幕录制和辅助功能权限，再重试。',
+      `In System Settings on the computer, check ${MAC_SCREEN.en} and ${MAC_CONTROL.en}, then try again.`,
+      `请在电脑的系统设置里检查${MAC_SCREEN.zh}和${MAC_CONTROL.zh}，再重试。`,
     ],
     ['Restore the minimized window on the computer.', '窗口已最小化，请在电脑上恢复窗口。'],
     ['The window is hidden or on another desktop.', '窗口已隐藏或不在当前桌面。'],
@@ -509,7 +531,28 @@ function brandTable(source) {
       'The connection dropped before %@ answered. Check the conversation before you send this again.',
       '%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。',
     ],
+    // A session link opened before every computer has sent its session list.
+    [
+      "Can't open this session yet. %@ hasn't sent its list.",
+      '暂时打不开这个会话，还没读到 %@ 的会话列表。',
+    ],
+    [
+      "Can't open this session yet. Some computers haven't sent their lists.",
+      '暂时打不开这个会话，还没读到部分电脑的会话列表。',
+    ],
+    // Any other link opened while computers are still connecting.
+    ['Opening artifact…', '正在打开产物…'],
+    ["Can't open this artifact yet. %@ hasn't answered.", '暂时打不开这个产物，%@ 还没有回应。'],
+    [
+      "Can't open this artifact yet. Some computers haven't answered.",
+      '暂时打不开这个产物，部分电脑还没有回应。',
+    ],
+    [
+      "Can't import this provider yet. %@ hasn't answered.",
+      '暂时不能导入这个供应商，%@ 还没有回应。',
+    ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],
@@ -633,12 +676,291 @@ function brandTable(source) {
     ['Peer-to-peer connection failed. Try again.', '点对点连接失败，请重试。'],
     // Accessibility action for opening an attached composer image in the full-screen viewer.
     ['Open picture', '打开图片'],
+    // Queued message reorder menu and TalkBack announcement copy.
+    ['Drag to reorder', '拖动调整顺序'],
+    ['Move to front', '移到最前'],
+    ['Moved to position %lld', '已移到第 %lld 条'],
+    // Limit card: what each of its buttons does, and when.
+    [
+      'Same-model account %@ is ready (%lld%% left) and can retry now. Another agent takes over from your next message.',
+      '检测到同模型可用账号 %1$@（剩余 %2$lld%%），可以马上重试。换智能体的话，从你的下一条消息起接手。',
+    ],
+    [
+      'Same-model account %@ is ready and can retry now. Another agent takes over from your next message.',
+      '检测到同模型可用账号 %@，可以马上重试。换智能体的话，从你的下一条消息起接手。',
+    ],
+    [
+      'Another agent can carry on in this session from your next message.',
+      '可以换一个智能体在这个会话里继续，从你的下一条消息起接手。',
+    ],
+    [
+      'Wait for the limit to reset, or view usage across your accounts.',
+      '可等待限额重置，或打开用量查看各账号额度。',
+    ],
+    // What a session can still do once its worktree and branch are gone.
+    ['Worktree and branch removed', '原工作树和分支已删除'],
+    [
+      'Your next message creates a new worktree from the latest default branch',
+      '下一条消息会基于最新默认分支自动新建工作树继续',
+    ],
+    ['Retry runs the request again in a new worktree', '重试会在新工作树里重新执行这项任务'],
+    // Personal Assistant (#408) mobile share, routing receipts, reassignment, deliverables, and artifact forwarding.
+    // A key the app had before keeps its Chinese: another meaning takes a key of its own, ending in (assistant).
+    ['Personal Assistant', '个人助理'],
+    ['Personal Assistant (tab)', '个人助理'],
+    ['Assistant', '助理'],
+    ['Hand over', '交给它'],
+    ['Save to draft', '放进草稿'],
+    ['Hand over to', '交给'],
+    ['It picks the right Bot and notifies you when done.', '它会挑对口的 Bot 去做，做完通知你'],
+    ['Handles it directly and notifies you when done.', '直接交给它处理，做完通知你'],
+    ['Add a note (optional)…', '补一句（可不填）…'],
+    [
+      'Computers are offline. It will be sent automatically once back online.',
+      '电脑都不在线，上线后自动交出去',
+    ],
+    [
+      '%@ is offline. It will be sent automatically once back online.',
+      '%@ 当前离线，上线后自动交出去',
+    ],
+    ['Queued for %@. It will send once %@ is back online.', '已放进待发，%2$@ 上线后自动交给 %1$@'],
+    [
+      'May have already been sent. Check the conversation before retrying.',
+      '可能已发送，请确认对话后再重试。',
+    ],
+    ["Couldn't send to %@: %@", '没交给 %1$@：%2$@'],
+    ['Waiting for %@ to come online', '等待 %@ 上线后自动交给它'],
+    ['Queued locally', '待发送'],
+    ['Sending… (assistant)', '正在交给它…'],
+    ['Removed from outbox', '已从待发移除'],
+    [
+      'Computer is offline. Will send automatically once it is back.',
+      '电脑不在线，上线后会自动交出去',
+    ],
+    ['Pair a computer in Yuyu Code first', '先在鱼鱼 Code 里配对一台电脑'],
+    ['Open Yuyu Code', '打开鱼鱼 Code'],
+    ['No Personal Assistant set up yet', '还没有设置个人助理'],
+    [
+      'Pick a Bot below, or set a Personal Assistant in Bot settings.',
+      '可以先在下面选一个 Bot，或在 Bot 设置里指定个人助理。',
+    ],
+    ['Handed to %@ (assistant)', '交给 %@'],
+    ['Doing it itself', '自己做'],
+    ['%@ does it itself', '%@ 自己做'],
+    ['What it did so far is kept', '做过的都还在，可以接着做'],
+    ['Reassign', '改派'],
+    ['Reassign to', '改派给'],
+    ['Reassign to %@', '改派给 %@'],
+    [
+      'The original request is no longer available after a restart. Add a short task description to reassign.',
+      '电脑重启后原始任务内容已不可用，请补一句任务说明再改派。',
+    ],
+    ['Describe the task to re-run…', '补一句要继续办的事…'],
+    ['Current (assistant)', '现在是它'],
+    ['Runs in a clean conversation and brings the result back', '开一个新会话，干完把结果带回来'],
+    ['Remember for similar tasks', '以后类似的活也这样派'],
+    ['Future similar tasks will go to your chosen Bot first.', '以后类似的活优先交给你选的 Bot'],
+    ['Reassigned to %@', '已改派给 %@'],
+    ['Reassigned', '已改派'],
+    ['Hand to someone else', '交给别人'],
+    ['Where it runs', '在哪做'],
+    ['Why it was picked', '为什么交给它'],
+    ['What it can see', '它能看到'],
+    ['Hide details', '收起详情'],
+    ['%@ will start once online', '%@ 上线后自动开始'],
+    ['Handed back', '交回了'],
+    ["Couldn't finish", '没做成'],
+    ['Jump to result', '跳到结果'],
+    ['Unavailable (paused)', '已暂停'],
+    ['Unpause this Bot before reassigning work to it.', '请先恢复该 Bot，再把活改派给它。'],
+    ['This Bot is paused and will resume once unpaused.', '该 Bot 已暂停，恢复后才会开始。'],
+    ['Only you can change this while the computer is online.', '电脑在线时才能改派。'],
+    ['%@ delivered', '%@ 交回了'],
+    ["%@ couldn't finish", '%@ 没做成'],
+    ['Took %@', '用了 %@'],
+    ['Send back (assistant)', '发回去'],
+    ['Send back to %@', '发回给 %@'],
+    ['Ask for changes', '让它再改改'],
+    ['Suggested reply', '可以这样回'],
+    ['Suggested reply to %@', '可以这样回 %@'],
+    ['Copy reply', '复制回话'],
+    ['Copy summary', '复制摘要'],
+    ['Share files…', '分享文件…'],
+    [
+      'Open the Android share sheet to forward to WeChat, Feishu, or other apps',
+      '调起系统分享，发到微信、飞书或其他应用',
+    ],
+    ['Share PDF only', '只发 PDF'],
+    ['Easy to open on any phone', '对方在手机上也能直接打开'],
+    ['Paste this after sending the file', '发完文件后直接粘贴这段话'],
+    ['Copied reply', '已复制回话'],
+    ['Loading deliverables…', '正在加载文件…'],
+    [
+      'Source computer is offline. Available once it comes back online.',
+      '源电脑离线，上线后可查看',
+    ],
+    ['Spreadsheet', '表格'],
+    ['Document', '文档'],
+    ['Slides (assistant)', '演示文稿'],
+    ['Web page', '网页'],
+    ['Canvas', '画布'],
+    ['Revise “%@”: ', '请基于《%@》继续修改：'],
+    ['Ask assistant to revise', '让助理继续改'],
+    ['Forward to another app', '转发到其他应用'],
+    ['Share file…', '分享文件…'],
+    ['Share HTML file…', '分享网页文件…'],
+    ['Share summary', '分享文字摘要'],
+    ['View deliverable', '查看产物'],
+    ['%@ and %lld more deliverables · Tap to view', '《%1$@》等 %2$lld 份结果 · 点开查看'],
+    ['%@ · Tap to view', '《%@》· 点开查看'],
+    ['%lld deliverables ready · Tap to view', '产出 %lld 份结果 · 点开查看'],
+    ['Tap to view the result', '点开查看结果'],
+    ['Send me a chat, screenshot, or file', '把要办的事丢给我：聊天、截图、文件都行'],
+    [
+      'Hands matching tasks to your Bots, or runs them in a clean session and brings results back.',
+      '顺手的活交给对口的 Bot，其余自己开会话做完把结果带回来。',
+    ],
+    ['Can hand off to:', '可以交给这些 Bot：'],
+    [
+      'No other Bots yet — it will handle tasks in clean sessions for you.',
+      '现在还没有别的 Bot，活都由它自己开会话做。',
+    ],
+    ['Turn a customer chat into a clean quote sheet', '把客户聊天整理成报价单'],
+    ["Summarize this week's updates into a weekly report", '把这周进展整理成周报'],
+    ['Check why the order export returned 500', '查一下后台导出订单为什么报 500'],
+    ['Set as Personal Assistant', '设为个人助理'],
+    ['Remove Personal Assistant role', '取消个人助理身份'],
+    ['Set as your Personal Assistant', '已设为个人助理'],
+    ['Removed Personal Assistant role', '已取消个人助理身份'],
+    ['Forwarded', '已转发'],
+    ['Forward (assistant)', '转发'],
+    ['Hand to another Bot', '交给别人'],
+    ['Waiting for computer (assistant)', '等电脑'],
+    ['Returned', '交回了'],
+    ['Where (assistant)', '在哪做'],
+    ['Why this pick', '为什么交给它'],
+    ['Can see', '它能看到'],
+    ['You can reassign once the computer is back online.', '电脑重新上线后就可以改派了。'],
+    ['Reassignment undone', '已撤销改派'],
+    ['This job has already been reassigned.', '这项活已经改派过了。'],
+    ['That Bot reached its daily task limit.', '该 Bot 今天已达到任务上限。'],
+    ['You reached your current plan limit.', '当前套餐额度已用完。'],
+    ['That Bot cannot accept handed-off work.', '该 Bot 不接收转交的活。'],
+    ['This item is no longer available.', '该内容已不可用。'],
+    [
+      'The computer did not respond. Check its connection and try again.',
+      '电脑未响应，请检查连接后再试。',
+    ],
+    ['This action is no longer available for the current status.', '当前状态下无法执行该操作。'],
+    ['%@ stayed offline', '%@ 一直没上线'],
+    ['No one answered within 24 hours', '24 小时内没人回应'],
+    ['Send all %lld files to another app', '把这 %lld 份文件一起发到其他应用'],
+    ['Send to WeChat, Feishu, or another app', '发到微信、飞书或其他应用'],
+    ['Plain text without Markdown formatting', '复制纯文本，不带 Markdown 符号'],
+    ['Send plain-text summary to another app', '把纯文本总结发到其他应用'],
+    ['Handed over to %@', '已交给 %@'],
+    ['%@ asks you', '%@ 问你'],
+    ['%@ asks you: %@', '%1$@ 问你：%2$@'],
+    ['%@ asked: %@', '%1$@ 问：%2$@'],
+    ['You answered: %@', '你答了：%@'],
+    ['You skipped it', '你跳过了'],
+    ['Hand off to Bot', '转交给 Bot'],
+    [
+      'Queued for %@. It will send next time you open Yuyu Code.',
+      '已暂存，下次打开鱼鱼 Code 时发给 %@',
+    ],
+    [
+      'Computers are offline. It will send next time you open Yuyu Code when a computer is online.',
+      '电脑都不在线，下次打开鱼鱼 Code 且电脑上线时自动发出',
+    ],
+    [
+      '%@ is offline. It will send next time you open Yuyu Code when it is online.',
+      '%@ 当前离线，下次打开鱼鱼 Code 且电脑上线时自动发出',
+    ],
+    [
+      'Waiting for %@ (sends next time you open Yuyu Code)',
+      '等 %@ 上线（下次打开鱼鱼 Code 时自动发出）',
+    ],
+    [
+      '%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.',
+      '超出 %@ 字，一次最多交 %@ 字。先放进草稿，改短后再发。',
+    ],
+    ['Goes into the draft once %@ is connected', '等 %@ 连上后放进草稿'],
+    ["Couldn't add this to the draft", '没能放进草稿'],
+    [
+      "Couldn't save this to the draft. Check the free space on this phone.",
+      '没能存进草稿，看看手机空间还够不够',
+    ],
+    // Remote Desktop's toolbar, mouse keys and Controls panel, named as on iPhone and HarmonyOS.
+    ['All windows', '展开所有窗口'],
+    ['Desktop (remote desktop)', '显示桌面'],
+    ['Controls (remote desktop)', '操作'],
+    ['Touch (remote desktop)', '屏幕触控'],
+    ['Pointer (remote desktop)', '鼠标指针'],
+    ['Hide keyboard (remote desktop)', '收起'],
+    ['View only', '仅观看'],
+    ['Voice input', '语音输入'],
+    ['Switch display', '换显示器'],
+    ['Fit screen', '适合屏幕'],
+    ['Show mouse buttons', '显示鼠标按键'],
+    ['Crisp', '清晰'],
+    ['Left mouse button', '鼠标左键'],
+    ['Right mouse button', '鼠标右键'],
+    ['Middle mouse button', '鼠标中键'],
+    ['Scroll wheel', '滚轮'],
+    ['Scroll up', '向上滚动'],
+    ['Scroll down', '向下滚动'],
+    ['Wait until the computer is connected.', '连上电脑后才能用。'],
+    ['View only is on. Turn it off in Controls.', '仅观看已打开，可以在「操作」里关掉。'],
+    ['%@ is controlling. Take over in Controls.', '%@ 正在控制，可以在「操作」里接管。'],
+    ['You are only viewing. Take control in Controls.', '现在只能观看，可以在「操作」里开始控制。'],
+    // Cloud sync on a computer, worded as on HarmonyOS (YuyuCloudSyncText.ts).
+    ['Not synced', '尚未同步'],
+    ['Waiting for you (sync)', '等你处理'],
+    [
+      'The content on this computer was synced with another account. Confirm on the computer whether to merge it.',
+      '这台电脑上的内容之前和另一个账号同步过。要不要合并到现在的账号，请在电脑上确认。',
+    ],
+    [
+      'The synced content in the cloud was reset. Confirm on the computer to go on syncing.',
+      '云端的同步内容被重置过。请在电脑上确认，之后会继续同步。',
+    ],
+    [
+      'The cloud content has a new recovery code. Enter it on the computer.',
+      '云端内容的恢复码换过了。请在电脑上输入新的恢复码。',
+    ],
+    ['The current account plan does not include cloud sync.', '现在的账号套餐不能使用云同步。'],
+    ['Extra content', '扩展内容'],
+    ['Other content', '其他内容'],
+    ['No name', '没有名称'],
+    ['see why on the Cloud sync page of the computer', '原因请到电脑的云同步页查看'],
+    ['%@ asks %@ for the sync key', '%1$@ 向 %2$@ 请求同步密钥'],
+    ['The other computer', '另一台电脑'],
+    ['the other computer', '另一台电脑'],
+    [
+      'Security code %@. Check that %@ shows the same one, and confirm there in Settings › Cloud sync.',
+      '安全码 %1$@。请到 %2$@ 的「设置 › 云同步」核对同一个安全码并确认。',
+    ],
+    [
+      'Security code %@. Check that %@ shows the same one, and confirm on %@ in Settings › Cloud sync.',
+      '安全码 %1$@。请核对 %2$@ 上是同一个安全码，再到 %3$@ 的「设置 › 云同步」确认。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
       chinese.set(key, value)
       changed++
     }
+  }
+  for (const key of [
+    'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
+    'Check Screen Recording and Accessibility permissions on the computer, then try again.',
+  ]) {
+    if (chinese.delete(key)) changed++
+  }
+  for (const [key, en, zh] of [...MAC_PERMISSION_TEXT, ...ANDROID_MAC_PERMISSION_TEXT]) {
+    if (en !== key) english.set(key, ours(english.get(key), en))
+    chinese.set(key, ours(chinese.get(key), zh))
   }
   // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
   for (const key of [
@@ -657,7 +979,23 @@ function brandTable(source) {
       "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
     ],
     ['Try again (pairing)', 'Try again'],
+    ['Desktop (remote desktop)', 'Desktop'],
+    ['Controls (remote desktop)', 'Controls'],
+    ['Touch (remote desktop)', 'Touch'],
+    ['Pointer (remote desktop)', 'Pointer'],
+    ['Hide keyboard (remote desktop)', 'Hide keyboard'],
+    ['Waiting for you (sync)', 'Waiting for you'],
     ['Allow (pairing)', 'Allow'],
+    // A third of a phone's width has no room for the full name.
+    ['Personal Assistant (tab)', 'Assistant'],
+    ['Sending… (assistant)', 'Sending…'],
+    ['Handed to %@ (assistant)', 'Handed to %@'],
+    ['Current (assistant)', 'Current'],
+    ['Send back (assistant)', 'Send back'],
+    ['Slides (assistant)', 'Slides'],
+    ['Forward (assistant)', 'Forward'],
+    ['Waiting for computer (assistant)', 'Waiting for computer'],
+    ['Where (assistant)', 'Where'],
     ['%lld more (addresses)', '%lld more'],
     ['Official Relay (Pro)', 'Official relay'],
     [

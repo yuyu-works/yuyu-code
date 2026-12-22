@@ -7,6 +7,7 @@ import type {
   AgentInboxOption,
 } from '@shared/agent-inbox'
 import { LOCALES, type Locale } from '@shared/locale'
+import { noticeTemplateText } from '@shared/template-text'
 import { localizeTurnFailedTitle, type ThreadEntry } from '@shared/thread'
 import { brandText } from '@shared/yuyu/brand-text'
 import type {
@@ -18,7 +19,7 @@ import type {
   ThreadNoticeLostValue,
   ThreadNoticeWorkItem,
 } from '@shared/yuyu/thread-notices'
-import { i18n } from './i18n'
+import { currentLocale, i18n } from './i18n'
 
 type NoticeEntry = Extract<ThreadEntry, { kind: 'notice' }>
 
@@ -650,20 +651,27 @@ export function localizeThreadNotice(
   lng?: string,
   turnFailureTitle?: string,
 ): { title: string; description?: string } {
+  const words = noticeTemplateText(entry, (lng as Locale | undefined) ?? currentLocale())
   if (entry.noticeCopy) {
+    // Its copy has the names of the options and their values as the computer wrote them.
+    if (entry.noticeCopy.kind === 'lost_values' && words.title && words.description) {
+      return { title: words.title, description: words.description }
+    }
     return renderStructuredNotice(entry.noticeCopy, entry.description, lng, turnFailureTitle)
   }
 
   const resolvedTurnFailureTitle = turnFailureTitle ?? ty(lng)('turnFailure.generic')
   const turnFailedHeading = localizeTurnFailureNoticeTitle(entry, resolvedTurnFailureTitle)
   const title =
-    turnFailedHeading !== entry.title
+    words.title ??
+    (turnFailedHeading !== entry.title
       ? turnFailedHeading
-      : (matchStatic(entry.title, LEGACY_STATIC_TITLES, lng) ?? entry.title)
+      : (matchStatic(entry.title, LEGACY_STATIC_TITLES, lng) ?? entry.title))
   const description =
-    entry.description !== undefined
+    words.description ??
+    (entry.description !== undefined
       ? (matchStatic(entry.description, LEGACY_STATIC_DESCRIPTIONS, lng) ?? entry.description)
-      : undefined
+      : undefined)
   return {
     title,
     ...(description !== undefined ? { description } : {}),

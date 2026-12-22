@@ -5,11 +5,13 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -20,6 +22,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * The service measures on every tick and once more, apart from it, when it reads a new list. All of
+ * it runs on the test's clock, so that `runCurrent()` ends both before the next step: left over, the
+ * second would take the blocked ping, which going to the background does not cancel.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 class RelayRegionMeasureCancellationTest {
 
     private val testSeed = ByteArray(32) { (0x51 + it).toByte() }
@@ -35,7 +43,7 @@ class RelayRegionMeasureCancellationTest {
     }
 
     @Test
-    fun `cancelling measureAll mid-ping releases measuring so subsequent speed tests run`() = runBlocking {
+    fun `cancelling measureAll mid-ping releases measuring so subsequent speed tests run`() = runTest {
         val dir = Files.createTempDirectory("yuyu-measure-cancel-test").toFile()
         try {
             val main = "https://main.relay.test"
@@ -101,29 +109,29 @@ class RelayRegionMeasureCancellationTest {
                         10
                     }
                 },
+                dispatcher = StandardTestDispatcher(testScheduler),
             )
             try {
                 // Initial load + measurement settles the signed list and initial RTT.
                 service.setActive(true)
                 service.setForeground(true)
-                withTimeout(5_000L) {
-                    while (service.snapshot().roundTripFor(sgOrigin) != 20) {
-                        kotlinx.coroutines.delay(15)
-                    }
-                }
+                runCurrent()
+                assertEquals(20, service.snapshot().roundTripFor(sgOrigin))
 
                 // Cancel a manual speed test (e.g., user closes Connection settings) mid-ping.
                 blockPing.set(true)
                 val cancelledJob = launch { service.measureAll() }
-                withTimeout(5_000L) { pingEntered.await() }
+                runCurrent()
+                assertTrue(pingEntered.isCompleted)
                 cancelledJob.cancelAndJoin()
-                withTimeout(5_000L) { pingCancelled.await() }
+                runCurrent()
+                assertTrue(pingCancelled.isCompleted)
 
                 // Subsequent manual speed test must NOT skip sg-1 due to stale `measuring`.
                 blockPing.set(false)
                 nextRtt.set(42)
                 val callsBeforeRetry = pingCount.get()
-                withTimeout(5_000L) { service.measureAll() }
+                service.measureAll()
 
                 assertTrue(pingCount.get() > callsBeforeRetry, "Expected subsequent measureAll() to re-ping $sgOrigin")
                 assertEquals(42, service.snapshot().roundTripFor(sgOrigin))
@@ -136,7 +144,7 @@ class RelayRegionMeasureCancellationTest {
     }
 
     @Test
-    fun `backgrounding mid-tick cancels measure and still allows later measurements`() = runBlocking {
+    fun `backgrounding mid-tick cancels measure and still allows later measurements`() = runTest {
         val dir = Files.createTempDirectory("yuyu-measure-bg-cancel-test").toFile()
         try {
             val main = "https://main.relay.test"
@@ -201,39 +209,33 @@ class RelayRegionMeasureCancellationTest {
                         10
                     }
                 },
-                // Short tick interval avoids flakiness if foregrounding races the cancelled tick's finally block.
-                timing = RelayRegionService.Timing(firstReportMs = 0L, checkMs = 50L),
                 nowMs = { clock.get() },
+                dispatcher = StandardTestDispatcher(testScheduler),
             )
             try {
                 service.setActive(true)
                 service.setForeground(true)
-                withTimeout(5_000L) {
-                    while (service.snapshot().roundTripFor(hkOrigin) != 18) {
-                        kotlinx.coroutines.delay(15)
-                    }
-                }
+                runCurrent()
+                assertEquals(18, service.snapshot().roundTripFor(hkOrigin))
 
                 // Advance past the 4h re-measure interval and foreground again so tick() runs measure().
                 service.setForeground(false)
                 clock.addAndGet(5 * 60 * 60_000L)
                 blockPing.set(true)
                 service.setForeground(true)
-                withTimeout(5_000L) { pingEntered.await() }
+                runCurrent()
+                assertTrue(pingEntered.isCompleted)
 
                 // Moving to background cancels tickerJob mid-ping.
                 service.setForeground(false)
-                withTimeout(5_000L) { pingCancelled.await() }
+                runCurrent()
+                assertTrue(pingCancelled.isCompleted)
 
                 // Returning to foreground and measuring again must succeed instead of skipping hk-1.
                 blockPing.set(false)
                 nextRtt.set(35)
                 service.setForeground(true)
-                withTimeout(5_000L) {
-                    while (service.snapshot().roundTripFor(hkOrigin) != 35) {
-                        kotlinx.coroutines.delay(15)
-                    }
-                }
+                runCurrent()
                 assertEquals(35, service.snapshot().roundTripFor(hkOrigin))
             } finally {
                 service.close()
@@ -244,7 +246,7 @@ class RelayRegionMeasureCancellationTest {
     }
 
     @Test
-    fun `cancelling measureAll mid-ping on own relay releases measuringOwn so subsequent speed tests run`() = runBlocking {
+    fun `cancelling measureAll mid-ping on own relay releases measuringOwn so subsequent speed tests run`() = runTest {
         val dir = Files.createTempDirectory("yuyu-measure-own-cancel-test").toFile()
         try {
             val ownOrigin = "https://own.example.com:8443"
@@ -279,26 +281,26 @@ class RelayRegionMeasureCancellationTest {
                         null
                     }
                 },
+                dispatcher = StandardTestDispatcher(testScheduler),
             )
             try {
                 service.setForeground(true)
                 service.registerOwnRelays(listOf(ownEp))
-                withTimeout(5_000L) {
-                    while (service.snapshot().ownRoundTripFor(ownOrigin) != 15) {
-                        kotlinx.coroutines.delay(15)
-                    }
-                }
+                runCurrent()
+                assertEquals(15, service.snapshot().ownRoundTripFor(ownOrigin))
 
                 blockPing.set(true)
                 val cancelledJob = launch { service.measureAll() }
-                withTimeout(5_000L) { pingEntered.await() }
+                runCurrent()
+                assertTrue(pingEntered.isCompleted)
                 cancelledJob.cancelAndJoin()
-                withTimeout(5_000L) { pingCancelled.await() }
+                runCurrent()
+                assertTrue(pingCancelled.isCompleted)
 
                 blockPing.set(false)
                 nextRtt.set(28)
                 val callsBeforeRetry = pingCount.get()
-                withTimeout(5_000L) { service.measureAll() }
+                service.measureAll()
 
                 assertTrue(pingCount.get() > callsBeforeRetry, "Expected subsequent measureAll() to re-ping $ownOrigin")
                 assertEquals(28, service.snapshot().ownRoundTripFor(ownOrigin))
@@ -311,7 +313,7 @@ class RelayRegionMeasureCancellationTest {
     }
 
     @Test
-    fun `exception while recording measure results still releases measuring`() = runBlocking {
+    fun `exception while recording measure results still releases measuring`() = runTest {
         val dir = Files.createTempDirectory("yuyu-measure-throw-test").toFile()
         try {
             val main = "https://main.relay.test"
@@ -378,23 +380,21 @@ class RelayRegionMeasureCancellationTest {
                     }
                     clock.get()
                 },
+                dispatcher = StandardTestDispatcher(testScheduler),
             )
             try {
                 service.setActive(true)
                 service.setForeground(true)
-                withTimeout(5_000L) {
-                    while (service.snapshot().roundTripFor(sgOrigin) != 21) {
-                        kotlinx.coroutines.delay(15)
-                    }
-                }
+                runCurrent()
+                assertEquals(21, service.snapshot().roundTripFor(sgOrigin))
 
                 nextRtt.set(-1)
-                val failed = runCatching { withTimeout(5_000L) { service.measureAll() } }
+                val failed = runCatching { service.measureAll() }
                 assertTrue(failed.isFailure, "Expected measureAll() to propagate simulated recording error")
 
                 nextRtt.set(47)
                 val callsBeforeRetry = pingCount.get()
-                withTimeout(5_000L) { service.measureAll() }
+                service.measureAll()
                 assertTrue(pingCount.get() > callsBeforeRetry, "Expected subsequent measureAll() to re-ping $sgOrigin")
                 assertEquals(47, service.snapshot().roundTripFor(sgOrigin))
             } finally {

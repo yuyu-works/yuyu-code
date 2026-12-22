@@ -651,7 +651,9 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   public var quality: RemoteDesktopQuality?
   public var codec: RemoteDesktopCodec?
   public var displayIndex: Int?
-  public var mapPrimaryModifier: Bool?
+  /// Has the computer swap Ctrl and its own shortcut key. The phone draws the computer's keys, so
+  /// it always says no: left out, the computer follows its own setting, which starts out on.
+  public var mapPrimaryModifier: Bool
   public var localCursor: Bool?
   public var bypassP2pBackoff: Bool
 
@@ -661,7 +663,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     quality: RemoteDesktopQuality? = nil,
     codec: RemoteDesktopCodec? = nil,
     displayIndex: Int? = nil,
-    mapPrimaryModifier: Bool? = nil,
+    mapPrimaryModifier: Bool = false,
     localCursor: Bool? = true,
     bypassP2pBackoff: Bool = false
   ) {
@@ -901,7 +903,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         close()
         return
       }
-      emit(.error(error))
+      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
       close()
       return
     } catch {
@@ -954,7 +956,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
-      emit(.error(error))
+      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
       close()
       return
     } catch {
@@ -997,7 +999,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
-      emit(.error(error))
+      emit(.error(error.markingRemoteDesktopRelayRestrictedIfNeeded()))
       close()
       return
     } catch {
@@ -1041,7 +1043,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       case .closed(let error):
         let hadServerClose = state.withLock { $0.receivedServerClose }
         if !hadServerClose {
-          if let error, error.isOfficialRelayRestricted {
+          if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
             emit(.error(error))
           } else {
             emit(.closed(reason: nil, transportDropped: true, routeKind: routeKind))
@@ -1106,14 +1108,12 @@ public final class RemoteDesktopBinarySession: Sendable {
     var meta: JSONObject = [
       "viewerId": .string(viewerId),
       "mode": .string(params.mode.rawValue),
+      "mapPrimaryModifier": .bool(params.mapPrimaryModifier),
     ]
     if params.takeOver { meta["takeOver"] = .bool(true) }
     if let quality = params.quality { meta["quality"] = .string(quality.rawValue) }
     if let codec = params.codec { meta["codec"] = .string(codec.rawValue) }
     if let displayIndex = params.displayIndex { meta["displayIndex"] = .int(displayIndex) }
-    if let mapPrimaryModifier = params.mapPrimaryModifier {
-      meta["mapPrimaryModifier"] = .bool(mapPrimaryModifier)
-    }
     if let localCursor = params.localCursor {
       meta["localCursor"] = .bool(localCursor)
     }

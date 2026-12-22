@@ -5,6 +5,18 @@ import { CLAUDE_CLI } from '../installed-cli'
 
 export type ClaudeUpdateChannel = 'latest' | 'stable'
 
+/** yuyu: The packages that hold Claude Code's program, one a platform, checked on 2026-12-22. */
+const CLAUDE_PLATFORM_PACKAGES = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-x64',
+  'linux-arm64',
+  'linux-x64-musl',
+  'linux-arm64-musl',
+  'win32-x64',
+  'win32-arm64',
+].map((build) => `@anthropic-ai/claude-code-${build}`)
+
 /** Reads Claude Code's configured `autoUpdatesChannel` from merged user settings, defaulting to `latest`. */
 export function claudeUpdateChannel(settings: Record<string, unknown>): ClaudeUpdateChannel {
   return settings.autoUpdatesChannel === 'stable' ? 'stable' : 'latest'
@@ -53,6 +65,9 @@ export const CLAUDE_CODE: AgentDefinition = {
     brewCask: 'claude-code',
     winget: 'Anthropic.ClaudeCode',
     npm: '@anthropic-ai/claude-code',
+    // yuyu: bun links `claude` to the program in the platform's package, past the main one.
+    npmPlatformPackages: CLAUDE_PLATFORM_PACKAGES,
+    needsInstallScript: true,
     // On Windows, npm only writes a `claude.cmd` shim for `cli.js`, which the SDK cannot spawn
     // directly without a native `claude.exe`.
     npmUnsupportedOnWindows: true,

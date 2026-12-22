@@ -831,7 +831,11 @@ data class Routine(
     val lastRun: RoutineRun? = null,
     val unseen: Unseen = Unseen(0, 0),
     val sessions: Int = 0,
+    val botFullAccess: Boolean? = null,
 ) {
+    val hasBotFullAccess: Boolean
+        get() = !botId.isNullOrBlank() && scope.level == PermissionScope.Level.COMMANDS && botFullAccess == true
+
     @Serializable(with = RoutineStateSerializer::class)
     sealed class State {
         data object On : State()
@@ -938,6 +942,7 @@ data class Routine(
         }
 
     companion object {
+        const val BOT_FULL_ACCESS_FEATURE = "bot-routine-full-access"
         val TIME_LIMITS: List<Int> = listOf(15, 30, 60, 120, 240)
         const val KEPT_RUN_SESSIONS: Int = 100
         /** How many runs can work at once across all routines. */
@@ -1026,7 +1031,7 @@ sealed class RoutineChange {
     data class ProjectPath(val path: String?) : RoutineChange()
     data class Options(val options: List<RoutineOption>) : RoutineChange()
     data class ScheduleChange(val schedule: Schedule) : RoutineChange()
-    data class Scope(val scope: PermissionScope) : RoutineChange()
+    data class Scope(val scope: PermissionScope, val botFullAccess: Boolean? = null) : RoutineChange()
     data class TimeLimitMinutes(val minutes: Int) : RoutineChange()
     data class Enabled(val enabled: Boolean) : RoutineChange()
 
@@ -1037,7 +1042,10 @@ sealed class RoutineChange {
         is ProjectPath -> mapOf("projectPath" to (path?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull))
         is Options -> mapOf("options" to ModelJson.encodeToJsonElement(options))
         is ScheduleChange -> mapOf("trigger" to ModelJson.encodeToJsonElement(RoutineTrigger(schedule = schedule)))
-        is Scope -> mapOf("scope" to ModelJson.encodeToJsonElement(scope))
+        is Scope -> buildJsonObject {
+            put("scope", ModelJson.encodeToJsonElement(scope))
+            botFullAccess?.let { put("botFullAccess", it && scope.level == PermissionScope.Level.COMMANDS) }
+        }
         is TimeLimitMinutes -> mapOf("timeLimitMinutes" to JsonPrimitive(minutes))
         is Enabled -> mapOf("enabled" to JsonPrimitive(enabled))
     }

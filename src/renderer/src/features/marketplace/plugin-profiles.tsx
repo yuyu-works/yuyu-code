@@ -14,6 +14,8 @@ import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { usePluginLabel } from '@renderer/features/plugin-pages/entries'
+import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { ControlError, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import {
@@ -38,7 +40,6 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { isMac, isWindows } from '@renderer/lib/platform'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { guardMainNavigation, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
-import { pluginSourceLabel } from './plugin-consent-model'
 
 type Row = ProfileView['rows'][number]
 type Field = ProfileView['settings'][number]
@@ -228,6 +229,9 @@ function Editor({
   const [enabled, setEnabled] = useState(row?.enabled ?? true)
   const [keyState, setKeyState] = useState<'empty' | 'valid' | 'invalid'>('empty')
   const [consent, setConsent] = useState(false)
+  const [proxyCheck, setProxyCheck] = useState<{ address: string; restricted: boolean } | null>(
+    null,
+  )
   const entered = keyState !== 'empty'
   const changed = address !== (row?.address ?? '') || model !== (row?.model ?? '')
   const mustEnter = edit.action !== 'edit' || changed || row?.secretState !== 'set'
@@ -236,8 +240,35 @@ function Editor({
   const validModel = validProfileModel(model)
   const targets =
     edit.action === 'secret' || !validModel ? null : profileTargets(edit.template, address, model)
-  const invalidAddress = Boolean(address && validModel && !targets)
-  const canEnter = field ? !field.sync || consent : Boolean(targets)
+  const hasTargets = targets !== null
+  useEffect(() => {
+    if (edit.action === 'secret' || !hasTargets || !address) return
+    const check = window.kettu.pluginProfiles?.checkAddress
+    if (!check) return
+    let active = true
+    const timer = setTimeout(() => {
+      void check(address)
+        .then((res) => {
+          if (active) setProxyCheck({ address, restricted: res.restricted })
+        })
+        .catch(() => {
+          if (active) setProxyCheck({ address, restricted: false })
+        })
+    }, 150)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [edit.action, address, hasTargets])
+  const proxyRestricted = Boolean(
+    edit.action !== 'secret' &&
+    hasTargets &&
+    address &&
+    proxyCheck?.address === address &&
+    proxyCheck.restricted,
+  )
+  const invalidAddress = Boolean(address && validModel && (!targets || proxyRestricted))
+  const canEnter = field ? !field.sync || consent : Boolean(targets && !proxyRestricted)
   const valid =
     canEnter && (!mustEnter || entered) && keyState !== 'invalid' && Boolean(field || label.trim())
   const clearInput = () => {
@@ -338,6 +369,7 @@ function Editor({
                 className={DIALOG_MONO_FIELD}
                 spellCheck={false}
                 autoComplete="off"
+                placeholder="https://api.example.com/v1"
                 maxLength={2048}
                 disabled={busy}
                 aria-invalid={invalidAddress}
@@ -348,7 +380,7 @@ function Editor({
                 }}
               />
               {invalidAddress && <ControlError error={t('plugin.profiles.restricted')} wrap />}
-              {targets && (
+              {targets && !proxyRestricted && (
                 <div className="kettu-sd__hint">
                   {t('plugin.profiles.targets', { auth: edit.template.auth })}
                   {targets.map((url, index) => (
@@ -430,6 +462,8 @@ export default function PluginProfilesDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'readError' | 'saveError'>()
   const [revision, setRevision] = useState(0)
+  const label = usePluginLabel(pluginId)
+  const plugin = view && label(view.title, view.source)
   useEffect(() => {
     let active = true
     void window.kettu.pluginProfiles.read(pluginId).then(
@@ -451,18 +485,25 @@ export default function PluginProfilesDialog({
     setError(failed ? 'saveError' : undefined)
     setRevision((current) => current + 1)
   }
+  // Opened for one change, the window goes with it; opened to manage, it returns to the list.
+  const finish = () => {
+    if (request) onClose()
+    else choose(undefined)
+  }
   const save: Commit = async (change) => {
     if (!view || view.locked || busy) return false
     setBusy(true)
     try {
       setView(await window.kettu.pluginProfiles.save(pluginId, view.version, change))
-      choose(undefined)
+      finish()
       return true
     } catch {
       reload(true)
       return false
     } finally {
       setBusy(false)
+      // Its pages show what is saved here, and nothing else tells them that it changed.
+      pluginPageInvalidated(null, pluginId)
     }
   }
   const screen = resolveSelection(view, selection)
@@ -471,7 +512,7 @@ export default function PluginProfilesDialog({
     if (screen && ('template' in screen || 'field' in screen)) guardMainNavigation(next)
     else next()
   }
-  const cancel = () => leave(() => choose(undefined))
+  const cancel = () => leave(finish)
   const content = () => {
     if (screen) {
       if ('template' in screen || 'field' in screen) {
@@ -548,15 +589,18 @@ export default function PluginProfilesDialog({
         <SettingsDialogHeader
           title={screen ? t(`plugin.profiles.${screen.action}`) : t('plugin.profiles.title')}
         >
-          {view && (
+          {plugin && (
             <span className="block max-h-20 overflow-y-auto wrap-anywhere">
-              <bdi>{view.title}</bdi> · <bdi>{pluginSourceLabel(view.source)}</bdi>
-              {screen && selection && selection.action !== 'secret' && (
-                <>
-                  {' '}
-                  · <bdi>{selection.template}</bdi>
-                </>
-              )}
+              <bdi>{plugin.name}</bdi> · <bdi>{plugin.source}</bdi>
+              {screen &&
+                selection &&
+                selection.action !== 'secret' &&
+                view.templates.length > 1 && (
+                  <>
+                    {' '}
+                    · <bdi>{selection.template}</bdi>
+                  </>
+                )}
             </span>
           )}
         </SettingsDialogHeader>

@@ -40,8 +40,11 @@ export interface StartedAgentHost {
     events?: readonly string[] | null,
     windowId?: number | null,
   ): void
-  /** The plugin host's port, once that process is ready. */
-  connectPluginHost(port: PortChannel<AgentToPluginHost>): void
+  /**
+   * The plugin host's port, once that process is ready, and the plugin whose script the process
+   * before it hung in.
+   */
+  connectPluginHost(port: PortChannel<AgentToPluginHost>, hungIn?: string): void
   connectComputerLive(
     binding: ComputerLiveBinding,
     port: PortChannel<FromComputerLive>,
@@ -91,6 +94,10 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
+      // yuyu: a development run may treat a local YUYU.API as the real one.
+      ...(!message.isPackaged && process.env.YUYU_API_ADDRESS
+        ? { yuyuApiAddress: process.env.YUYU_API_ADDRESS }
+        : {}),
       platform: message.platform,
       nodeRuntime: message.nodeRuntime,
       fakeAgentPath: message.fakeAgentPath,
@@ -306,6 +313,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.mediaParser.finish(message.id, message.image))
         }
         break
+      case 'plugin-job-prepare-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishPrepare(message.callId, message.result))
+        }
+        break
+      case 'plugin-job-execute-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishExecute(message.callId, message.result))
+        }
+        break
+      case 'plugin-job-download-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishDownload(message.callId, message.result))
+        }
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -399,6 +421,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           }
         }
         break
+      case 'host:storage-prune-bot-work-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          const dispatched = withHost(
+            (h) => void h.pruneArchivedBotWork(message.requestId, message.options),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:storage-prune-bot-work',
+              requestId: message.requestId,
+              ok: false,
+              error: 'Agent host is not ready',
+            })
+          }
+        }
+        break
       case 'host:sync-apply-request':
         if (
           Number.isSafeInteger(message.requestId) &&
@@ -439,6 +476,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:artifact-list-request':
         withHost((h) => h.artifactList(message.requestId))
         break
+      case 'host:bot-file-request':
+        withHost((h) => void h.botFile(message.requestId, message.botId, message.path))
+        break
       case 'host:artifact-import-request':
         withHost((h) => h.artifactImport(message.requestId, message.path, message.project))
         break
@@ -475,6 +515,24 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'device-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
           withCreatedHost((h) => h.deviceResult(message.callId, message.answer))
+        }
+        break
+      case 'host:reconcile-device-leases':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          Array.isArray(message.sessionIds) &&
+          message.sessionIds.every((id) => typeof id === 'string')
+        ) {
+          const dispatched = withHost((h) =>
+            h.reconcileDeviceLeases(message.requestId, message.sessionIds),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:device-leases-reconciled',
+              requestId: message.requestId,
+              endedSessionIds: [],
+            })
+          }
         }
         break
       case 'terminal-result':
@@ -686,8 +744,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     connect: (port, device, events = null, windowId = null) => {
       if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
     },
-    connectPluginHost: (port) => {
-      if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()
+    connectPluginHost: (port, hungIn) => {
+      if (!withCreatedHost((h) => h.connectPluginHost(port, hungIn))) port.close()
     },
     connectComputerLive: (binding, port, gate) => {
       if (!withHost((h) => h.connectComputerLive(binding, port, gate))) {

@@ -1,10 +1,11 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Bot panel Tasks tab:
 /// - Chat filter chips and slot/daily usage bar at the top;
-/// - Forward-flow groups only: Needs you / Running (with handoffs) / Queued / Waiting for computer / Done today;
+/// - Forward-flow groups only: Needs you / Running / Queued / Waiting for computer / Done today, each with the jobs
+///   handed to other Bots after its own;
 /// - Bottom iOS 26 Liquid Glass dock for not-done tasks (1 item direct, 2+ collapsed bar -> native sheet),
 ///   with swipe-to-dismiss and native Toast undo backed by `bots.archiveRequests` / `bots.unarchiveRequests`.
 struct BotTasksView: View {
@@ -25,10 +26,6 @@ struct BotTasksView: View {
     BotTaskSections.build(from: host.requests(forBot: bot.id))
   }
 
-  private var runningHandoffs: [BotHandoffView] {
-    (bot.handoffs ?? []).filter { $0.status == .running }
-  }
-
   private var activeSlots: Int {
     BotRequest.groupedAttempts(host.requests(forBot: bot.id)).rows.count {
       $0.archivedAt == nil && $0.status.holdsSlot
@@ -37,17 +34,19 @@ struct BotTasksView: View {
 
   var body: some View {
     let current = sections
+    let handed = host.handedOut(by: bot)
     let replyWaits = bot.channelReplies ?? []
     let grantAsks = bot.grantAsks ?? []
     let hasActiveOrToday =
-      !current.needsYou.isEmpty || !replyWaits.isEmpty || !grantAsks.isEmpty
-      || !current.running.isEmpty || !runningHandoffs.isEmpty
-      || !current.queued.isEmpty || !current.waitingHost.isEmpty
-      || !current.todayDone.isEmpty
+      !current.needsYou.isEmpty || !replyWaits.isEmpty || !grantAsks.isEmpty || !handed.needsYou.isEmpty
+      || !current.running.isEmpty || !handed.running.isEmpty
+      || !current.queued.isEmpty || !handed.queued.isEmpty
+      || !current.waitingHost.isEmpty || !handed.waitingHost.isEmpty
+      || !current.todayDone.isEmpty || !handed.todayDone.isEmpty
 
     Form {
       // 1. Waiting for you (approvals, channel replies, grant requests, pending deliveries).
-      if !current.needsYou.isEmpty || !replyWaits.isEmpty || !grantAsks.isEmpty {
+      if !current.needsYou.isEmpty || !replyWaits.isEmpty || !grantAsks.isEmpty || !handed.needsYou.isEmpty {
         Section {
           ForEach(grantAsks) { ask in
             grantAskRow(ask)
@@ -56,14 +55,21 @@ struct BotTasksView: View {
             channelReplyWaitRow(wait)
           }
           ForEach(current.needsYou) { req in
-            requestRow(req)
+            if req.isInterruptedWaiting {
+              interruptedRow(req)
+            } else {
+              requestRow(req)
+            }
+          }
+          ForEach(handed.needsYou) { row in
+            handoffRow(row)
           }
         } header: {
           HStack(spacing: 6) {
             Circle().fill(Palette.attDot).frame(width: 6.5, height: 6.5)
             CountedHeader(
               title: Text("Waiting for you"),
-              count: grantAsks.count + replyWaits.count + current.needsYou.count
+              count: grantAsks.count + replyWaits.count + current.needsYou.count + handed.needsYou.count
             )
             .foregroundStyle(Palette.att)
           }
@@ -71,43 +77,50 @@ struct BotTasksView: View {
       }
 
       // 2. Working
-      if !current.running.isEmpty || !runningHandoffs.isEmpty {
+      if !current.running.isEmpty || !handed.running.isEmpty {
         Section {
           ForEach(current.running) { req in
             requestRow(req)
           }
-          ForEach(runningHandoffs) { handoff in
-            handoffRow(handoff)
+          ForEach(handed.running) { row in
+            handoffRow(row)
           }
         } header: {
-          CountedHeader(title: Text("Working"), count: current.running.count + runningHandoffs.count)
+          CountedHeader(title: Text("Working"), count: current.running.count + handed.running.count)
         }
       }
 
       // 3. Queued
-      if !current.queued.isEmpty {
+      if !current.queued.isEmpty || !handed.queued.isEmpty {
         Section {
           ForEach(Array(current.queued.enumerated()), id: \.element.id) { index, req in
             queuedRow(req, isFirst: index == 0)
           }
+          ForEach(handed.queued) { row in
+            handoffRow(row)
+          }
         } header: {
-          CountedHeader(title: Text("Queued"), count: current.queued.count)
+          CountedHeader(title: Text("Queued"), count: current.queued.count + handed.queued.count)
         }
       }
 
       // 4. Waiting for a computer
-      if !current.waitingHost.isEmpty {
+      if !current.waitingHost.isEmpty || !handed.waitingHost.isEmpty {
         Section {
           ForEach(current.waitingHost) { req in
             waitingHostRow(req)
           }
+          ForEach(handed.waitingHost) { row in
+            handoffRow(row)
+          }
         } header: {
-          CountedHeader(title: Text("Waiting for a computer"), count: current.waitingHost.count)
+          CountedHeader(
+            title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
         }
       }
 
       // 5. Today (supports native trailing swipe to dismiss with Toast undo).
-      if !current.todayDone.isEmpty {
+      if !current.todayDone.isEmpty || !handed.todayDone.isEmpty {
         Section {
           ForEach(current.todayDone) { req in
             doneTodayRow(req)
@@ -119,9 +132,12 @@ struct BotTasksView: View {
                 }
               }
           }
+          ForEach(handed.todayDone) { row in
+            handoffRow(row)
+          }
         } header: {
           HStack {
-            CountedHeader(title: Text("Today"), count: current.todayDone.count)
+            CountedHeader(title: Text("Today"), count: current.todayDone.count + handed.todayDone.count)
             Spacer()
             if current.weekCount > 0 {
               Button {
@@ -165,7 +181,8 @@ struct BotTasksView: View {
       // 6. Compact desktop footer (`N today · M working` + `Work record ›`).
       Section {
         HStack {
-          Text("\(max(bot.todayCount, current.todayDone.count)) today · \(activeSlots) working")
+          let today = max(bot.todayCount, current.todayDone.count) + handed.todayDone.count
+          Text("\(today) today · \(activeSlots + handed.running.count) working")
             .font(Typography.scaled(12.5, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
@@ -510,7 +527,7 @@ struct BotTasksView: View {
   }
 
   private func requestRow(_ req: BotRequest) -> some View {
-    let badge = BotV2Labels.requestStatusLabel(req.status)
+    let badge = BotV2Labels.requestStatusLabel(req.status, of: req)
     return Button {
       onNavigate(.task(req.id))
     } label: {
@@ -550,11 +567,15 @@ struct BotTasksView: View {
 
         if let delivery = req.delivery {
           deliveryMiniLine(delivery)
-        } else if let waitTitle = req.waitingTitle, !waitTitle.isEmpty {
-          Text(verbatim: YuyuBrand.toolTitle(waitTitle))
+        } else if let waitTitle = req.shownWaitingTitle {
+          Text(verbatim: waitTitle)
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.att)
             .lineLimit(1)
+        } else if req.isInterruptedWaiting {
+          Text(verbatim: BotV2Labels.interruptedNote)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
         }
       }
       .padding(.vertical, 2)
@@ -597,22 +618,35 @@ struct BotTasksView: View {
     }
   }
 
-  private func handoffRow(_ handoff: BotHandoffView) -> some View {
+  private func handoffRow(_ row: BotHandoffSections.Row) -> some View {
+    let handoff = row.handoff
     let targetBot = host.bot(handoff.toBotId)
-    return HStack(spacing: 10) {
-      DotMatrix(phase: .chase, size: 12, tint: Palette.fox)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: handoff.title.isEmpty ? String(localized: "Handed-off task") : handoff.title)
-          .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Text("Handed to \(targetBot?.name ?? handoff.toBotId) · \(BotV2Labels.relativeTime(handoff.createdAt))")
-          .font(Typography.scaled(12, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3)
+    let time = BotV2Labels.relativeTime(handoff.endedAt ?? handoff.createdAt)
+    return Button {
+      app.open(host.route(toHandedOut: row))
+    } label: {
+      HStack(spacing: 10) {
+        HandedOutMark(status: row.state.status)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(verbatim: handoff.title.isEmpty ? String(localized: "Handed-off task") : handoff.title)
+            .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          Text("Handed to \(targetBot?.name ?? handoff.toBotId) · \(time)")
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+          if row.isCutOff {
+            Text("Interrupted")
+              .font(Typography.scaled(12, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.att)
+          }
+        }
+        Spacer()
       }
-      Spacer()
+      .padding(.vertical, 2)
+      .contentShape(Rectangle())
     }
-    .padding(.vertical, 2)
+    .buttonStyle(.plain)
   }
 
   private func queuedRow(_ req: BotRequest, isFirst: Bool) -> some View {
@@ -650,6 +684,26 @@ struct BotTasksView: View {
         .buttonStyle(.plain)
         .disabled(!online)
       }
+    }
+  }
+
+  private func interruptedRow(_ req: BotRequest) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      requestRow(req)
+      HStack(spacing: 8) {
+        Button {
+          Task { await host.retryPendingBotRequest(req.id) }
+        } label: {
+          Label("Resume", image: .play)
+        }
+        .buttonStyle(.primary(.small))
+
+        Button("Cancel") {
+          Task { await host.cancelBotRequest(req.id) }
+        }
+        .buttonStyle(.quiet(.small))
+      }
+      .disabled(!online)
     }
   }
 
@@ -695,6 +749,30 @@ struct BotTasksView: View {
 }
 
 // MARK: - Shared Status Dot & Chat Title Helpers
+
+/// The mark of the group a job handed to another Bot is in, before its title.
+struct HandedOutMark: View {
+  let status: BotRequestStatus
+
+  var body: some View {
+    Group {
+      switch status {
+      case .waitingUser:
+        Circle().fill(Palette.attDot).frame(width: 7.5, height: 7.5)
+      case .queued:
+        Image(icon: .clock).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+      case .waitingHost:
+        Image(icon: .wifiOff).font(Typography.icon(14)).foregroundStyle(Palette.warning)
+      case .delivered:
+        Image(icon: .check).font(Typography.icon(14, .medium)).foregroundStyle(Palette.success)
+      default:
+        DotMatrix(phase: .chase, size: 12, tint: Palette.fox)
+      }
+    }
+    // The heading above the row says it.
+    .accessibilityHidden(true)
+  }
+}
 
 private struct BotNotDoneStatusDot: View {
   let status: BotRequestStatus
@@ -938,7 +1016,7 @@ struct BotTaskDetailView: View {
   var body: some View {
     Group {
       if let req = request {
-        let badge = BotV2Labels.requestStatusLabel(req.status)
+        let badge = BotV2Labels.requestStatusLabel(req.status, of: req)
         Form {
           Section {
             VStack(alignment: .leading, spacing: 8) {
@@ -959,8 +1037,13 @@ struct BotTaskDetailView: View {
               Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
                 .font(Typography.scaled(18, .semibold, relativeTo: .headline))
                 .foregroundStyle(Palette.ink)
-              if let summary = req.summary, !summary.isEmpty {
+              if let summary = req.shownSummary, !summary.isEmpty {
                 Text(verbatim: summary)
+                  .font(Typography.scaled(14, relativeTo: .subheadline))
+                  .foregroundStyle(Palette.ink2)
+              }
+              if req.isInterruptedWaiting {
+                Text(verbatim: BotV2Labels.interruptedNote)
                   .font(Typography.scaled(14, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink2)
               }
@@ -1025,7 +1108,8 @@ struct BotTaskDetailView: View {
 
   @ViewBuilder
   private func bottomActionBar(_ req: BotRequest) -> some View {
-    let showNotDoneRetry = req.status == .failed || req.status == .approvalTimeout
+    let interrupted = req.isInterruptedWaiting && req.archivedAt == nil
+    let showNotDoneRetry = interrupted || req.status == .failed || req.status == .approvalTimeout
     let targetHost: HostModel? =
       req.sessionId != nil
       ? (req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil))
@@ -1046,8 +1130,13 @@ struct BotTaskDetailView: View {
           Button {
             Task { await host.retryPendingBotRequest(req.id) }
           } label: {
-            Label(req.status == .approvalTimeout ? "Restart" : "Try again", image: .refresh)
-              .frame(maxWidth: .infinity)
+            if interrupted {
+              Label("Resume", image: .play)
+                .frame(maxWidth: .infinity)
+            } else {
+              Label(req.status == .approvalTimeout ? "Restart" : "Try again", image: .refresh)
+                .frame(maxWidth: .infinity)
+            }
           }
           .buttonStyle(.card(.primary))
           .disabled(!online || busyAction)
@@ -1354,7 +1443,7 @@ private struct BotTaskErrorCard: View {
   @State private var copyResetTask: Task<Void, Never>?
 
   private var rawError: String {
-    (request.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    (request.shownError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private var isTimeout: Bool {

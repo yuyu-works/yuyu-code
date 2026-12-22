@@ -94,11 +94,56 @@ class HarmonyCacheFiles implements CacheFileOps {
 }
 
 let cache: DeviceCache | undefined;
-let cacheRoot: string = '';
+let baseCacheRoot: string = '';
+let activeCacheScope: string = 'official';
 
-export function initializeDeviceCache(cacheDir: string): void {
-  cacheRoot = cacheDir;
-  cache = new DeviceCache(join(cacheDir, 'host-cache'), new HarmonyCacheFiles());
+function normalizeCacheScope(scopeKey: string): string {
+  const clean = scopeKey.trim();
+  if (clean.length === 0 || clean === 'official') {
+    return 'official';
+  }
+  return clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function scopedCacheRoot(): string {
+  if (baseCacheRoot.length === 0) {
+    return '';
+  }
+  if (activeCacheScope === 'official') {
+    return baseCacheRoot;
+  }
+  return join(join(baseCacheRoot, 'instances'), activeCacheScope);
+}
+
+export function initializeDeviceCache(cacheDir: string, scopeKey: string = 'official'): void {
+  baseCacheRoot = cacheDir;
+  activeCacheScope = normalizeCacheScope(scopeKey);
+  cache = new DeviceCache(join(scopedCacheRoot(), 'host-cache'), new HarmonyCacheFiles());
+}
+
+/** Switches the active cache root to a different server instance without touching other instances' files. */
+export function setDeviceCacheScope(scopeKey: string): void {
+  const nextScope = normalizeCacheScope(scopeKey);
+  if (nextScope === activeCacheScope && cache !== undefined) {
+    return;
+  }
+  cache?.flush();
+  activeCacheScope = nextScope;
+  if (baseCacheRoot.length > 0) {
+    cache = new DeviceCache(join(scopedCacheRoot(), 'host-cache'), new HarmonyCacheFiles());
+  }
+}
+
+export function currentDeviceCacheScope(): string {
+  return activeCacheScope;
+}
+
+export function purgeInstanceCache(scopeKey: string): void {
+  const normalized = normalizeCacheScope(scopeKey);
+  if (baseCacheRoot.length === 0 || normalized === 'official') {
+    return;
+  }
+  removeFolder(join(join(baseCacheRoot, 'instances'), normalized));
 }
 
 export function deviceCache(): DeviceCache | undefined {
@@ -108,19 +153,23 @@ export function deviceCache(): DeviceCache | undefined {
 // Future artifact-file and link-icon disk caches (Kettu for iOS ArtifactCache / SiteIcons); the
 // Storage screen measures and clears these roots even before the caches themselves land.
 export function artifactCacheRoot(): string {
-  return join(cacheRoot, 'artifact-files');
+  const root = scopedCacheRoot();
+  return root.length > 0 ? join(root, 'artifact-files') : '';
 }
 
 export function linkIconCacheRoot(): string {
-  return join(cacheRoot, 'link-icons');
+  const root = scopedCacheRoot();
+  return root.length > 0 ? join(root, 'link-icons') : '';
 }
 
 export function accountAvatarCacheRoot(): string {
-  return cacheRoot.length > 0 ? join(cacheRoot, 'account-avatars') : '';
+  const root = scopedCacheRoot();
+  return root.length > 0 ? join(root, 'account-avatars') : '';
 }
 
 export function botAvatarCacheRoot(): string {
-  return cacheRoot.length > 0 ? join(cacheRoot, 'bot-avatars') : '';
+  const root = scopedCacheRoot();
+  return root.length > 0 ? join(root, 'bot-avatars') : '';
 }
 
 // Measures a folder that may not exist yet.

@@ -6,13 +6,18 @@ import { chmod, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   isValidInstanceId,
+  MAX_COMPANY_SERVERS,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseClientVersion,
+  parseCompanyRecoveryKey,
   parseInstanceEndpoints,
   parseInstanceIdentityProviders,
   parseManagedDevicePolicy,
   parsePolicyDocument,
+  parseReceiptSigningKey,
+  parseReceiptVerifyKeyList,
+  withinServerLimit,
   type CertificateTrustRecord,
   type ManagedDevicePolicy,
   type NormalizeOriginOptions,
@@ -183,6 +188,30 @@ function parseSavedInstance(
     warn(`Dropped saved instance (${raw.id}) with invalid policy document`)
     return null
   }
+  const receiptPk = raw.receiptPk === undefined ? undefined : parseReceiptSigningKey(raw.receiptPk)
+  if (raw.receiptPk !== undefined && !receiptPk) {
+    warn(`Dropped saved instance (${raw.id}) with invalid receiptPk`)
+    return null
+  }
+  const receiptVerifyKeys =
+    raw.receiptVerifyKeys === undefined
+      ? undefined
+      : parseReceiptVerifyKeyList(raw.receiptVerifyKeys)
+  if (raw.receiptVerifyKeys !== undefined && !receiptVerifyKeys) {
+    warn(`Dropped saved instance (${raw.id}) with invalid receiptVerifyKeys`)
+    return null
+  }
+  const companyRecoveryKey =
+    raw.companyRecoveryKey === undefined
+      ? undefined
+      : parseCompanyRecoveryKey(raw.companyRecoveryKey)
+  if (
+    raw.companyRecoveryKey !== undefined &&
+    (!companyRecoveryKey || raw.mode !== 'self-hosted' || raw.recovery !== 'company-optional')
+  ) {
+    warn(`Dropped saved instance (${raw.id}) with invalid companyRecoveryKey`)
+    return null
+  }
   return {
     id: raw.id,
     storageKey: raw.storageKey,
@@ -195,6 +224,9 @@ function parseSavedInstance(
     identityProviders: parsedProviders.providers,
     endpoints: parsedEndpoints.endpoints,
     modules: raw.modules.filter((m): m is string => typeof m === 'string'),
+    ...(receiptPk ? { receiptPk } : {}),
+    ...(receiptVerifyKeys ? { receiptVerifyKeys } : {}),
+    ...(companyRecoveryKey ? { companyRecoveryKey } : {}),
     certificate,
     policy,
     lastPolicyVersion:
@@ -224,9 +256,13 @@ export async function readInstanceRegistry(
         ? read.value.activeInstanceId
         : OFFICIAL_INSTANCE_ID
     if (rawInstances) {
-      const instances = rawInstances
+      const saved = rawInstances
         .map((item) => parseSavedInstance(item, originOptions, warn))
         .filter((item): item is SavedInstanceRecord => item !== null)
+      const instances = withinServerLimit(saved, activeInstanceId)
+      if (instances.length < saved.length) {
+        warn(`Dropped ${saved.length - instances.length} saved instances beyond the limit`)
+      }
       return { version: REGISTRY_VERSION, activeInstanceId, instances }
     }
   }
@@ -239,6 +275,9 @@ export async function writeInstanceRegistry(
   userDataPath: string,
   registry: InstanceRegistryFile,
 ): Promise<void> {
+  if (registry.instances.length > MAX_COMPANY_SERVERS) {
+    throw new Error(`Refusing to store more than ${MAX_COMPANY_SERVERS} company servers`)
+  }
   await ensurePrivateDir(instancesRootDir(userDataPath))
   const path = registryFilePath(userDataPath)
   await writeFileAtomic(path, `${JSON.stringify(registry, null, 2)}\n`, FILE_MODE)

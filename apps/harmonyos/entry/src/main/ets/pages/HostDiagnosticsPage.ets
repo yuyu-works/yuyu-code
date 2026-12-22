@@ -11,8 +11,11 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsSection } from '../components/HostDiagnosticsSection';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 @Component
@@ -50,8 +53,8 @@ export struct HostDiagnosticsPage {
     this.saving = true;
     try {
       await this.store.updateHostSettingsPatch(this.hostId, { proxy: { mode, url: this.proxyUrlDraft.trim() } });
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
     } finally {
       this.saving = false;
     }
@@ -65,20 +68,8 @@ export struct HostDiagnosticsPage {
         proxy: { mode: 'custom', url: this.proxyUrlDraft.trim() },
       });
       showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
-    } catch {
-      // Ignore error.
-    } finally {
-      this.saving = false;
-    }
-  }
-
-  private async setMcpEnabled(enabled: boolean): Promise<void> {
-    if (this.saving) return;
-    this.saving = true;
-    try {
-      await this.store.updateHostSettingsPatch(this.hostId, { mcp: { enabled } });
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
     } finally {
       this.saving = false;
     }
@@ -91,8 +82,8 @@ export struct HostDiagnosticsPage {
       await this.store.removeAllHostSessions(this.hostId);
       this.confirmRemoveSessions = false;
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
     } finally {
       this.saving = false;
     }
@@ -193,13 +184,15 @@ export struct HostDiagnosticsPage {
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.mcp.enabled })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== this.settings()!.mcp.enabled) {
-                      void this.setMcpEnabled(isOn);
-                    }
-                  });
+                HostSwitch({
+                  on: this.settings()!.mcp.enabled,
+                  palette: this.palette,
+                  language: this.strings.language,
+                  current: (): boolean => this.settings()!.mcp.enabled,
+                  change: async (isOn: boolean): Promise<void> => {
+                    await this.store.updateHostSettingsPatch(this.hostId, { mcp: { enabled: isOn } });
+                  },
+                });
               }
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .borderRadius(14)

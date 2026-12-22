@@ -14,7 +14,7 @@ import {
 } from '@shared/remote/push'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { DeviceStore } from './devices'
-import { DeviceNotifications, parseAttention } from './notifications'
+import { DeviceNotifications, parseAttention, parseHostActivity } from './notifications'
 
 it('keeps a valid template but ignores malformed parameters without losing the legacy body', () => {
   const attention = { kind: 'permission', sessionId: 's1', title: 'Chat', body: 'Asks: Ready?' }
@@ -29,6 +29,29 @@ it('keeps a valid template but ignores malformed parameters without losing the l
   })
   expect(parsed?.bodyTemplate).toBeUndefined()
   expect(parsed?.body).toBe(attention.body)
+})
+
+it('keeps the templates of an activity, one inside another too, unless they are malformed', () => {
+  const failed = (bodyTemplate: unknown) => {
+    const row = { sessionId: 's1', agentId: 'codex', title: 'Chat', endedAt: 1, body: 'Failed' }
+    const snapshot = { ...EMPTY_ACTIVITY, error: [{ ...row, bodyTemplate }] }
+    return parseHostActivity(snapshot)!.error[0]!
+  }
+  const detail = (value: unknown) => ({
+    key: 'joined.detail',
+    params: { title: { key: 'notice.stopped.title', params: { agent: 'Codex' } }, detail: value },
+  })
+  const known = detail({ key: 'notice.stopped.code', params: { code: 1 } })
+  expect(failed(known).bodyTemplate).toEqual(known)
+  for (const bad of [
+    detail({ key: 'claude.mode.plan.name' }),
+    detail({ key: 'notice.stopped.code', params: { code: [1] } }),
+    detail(null),
+    detail(detail(detail(detail('deep')))),
+  ]) {
+    expect(failed(bad), JSON.stringify(bad)).toMatchObject({ body: 'Failed' })
+    expect(failed(bad).bodyTemplate, JSON.stringify(bad)).toBeUndefined()
+  }
 })
 
 const APNS_TOKEN = 'a1'.repeat(32)
@@ -306,6 +329,105 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
       update: NEW_UPDATE_TOKEN,
       version: LIVE_ACTIVITY_V2,
     })
+    env.notifications.stop()
+  })
+
+  it('parses, seals, and privacy-filters Personal Agent deliverable fields on turn-ended push alerts', async () => {
+    const parsed = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      agentId: 'claude-code',
+      title: 'My Assistant finished',
+      body: 'Produced 2 deliverables',
+      botId: 'bot-aabbcc112233',
+      botName: 'My Assistant',
+      requestId: 'req-408',
+      deliverableCount: 2,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+        hostId: 'host-office',
+      },
+    })
+    expect(parsed).toMatchObject({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      botId: 'bot-aabbcc112233',
+      botName: 'My Assistant',
+      requestId: 'req-408',
+      deliverableCount: 2,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+        hostId: 'host-office',
+      },
+    })
+
+    // Malformed optional deliverable fields are ignored without dropping the turn-ended notice.
+    const malformed = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      title: 'Done',
+      body: 'Finished',
+      botId: 'not-a-bot',
+      deliverableCount: -5,
+      primaryDeliverable: { kind: 'code_change', title: 'Bad kind' },
+    })
+    expect(malformed).toMatchObject({ kind: 'turn-ended', sessionId: 'bot-main-1' })
+    expect(malformed?.botId).toBeUndefined()
+    expect(malformed?.deliverableCount).toBeUndefined()
+    expect(malformed?.primaryDeliverable).toBeUndefined()
+
+    // The computer is an ID, or null for this one. Anything else leaves it untold, as older hosts do.
+    const report = { kind: 'artifact', title: 'Report', artifactId: 'art_1' }
+    const told = (where: object): unknown =>
+      parseAttention({ ...parsed, primaryDeliverable: { ...report, ...where } })?.primaryDeliverable
+    expect(told({ hostId: null })).toEqual({ ...report, hostId: null })
+    for (const where of [{}, { hostId: '' }, { hostId: 7 }, { hostId: 'h'.repeat(201) }]) {
+      expect(told(where)).toEqual(report)
+    }
+
+    // Full end-to-end sealing with details=true carries all aggregated fields; details=false strips them.
+    const delivered: PushContent[] = []
+    let env: Awaited<ReturnType<typeof setup>> | null = null
+    env = await setup(async (_input, init) => {
+      const { content } = await decodeActivity(init!.body as string, env!.deviceKey)
+      delivered.push(content)
+      return Response.json({ ok: true }, { status: 200 })
+    })
+
+    await env.notifications.update(env.paired.id, {
+      target: { apns: { token: APNS_TOKEN, environment: 'production' } },
+      choices: { onlyAway: false, details: true, turnEnded: true },
+    })
+    env.notifications.attention(parsed!)
+    await expect.poll(() => delivered.length).toBe(1)
+    expect(delivered[0]).toMatchObject({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      botId: 'bot-aabbcc112233',
+      botName: 'My Assistant',
+      requestId: 'req-408',
+      deliverableCount: 2,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+        hostId: 'host-office',
+      },
+    })
+
+    await env.notifications.update(env.paired.id, {
+      choices: { details: false },
+    })
+    env.notifications.attention({ ...parsed!, sessionId: 'bot-main-2' })
+    await expect.poll(() => delivered.length).toBe(2)
+    expect(delivered[1]).toMatchObject({ kind: 'turn-ended', sessionId: 'bot-main-2' })
+    expect(delivered[1]).not.toHaveProperty('botName')
+    expect(delivered[1]).not.toHaveProperty('deliverableCount')
+    expect(delivered[1]).not.toHaveProperty('primaryDeliverable')
     env.notifications.stop()
   })
 })

@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import android.net.Uri
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -562,9 +561,7 @@ internal fun OverviewPanoramaView(
             url = url,
             onConfirm = {
                 pendingPrUrl = null
-                runCatching {
-                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                }
+                openExternalUrl(context, url, inAppTab = true)
             },
             onDismiss = { pendingPrUrl = null },
         )

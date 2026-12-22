@@ -394,16 +394,8 @@ export async function querySshAudit(
   return parseSshAuditRecords(await rpc('sshVault.queryAudit', params as Object));
 }
 
-export async function exportSshAuditJsonl(
-  rpc: SshVaultRpcCaller,
-  query?: SshAuditQuery,
-): Promise<string> {
-  const q: WireObject = {};
-  if (query?.search !== undefined && query.search.trim().length > 0) q.search = query.search.trim();
-  if (query?.action !== undefined && query.action.length > 0) q.action = query.action;
-  if (query?.serverId !== undefined && query.serverId.length > 0) q.serverId = query.serverId;
-  const params: WireObject = { query: q };
-  const res = await rpc('sshVault.exportAudit', params as Object);
+export async function exportSshAuditJsonl(rpc: SshVaultRpcCaller): Promise<string> {
+  const res = await rpc('sshVault.exportAudit', null);
   if (typeof res === 'string') return res;
   const o = obj(res);
   return str(o?.jsonl) || str(o?.text) || str(o?.data);

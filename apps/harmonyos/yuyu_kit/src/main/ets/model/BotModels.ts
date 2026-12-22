@@ -4,11 +4,19 @@
 
 import type { BotLimits } from './BotLimits';
 import type { SessionSummary } from './DomainModels';
+import { hostMessageText } from '../yuyu/HostMessage';
+import type { HostMessage } from '../yuyu/HostMessage';
 import {
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
   minBotGrantLevel,
 } from './BotModelsV2';
+import type {
+  BotDeliverable,
+  BotReassignRef,
+  BotRoutingMode,
+  BotRoutingProfile,
+} from './PersonalAgentModels';
 import type {
   BotAuthorizedFolder,
   BotChannelConnectionSpec,
@@ -243,7 +251,29 @@ export interface BotAvatarCrop {
   scale: number;
 }
 
-export type BotAvatarKind = 'preset' | 'monogram' | 'image';
+export type BotAvatarKind = 'preset' | 'monogram' | 'image' | 'pack';
+
+export type BotAvatarPackMode = 'tinted' | 'fullBleed';
+
+/** The picture a pack drew for each state, where it drew one. */
+export interface BotAvatarStateFiles {
+  idle?: string;
+  working?: string;
+  needs?: string;
+  paused?: string;
+  done?: string;
+}
+
+/** What a Bot keeps of a character from an avatar pack. Its main picture is the avatar's `file`. */
+export interface BotAvatarPack {
+  packId: string;
+  avatarId: string;
+  mode: BotAvatarPackMode;
+  stateFiles?: BotAvatarStateFiles;
+  /** The desktop app's moving version, kept so that it goes back as it came. */
+  rigFile?: string;
+  rigAssets?: string[];
+}
 
 export interface BotAvatar {
   kind: BotAvatarKind;
@@ -258,6 +288,22 @@ export interface BotAvatar {
   text?: string;
   file?: string;
   crop?: BotAvatarCrop;
+  pack?: BotAvatarPack;
+}
+
+/** Whether the avatar is a picture kept on the Bot's computer. */
+export function isPictureAvatar(avatar: BotAvatar): boolean {
+  return avatar.kind === 'image' || avatar.kind === 'pack';
+}
+
+/** The picture a pack avatar shows for a status, as on the desktop: its own, or else the main one. */
+export function botPackPicture(avatar: BotAvatar, status: BotStatus | ''): string {
+  const files = avatar.pack?.stateFiles;
+  let own = files?.idle;
+  if (status === 'running') own = files?.working;
+  if (status === 'needs_you') own = files?.needs;
+  if (status === 'paused') own = files?.paused;
+  return own ?? avatar.file ?? '';
 }
 
 export function defaultBotAvatar(): BotAvatar {
@@ -357,6 +403,7 @@ export interface BotChannelTestResult {
   ok: boolean;
   label?: string;
   error?: string;
+  errorMessage?: HostMessage;
   conflict?: boolean;
 }
 
@@ -450,6 +497,7 @@ export interface BotView {
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
+  routing?: BotRoutingProfile;
   roleChangedAt?: number;
   createdBy?: BotCreatedBy;
   lastWorkAt?: number;
@@ -494,6 +542,7 @@ export interface BotDraft {
   roleMarkdown?: string;
   createdBy?: BotCreatedBy;
   chatLevel?: BotGrantLevel;
+  routing?: BotRoutingProfile;
 }
 
 export interface BotChanges {
@@ -520,6 +569,8 @@ export interface BotChanges {
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
+  routing?: BotRoutingProfile | null;
+  clearRouting?: boolean;
 }
 
 export interface BotHostProject {
@@ -571,12 +622,25 @@ export interface BotWorkspaceList {
   entries: BotWorkspaceEntry[];
 }
 
+export interface BotWorkspaceMediaFile {
+  name: string;
+  kind: 'image' | 'video' | 'audio' | 'document' | 'other';
+  mimeType: string;
+  size: number;
+  width?: number;
+  height?: number;
+  mtimeMs?: number;
+  version?: string;
+}
+
 export interface BotWorkspaceFileContent {
   path: string;
   content: string;
   truncated: boolean;
   size: number;
   binary: boolean;
+  workspacePath?: string;
+  mediaFile?: BotWorkspaceMediaFile;
 }
 
 export type BotRequestStatus =
@@ -654,6 +718,7 @@ export interface BotRequest {
   status: BotRequestStatus;
   summary?: string;
   error?: string;
+  errorMessage?: HostMessage;
   dedupKey?: string;
   createdAt: number;
   updatedAt: number;
@@ -677,13 +742,25 @@ export interface BotRequest {
   queueAt?: number;
   inPlace?: boolean;
   waitingTitle?: string;
+  /** Beside a title only. */
+  waitingTitleMessage?: HostMessage;
   escalatedEntryId?: string;
   escalatedSessionId?: string;
   delivery?: BotDelivery;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  deliverables?: BotDeliverable[];
+  routingReason?: string;
 }
 
 export function botRequestQueueOrderKey(req: BotRequest): number {
   return req.queueAt ?? req.createdAt;
+}
+
+/** What a job says of itself. That it waits for its computer comes without a message, so it is worded here. */
+export function botRequestSummary(req: BotRequest, shown: string): string | undefined {
+  if (req.status !== 'waiting_host' || req.targetHostName.length === 0) return req.summary;
+  return hostMessageText({ key: 'bot.work.waitsForHost', params: { host: req.targetHostName } }, shown) ?? req.summary;
 }
 
 export function botRequestGroupTaskId(req: BotRequest): string {
@@ -706,6 +783,10 @@ export interface BotList {
   bots: BotView[];
   requests: BotRequest[];
   channels: BotChannelView[];
+  personalBotId?: string | null;
+  routingMode?: BotRoutingMode;
+  /** The Bots by ID in the order the host keeps, empty until one is set. A host that keeps none sends none. */
+  order?: string[];
 }
 
 export interface BotSendMainResult {
@@ -768,6 +849,16 @@ export interface BotHandoffEntry {
   title?: string;
   endedAt?: number;
   after?: string;
+  handoffId?: string;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  deliverables?: BotDeliverable[];
+  routingReason?: string;
+  targetHostId?: string | null;
+  targetHostName?: string;
+  projectPath?: string;
+  projectName?: string;
+  workspace?: boolean;
 }
 
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit';

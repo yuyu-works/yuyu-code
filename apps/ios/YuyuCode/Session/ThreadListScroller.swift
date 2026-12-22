@@ -358,30 +358,28 @@ final class ThreadListScroller {
     guard let probe = containerProbeView, let window = probe.window else {
       return nil
     }
+    // Only the probe's own page: during a push the page below is still in the window, and its list
+    // may be the only one there while the thread is on its way.
+    guard let page = page(of: probe) else { return nil }
     let probeFrame = probe.convert(probe.bounds, to: window)
-    let localRoot = searchRoot(for: probe, in: window)
-    if let matched = findMatchingCollectionView(in: localRoot, window: window, probeFrame: probeFrame) {
-      self.collectionView = matched
-      return matched
+    guard let matched = findMatchingCollectionView(in: page, window: window, probeFrame: probeFrame) else {
+      return nil
     }
-    if localRoot !== window,
-      let matched = findMatchingCollectionView(in: window, window: window, probeFrame: probeFrame)
-    {
-      self.collectionView = matched
-      return matched
-    }
-    return nil
+    self.collectionView = matched
+    return matched
   }
 
-  private func searchRoot(for probe: UIView, in window: UIWindow) -> UIView {
-    var current = probe.superview
-    while let view = current {
-      if view.next is UIViewController {
-        return view
+  /// Follows the responders, not the superviews: once a page has appeared, SwiftUI keeps a responder
+  /// of its own between the page's view and its controller.
+  private func page(of probe: UIView) -> UIView? {
+    var responder = probe.next
+    while let current = responder {
+      if let controller = current as? UIViewController {
+        return controller.viewIfLoaded
       }
-      current = view.superview
+      responder = current.next
     }
-    return window
+    return nil
   }
 
   private func findMatchingCollectionView(

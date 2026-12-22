@@ -539,6 +539,7 @@
           "agentId": "claude-code", "model": "claude-opus-4-7",
           "scope": ["level": "edit", "web": true], "worktree": false, "branch": "fix/reconnect-race",
           "sessionId": "sess-work-001", "status": "waiting_user",
+          "waitingUserSince": .double(now - 20_000),
           "summary": "Edit src/remote-host/direct.ts", "error": .null, "dedupKey": .null,
           "createdAt": .double(now - 300_000), "updatedAt": .double(now - 20_000),
           "startedAt": .double(now - 280_000), "endedAt": .null, "archivedAt": .null,

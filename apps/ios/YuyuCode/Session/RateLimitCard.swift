@@ -4,18 +4,12 @@ import YuyuKit
 /// Unified rate-limit card shown above the composer when the session's active agent/model window
 /// is exhausted (`g3-session/limit.html` and `limit-reset.html`): red ring, window & account reset
 /// time, scheduled auto-continue line with `Don't continue` (`sessions.cancelContinue`), `Use a reset…`
-/// with confirmation alert (`agents.spendReset`), `Switch agent`, and `View usage`.
+/// with confirmation alert (`agents.spendReset`), `Retry with` a same-model account that has quota
+/// left, `Switch agent`, and `View usage`.
 struct RateLimitCard: View {
-  struct Resolved: Equatable {
-    let window: String
-    let label: String
-    let account: String
-    let resetsAt: Double?
-  }
-
   let model: SessionModel
   let session: SessionView
-  let resolved: Resolved
+  let resolved: SessionLimitNotice
 
   @Environment(AppModel.self) private var app
   @State private var continuesAt: Double?
@@ -25,35 +19,19 @@ struct RateLimitCard: View {
   @State private var spendRequestId = UUID()
   @State private var spendError: String?
 
-  /// Resolves the exhausted plan window holding back this session's current model, checking live
-  /// `PlanLimit` readings first and falling back to `summary.lastTurn.limit`.
+  /// The used-up plan window holding back this session's current model, unless a custom provider
+  /// runs it or another agent is about to take over.
   @MainActor
-  static func resolve(_ model: SessionModel, _ session: SessionView) -> Resolved? {
-    guard model.switchingTo == nil, model.effectiveProvider == nil, session.origin != .subagent,
-      session.origin != .botWork
-    else { return nil }
-    let now = Date.now.timeIntervalSince1970 * 1000
+  static func resolve(_ model: SessionModel, _ session: SessionView) -> SessionLimitNotice? {
+    guard model.switchingTo == nil, model.effectiveProvider == nil else { return nil }
     let agent = model.host.agents.first { $0.id == session.agentId }
-    if let live = LimitReachedNotice.limit(model, session) {
-      let account = agent?.account?.label ?? model.host.agentName(session.agentId)
-      return Resolved(
-        window: live.window,
-        label: live.label,
-        account: account,
-        resetsAt: live.resetsAt.flatMap { $0 > now ? $0 : nil })
-    }
-    if let lastTurn = model.summary?.lastTurn, lastTurn.reason == .limit, let turnLimit = lastTurn.limit {
-      if let resetsAt = turnLimit.resetsAt, resetsAt <= now { return nil }
-      let account =
-        agent?.account?.label
-        ?? (turnLimit.account.isEmpty ? model.host.agentName(session.agentId) : turnLimit.account)
-      return Resolved(
-        window: turnLimit.window,
-        label: turnLimit.label,
-        account: account,
-        resetsAt: turnLimit.resetsAt)
-    }
-    return nil
+    return SessionLimitNotice.resolve(
+      status: session.status, waitingBackground: session.isWaitingBackground, origin: session.origin,
+      model: model.config.first { $0.category == .model && !$0.isBoolean }
+        ?? ConfigOption.modelOption(nil, value: model.summary?.model),
+      limits: agent.map(model.host.planLimits) ?? [], lastTurn: model.summary?.lastTurn,
+      accountLabel: agent?.account?.label, agentName: model.host.agentName(session.agentId),
+      now: Date.now.timeIntervalSince1970 * 1000)
   }
 
   private var agent: AgentStatus? {
@@ -92,50 +70,56 @@ struct RateLimitCard: View {
     TimelineView(.periodic(from: .now, by: 30)) { context in
       let now = context.date.timeIntervalSince1970 * 1000
       let activeContinue = continuesAt.flatMap { $0 > now ? $0 : nil }
+      let backup = model.limitBackup
       let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-      HStack(alignment: .top, spacing: 11) {
-        Circle()
-          .strokeBorder(Palette.limitBad, lineWidth: 3)
-          .frame(width: 22, height: 22)
-          .padding(.top, 2)
-          .accessibilityHidden(true)
+      // What does not fit above the composer scrolls, so that large text or the keyboard never
+      // pushes the composer off the screen.
+      MenuAdaptiveScroll {
+        HStack(alignment: .top, spacing: 11) {
+          Circle()
+            .strokeBorder(Palette.limitBad, lineWidth: 3)
+            .frame(width: 22, height: 22)
+            .padding(.top, 2)
+            .accessibilityHidden(true)
 
-        VStack(alignment: .leading, spacing: 0) {
-          Text("\(windowTitle) limit reached")
-            .font(Typography.scaled(15, .semibold, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
+          VStack(alignment: .leading, spacing: 0) {
+            Text("\(windowTitle) limit reached")
+              .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
 
-          Text(verbatim: subtitle(now: now))
-            .font(Typography.scaled(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink3)
-            .padding(.top, 1)
+            Text(verbatim: subtitle(now: now))
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+              .padding(.top, 1)
 
-          if let activeContinue {
-            HStack(spacing: 5) {
-              Image(icon: .clock)
-                .font(Typography.icon(13))
-                .foregroundStyle(Palette.ink2)
-              Text("Continues \(UsageFormat.reset(activeContinue)) · \(windowLower)")
-                .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink2)
-                .lineLimit(1)
+            if let activeContinue {
+              HStack(spacing: 5) {
+                Image(icon: .clock)
+                  .font(Typography.icon(13))
+                  .foregroundStyle(Palette.ink2)
+                Text("Continues \(UsageFormat.reset(activeContinue)) · \(windowLower)")
+                  .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink2)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              .padding(.top, 7)
             }
-            .padding(.top, 7)
+
+            guidanceText(backup)
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 6)
+
+            actionRows(hasAutoContinue: activeContinue != nil, backup: backup)
+              .padding(.top, 10)
           }
-
-          guidanceText
-            .font(Typography.scaled(13.5, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink2)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 6)
-
-          actionRows(hasAutoContinue: activeContinue != nil)
-            .padding(.top, 10)
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
       }
-      .padding(14)
       .background(Palette.raised, in: shape)
+      .clipShape(shape)
       .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
       .padding(.horizontal, 10)
       .padding(.bottom, 8)
@@ -167,22 +151,45 @@ struct RateLimitCard: View {
     return parts.joined(separator: " · ")
   }
 
-  private var guidanceText: Text {
+  /// Whether another agent on the computer can take the session over.
+  private var hasOtherAgent: Bool {
+    model.host.agents.menuAgents.contains { $0.id != session.agentId }
+  }
+
+  /// What the buttons do and when: "Retry with" runs the stopped turn now, while an agent chosen with
+  /// Switch agent waits for the next message.
+  private func guidanceText(_ backup: LimitBackupAccount?) -> Text {
+    if let backup {
+      if let left = backup.remainingPercent {
+        return Text(
+          "Same-model account \(backup.name) is ready (\(left)% left) and can retry now. Another agent takes over from your next message.",
+          tableName: "Yuyu")
+      }
+      return Text(
+        "Same-model account \(backup.name) is ready and can retry now. Another agent takes over from your next message.",
+        tableName: "Yuyu")
+    }
+    if !hasOtherAgent {
+      return Text("Wait for the limit to reset, or view usage across your accounts.", tableName: "Yuyu")
+    }
     if let resets, resets.spendable {
       if resets.count == 1 {
-        return Text("You hold 1 reset, or another agent can carry on in this session.")
+        return Text(
+          "You hold 1 reset, or another agent can carry on in this session from your next message.", tableName: "Yuyu")
       }
-      return Text("You hold \(resets.count) resets, or another agent can carry on in this session.")
+      return Text(
+        "You hold \(resets.count) resets, or another agent can carry on in this session from your next message.",
+        tableName: "Yuyu")
     }
-    return Text("Another agent can carry on in this session.")
+    return Text("Another agent can carry on in this session from your next message.", tableName: "Yuyu")
   }
 
   @ViewBuilder
-  private func actionRows(hasAutoContinue: Bool) -> some View {
+  private func actionRows(hasAutoContinue: Bool, backup: LimitBackupAccount?) -> some View {
     let canReset = resets?.spendable == true && soonestCredit != nil
     let connected = model.host.state.isConnected
     VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
+      WrapLayout(spacing: 8, lineSpacing: 8) {
         if canReset {
           Button {
             spendRequestId = UUID()
@@ -196,10 +203,26 @@ struct RateLimitCard: View {
               } icon: {
                 Image(icon: .refresh)
               }
+              .wrapsLargeText()
             }
           }
           .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
           .disabled(spendingReset || !connected)
+        }
+
+        if let backup {
+          Button {
+            model.retry(switchingTo: backup.agentId, options: backup.options, official: true)
+          } label: {
+            Label {
+              Text("Retry with \(backup.name)")
+            } icon: {
+              Image(icon: .refresh)
+            }
+            .wrapsLargeText()
+          }
+          .buttonStyle(.asking(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small)))
+          .disabled(model.retrying || !connected)
         }
 
         Button {
@@ -210,9 +233,10 @@ struct RateLimitCard: View {
           } icon: {
             Image(icon: .swap)
           }
+          .wrapsLargeText()
         }
-        .buttonStyle(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small))
-        .disabled(!connected)
+        .buttonStyle(YuyuButtonStyle(kind: canReset || backup != nil ? .secondary : .primary, size: .small))
+        .disabled(model.retrying || !connected || !hasOtherAgent)
 
         if !canReset && !hasAutoContinue {
           Button {
@@ -223,13 +247,14 @@ struct RateLimitCard: View {
             } icon: {
               Image(icon: .usage)
             }
+            .wrapsLargeText()
           }
           .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
         }
       }
 
       if canReset || hasAutoContinue {
-        HStack(spacing: 8) {
+        WrapLayout(spacing: 8, lineSpacing: 8) {
           if hasAutoContinue {
             Button {
               cancelAutoContinue()
@@ -237,7 +262,7 @@ struct RateLimitCard: View {
               if cancellingContinue {
                 ProgressView().controlSize(.mini)
               } else {
-                Text("Don’t continue")
+                Text("Don’t continue").wrapsLargeText()
               }
             }
             .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
@@ -247,7 +272,7 @@ struct RateLimitCard: View {
           Button {
             app.open(.usage(hostId: model.host.id))
           } label: {
-            Text("View usage")
+            Text("View usage").wrapsLargeText()
           }
           .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
         }
@@ -310,5 +335,21 @@ struct RateLimitCard: View {
         spendError = model.host.words(for: error)
       }
     }
+  }
+}
+
+extension View {
+  /// For a button's label. The shared style keeps to one line, which at the accessibility text
+  /// sizes cuts the words, such as the name of the account to retry with.
+  func wrapsLargeText() -> some View { modifier(WrapsLargeText()) }
+}
+
+private struct WrapsLargeText: ViewModifier {
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  func body(content: Content) -> some View {
+    content
+      .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+      .multilineTextAlignment(.leading)
   }
 }

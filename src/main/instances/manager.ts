@@ -9,12 +9,14 @@ import {
   evaluateEffectivePolicy,
   fingerprintsMatch,
   isExternalLinkAllowed,
+  MAX_COMPANY_SERVERS,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseInstanceDiscovery,
   parseServerConfigImport,
   parseTeamInviteLink,
   redactTeamInviteUrl,
+  serverAddressError,
   type CertificateSummary,
   type CertificateTrustRecord,
   type EffectiveInstancePolicy,
@@ -36,9 +38,12 @@ import {
   type TrustServerInput,
   type TrustServerResult,
 } from '@shared/instances'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
 import type { Logger } from '../log'
+import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
 import {
   clearInstanceCache,
   instanceStorageKey,
@@ -97,6 +102,8 @@ export interface InstanceManagerOptions {
   officialAccountOrigin: string
   /** Reads the current official hosted account Bearer token (if signed in & cloud enabled). */
   officialAccessToken?: () => Promise<string | null>
+  /** Reads the current official hosted account identity (if signed in). */
+  officialAccount?: () => { id: string; name: string | null } | null
   /** Official hosted fetch (subject to official cloud guard). */
   officialFetch?: InstanceFetch
   openBrowser: (url: string) => Promise<void>
@@ -162,6 +169,7 @@ export class InstanceManager {
   private pendingSignIns = new Map<string, PendingOidcSignIn>()
   private managedPolicy: ManagedDevicePolicy | null = null
   private managedPolicyError: string | null = null
+  private officialDiscovery: InstanceDiscoveryDocument | null = null
   private stopped = false
   private readonly now: () => number
   private readonly inspectCert: typeof inspectServerCertificate
@@ -427,13 +435,6 @@ export class InstanceManager {
       imported?.origin ?? normalizeInstanceOrigin(rawInput, this.options.originOptions)
 
     if (!normalizedOrigin) {
-      const trimmed = rawInput.trim()
-      const errorCode =
-        trimmed.startsWith('{') || /^yuyu:\/\//i.test(trimmed)
-          ? 'invalid-config'
-          : /^http:\/\//i.test(trimmed)
-            ? 'http-not-allowed'
-            : 'invalid-url'
       return {
         ok: false,
         normalizedOrigin: null,
@@ -445,15 +446,20 @@ export class InstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode,
+        errorCode: serverAddressError(rawInput),
       }
     }
 
-    // If managed device policy locks the server origin, refuse probing any other server.
-    if (
-      this.managedPolicy?.lockedInstanceOrigin &&
-      this.managedPolicy.lockedInstanceOrigin !== normalizedOrigin
-    ) {
+    // Refuse any other server when managed device policy locks the origin, and the official service,
+    // which needs no adding.
+    const lockedOrigin = this.managedPolicy?.lockedInstanceOrigin
+    const refusal =
+      lockedOrigin && lockedOrigin !== normalizedOrigin
+        ? 'managed-mismatch'
+        : isYuyuServiceUrl(normalizedOrigin, [this.options.officialAccountOrigin])
+          ? 'official-service'
+          : null
+    if (refusal) {
       return {
         ok: false,
         normalizedOrigin,
@@ -465,11 +471,27 @@ export class InstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode: 'managed-mismatch',
+        errorCode: refusal,
       }
     }
 
     const existingByOrigin = this.instances.find((item) => item.origin === normalizedOrigin) ?? null
+    // Say so before the user checks a fingerprint for a server that cannot be saved.
+    if (!existingByOrigin && this.instances.length >= MAX_COMPANY_SERVERS) {
+      return {
+        ok: false,
+        normalizedOrigin,
+        certificate: null,
+        previousCertificate: null,
+        comparison: null,
+        discovery: null,
+        existingInstanceId: null,
+        clientVersion: this.options.clientVersion,
+        versionSupported: false,
+        policyEvaluation: null,
+        errorCode: 'server-limit',
+      }
+    }
     const previousCertificate = existingByOrigin?.certificate ?? null
     const parsedUrl = new URL(normalizedOrigin)
 
@@ -608,6 +630,17 @@ export class InstanceManager {
     }
 
     const discovery = parsed.document
+    const { instanceId, mode, recovery, companyRecoveryKey } = discovery
+    if (
+      existingByOrigin?.id === instanceId &&
+      existingByOrigin.mode === mode &&
+      comparison !== 'changed-mismatch'
+    ) {
+      // The company may offer recovery only now, or with another key. What is saved is taken back
+      // only when both fit together. An owner still has to have the key's fingerprint from IT.
+      Object.assign(existingByOrigin, { recovery, companyRecoveryKey })
+      this.emit()
+    }
     const existingById = this.instances.find((item) => item.id === discovery.instanceId) ?? null
     const existing = existingByOrigin ?? existingById
     const effectivePreviousCert = existing?.certificate ?? previousCertificate
@@ -677,10 +710,14 @@ export class InstanceManager {
       return { ok: false, code: 'not-probed' }
     }
 
+    // The same one as in the check, whose comparison the user has seen.
     const existing =
-      this.instances.find(
-        (item) => item.id === probe.discovery.instanceId || item.origin === normalizedOrigin,
-      ) ?? null
+      this.instances.find((item) => item.origin === normalizedOrigin) ??
+      this.instances.find((item) => item.id === probe.discovery.instanceId) ??
+      null
+    if (!existing && this.instances.length >= MAX_COMPANY_SERVERS) {
+      return { ok: false, code: 'server-limit' }
+    }
     const previousCert = existing?.certificate ?? null
 
     const policyEval = evaluateEffectivePolicy({
@@ -770,6 +807,13 @@ export class InstanceManager {
       identityProviders: probe.discovery.identityProviders,
       endpoints: probe.discovery.endpoints,
       modules: probe.discovery.modules,
+      ...(probe.discovery.receiptPk ? { receiptPk: probe.discovery.receiptPk } : {}),
+      ...(probe.discovery.receiptVerifyKeys
+        ? { receiptVerifyKeys: probe.discovery.receiptVerifyKeys }
+        : {}),
+      ...(probe.discovery.companyRecoveryKey
+        ? { companyRecoveryKey: probe.discovery.companyRecoveryKey }
+        : {}),
       certificate: trustRecord,
       policy: probe.discovery.policy ?? null,
       lastPolicyVersion: Math.max(
@@ -784,34 +828,47 @@ export class InstanceManager {
       lastVerifiedAt: now,
     }
 
-    const index = this.instances.findIndex(
+    // Two when one saved server took the address of another.
+    const replaced = this.instances.filter(
       (item) => item.id === record.id || item.origin === record.origin,
     )
-    if (index >= 0) {
-      // If origin kept the same URL but installation UUID changed, drop old storage reference.
-      const prev = this.instances[index]!
-      if (prev.id !== record.id) {
-        this.clearMemoryToken(prev.id)
-        this.accounts.delete(prev.id)
-      }
-      this.instances[index] = record
-    } else {
-      this.instances.push(record)
+    const previousActiveId = this.activeInstanceId
+    // Another installation or address must never get what signs in to the one before it.
+    const outgoing = replaced
+      .filter((item) => item.id !== record.id || item.origin !== record.origin)
+      .map((item) => ({ item, token: this.tokens.get(item.id) }))
+    for (const { item } of outgoing) this.tokens.delete(item.id)
+    const index = replaced[0] ? this.instances.indexOf(replaced[0]) : this.instances.length
+    this.instances = this.instances
+      .filter((item) => !replaced.includes(item))
+      .toSpliced(index, 0, record)
+    if (input.activate !== false) this.activeInstanceId = record.id
+    try {
+      await this.persistRegistry()
+    } catch (error) {
+      // Not saved, so not added either. The probe stays, so that trying again can work.
+      this.instances = this.instances.flatMap((item) => (item === record ? replaced : [item]))
+      if (this.activeInstanceId === record.id) this.activeInstanceId = previousActiveId
+      for (const { item, token } of outgoing) if (token) this.tokens.set(item.id, token)
+      throw error
     }
+    this.probes.delete(normalizedOrigin)
 
+    for (const { item, token } of outgoing) {
+      this.cancelSignIn(item.id)
+      if (token?.timer) clearTimeout(token.timer)
+      this.accounts.delete(item.id)
+    }
+    for (const { item, token } of outgoing) {
+      if (!token || item.origin === record.origin) continue
+      await this.revokeTokenBestEffort(item, token.accessToken, 2_000)
+    }
     if (!this.accounts.has(record.id)) {
       this.accounts.set(record.id, emptySession(record.id))
     }
-
-    this.probes.delete(normalizedOrigin)
-    if (input.activate !== false) {
-      if (this.activeInstanceId !== record.id) {
-        await this.revokeAndExpireInstance(this.activeInstanceId)
-      }
-      this.activeInstanceId = record.id
+    if (this.activeInstanceId !== previousActiveId) {
+      await this.revokeAndExpireInstance(previousActiveId)
     }
-
-    await this.persistRegistry()
     this.options.onPolicyOrInstanceChanged?.()
     this.emit()
     return { ok: true, instance: { ...record }, snapshot: this.snapshot() }
@@ -819,9 +876,9 @@ export class InstanceManager {
 
   /**
    * Switches the active space between `'official'` (personal) and a saved company server.
-   * Enforces `allowPersonalSpace` and managed locks, revokes the outgoing instance's bearer
-   * token on its server, and transitions its local session to `'expired'` so stale credentials
-   * never linger across instances.
+   * Enforces `allowPersonalSpace` and managed locks. Once the switch is saved, revokes the
+   * outgoing instance's bearer token on its server and transitions its local session to
+   * `'expired'` so stale credentials never linger across instances.
    */
   async switchInstance(targetId: string): Promise<SwitchInstanceResult> {
     const policy = this.effectivePolicy()
@@ -836,13 +893,7 @@ export class InstanceManager {
       if (policy.managedLocked && (policy.lockedInstanceOrigin || policy.lockedInstanceId)) {
         return { ok: false, code: 'managed-locked', reason: policy.blockedReason }
       }
-      if (this.activeInstanceId !== OFFICIAL_INSTANCE_ID) {
-        await this.revokeAndExpireInstance(this.activeInstanceId)
-      }
-      this.activeInstanceId = OFFICIAL_INSTANCE_ID
-      await this.persistRegistry()
-      this.options.onPolicyOrInstanceChanged?.()
-      this.emit()
+      await this.activate(OFFICIAL_INSTANCE_ID)
       return { ok: true, snapshot: this.snapshot() }
     }
 
@@ -860,37 +911,59 @@ export class InstanceManager {
       return { ok: false, code: 'managed-locked', reason: nextPolicy.blockedReason }
     }
 
-    if (this.activeInstanceId !== target.id) {
-      await this.revokeAndExpireInstance(this.activeInstanceId)
-    }
-    this.activeInstanceId = target.id
-    await this.persistRegistry()
-    this.options.onPolicyOrInstanceChanged?.()
-    this.emit()
+    await this.activate(target.id)
     return { ok: true, snapshot: this.snapshot() }
   }
 
-  /** Removes a saved company instance and wipes its isolated account and cache directory. */
+  /** Makes `instanceId` the active space, or changes nothing when that cannot be saved. */
+  private async activate(instanceId: string): Promise<void> {
+    const previousActiveId = this.activeInstanceId
+    this.activeInstanceId = instanceId
+    try {
+      await this.persistRegistry()
+    } catch (error) {
+      if (this.activeInstanceId === instanceId) this.activeInstanceId = previousActiveId
+      throw error
+    }
+    if (previousActiveId !== instanceId) await this.revokeAndExpireInstance(previousActiveId)
+    this.options.onPolicyOrInstanceChanged?.()
+    this.emit()
+  }
+
+  /**
+   * Removes a saved company instance, then signs out of it and wipes its isolated account and cache
+   * directory. Changes nothing when the removal cannot be saved.
+   */
   async removeInstance(instanceId: string): Promise<{ ok: boolean; snapshot: InstancesSnapshot }> {
     const target = this.instances.find((item) => item.id === instanceId)
     if (!target || target.managedLocked) {
       return { ok: false, snapshot: this.snapshot() }
     }
 
-    this.cancelSignIn(instanceId)
-    await this.revokeMemoryTokenBestEffort(target)
-    this.clearMemoryToken(instanceId)
-    this.accounts.delete(instanceId)
-    this.instances = this.instances.filter((item) => item.id !== instanceId)
-    await removeInstanceStorage(this.options.userDataPath, target.storageKey).catch(() => undefined)
-
-    if (this.activeInstanceId === instanceId) {
+    const index = this.instances.indexOf(target)
+    this.instances = this.instances.filter((item) => item !== target)
+    const wasActive = this.activeInstanceId === instanceId
+    if (wasActive) {
       const canGoPersonal = this.managedPolicy?.disallowPersonalSpace !== true
       this.activeInstanceId = canGoPersonal
         ? OFFICIAL_INSTANCE_ID
         : (this.instances[0]?.id ?? OFFICIAL_INSTANCE_ID)
     }
-    await this.persistRegistry()
+    const nextActiveId = this.activeInstanceId
+    try {
+      await this.persistRegistry()
+    } catch (error) {
+      this.instances = this.instances.toSpliced(index, 0, target)
+      if (wasActive && this.activeInstanceId === nextActiveId) this.activeInstanceId = instanceId
+      throw error
+    }
+
+    this.cancelSignIn(instanceId)
+    // Before the request, which can take seconds the user may quit in.
+    await removeInstanceStorage(this.options.userDataPath, target.storageKey).catch(() => undefined)
+    await this.revokeMemoryTokenBestEffort(target)
+    this.clearMemoryToken(instanceId)
+    this.accounts.delete(instanceId)
     this.options.onPolicyOrInstanceChanged?.()
     this.emit()
     return { ok: true, snapshot: this.snapshot() }
@@ -1788,6 +1861,163 @@ export class InstanceManager {
       }
     }
     return { ok: true }
+  }
+
+  /** Every account that may have teams saved here, its sign-in still good or not. Asks nobody. */
+  teamAccounts(): TeamAccount[] {
+    const accounts: TeamAccount[] = []
+    const official = this.options.officialAccount?.() ?? null
+    const officialOrigin = normalizeInstanceOrigin(
+      this.options.officialAccountOrigin,
+      this.options.originOptions,
+    )
+    if (official && officialOrigin && this.allowsPersonalSpace()) {
+      accounts.push({
+        instanceId: OFFICIAL_INSTANCE_ID,
+        storageKey: OFFICIAL_INSTANCE_ID,
+        origin: officialOrigin,
+        name: this.officialDiscovery?.name ?? PRODUCT_NAME,
+        mode: 'hosted',
+        accountId: official.id,
+        access: this.allowsOfficialCloud() ? 'open' : 'closed',
+      })
+    }
+    for (const { id, storageKey, origin, name, mode } of this.instances) {
+      const session = this.accounts.get(id)
+      if (!session?.account) continue
+      const signedIn = session.state === 'signed-in' && this.getAccessToken(id) !== null
+      accounts.push({
+        instanceId: id,
+        storageKey,
+        origin,
+        name,
+        mode,
+        accountId: session.account.id,
+        access: signedIn ? 'open' : 'signed-out',
+      })
+    }
+    return accounts
+  }
+
+  /** What a server says of itself now. Null when it did not answer. */
+  private async readDiscovery(
+    origin: string,
+    fetcher: InstanceFetch,
+  ): Promise<InstanceDiscoveryDocument | null> {
+    try {
+      const res = await fetcher(`${origin}/api/v1/instance`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!res.ok) return null
+      const body = await readJsonSafe(res)
+      const parsed = parseInstanceDiscovery(body, origin, this.options.originOptions)
+      return parsed.ok ? parsed.document : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Asks a server which keys it names for its receipts now, since it may change them as planned.
+   * Those known here are from when it was added. Nothing else it says is taken over. Null when it
+   * did not answer, or another server did.
+   */
+  async readReceiptKeys(instanceId: string): Promise<TeamReceiptKeys | null> {
+    const transport = await this.resolveTeamTransport(instanceId)
+    if (!transport) return null
+    const { origin, fetcher, instanceUuid, mode } = transport
+    const named = await this.readDiscovery(origin, fetcher)
+    if (!named || named.instanceId !== instanceUuid || named.mode !== mode) return null
+    const { receiptPk, receiptVerifyKeys } = named
+    if (instanceId === OFFICIAL_INSTANCE_ID) {
+      this.officialDiscovery = named
+    } else {
+      const saved = this.instances.find((item) => item.id === instanceId && item.origin === origin)
+      if (saved) Object.assign(saved, { receiptPk, receiptVerifyKeys })
+    }
+    return { receiptPk, receiptVerifyKeys }
+  }
+
+  /** Resolves an authenticated transport context for `TeamManager` against `instanceId`. */
+  async resolveTeamTransport(instanceId: string): Promise<TeamTransportContext | null> {
+    if (instanceId === OFFICIAL_INSTANCE_ID) {
+      if (!this.allowsOfficialCloud()) return null
+      const account = this.options.officialAccount?.() ?? null
+      const fetcher = this.options.officialFetch
+      if (!account || !fetcher) return null
+      const bearer = (await this.options.officialAccessToken?.().catch(() => null)) ?? null
+      if (!bearer) return null
+      const origin = normalizeInstanceOrigin(
+        this.options.officialAccountOrigin,
+        this.options.originOptions,
+      )
+      if (!origin) return null
+      this.officialDiscovery ??= await this.readDiscovery(origin, fetcher)
+      const disc = this.officialDiscovery
+      if (!disc) return null
+      const policy = this.effectivePolicy()
+      return {
+        instanceId: OFFICIAL_INSTANCE_ID,
+        instanceUuid: disc.instanceId,
+        storageKey: OFFICIAL_INSTANCE_ID,
+        origin,
+        name: disc.name,
+        mode: disc.mode,
+        egress: disc.egress,
+        recovery: disc.recovery,
+        ...(disc.receiptPk ? { receiptPk: disc.receiptPk } : {}),
+        ...(disc.receiptVerifyKeys ? { receiptVerifyKeys: disc.receiptVerifyKeys } : {}),
+        ...(disc.companyRecoveryKey ? { companyRecoveryKey: disc.companyRecoveryKey } : {}),
+        ...(policy.allowedGitHosts ? { allowedGitHosts: policy.allowedGitHosts } : {}),
+        ...(policy.allowedModelEndpoints
+          ? { allowedModelEndpoints: policy.allowedModelEndpoints }
+          : {}),
+        accountId: account.id,
+        accountName: account.name,
+        instanceAdmin: false,
+        bearer,
+        fetcher,
+      }
+    }
+
+    const instance = this.instances.find((item) => item.id === instanceId)
+    if (!instance) return null
+    const policy = evaluateEffectivePolicy({
+      activeInstance: instance,
+      managedPolicy: this.managedPolicy,
+      managedPolicyUnreadable: this.managedPolicyError !== null,
+      clientVersion: this.options.clientVersion,
+      now: this.now(),
+    })
+    if (policy.blockedReason !== null) return null
+    const session = this.accounts.get(instance.id)
+    const bearer = this.getAccessToken(instance.id)
+    if (!session?.account || !bearer) return null
+    return {
+      instanceId: instance.id,
+      instanceUuid: instance.id,
+      storageKey: instance.storageKey,
+      origin: instance.origin,
+      name: instance.name,
+      mode: instance.mode,
+      egress: instance.egress,
+      recovery: instance.recovery,
+      ...(instance.receiptPk ? { receiptPk: instance.receiptPk } : {}),
+      ...(instance.receiptVerifyKeys ? { receiptVerifyKeys: instance.receiptVerifyKeys } : {}),
+      ...(instance.companyRecoveryKey ? { companyRecoveryKey: instance.companyRecoveryKey } : {}),
+      ...(policy.allowedGitHosts ? { allowedGitHosts: policy.allowedGitHosts } : {}),
+      ...(policy.allowedModelEndpoints
+        ? { allowedModelEndpoints: policy.allowedModelEndpoints }
+        : {}),
+      accountId: session.account.id,
+      accountName: session.account.name,
+      instanceAdmin: session.account.instanceAdmin,
+      bearer,
+      fetcher: this.instanceFetch(instance),
+    }
   }
 
   stop(): void {

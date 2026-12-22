@@ -1,5 +1,17 @@
 import Foundation
 
+/// Token tracking one in-flight `sessions.list` sync so concurrent live events are buffered and
+/// replayed atomically on top of the fetched response.
+public struct SessionsSyncToken: Equatable, Sendable {
+  public let epoch: Int
+  public let since: Int?
+
+  public init(epoch: Int, since: Int?) {
+    self.epoch = epoch
+    self.since = since
+  }
+}
+
 /// What the device keeps of one host's lists: its sessions, projects and agents, as the host last
 /// sent them. None of it outlasts the host removing the device.
 public struct HostCache: Sendable {
@@ -15,14 +27,29 @@ public struct HostCache: Sendable {
   public private(set) var bots: [String: BotView] = [:]
   public private(set) var botRequests: [String: BotRequest] = [:]
   public private(set) var botChannels: [BotChannelView] = []
+  /// ID of the host's designated Personal Agent Bot, or nil when unset or on older hosts.
+  public private(set) var personalBotId: String?
+  /// Routing mode for the Personal Agent (`auto` or `confirm`).
+  public private(set) var botRoutingMode: BotRoutingMode = .auto
+  /// The user's order of the host's Bots by ID, empty until they set one; nil on a host from
+  /// before it kept one.
+  public private(set) var botOrder: [String]?
   /// 按 Bot ID 索引的外部会话待确认记忆提议列表。
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
   public private(set) var prepared: SessionSummary?
   /// The lists have been read at least once, from the host or from what this device saved of it.
   public private(set) var loaded = false
-  /// 主机会话列表的增量同步修订号（仅在收到支持 `session-list-delta` 的响应或带 `rev` 的事件后维护）。
+  /// Host session-list delta revision cursor, updated from `session-list-delta` responses and live events once synced.
   public private(set) var sessionsRevision: Int?
+  /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
+  public private(set) var needsSessionsBaselineSync = true
+  /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
+  private var sessionsSyncEpoch = 0
+  /// Active in-flight `sessions.list` sync epoch currently buffering concurrent session events.
+  private var activeSessionsSyncEpoch: Int?
+  /// Live `session.summary` / `session.removed` events received while a `sessions.list` sync is in flight.
+  private var bufferedSessionEvents: [HostEvent] = []
   /// Sessions archived here that the host has not answered for yet, with when.
   private var archiving: [String: Double] = [:]
   /// Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
@@ -95,6 +122,109 @@ public struct HostCache: Sendable {
   public mutating func load(
     sessions: [SessionSummary], projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]
   ) {
+    replaceSessions(sessions, clearPrepared: true)
+    sessionsRevision = nil
+    needsSessionsBaselineSync = false
+    self.projects = projects
+    self.agents = agents
+    self.agentOptions = agentOptions
+    loaded = true
+  }
+
+  /// 应用主机返回的 `SessionListDelta`（支持 `full == true` 全量基线替换与 `full == false` 增量 upsert/删除），
+  /// 并一并更新其余列表与 `sessionsRevision`。
+  public mutating func load(
+    sessions delta: SessionListDelta, projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]
+  ) {
+    apply(delta: delta, clearPreparedOnFull: true)
+    self.projects = projects
+    self.agents = agents
+    self.agentOptions = agentOptions
+    prepared = nil
+    loaded = true
+  }
+
+  /// Updates the non-session base lists alongside a finished `sessions.list` sync.
+  public mutating func loadMetadata(projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]) {
+    self.projects = projects
+    self.agents = agents
+    self.agentOptions = agentOptions
+    loaded = true
+  }
+
+  /// Marks the cached session list as needing a sync before live events may advance `sessionsRevision`.
+  public mutating func markSessionsNeedSync(resetRevision: Bool = false) {
+    sessionsSyncEpoch += 1
+    activeSessionsSyncEpoch = nil
+    bufferedSessionEvents.removeAll()
+    needsSessionsBaselineSync = true
+    if resetRevision { sessionsRevision = nil }
+  }
+
+  /// Starts a `sessions.list` sync, returning the `since` cursor and buffering concurrent list events.
+  public mutating func beginSessionsSync(supportsDelta: Bool, forceFull: Bool = false) -> SessionsSyncToken {
+    sessionsSyncEpoch += 1
+    let epoch = sessionsSyncEpoch
+    activeSessionsSyncEpoch = epoch
+    bufferedSessionEvents.removeAll()
+    let since: Int? = supportsDelta ? (forceFull || !loaded ? 0 : (sessionsRevision ?? 0)) : nil
+    return SessionsSyncToken(epoch: epoch, since: since)
+  }
+
+  /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) {
+    guard activeSessionsSyncEpoch == token.epoch else { return }
+    activeSessionsSyncEpoch = nil
+    bufferedSessionEvents.removeAll()
+  }
+
+  /// Finishes a `sessions.list` sync, applying the response and replaying any newer live events that
+  /// arrived while the request was in flight. Returns `false` if a newer sync or reset superseded it.
+  @discardableResult
+  public mutating func finishSessionsSync(
+    _ token: SessionsSyncToken,
+    sync: SessionListSync,
+    clearPrepared: Bool = true
+  ) -> Bool {
+    guard activeSessionsSyncEpoch == token.epoch else { return false }
+    let buffered = bufferedSessionEvents
+    activeSessionsSyncEpoch = nil
+    bufferedSessionEvents.removeAll()
+    if let delta = sync.delta {
+      apply(delta: delta, clearPreparedOnFull: clearPrepared)
+      for event in buffered {
+        switch event {
+        case .sessionSummary(let summary, let rev):
+          if let rev, rev <= delta.revision { continue }
+          applySessionSummaryEvent(summary, rev: rev)
+        case .sessionRemoved(let id, let rev):
+          if let rev, rev <= delta.revision { continue }
+          applySessionRemovedEvent(id, rev: rev)
+        default:
+          break
+        }
+      }
+    } else {
+      replaceSessions(sync.sessions, clearPrepared: clearPrepared)
+      sessionsRevision = nil
+      needsSessionsBaselineSync = false
+      for event in buffered {
+        switch event {
+        case .sessionSummary(let summary, _):
+          if let existing = summaries[summary.id], existing.updatedAt > summary.updatedAt { continue }
+          applySessionSummaryEvent(summary, rev: nil)
+        case .sessionRemoved(let id, _):
+          applySessionRemovedEvent(id, rev: nil)
+        default:
+          break
+        }
+      }
+    }
+    loaded = true
+    return true
+  }
+
+  private mutating func replaceSessions(_ sessions: [SessionSummary], clearPrepared: Bool) {
     // The host lists no step session, so a reload keeps the ones known, which their task's page
     // and its row read; they go with their task.
     let steps = summaries.filter { $0.value.origin == .task && !isDeletingSession($0.key) }
@@ -106,40 +236,18 @@ public struct HostCache: Sendable {
     reapplyHoldingSessions(into: &next)
     summaries = next
     touched(nil)
-    self.projects = projects
-    self.agents = agents
-    self.agentOptions = agentOptions
-    // The host drops a connection's prepared session with the connection.
-    prepared = nil
-    loaded = true
-  }
-
-  /// 应用主机返回的 `SessionListDelta`（支持 `full == true` 全量基线替换与 `full == false` 增量 upsert/删除），
-  /// 并一并更新其余列表与 `sessionsRevision`。
-  public mutating func load(
-    sessions delta: SessionListDelta, projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]
-  ) {
-    apply(delta: delta)
-    self.projects = projects
-    self.agents = agents
-    self.agentOptions = agentOptions
-    prepared = nil
-    loaded = true
+    if clearPrepared { prepared = nil }
   }
 
   /// 仅应用一条 `SessionListDelta` 会话列表增量或全量响应。
   public mutating func apply(delta: SessionListDelta) {
+    apply(delta: delta, clearPreparedOnFull: false)
+  }
+
+  private mutating func apply(delta: SessionListDelta, clearPreparedOnFull: Bool) {
     if delta.full {
       // 全量替换时保留步骤会话（origin == .task），并直接采用主机新基线修订号（兼容主机重启后修订号重置）
-      let steps = summaries.filter { $0.value.origin == .task && !isDeletingSession($0.key) }
-      let shown = delta.changed.compactMap { item -> SessionSummary? in
-        guard !isDeletingSession(item.id) else { return nil }
-        return listed(item)
-      }
-      var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(steps) { listed, _ in listed }
-      reapplyHoldingSessions(into: &next)
-      summaries = next
-      touched(nil)
+      replaceSessions(delta.changed, clearPrepared: clearPreparedOnFull)
       sessionsRevision = delta.revision
     } else {
       var changedIds: Set<String> = []
@@ -164,16 +272,47 @@ public struct HostCache: Sendable {
       if !changedIds.isEmpty { touched(changedIds) }
       sessionsRevision = max(sessionsRevision ?? 0, delta.revision)
     }
+    needsSessionsBaselineSync = false
   }
 
   /// 清空会话列表增量修订号（用于切换账号、重置缓存或强制下次全量基线拉取）。
   public mutating func resetSessionsRevision() {
-    sessionsRevision = nil
+    markSessionsNeedSync(resetRevision: true)
   }
 
-  /// 推进本地记录的主机列表修订号，仅在事件携带更高的 `rev` 时前移。
+  /// Reconciles a cached summary against a freshly opened live `SessionView` (for example a stored
+  /// `closed` or `ready` snapshot) when no newer summary event arrived while loading.
+  @discardableResult
+  public mutating func reconcileSummary(from view: SessionView) -> Bool {
+    guard var existing = summaries[view.id], existing.prepared == nil, !isDeletingSession(view.id) else {
+      return false
+    }
+    if view.updatedAt > 0, view.updatedAt < existing.updatedAt { return false }
+    existing.status = view.status
+    existing.turnStartedAt = view.isActivelyRunning ? view.turnStartedAt : nil
+    existing.plan = view.status == .closed ? nil : existing.plan
+    existing.phase =
+      if view.isActivelyRunning {
+        existing.phase
+      } else if view.isWaitingBackground {
+        "waiting_background"
+      } else {
+        nil
+      }
+    existing.activity = view.isActivelyRunning ? existing.activity : nil
+    existing.updatedAt = max(existing.updatedAt, view.updatedAt)
+    guard existing != summaries[view.id] else { return false }
+    let shown = listed(existing)
+    updateHoldingSnapshot(shown)
+    summaries[view.id] = shown
+    touched([view.id])
+    return true
+  }
+
+  /// Advances `sessionsRevision` from live events only once the baseline `sessions.list` sync has
+  /// caught up, so events arriving before a reconnect/resync reload never skip missed transitions.
   private mutating func advanceSessionsRevision(_ rev: Int?) {
-    guard let rev, rev > (sessionsRevision ?? 0) else { return }
+    guard !needsSessionsBaselineSync, let rev, rev > (sessionsRevision ?? 0) else { return }
     sessionsRevision = rev
   }
 
@@ -202,6 +341,20 @@ public struct HostCache: Sendable {
     pendingCreatedBotChats = pendingCreatedBotChats.filter { nextBots[$0.key] != nil }
     botRequests = Dictionary(list.requests.map { ($0.id, $0) }) { _, last in last }
     botChannels = list.channels
+    personalBotId = list.personalBotId
+    botRoutingMode = list.routingMode ?? .auto
+    botOrder = list.order
+  }
+
+  /// The order the host answered a move with.
+  public mutating func load(botOrder: [String]?) {
+    self.botOrder = botOrder
+  }
+
+  /// Updates the cached Personal Agent selection and routing mode from `bots.setPersonal`.
+  public mutating func applyPersonalBotState(_ state: BotPersonalState) {
+    personalBotId = state.personalBotId
+    botRoutingMode = state.routingMode
   }
 
   /// Records the Bot snapshot returned by `bots.newChat`, ensuring the newly created chat slot
@@ -412,25 +565,15 @@ public struct HostCache: Sendable {
   public mutating func apply(_ event: HostEvent) {
     switch event {
     case .sessionSummary(let summary, let rev):
-      advanceSessionsRevision(rev)
-      if let info = summary.prepared {
-        // One the host opened in place of the one held is newer; a late answer of an older one is not.
-        let newer = prepared.map { $0.id == summary.id || ($0.prepared?.openedAt ?? 0) <= info.openedAt } ?? true
-        if newer && summary.status == .ready { prepared = summary }
-      } else {
-        if prepared?.id == summary.id { prepared = nil }
-        guard !isDeletingSession(summary.id) else { return }
-        let shown = listed(summary)
-        updateHoldingSnapshot(shown)
-        summaries[summary.id] = shown
-        touched([summary.id])
+      if activeSessionsSyncEpoch != nil, summary.prepared == nil {
+        bufferedSessionEvents.append(event)
       }
+      applySessionSummaryEvent(summary, rev: rev)
     case .sessionRemoved(let id, let rev):
-      advanceSessionsRevision(rev)
-      if prepared?.id == id { prepared = nil }
-      if interceptHoldingRemoval(sessionId: id) { return }
-      summaries[id] = nil
-      touched([id])
+      if activeSessionsSyncEpoch != nil {
+        bufferedSessionEvents.append(event)
+      }
+      applySessionRemovedEvent(id, rev: rev)
     case .agentStatus(let status):
       if let index = agents.firstIndex(where: { $0.id == status.id }) {
         agents[index] = status
@@ -466,12 +609,18 @@ public struct HostCache: Sendable {
       pendingCreatedBotChats[id] = nil
       botRequests = botRequests.filter { $0.value.botId != id }
       botMemoryProposals[id] = nil
+      if personalBotId == id { personalBotId = nil }
     case .botRequest(let request):
       botRequests[request.id] = request
     case .botMemoryProposals(let botId, let proposals):
       botMemoryProposals[botId] = proposals
     case .botChannelsChanged(let channels):
       botChannels = channels
+    case .botPersonalChanged(let id, let mode):
+      personalBotId = id
+      botRoutingMode = mode
+    case .botOrderChanged(let order):
+      botOrder = order
     case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
       .sessionPatches, .sshLeases, .other:
       break
@@ -510,6 +659,30 @@ public struct HostCache: Sendable {
         ids.insert(kidId)
       }
     }
+  }
+
+  private mutating func applySessionSummaryEvent(_ summary: SessionSummary, rev: Int?) {
+    advanceSessionsRevision(rev)
+    if let info = summary.prepared {
+      // One the host opened in place of the one held is newer; a late answer of an older one is not.
+      let newer = prepared.map { $0.id == summary.id || ($0.prepared?.openedAt ?? 0) <= info.openedAt } ?? true
+      if newer && summary.status == .ready { prepared = summary }
+    } else {
+      if prepared?.id == summary.id { prepared = nil }
+      guard !isDeletingSession(summary.id) else { return }
+      let shown = listed(summary)
+      updateHoldingSnapshot(shown)
+      summaries[summary.id] = shown
+      touched([summary.id])
+    }
+  }
+
+  private mutating func applySessionRemovedEvent(_ id: String, rev: Int?) {
+    advanceSessionsRevision(rev)
+    if prepared?.id == id { prepared = nil }
+    if interceptHoldingRemoval(sessionId: id) { return }
+    summaries[id] = nil
+    touched([id])
   }
 
   /// A summary as the list shows it: one archived here stays archived, and a sub-session it leaves

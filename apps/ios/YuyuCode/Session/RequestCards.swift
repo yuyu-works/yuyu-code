@@ -67,6 +67,7 @@ struct PermissionCard: View {
           .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
         }
+        AskedAccessRows(tool: tool)
         if let reason = tool.description, !reason.isEmpty {
           Text(reason)
             .threadFont(13.5, relativeTo: .footnote)
@@ -364,7 +365,7 @@ struct AnsweredLine: View {
       optionId: answer?.optionId, isEdit: tool.toolKind == .edit, hasDetailsName: answer?.details?.name != nil)
     {
       words = localized
-    } else if let name = answer?.details?.name {
+    } else if let name = answer?.details?.shownName {
       words = name
     } else {
       switch answer?.kind {

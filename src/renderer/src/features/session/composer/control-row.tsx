@@ -11,6 +11,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { descriptionWords, nameWords } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { splitName, type SelectOption } from './levels'
@@ -20,7 +21,8 @@ import { MODE_GLYPH } from './modes'
 import { useSelectPick, type Select } from './use-pick'
 
 function choiceName(option: SelectOption, value: string | undefined): string {
-  return shownChoice(option.choices, value)?.name ?? String(value)
+  const choice = shownChoice(option.choices, value)
+  return choice ? nameWords(choice) : String(value)
 }
 
 function AsksIcon({ className }: ModeIconProps) {
@@ -57,19 +59,22 @@ export const MODE_ICON = {
 export function OptionMenu({
   option,
   onSelect,
+  scopeKey,
   side = 'top',
   align = 'start',
 }: {
   option: SelectOption
   onSelect: Select
+  scopeKey?: string
   side?: 'top' | 'bottom'
   align?: 'start' | 'end'
 }) {
   const { t } = useTranslation('composer')
-  const [value, pick] = useSelectPick(option, onSelect)
+  const [value, pick] = useSelectPick(option, onSelect, { scopeKey })
   const [open, setOpen] = useState(false)
+  const name = nameWords(option)
   const optionTitle = t('controls.optionValue', {
-    name: option.name,
+    name,
     value: choiceName(option, value),
   })
   return (
@@ -92,17 +97,17 @@ export function OptionMenu({
         side={side}
         align={align}
         sideOffset={8}
-        aria-label={option.name}
+        aria-label={name}
         className="w-64"
       >
         <DropdownMenuGroup>
-          <DropdownMenuLabel>{option.name}</DropdownMenuLabel>
+          <DropdownMenuLabel>{name}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={value} onValueChange={(v) => pick(String(v))}>
             {option.choices.map((choice) => (
               <CheckRow key={choice.value} value={choice.value} described={!!choice.description}>
                 <ItemText
-                  name={<ChoiceName name={choice.name} className="font-normal" />}
-                  description={choice.description}
+                  name={<ChoiceName name={nameWords(choice)} className="font-normal" />}
+                  description={descriptionWords(choice)}
                 />
               </CheckRow>
             ))}

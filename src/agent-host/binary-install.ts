@@ -11,7 +11,7 @@ import type { AgentId } from '@shared/thread'
 import { findCommand, getEnv, type Env } from './find-command'
 import type { ManifestBinarySpec } from './manifest-binary-update'
 import { formatCommand, quotePowerShell } from './quote'
-import { isVersion } from './versions'
+import { compareVersions, isVersion } from './versions'
 
 /** One platform's release archive, as the ACP Registry lists it. */
 export interface ArchiveEntry {
@@ -86,6 +86,8 @@ export interface BinaryInstalls {
   manifestUpdate?: ManifestBinarySpec
   /** The WinGet package id, on Windows. */
   winget?: string
+  /** yuyu: Where the installer in its WinGet package keeps the program, from the home directory. */
+  wingetHome?: string[]
   /** The npm package, installed globally. */
   npm?: string
   /**
@@ -107,6 +109,14 @@ export interface BinaryInstalls {
   npmTag?: string
   /** The npm route skips the package's install scripts, as the vendor's own command does. */
   ignoreScripts?: true
+  /**
+   * yuyu: The npm package is not whole until its own install script has run, which for most puts the
+   * program in place. npm 12 and pnpm 10 skip install scripts, so the commands let this package's
+   * run, and no other's but those `needsScriptsOf` names.
+   */
+  needsInstallScript?: boolean
+  /** yuyu: The dependencies whose install scripts it needs as well as its own. */
+  needsScriptsOf?: readonly string[]
   archive?: ArchiveRoute
   /** The routes in the vendor's order, the recommended first; archive, Homebrew, script, npm otherwise. */
   order?: AgentInstallMethod['id'][]
@@ -123,6 +133,39 @@ export const NPM_GLOBAL_FLAGS = [
 /** The package at `at`, the vendor's dist-tag by default, or the bare name when there is none. */
 function npmSpec(installs: BinaryInstalls, at = installs.npmTag): string {
   return at ? `${installs.npm}@${at}` : (installs.npm ?? '')
+}
+
+/** yuyu: The packages whose install scripts an install has to run: none for most. */
+function scriptsToRun(installs: BinaryInstalls): string[] {
+  if (!installs.npm || !installs.needsInstallScript) return []
+  return [installs.npm, ...(installs.needsScriptsOf ?? [])]
+}
+
+/**
+ * yuyu: Lets npm run the install scripts the package needs. npm knows the flag since 11.16; an older
+ * one runs every script anyway and ignores the flag, as long as `=` keeps its value from being taken
+ * for a package to install.
+ */
+function allowScripts(installs: BinaryInstalls): string[] {
+  const packages = scriptsToRun(installs)
+  return packages.length > 0 ? [`--allow-scripts=${packages.join(',')}`] : []
+}
+
+// yuyu: The first pnpm that skips install scripts. It knows --allow-build only since 10.4.
+const PNPM_SKIPS_SCRIPTS = '10.0.0'
+// yuyu: The first pnpm that leaves a version out until it is a day old, unless set otherwise.
+const PNPM_WAITS = '11.0.0'
+const PNPM_WAIT_MINUTES = 24 * 60
+
+/**
+ * yuyu: The minutes a version must have been out before pnpm installs it, from what `pnpm config get
+ * minimumReleaseAge` printed; null when neither that nor the version tells.
+ */
+export function pnpmWait(printed: string, version: string | null): number | null {
+  const set = printed.trim()
+  if (/^\d+(?:\.\d+)?$/.test(set)) return Number(set)
+  if (!version || (set !== '' && set !== 'undefined')) return null
+  return compareVersions(version, PNPM_WAITS) < 0 ? 0 : PNPM_WAIT_MINUTES
 }
 
 /** The registry's key for a platform and architecture, such as `darwin-aarch64`. */
@@ -151,7 +194,15 @@ export interface InstallPlan extends AgentInstallMethod {
   tool: string | null
   archive?: ArchivePlan
   /** Direct release-manifest installation when no shell script route applies (e.g. Windows). */
-  manifest?: { spec: ManifestBinarySpec; url: string }
+  manifest?: { spec: ManifestBinarySpec; url: string; targetPath?: string }
+}
+
+/** yuyu: What installs a program that is there and does not run again, the way it was installed. */
+export interface ReinstallPlan
+  extends Omit<InstallPlan, 'id' | 'archive'>, Pick<UpdatePlan, 'first'> {
+  id: Exclude<ProgramMethod, 'archive'>
+  /** The folder its command is in. */
+  folder: string
 }
 
 export interface PlanContext {
@@ -179,6 +230,12 @@ export function archiveFileName(url: string): string {
 
 const platformPath = (platform: Platform): typeof path.posix =>
   platform === 'win32' ? path.win32 : path.posix
+
+/**
+ * yuyu: What keeps WinGet from stopping to ask, since it runs without a terminal: the Store's source,
+ * which it searches too when none is named, wants its terms agreed to first.
+ */
+export const WINGET_QUIET = ['--source', 'winget', '--disable-interactivity'] as const
 
 /** The install script piped to its shell, as `curl -fsSL <url> | bash`. */
 function scriptPlan(
@@ -403,7 +460,7 @@ export async function installPlans(
       command,
       available: !!winget,
       // Nothing may stop to ask: the install runs without a terminal.
-      run: winget ? { program: winget, args: [...words, '--disable-interactivity'] } : null,
+      run: winget ? { program: winget, args: [...words, ...WINGET_QUIET] } : null,
       tool: winget ?? null,
     })
   }
@@ -412,6 +469,7 @@ export async function installPlans(
       'install',
       '-g',
       ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+      ...allowScripts(installs),
       npmSpec(installs),
     ]
     const command = formatCommand({ command: 'npm', args: npmArgs }, platform)
@@ -438,7 +496,7 @@ export async function installPlans(
  * PATH afterwards. `npmPrefix` is `npm prefix -g`, asked only for the npm route.
  */
 export async function installedFolder(
-  plan: InstallPlan,
+  plan: InstallPlan | ReinstallPlan,
   installs: BinaryInstalls,
   ctx: { platform: Platform; home: string; npmPrefix(): Promise<string | null> },
 ): Promise<string | null> {
@@ -451,10 +509,11 @@ export async function installedFolder(
  * is npm's global prefix, which only the npm route needs.
  */
 export function routeFolder(
-  plan: InstallPlan,
+  plan: InstallPlan | ReinstallPlan,
   installs: BinaryInstalls,
   ctx: { platform: Platform; home: string; npmPrefix: string | null },
 ): string | null {
+  if ('folder' in plan) return plan.folder
   const p = platformPath(ctx.platform)
   switch (plan.id) {
     case 'archive':
@@ -561,6 +620,7 @@ export function installMethodOf(
   if (formula && file.includes(`/Cellar/${formula}/`)) return 'brew'
   if (brewCaskOf(installs, file, ctx.platform)) return 'brew'
   if (installs.winget && file.includes('/winget/')) return 'winget'
+  if (installs.wingetHome && under(p.join(ctx.home, ...installs.wingetHome))) return 'winget'
   if (global) return global.manager
   if (installs.scriptExtraHomes?.some((folder) => under(p.join(ctx.home, ...folder)))) {
     return 'script'
@@ -603,11 +663,17 @@ export function globalInstallOf(
   if (above.endsWith('/install/global')) return { manager: 'bun', dir: null }
   // `~/.config/yarn/global`, or `%LOCALAPPDATA%\Yarn\Data\global` on Windows.
   if (/\/yarn(?:\/data)?\/global$/i.test(above)) return { manager: 'yarn', dir: original(at) }
+  // pnpm keeps global packages under `<global-dir>/5` until pnpm 10 and `<global-dir>/v11/<hash>`
+  // since pnpm 11 (including pnpm 12). Also recognize custom global dirs whose folder is not named
+  // `global` via pnpm's versioned 64-hex group hash layout (`<global-dir>/v11/<sha256>`).
+  const pnpm =
+    /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above) ??
+    /^(.+)\/v\d+\/[0-9a-f]{64}(?:\/|$)/.exec(above)
+  if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
+  // yuyu: pnpm's store holds the files of every install, and names none.
+  if (/\/store\/v\d+\/links\//.test(above)) return null
   // npm keeps global packages in `<prefix>/lib/node_modules` off Windows.
   if (!windows && above.endsWith('/lib')) return { manager: 'npm', dir: original(at - 4) }
-  // pnpm keeps them under `<global-dir>/5` until pnpm 10 and `<global-dir>/v11` since.
-  const pnpm = /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above)
-  if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
   return { manager: 'npm', dir: windows ? npmPrefixOf(file, npmPackage, platform) : null }
 }
 
@@ -652,16 +718,149 @@ export function isAppManagedBinaryPath(file: string, platform: Platform): boolea
   return false
 }
 
+const SHELL_RUNTIME_BIN_RE = /^(?:node|bun|deno|sh|bash|dash|zsh|pwsh|cmd)(?:\.exe)?$/i
+
+const SHELL_SHIM_ANCHOR_RE =
+  /"\$(?:basedir_abs|basedir_win|basedir|\{(?:basedir_abs|basedir_win|basedir)\})(?:\/([^"$]+)"|"\/'([^']*(?:'\\''[^']*)*)')/g
+
 /**
- * The file a shell shim starts, as pnpm writes one for each global command: the last path it
- * quotes after `$basedir/`, other than Node.js itself, taken from the shim's folder. Null for any
- * other file.
+ * The file a POSIX shell shim starts, as npm and pnpm (including pnpm 12's `$basedir_abs` and
+ * `# cmd-shim-target=` shims) write one for each global command. Null for any other file.
  */
 export function shellShimTarget(text: string, shim: string): string | null {
-  if (!text.startsWith('#!/bin/sh')) return null
-  const quoted = [...text.matchAll(/"\$basedir\/([^"$]+)"/g)].map((match) => match[1] ?? '')
-  const target = quoted.filter((file) => path.posix.basename(file) !== 'node').at(-1)
+  if (!/^#!\/bin\/sh(?:\s|$)/.test(text)) return null
+  const lines = text.split(/\r?\n/)
+  let lastNonEmpty = ''
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!
+    if (line.trim().length > 0) {
+      lastNonEmpty = line
+      break
+    }
+  }
+  if (lastNonEmpty.startsWith('# cmd-shim-target=')) {
+    const raw = lastNonEmpty.slice('# cmd-shim-target='.length)
+    if (!raw || raw.startsWith('pkg:')) return null
+    // A Windows-host sh shim opened from WSL/POSIX carries a drive-letter marker (`C:/...`);
+    // fall through to `$basedir*` resolution so it resolves against the POSIX shim folder.
+    if (!/^[a-z]:[\\/]/i.test(raw)) {
+      return path.posix.resolve(path.posix.dirname(shim), raw)
+    }
+  }
+  // Legacy pnpm context-aware shims dispatch through `.pnpm-shim-v1`; without a usable
+  // `# cmd-shim-target=` marker above, there is no package target in the `exec` line.
+  if (lines.some((line) => line === '# pnpm-shim-style=context-aware')) return null
+
+  const execLines = lines.filter((line) => /^\s*exec\s+/.test(line))
+  const searchText =
+    execLines.length > 0
+      ? execLines.join('\n')
+      : lines.filter((line) => !/^\s*(?:export\s+)?NODE_PATH=/.test(line)).join('\n')
+
+  const targets: string[] = []
+  for (const match of searchText.matchAll(SHELL_SHIM_ANCHOR_RE)) {
+    const rel =
+      match[1] !== undefined
+        ? match[1]
+        : match[2] !== undefined
+          ? match[2].replaceAll("'\\''", "'")
+          : ''
+    if (!rel) continue
+    if (SHELL_RUNTIME_BIN_RE.test(path.posix.basename(rel))) continue
+    targets.push(rel)
+  }
+  const target = targets.at(-1)
   return target ? path.posix.resolve(path.posix.dirname(shim), target) : null
+}
+
+/** Sidecar paths pnpm 12 writes beside a native executable shim or hard-linked Windows `.exe`. */
+export interface PnpmNativeShimSidecars {
+  /** `.pnpm-shim-v1-<name>-target` holding the encoded target path. */
+  targetSidecar: string
+  /** Windows-only `.pnpm-exe-link-v1-<name>` marker beside a hard-linked single-file `.exe`. */
+  exeLinkRecord: string | null
+  /** Windows-only `<name>.cmd` sibling shim paired with `exeLinkRecord`. */
+  cmdSibling: string | null
+}
+
+/**
+ * Sidecar metadata paths pnpm 12 creates beside a native shim executable (on all platforms) or
+ * beside a hard-linked `.exe` bin on Windows. Null when `file` cannot carry pnpm 12 sidecars.
+ */
+export function pnpmNativeShimSidecars(
+  file: string,
+  platform: Platform,
+): PnpmNativeShimSidecars | null {
+  const p = platformPath(platform)
+  const dir = p.dirname(file)
+  const base = p.basename(file)
+  if (!base || base.startsWith('.')) return null
+  if (platform === 'win32') {
+    if (!/\.exe$/i.test(base)) return null
+    const name = base.slice(0, -4)
+    if (!name || name.startsWith('.')) return null
+    return {
+      targetSidecar: p.join(dir, `.pnpm-shim-v1-${name}-target`),
+      exeLinkRecord: p.join(dir, `.pnpm-exe-link-v1-${name}`),
+      cmdSibling: p.join(dir, `${name}.cmd`),
+    }
+  }
+  return {
+    targetSidecar: p.join(dir, `.pnpm-shim-v1-${base}-target`),
+    exeLinkRecord: null,
+    cmdSibling: null,
+  }
+}
+
+/**
+ * Decodes pnpm 12's `.pnpm-shim-v1-<name>-target` sidecar payload (UTF-8 on POSIX, UTF-16LE on
+ * Windows) and resolves the target path relative to `shim`'s directory. Returns null for empty,
+ * malformed, or virtual (`pkg:<name>`) targets.
+ */
+export function decodePnpmNativeShimTarget(
+  bytes: Uint8Array,
+  shim: string,
+  platform: Platform,
+): string | null {
+  if (bytes.byteLength === 0) return null
+  const windows = platform === 'win32'
+  if (windows && bytes.byteLength % 2 !== 0) return null
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const raw = windows ? buf.toString('utf16le') : buf.toString('utf8')
+  if (!raw) return null
+
+  let target: string
+  if (raw.startsWith('rustup:')) {
+    const rest = raw.slice('rustup:'.length)
+    const nul = rest.indexOf('\0')
+    if (nul < 0) return null
+    target = rest.slice(nul + 1)
+  } else if (raw.startsWith('exe:')) {
+    target = raw.slice('exe:'.length)
+  } else if (raw.startsWith('pkg:')) {
+    return null
+  } else {
+    target = raw
+  }
+  if (!target || target.includes('\0')) return null
+
+  const normalized = windows
+    ? target.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\([a-z]:\\)/i, '$1')
+    : target
+  const p = platformPath(platform)
+  return p.resolve(p.dirname(shim), normalized)
+}
+
+/**
+ * yuyu: The file that `<name>.exe`, the launcher bun writes on Windows, starts: the `<name>.bunx`
+ * beside it holds the path in UTF-16 up to a quote, from the folder above the launcher's.
+ * https://github.com/oven-sh/bun/blob/bun-v1.3.14/src/install/windows-shim/BinLinkingShim.zig
+ */
+export function bunShimTarget(bytes: Uint8Array, shim: string): string | null {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf16le')
+  const end = text.indexOf('"')
+  if (end <= 0) return null
+  return path.win32.resolve(path.win32.dirname(shim), '..', text.slice(0, end))
 }
 
 /**
@@ -688,6 +887,8 @@ export function npmPrefixOf(
 export interface UpdatePlan {
   command: string
   run: { program: string; args: string[] } | null
+  /** yuyu: What runs before it, whether it works out or not: removing a program that does not run. */
+  first?: { program: string; args: string[] }
   manifest?: { spec: ManifestBinarySpec; targetPath: string }
 }
 
@@ -736,12 +937,18 @@ export async function updatePlan(
     brewCask?: string | null
     /** The version a package manager installs; its newest when not given. */
     version?: string
+    /** yuyu: The program does not run, so it cannot update itself and may be the newest already. */
+    broken?: boolean
+    /** yuyu: The version a tool says it is, or null when it does not answer. */
+    versionOf?(program: string): Promise<string | null>
   },
 ): Promise<UpdatePlan | null> {
   const { platform } = ctx
   switch (method) {
     case 'script': {
-      const selfPlan = selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
+      const selfPlan = ctx.broken
+        ? null
+        : selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
       if (selfPlan) return selfPlan
       if (platform === 'win32') {
         if (!installs.scriptWin) return null
@@ -769,7 +976,8 @@ export async function updatePlan(
       const name = caskName ?? installs.brew
       if (!name) return null
       const brew = await findCommand('brew', ctx)
-      const args = ['upgrade', ...(caskName ? ['--cask'] : []), name]
+      const verb = ctx.broken ? 'reinstall' : 'upgrade'
+      const args = [verb, ...(caskName ? ['--cask'] : []), name]
       return {
         command: formatCommand({ command: 'brew', args }, platform),
         run: brew ? { program: brew, args } : null,
@@ -778,19 +986,22 @@ export async function updatePlan(
     case 'winget': {
       if (!installs.winget) return null
       const winget = await findCommand('winget', ctx)
-      const args = ['upgrade', '--id', installs.winget, '-e']
+      const args = ctx.broken
+        ? ['install', '--id', installs.winget, '-e', '--force']
+        : ['upgrade', '--id', installs.winget, '-e']
       return {
         command: formatCommand({ command: 'winget', args }, platform),
-        run: winget ? { program: winget, args: [...args, '--disable-interactivity'] } : null,
+        run: winget ? { program: winget, args: [...args, ...WINGET_QUIET] } : null,
       }
     }
     case 'npm': {
-      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
+      if (!installs.npm || npmLeavesShim(installs, ctx.program, platform)) return null
       const args = [
         'install',
         '-g',
         ...(ctx.npmPrefix ? ['--prefix', ctx.npmPrefix] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+        ...allowScripts(installs),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
       return {
@@ -801,22 +1012,48 @@ export async function updatePlan(
     case 'pnpm':
     case 'bun':
     case 'yarn': {
-      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
+      if (!installs.npm || npmLeavesShim(installs, ctx.program, platform)) return null
+      const tool = await findCommand(method, ctx)
+      // yuyu: A pnpm that does not know the flag refuses the command and changes nothing, which beats
+      // a program that does not run, so only a pnpm known to run every script goes without it. bun
+      // remembers the packages it was told to trust, and yarn runs every script.
+      const allow = method === 'pnpm' ? scriptsToRun(installs) : []
+      const pnpm = allow.length > 0 && tool ? ((await ctx.versionOf?.(tool)) ?? null) : null
+      const runsAll = !!pnpm && compareVersions(pnpm, PNPM_SKIPS_SCRIPTS) < 0
+      // yuyu: Not told to trust the package, bun is why its program does not run.
+      const trust = ctx.broken && method === 'bun' && !!installs.needsInstallScript
       const args = [
         ...GLOBAL_ADD[method],
         ...(ctx.globalDir && method !== 'bun' ? [DIR_FLAG[method], ctx.globalDir] : []),
         ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+        ...(runsAll ? [] : allow.map((name) => `--allow-build=${name}`)),
+        ...(trust ? ['--trust'] : []),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
-      const tool = await findCommand(method, ctx)
+      const command = formatCommand({ command: method, args }, platform)
+      const run = tool ? { program: tool, args } : null
+      // yuyu: All three leave a version that is there as it is, so a broken one is removed first.
+      const remove = ctx.broken
+        ? uninstallPlan(method, installs.npm, ctx.globalDir ?? null, platform)
+        : null
+      if (!remove) return { command, run }
       return {
-        command: formatCommand({ command: method, args }, platform),
-        run: tool ? { program: tool, args } : null,
+        command: `${remove.command}; ${command}`,
+        run,
+        ...(tool ? { first: { program: tool, args: remove.args } } : {}),
       }
     }
     case 'archive':
       return null
   }
+}
+
+/**
+ * yuyu: Whether npm gives the program no native executable on Windows. One that npm put there and
+ * that is an `.exe` shows it does by now, and is updated.
+ */
+function npmLeavesShim(installs: BinaryInstalls, program: string, platform: Platform): boolean {
+  return platform === 'win32' && !!installs.npmUnsupportedOnWindows && !/\.exe$/i.test(program)
 }
 
 /** How pnpm, bun and yarn add and remove a global package. */

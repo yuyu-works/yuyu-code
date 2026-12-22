@@ -41,6 +41,7 @@ import {
   type TeamWorktreeInspection,
 } from '@shared/team-isolation'
 import { HostError, invalidParams, notFound } from '../errors'
+import type { RequestMarker } from '../letter/marker' // yuyu: ours
 import { PERMISSION_TITLE } from '../pi/extension'
 import type { PiEvent, PiModel, PiState, PiUiRequest } from '../pi/protocol'
 import { PiRpc } from '../pi/rpc'
@@ -100,6 +101,8 @@ export interface TeamIsolationExecutorDeps {
    * tests to run a deterministic Pi-RPC stub or real extension harness inside Linux namespaces).
    */
   adapterOverride?: TeamAdapterLaunchOverride
+  /** yuyu: Adds the header that tells YUYU.API a request comes from Yuyu Code. */
+  markRequests?: RequestMarker
   now?: () => number
   onRunChanged?: (snapshot: TeamIsolatedRunSnapshot) => void
   onConfirmationAsked?: (request: TeamToolConfirmationRequest) => void
@@ -622,13 +625,14 @@ export class TeamIsolationExecutor {
 
       if (egressDir && params.modelDestination) {
         await mkdir(egressDir, { recursive: true, mode: 0o755 })
+        const { baseUrl, headers = {} } = params.modelDestination
         live.bridge = await startTeamEgressBridge({
           socketPath: path.join(egressDir, 'api.sock'),
           targetBaseUrl: params.modelDestination.baseUrl,
           bridgeToken,
           authKind: params.modelDestination.authKind,
           localApiKey: params.modelDestination.localApiKey ?? null,
-          customHeaders: params.modelDestination.headers,
+          customHeaders: this.deps.markRequests?.(headers, baseUrl) ?? headers, // yuyu: ours
           allowedCidrs: params.teamPolicy?.allowedApiCidrs,
         })
       }

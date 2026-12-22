@@ -919,6 +919,7 @@ extension View {
       .presentationDetents([.height(GeometrySafety.detentHeight(height.wrappedValue, minimum: 200, fallback: 200))])
       .presentationDragIndicator(.visible)
       .presentationBackground(ViewerSheets.ground)
+      .linkConfirmation()
   }
 }
 

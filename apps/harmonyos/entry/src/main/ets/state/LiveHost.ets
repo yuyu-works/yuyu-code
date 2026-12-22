@@ -2,9 +2,9 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon,
-  EffectiveRelayPolicy, FrameTransport, HostConnection, HostLink,
+  EffectiveRelayPolicy, FrameTransport, HostConnection, hostHasPersonalAgentFeature, HostLink,
   HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, HostSignal,
-  LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
+  keepDeviceLocalState, LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent } from '@yuyu/kit';
@@ -24,6 +24,34 @@ export { LiveHostCallbacks, LiveHostOptions, PairedHost } from '@yuyu/kit';
 
 const HOST_ASSET_GROUP = 'kettu.paired-host.v1';
 
+let activeHostScopeKey: string = 'official';
+
+function normalizeHostScope(scopeKey: string): string {
+  const clean = scopeKey.trim();
+  if (clean.length === 0 || clean === 'official') {
+    return 'official';
+  }
+  return clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function hostAssetGroupForScope(scopeKey: string): string {
+  const normalized = normalizeHostScope(scopeKey);
+  return normalized === 'official' ? HOST_ASSET_GROUP : `yuyu.inst.${normalized}.paired-host.v1`;
+}
+
+function hostAssetAliasForScope(scopeKey: string, id: string): string {
+  const normalized = normalizeHostScope(scopeKey);
+  return normalized === 'official' ? `kettu.host.${id}` : `yuyu.inst.${normalized}.host.${id}`;
+}
+
+export function setHostStorageScope(scopeKey: string): void {
+  activeHostScopeKey = normalizeHostScope(scopeKey);
+}
+
+export function currentHostStorageScope(): string {
+  return activeHostScopeKey;
+}
+
 interface PairingStatus {
   state: string;
   service: boolean;
@@ -42,10 +70,10 @@ export interface NativeHostCallbacks extends LiveHostCallbacks {
   onComputerLiveReady?: () => void;
 }
 
-function assetQuery(id?: string): asset.AssetMap {
+function assetQuery(id?: string, scopeKey: string = activeHostScopeKey): asset.AssetMap {
   const query: asset.AssetMap = new Map();
-  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode(HOST_ASSET_GROUP));
-  if (id !== undefined) query.set(asset.Tag.ALIAS, utf8Encode(`kettu.host.${id}`));
+  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode(hostAssetGroupForScope(scopeKey)));
+  if (id !== undefined) query.set(asset.Tag.ALIAS, utf8Encode(hostAssetAliasForScope(scopeKey, id)));
   return query;
 }
 
@@ -70,7 +98,12 @@ export class LiveHost {
   }
 
   static async loadPairedHosts(): Promise<PairedHost[]> {
-    const query = assetQuery();
+    return LiveHost.loadScopeHosts(activeHostScopeKey);
+  }
+
+  /** Loads non-secret paired host metadata for a specific scope without mutating active scope. */
+  static async loadScopeHosts(scopeKey: string): Promise<PairedHost[]> {
+    const query = assetQuery(undefined, scopeKey);
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
     let rows: asset.AssetMap[];
     try {
@@ -106,6 +139,21 @@ export class LiveHost {
     }
   }
 
+  /** Removes every paired host stored under a non-official company server scope. */
+  static async purgeScopeHosts(scopeKey: string): Promise<void> {
+    const normalized = normalizeHostScope(scopeKey);
+    if (normalized === 'official') {
+      return;
+    }
+    try {
+      await asset.remove(assetQuery(undefined, normalized));
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
+        // Best-effort purge when removing a company server.
+      }
+    }
+  }
+
   /** Persists a paired host and the private key its connections use, the same
    * store write `pair` does; account discovery pairing saves its host through it. */
   static async savePairedHost(host: PairedHost, privateKey: Uint8Array): Promise<void> {
@@ -125,7 +173,8 @@ export class LiveHost {
     await asset.update(assetQuery(host.id), attributes);
   }
 
-  async pair(link: string): Promise<PairedHost> {
+  /** `previous`: what this device already keeps for the computer the link names. */
+  async pair(link: string, previous?: PairedHost): Promise<PairedHost> {
     const payload = parsePairingLink(link);
     if (payload === null) throw new Error('Invalid pairing link');
     const generation = this.begin();
@@ -134,6 +183,7 @@ export class LiveHost {
       const connection = this.createConnection(generation);
       const host = await connection.pair(payload, key);
       this.checkActive(generation);
+      keepDeviceLocalState(host, previous);
       await LiveHost.savePairedHost(host, key.privateKey);
       this.checkActive(generation);
       if (connection.pairingDaemon !== null) {
@@ -295,6 +345,10 @@ export class LiveHost {
 
   get sessionListDeltaSupported(): boolean {
     return this.link?.sessionListDeltaSupported === true;
+  }
+
+  get personalAgentSupported(): boolean {
+    return this.link !== null && hostHasPersonalAgentFeature(this.link.welcomeFeatures);
   }
 
   get queueReorderSupported(): boolean {

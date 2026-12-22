@@ -86,7 +86,7 @@ function listAgentsFromWire(wire, rawAgents) {
   return sendAndReceive(wire, req, rawAgents);
 }
 
-test('#399: quota pool exhaustion without live reading or reset time shows quota card and switches agent to retry while keeping paused queue', () => {
+test('#792: quota pool exhaustion without live reading or reset time shows quota card, whose agent switch waits for the next message and keeps the paused queue', () => {
   const wire = makeWire();
   const agentsUpdate = listAgentsFromWire(wire, [
     { id: 'antigravity', name: 'Antigravity', state: 'ready', registered: true, package: { installed: true } },
@@ -203,36 +203,27 @@ test('#399: quota pool exhaustion without live reading or reset time shows quota
   });
   assert.deepEqual(choices.targets.map((t) => t.agentId), ['codex']);
 
-  // Picking Codex from the quota card retries the failed turn in one sessions.retry call
-  // and does NOT send sessions.resumeQueue, keeping queued user prompts paused.
-  const execution = resolveSwitchAgentExecution({
-    source: 'limit_card',
-    selectedAgentId: 'codex',
-    choices,
-    entries: thread.entries,
-    hasOlder: thread.older !== undefined,
-    status: thread.status,
-    origin: thread.origin ?? summary.origin,
-    summary,
-    activeAgentId: 'antigravity',
-    heldOutside: thread.heldOutside === true,
-    online: true,
-    queuePaused: thread.queuePaused,
-    queuedCount: thread.queuedMessages.length,
-    hostVersion: '0.2.5',
-  });
-  assert.equal(execution?.kind, 'retry');
-  const retryReq = wire.retrySession(summary.id, execution.target);
-  assert.equal(retryReq.method, 'sessions.retry');
-  assert.deepEqual(retryReq.params, {
-    sessionId: 's-quota',
-    switchAgent: {
-      agentId: 'codex',
-      options: { model: 'gpt-5.4' },
-      provider: null,
-      language: 'zh-CN',
-    },
-  });
+  // Picking Codex on the quota card only stages it for the next message: the failed turn is not
+  // retried and the queue is not resumed, although the page has a turn to retry at hand.
+  assert.deepEqual(
+    resolveSwitchAgentExecution({
+      source: 'limit_card',
+      selectedAgentId: 'codex',
+      choices,
+      entries: thread.entries,
+      hasOlder: false,
+      status: thread.status,
+      origin: summary.origin,
+      summary,
+      activeAgentId: 'antigravity',
+      heldOutside: false,
+      online: true,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: '0.2.5',
+    }),
+    { kind: 'stage', agentId: 'codex' },
+  );
 
   // User later explicitly taps Resume in the paused queue bar -> sends sessions.resumeQueue.
   const resumeReq = wire.sessionAction('resumeQueue', summary.id);
@@ -308,7 +299,7 @@ test('#399: account or model failure notice offers Switch agent on the marked no
   assert.equal(actionsMap['n-2'].showCopyDetails, true);
 
   // Copy details includes title + description and never leaks raw protocol cause.
-  const copied = formatNoticeCopyText(thread.entries[3]);
+  const copied = formatNoticeCopyText(thread.entries[3], 'en');
   assert.equal(copied, 'This turn failed\nAPI Error: 403 MODEL_NOT_ALLOWED');
   assert.equal(copied.includes('turn_failed'), false);
 
@@ -350,14 +341,6 @@ test('#399: account or model failure notice offers Switch agent on the marked no
     source: 'notice_card',
     selectedAgentId: 'codex',
     choices,
-    entries: thread.entries,
-    hasOlder: false,
-    status: thread.status,
-    origin: summary.origin,
-    summary,
-    activeAgentId: 'antigravity',
-    heldOutside: false,
-    online: true,
     queuePaused: thread.queuePaused,
     queuedCount: thread.queuedMessages.length,
     hostVersion: '0.2.5',
@@ -553,14 +536,6 @@ test('#399: live limit card on idle completed turn stages switch for next messag
     source: 'limit_card',
     selectedAgentId: 'codex',
     choices,
-    entries: thread.entries,
-    hasOlder: false,
-    status: thread.status,
-    origin: summary.origin,
-    summary,
-    activeAgentId: 'claude-code',
-    heldOutside: false,
-    online: true,
   });
   assert.deepEqual(execution, { kind: 'stage', agentId: 'codex' });
 
@@ -811,6 +786,74 @@ test('#418: cleaned worktree keeps Retry and explains new worktree; unreadable w
     worktreeGoneCannotContinueText('zh-CN'),
     '这个会话的工作树和分支已被删除，无法继续。',
   );
+});
+
+const READABLE_GONE = { path: '/tmp/wt/feat', branch: 'feat/a', base: 'main', baseOid: '', state: 'gone' };
+const UNREADABLE_GONE = [
+  { ...READABLE_GONE, path: '' },
+  { ...READABLE_GONE, branch: '' },
+  { ...READABLE_GONE, path: ' ', branch: ' ' },
+];
+
+function goneSession(wire, worktree, extra = {}) {
+  return openSessionFromWire(wire, {
+    summary: {
+      id: 's-gone',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      updatedAt: NOW,
+      worktree,
+      ...extra,
+    },
+  });
+}
+
+test('#801: a session whose worktree and branch are gone still takes a message, unless its record is unreadable', () => {
+  const wire = makeWire();
+  const barFor = (worktree, extra) => resolveWorktreeGoneBarState(goneSession(wire, worktree, extra).summary, {}, null);
+
+  for (const extra of [{}, { parentId: 's-parent' }, { origin: 'routine' }, { origin: 'task' }]) {
+    assert.equal(barFor(READABLE_GONE, extra).showBar, false, JSON.stringify(extra));
+  }
+  for (const worktree of UNREADABLE_GONE) {
+    assert.deepEqual(barFor(worktree), { showBar: true, canRetryInNewWorktree: false, canArchive: true });
+    assert.equal(barFor(worktree, { parentId: 's-parent' }).canArchive, false);
+  }
+  // A Bot's work and a sub-agent take no messages, so nothing changes for them.
+  for (const origin of ['bot_work', 'subagent']) {
+    assert.equal(barFor(READABLE_GONE, { origin }).showBar, true, origin);
+  }
+});
+
+test('#801: the limit card and the composer limit stay while the next message starts a new worktree', () => {
+  const wire = makeWire();
+  const reached = {
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: 100,
+    resetsAt: NOW + 2 * HOUR,
+    state: 'reached',
+    observedAt: NOW - 5_000,
+  };
+  const hosts = [{
+    id: 'h1',
+    name: 'Work Mac',
+    connected: true,
+    agents: [{ id: 'claude-code', name: 'Claude Code', limits: [reached] }],
+  }];
+  const inputFor = (worktree) => {
+    const { summary, thread } = goneSession(wire, worktree);
+    return { hosts, summary, thread, online: true, hasPendingSwitch: false, effectiveProvider: null, now: NOW };
+  };
+
+  assert.equal(resolveSessionLimitNotice(inputFor(READABLE_GONE))?.limit.window, 'five_hour');
+  assert.equal(resolveComposerTightestLimit(inputFor(READABLE_GONE))?.reached, true);
+  for (const worktree of UNREADABLE_GONE) {
+    assert.equal(resolveSessionLimitNotice(inputFor(worktree)), null);
+    assert.equal(resolveComposerTightestLimit(inputFor(worktree)), null);
+  }
 });
 
 test('notice actions match desktop/iOS/Android for Resume, out_of_credit, bot_work agent_stopped, and historical notices', () => {
@@ -1217,7 +1260,7 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
     {},
   );
 
-  // Sub-session with gone worktree cannot archive directly (parent owns archive).
+  // Sub-session with an unreadable worktree cannot archive directly (parent owns archive).
   const subGone = openSessionFromWire(wire, {
     summary: {
       id: 's-sub-gone',
@@ -1227,7 +1270,7 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
       status: 'closed',
       origin: 'user',
       updatedAt: NOW,
-      worktree: { path: '/tmp/wt/sub', branch: 'feat/sub', base: 'main', baseOid: '', state: 'gone' },
+      worktree: { path: '/tmp/wt/sub', branch: '', base: 'main', baseOid: '', state: 'gone' },
     },
   });
   assert.deepEqual(resolveWorktreeGoneBarState(subGone.summary, {}, null), {
@@ -1291,7 +1334,7 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
   });
   assert.equal(startupChoices.targets.length, 1);
   assert.equal(startupChoices.targets[0].agentId, 'codex');
-  assert.equal(startupChoices.targets[0].officialRoute, false);
+  assert.equal(startupChoices.targets[0].official, false);
   assert.deepEqual(startupChoices.targets[0].retryParams.provider, {
     providerId: 'prov-1',
     model: 'gpt-5.4',
@@ -1301,14 +1344,6 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
     source: 'startup_card',
     selectedAgentId: 'codex',
     choices: startupChoices,
-    entries: startupBot.thread.entries,
-    hasOlder: false,
-    status: 'auth_required',
-    origin: 'bot_work',
-    summary: startupBot.summary,
-    activeAgentId: 'claude-code',
-    heldOutside: false,
-    online: true,
   });
   assert.equal(startupExec?.kind, 'retry');
   assert.deepEqual(wire.retrySession(startupBot.summary.id, startupExec.target).params, {
@@ -1494,14 +1529,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       source: 'notice_card',
       selectedAgentId: 'codex',
       choices,
-      entries: thread.entries,
-      hasOlder: false,
-      status: thread.status,
-      origin: summary.origin,
-      summary,
-      activeAgentId: 'antigravity',
-      heldOutside: false,
-      online: true,
       queuePaused: thread.queuePaused,
       queuedCount: thread.queuedMessages.length,
       hostVersion,
@@ -1519,12 +1546,13 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       hostVersion,
     });
 
-    if (limitSwitch?.kind === 'retry') {
-      dispatchRetry(limitSwitch.target);
+    // Switching on the limit card sends nothing before the next message, whatever the host does.
+    assert.deepEqual(limitSwitch, { kind: 'stage', agentId: 'codex' });
+    if (backupRetry?.kind === 'retry') {
+      dispatchRetry(backupRetry.target);
     }
 
     return {
-      limitSwitch,
       noticeSwitch,
       plainRetry,
       backupRetry,
@@ -1546,7 +1574,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       queueItems: queuedMsg,
       preservesPausedQueueOnRetry: false,
     });
-    assert.deepEqual(res.limitSwitch, { kind: 'blocked_legacy_paused_queue', agentId: 'codex' });
     assert.deepEqual(res.noticeSwitch, { kind: 'blocked_legacy_paused_queue', agentId: 'codex' });
     assert.deepEqual(res.plainRetry, { kind: 'blocked_legacy_paused_queue' });
     assert.deepEqual(res.backupRetry, { kind: 'blocked_legacy_paused_queue' });
@@ -1565,7 +1592,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       queueItems: queuedMsg,
       preservesPausedQueueOnRetry: true,
     });
-    assert.equal(modern.limitSwitch?.kind, 'retry');
     assert.equal(modern.noticeSwitch?.kind, 'retry');
     assert.equal(modern.plainRetry.kind, 'retry');
     assert.equal(modern.backupRetry?.kind, 'retry');
@@ -1589,7 +1615,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       queueItems: [],
       preservesPausedQueueOnRetry: false,
     });
-    assert.equal(legacyEmpty.limitSwitch?.kind, 'retry');
     assert.equal(legacyEmpty.noticeSwitch?.kind, 'retry');
     assert.equal(legacyEmpty.plainRetry.kind, 'retry');
     assert.equal(legacyEmpty.backupRetry?.kind, 'retry');
@@ -1602,7 +1627,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
     queueItems: queuedMsg,
     preservesPausedQueueOnRetry: false,
   });
-  assert.equal(legacyUnpaused.limitSwitch?.kind, 'retry');
   assert.equal(legacyUnpaused.plainRetry.kind, 'retry');
   assert.equal(legacyUnpaused.backupRetry?.kind, 'retry');
 
@@ -1643,14 +1667,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       source: 'limit_card',
       selectedAgentId: 'codex',
       choices: idleChoices,
-      entries: idleOpen.thread.entries,
-      hasOlder: false,
-      status: 'ready',
-      origin: 'user',
-      summary: idleOpen.summary,
-      activeAgentId: 'claude-code',
-      heldOutside: false,
-      online: true,
       queuePaused: idleOpen.thread.queuePaused,
       queuedCount: idleOpen.thread.queuedMessages.length,
       hostVersion: '0.2.0',

@@ -5,7 +5,7 @@
 import type { ModelProvider } from '@shared/agent-host'
 import { carriedEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 import type { PiModel } from './protocol'
 
 export const CONFIG = { mode: 'mode', model: 'model', level: 'thought_level' } as const
@@ -76,15 +76,11 @@ function thinkingOption(levels: readonly string[], value: string): ConfigOption 
  * Pre-computed per-model `thought_level` options for native Pi models listed by
  * `get_available_models` (`null` for explicit `reasoning: false`; omitted when `reasoning` is unknown).
  */
-export function modelLevels(
-  models: readonly PiModel[],
-  scope: ReadonlySet<string> | null,
-): Record<string, ConfigOption | null> {
+export function modelLevels(models: readonly PiModel[]): Record<string, ConfigOption | null> {
   const result: Record<string, ConfigOption | null> = {}
   for (const model of models) {
     if (!model.provider || !model.id || model.provider.startsWith('kettu_')) continue
     const key = modelValue(model)
-    if (scope && !scope.has(key)) continue
     if (model.reasoning === true) {
       const levels = modelThinkingLevels(model)
       result[key] =
@@ -141,6 +137,17 @@ export function parseScope(text: string | undefined): ReadonlySet<string> | null
   return scope.size > 0 ? scope : null
 }
 
+/** Whether two model scopes name the same models in the same order. */
+export function sameScope(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  const iterB = b.values()
+  for (const value of a) {
+    if (value !== iterB.next().value) return false
+  }
+  return true
+}
+
 /** The providers pi lists models from, in its order, with how many models each lists. */
 export function modelProviders(models: readonly PiModel[]): ModelProvider[] {
   const counts = new Map<string, number>()
@@ -160,7 +167,7 @@ export interface Choices {
   levels: readonly string[]
   /** Configured effort levels for a custom provider model (`[]` when reasoning is disabled). */
   customLevels?: readonly string[]
-  /** The models pi scoped the session to; null for every model. */
+  /** Pi's configured `enabledModels` scope prioritized in the primary list; null when unscoped. */
   scope: ReadonlySet<string> | null
 }
 
@@ -180,15 +187,13 @@ export function configOptions(choices: Choices): ConfigOption[] {
   if (choices.mode !== undefined && choices.mode !== null) {
     options.push({
       id: CONFIG.mode,
-      name: t('pi.mode.name'),
-      description: t('pi.mode.description'),
+      ...named('pi.mode.name', 'pi.mode.description'),
       category: 'mode',
       type: 'select',
       value: choices.mode,
       choices: PI_MODES.map((mode) => ({
         value: mode,
-        name: t(`pi.mode.${PI_MODE_KEYS[mode]}.name`),
-        description: t(`pi.mode.${PI_MODE_KEYS[mode]}.description`),
+        ...named(`pi.mode.${PI_MODE_KEYS[mode]}.name`, `pi.mode.${PI_MODE_KEYS[mode]}.description`),
       })),
     })
   }
@@ -198,16 +203,32 @@ export function configOptions(choices: Choices): ConfigOption[] {
     (model) => model.provider && model.id && !model.provider.startsWith('kettu_'),
   )
   if (listed.length > 0 || current) {
-    const shown = listed.filter((model) => {
-      const value = modelValue(model)
-      return !choices.scope || choices.scope.has(value) || value === current
-    })
     // A native model pi runs but no longer lists stays in the menu; a Kettu-managed `kettu_*`
     // model keeps its active `value` without adding a duplicate entry to the native choice list.
     const known =
-      current === null || currentIsManaged || shown.some((model) => modelValue(model) === current)
-    const ordered = known || !choices.model ? shown : [choices.model, ...shown]
-    const models = groupByProvider(ordered)
+      current === null || currentIsManaged || listed.some((model) => modelValue(model) === current)
+    const allNative = known || !choices.model ? listed : [choices.model, ...listed]
+    const featuredSet = new Set<string>()
+    let models: PiModel[]
+    if (choices.scope && choices.scope.size > 0) {
+      const byValue = new Map<string, PiModel>()
+      for (const model of allNative) {
+        const value = modelValue(model)
+        if (!byValue.has(value)) byValue.set(value, model)
+      }
+      const scoped: PiModel[] = []
+      for (const value of choices.scope) {
+        const model = byValue.get(value)
+        if (model && !featuredSet.has(value)) {
+          scoped.push(model)
+          featuredSet.add(value)
+        }
+      }
+      const rest = allNative.filter((model) => !featuredSet.has(modelValue(model)))
+      models = [...scoped, ...groupByProvider(rest)]
+    } else {
+      models = groupByProvider(allNative)
+    }
     if (models.length > 0 || current) {
       const grouped = new Set(models.map((model) => model.provider).filter(Boolean)).size > 1
       options.push({
@@ -217,12 +238,16 @@ export function configOptions(choices: Choices): ConfigOption[] {
         category: 'model',
         type: 'select',
         value: current ?? modelValue(models[0]!),
-        choices: models.map((model) => ({
-          value: modelValue(model),
-          name: `${model.provider}/${model.name?.trim() || model.id}`,
-          modelId: model.id,
-          ...(grouped && model.provider ? { group: model.provider } : {}),
-        })),
+        choices: models.map((model) => {
+          const value = modelValue(model)
+          return {
+            value,
+            name: `${model.provider}/${model.name?.trim() || model.id}`,
+            modelId: model.id,
+            ...(grouped && model.provider ? { group: model.provider } : {}),
+            ...(featuredSet.has(value) ? { featured: true as const } : {}),
+          }
+        }),
       })
     }
   }

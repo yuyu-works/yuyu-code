@@ -1,786 +1,160 @@
 import SwiftUI
-import UIKit
 import YuyuKit
 
-/// Collapsible floating dark-glass toolbar & system IME direct-input bar for Remote Desktop:
-/// - Expands between a compact edge capsule and a two-row translucent dark glass control bar.
-/// - Sticky modifiers (`⌘`, `⌥`, `⌃`, `⇧`): single-tap arms in Kettu Blue (`Palette.switchOn`) and
-///   auto-releases after the next key/click; double-tap locks until tapped again.
-/// - Direct IME text bar: composes multi-character CJK Pinyin or dictation sentences and sends them
-///   atomically via `remoteDesktop.input(.text)` with live Backspace / Enter forwarding.
-/// - Quick macros (`Copy`, `Paste`, `Undo`, `Switch App`), quality selector, read-only touch lock,
-///   and danger-tinted `Disconnect` button.
+/// The four buttons that stay on screen: along the bottom, or down the right side of a phone held
+/// sideways, where the one that was at the right end is at the top.
 struct RemoteDesktopToolbar: View {
-  let stream: RemoteDesktopStream
-  @Binding var touchMode: RemoteDesktopTouchMode
-  @Binding var collapsed: Bool
-  @Binding var imeBarVisible: Bool
-  @Binding var viewport: RemoteDesktopViewport
-  let onDisconnect: () -> Void
+  enum Item: CaseIterable {
+    case allWindows
+    case desktop
+    case keyboard
+    case controls
+  }
 
-  @Environment(\.scenePhase) private var scenePhase
-  @Environment(AppModel.self) private var app
-  @State private var imeDraft = ""
-  @State private var imeFocused = false
-  @State private var voice = VoiceInputController()
-  @State private var voicePanelVisible = false
-  @State private var voicePreviewing = false
-  @State private var voicePreviewText = ""
-
-  private var isReadOnly: Bool { !stream.canControl }
+  let layout: RemoteDesktopLayout
+  let overPicture: Bool
+  /// Only the panel works while this phone may not control the computer.
+  let canControl: Bool
+  let panelOpen: Bool
+  let onTap: (Item) -> Void
 
   var body: some View {
-    VStack(spacing: 8) {
-      if voicePanelVisible && stream.canControl {
-        RemoteDesktopVoicePanel(
-          controller: voice,
-          previewText: $voicePreviewText,
-          isPreviewing: voicePreviewing,
-          onCancel: {
-            voice.cancel()
-            voicePreviewText = ""
-            voicePreviewing = false
-            voicePanelVisible = false
-          },
-          onStopToPreview: {
-            Task { @MainActor in
-              let text = await voice.finish()
-              if !text.isEmpty && voice.phase == .idle && voicePanelVisible {
-                voicePreviewText = text
-                voicePreviewing = true
-              }
-            }
-          },
-          onRetryRecord: {
-            voicePreviewText = ""
-            voicePreviewing = false
-            voice.start(appLanguage: app.language, isSample: app.isSample)
-          },
-          onConfirmSend: {
-            let payload = voicePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !payload.isEmpty, stream.canControl else { return }
-            stream.sendLiteralText(payload)
-            voicePreviewText = ""
-            voicePreviewing = false
-            voicePanelVisible = false
-          },
-          onFallbackToSystem: {
-            voicePreviewing = false
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
-          }
-        )
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+    let content = layout.toolbarContent
+    let sideways = layout.form == .sideways
+    let items = sideways ? Item.allCases.reversed() : Item.allCases
+    let row = sideways ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+    let font = Font.desktop(
+      12.5, .medium, for: items.map(name), on: sideways ? 2 : 1,
+      in: (sideways ? content.width : content.width / CGFloat(items.count)) - 4)
+    ZStack(alignment: .topLeading) {
+      if overPicture { ground.transition(.opacity) }
+      row {
+        ForEach(items, id: \.self) { cell($0, font) }
       }
-
-      if imeBarVisible && stream.canControl {
-        imeInputBar
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-      }
-
-      if collapsed {
-        collapsedCapsule
-          .frame(maxWidth: .infinity, alignment: .trailing)
-          .transition(.scale(scale: 0.9, anchor: .trailing).combined(with: .opacity))
-      } else {
-        expandedBar
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-      }
+      .frame(width: content.width, height: content.height)
+      .offset(x: content.minX, y: content.minY)
     }
-    .padding(.horizontal, 12)
-    .padding(.bottom, 8)
-    .animation(.snappy(duration: 0.24), value: collapsed)
-    .animation(.snappy(duration: 0.24), value: imeBarVisible)
-    .animation(.snappy(duration: 0.24), value: voicePanelVisible)
-    .voiceInput(voice)
-    .onAppear {
-      voice.onAutoFinish = { text in
-        voicePreviewText = text
-        voicePreviewing = true
-        voicePanelVisible = true
-      }
-    }
-    .onDisappear {
-      voice.onAutoFinish = nil
-      voice.cancel()
-    }
-    .onChange(of: voice.phase) { _, phase in
-      if phase == .idle && voice.pendingAppleServerConsent == nil && !voicePreviewing {
-        voicePanelVisible = false
-      }
-    }
-    .onChange(of: voice.pendingAppleServerConsent) { old, next in
-      if old != nil && next == nil && voice.phase == .idle { voicePanelVisible = false }
-    }
-    .onChange(of: stream.canControl) { _, canControl in
-      if !canControl {
-        imeFocused = false
-        imeBarVisible = false
-        guard scenePhase == .active else { return }
-        voice.cancel()
-        voicePanelVisible = false
-        voicePreviewing = false
-      }
-    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .animation(.easeOut(duration: 0.2), value: overPicture)
   }
 
-  private func toggleVoiceInput() {
-    if voicePanelVisible {
-      voice.cancel()
-      voicePreviewText = ""
-      voicePreviewing = false
-      voicePanelVisible = false
-    } else {
-      imeFocused = false
-      imeBarVisible = false
-      voicePreviewText = ""
-      voicePreviewing = false
-      voicePanelVisible = true
-      voice.start(appLanguage: app.language, isSample: app.isSample)
-    }
+  /// On a phone it reaches the edge of the screen, past the home indicator.
+  private var ground: some View {
+    let bar = layout.toolbar
+    let isRoomy = layout.form == .roomy
+    return RoundedRectangle(cornerRadius: isRoomy ? 22 : 0, style: .continuous)
+      .fill(.black.opacity(0.7))
+      .frame(width: bar.width, height: isRoomy ? bar.height : layout.size.height - bar.minY)
+      .offset(x: bar.minX, y: bar.minY)
   }
 
-  // MARK: - Collapsed Edge Capsule
-
-  private var collapsedCapsule: some View {
-    HStack(spacing: 4) {
-      if stream.stickyModifiers.hasActiveModifiers {
-        HStack(spacing: 2) {
-          ForEach(stream.stickyModifiers.activeModifiers, id: \.self) { mod in
-            Text(verbatim: Self.modifierGlyph(mod, macOS: stream.hostIsMacOS))
-              .font(.system(size: 11.5, weight: .semibold))
-              .foregroundStyle(.white)
-              .padding(.horizontal, 5)
-              .padding(.vertical, 3)
-              .background(Palette.switchOn, in: Capsule())
-          }
-        }
-        .padding(.leading, 4)
-      }
-
-      if stream.canControl {
-        Button {
-          toggleVoiceInput()
-        } label: {
-          Image(icon: .mic)
-            .font(Typography.icon(15, .medium))
-            .foregroundStyle(voicePanelVisible ? Palette.switchOn : .white.opacity(0.92))
-            .frame(width: 34, height: 34)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("Voice input", tableName: "Yuyu"))
-
-        Button {
-          if voicePanelVisible {
-            voice.cancel()
-            voicePanelVisible = false
-          }
-          imeBarVisible.toggle()
-          imeFocused = imeBarVisible
-        } label: {
-          Image(icon: .keyboard)
-            .font(Typography.icon(15, .medium))
-            .foregroundStyle(imeBarVisible ? Palette.switchOn : .white.opacity(0.92))
-            .frame(width: 34, height: 34)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Keyboard")
-      }
-
-      Button {
-        collapsed = false
-      } label: {
-        HStack(spacing: 5) {
-          Image(icon: .sliders)
-            .font(Typography.icon(14, .medium))
-          Text("Controls")
-            .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-        }
-        .foregroundStyle(.white.opacity(0.95))
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Expand toolbar")
-    }
-    .padding(.horizontal, 4)
-    .frame(height: 40)
-    .yuyuGlass(in: Capsule(), interactive: true, tint: .black.opacity(0.65), fallback: .darkOverlay)
-  }
-
-  // MARK: - Expanded Glass Bar
-
-  private var expandedBar: some View {
-    VStack(spacing: 8) {
-      if !isReadOnly {
-        keysStrip
-      }
-      actionsStrip
-    }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 9)
-    .yuyuGlass(
-      in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, tint: .black.opacity(0.65),
-      fallback: .darkOverlay)
-  }
-
-  // MARK: - Row 1: Sticky Modifiers & Special Keys
-
-  private var keysStrip: some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: 6) {
-        ForEach(Self.orderedModifiers(macOS: stream.hostIsMacOS), id: \.self) { mod in
-          modifierButton(mod)
-        }
-
-        dividerPill
-
-        specialKeyButton("Esc", code: "Escape", accessibility: "Escape")
-        specialKeyButton("Tab", code: "Tab", accessibility: "Tab")
-        specialKeyButton("⏎", code: "Enter", accessibility: "Return")
-        specialKeyButton("⌫", code: "Backspace", accessibility: "Backspace", repeats: true)
-
-        dividerPill
-
-        arrowKeyButton(.arrowLeft, code: "ArrowLeft", accessibility: "Left arrow")
-        arrowKeyButton(.arrowUp, code: "ArrowUp", accessibility: "Up arrow")
-        arrowKeyButton(.arrowDown, code: "ArrowDown", accessibility: "Down arrow")
-        arrowKeyButton(.arrowRight, code: "ArrowRight", accessibility: "Right arrow")
-      }
-      .padding(.horizontal, 2)
-    }
-    .scrollIndicators(.hidden)
-  }
-
-  private func modifierButton(_ modifier: RemoteDesktopModifier) -> some View {
-    let state = stream.stickyModifiers.state(for: modifier)
-    let isOn = state != .off
-    let isLocked = state == .locked
-    let glyph = Self.modifierGlyph(modifier, macOS: stream.hostIsMacOS)
-    let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-
+  private func cell(_ item: Item, _ font: Font) -> some View {
+    let works = canControl || item == .controls
+    let isOn = item == .controls && panelOpen
     return Button {
-      UIDevice.current.playInputClick()
-      stream.stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
+      onTap(item)
     } label: {
-      ZStack(alignment: .topTrailing) {
-        Text(verbatim: glyph)
-          .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(.white)
-          .frame(minWidth: 36, minHeight: 32)
-          .padding(.horizontal, 5)
-          .background {
-            if isLocked {
-              shape.fill(Palette.switchOn)
-            } else if isOn {
-              shape.fill(Palette.switchOn.opacity(0.75))
-            } else {
-              shape.fill(Color.white.opacity(0.11))
-            }
-          }
-          .overlay {
-            shape.strokeBorder(
-              isOn ? Color.white.opacity(0.55) : Color.white.opacity(0.16),
-              lineWidth: isLocked ? 1.25 : 0.75
-            )
-          }
-        if isLocked {
-          Circle()
-            .fill(.white)
-            .frame(width: 5, height: 5)
-            .padding(4)
-        }
+      VStack(spacing: 3) {
+        Image(icon: icon(of: item))
+          .font(.system(size: 26))
+          .frame(height: 28)
+        Text(verbatim: name(of: item))
+          .font(font)
+          .multilineTextAlignment(.center)
+          .lineLimit(layout.form == .sideways ? 2 : 1)
+          .minimumScaleFactor(0.75)
       }
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(Self.modifierAccessibilityName(modifier))
-    .accessibilityValue(
-      isLocked ? String(localized: "Locked") : isOn ? String(localized: "Active") : String(localized: "Off")
-    )
-    .accessibilityHint(String(localized: "Tap for next key or click. Double-tap to lock."))
-  }
-
-  private func specialKeyButton(
-    _ title: String,
-    code: String,
-    accessibility: LocalizedStringKey,
-    repeats: Bool = false
-  ) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-    return Button {
-      UIDevice.current.playInputClick()
-      stream.sendKey(code: code, action: .press)
-    } label: {
-      Text(verbatim: title)
-        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-        .foregroundStyle(.white.opacity(0.95))
-        .padding(.horizontal, 9)
-        .frame(minWidth: 36, minHeight: 32)
-        .background(shape.fill(Color.white.opacity(0.11)))
-        .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
-    }
-    .buttonStyle(.plain)
-    .buttonRepeatBehavior(repeats ? .enabled : .disabled)
-    .accessibilityLabel(accessibility)
-  }
-
-  private func arrowKeyButton(
-    _ icon: ImageResource,
-    code: String,
-    accessibility: LocalizedStringKey
-  ) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-    return Button {
-      UIDevice.current.playInputClick()
-      stream.sendKey(code: code, action: .press)
-    } label: {
-      Image(icon: icon)
-        .font(Typography.icon(13.5, .semibold))
-        .foregroundStyle(.white.opacity(0.95))
-        .frame(width: 34, height: 32)
-        .background(shape.fill(Color.white.opacity(0.11)))
-        .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
-    }
-    .buttonStyle(.plain)
-    .buttonRepeatBehavior(.enabled)
-    .accessibilityLabel(accessibility)
-  }
-
-  private var dividerPill: some View {
-    Rectangle()
-      .fill(Color.white.opacity(0.18))
-      .frame(width: 1, height: 18)
+      .foregroundStyle(isOn ? Palette.switchOn : .white)
+      // Only what is seen gets fainter: the finger would go through a button this faint to the
+      // computer's picture, which is a view of UIKit's.
+      .opacity(works ? 1 : 0.38)
       .padding(.horizontal, 2)
-  }
-
-  // MARK: - Row 2: Actions, Macros, Quality, Read-Only & Disconnect
-
-  private var actionsStrip: some View {
-    ScrollView(.horizontal) {
-      HStack(spacing: 6) {
-        if !isReadOnly {
-          toolbarPillButton(
-            icon: .mic,
-            title: Text("Voice", tableName: "Yuyu"),
-            active: voicePanelVisible
-          ) {
-            toggleVoiceInput()
-          }
-
-          toolbarPillButton(
-            icon: .keyboard,
-            title: Text("Keyboard"),
-            active: imeBarVisible
-          ) {
-            if voicePanelVisible {
-              voice.cancel()
-              voicePanelVisible = false
-            }
-            imeBarVisible.toggle()
-            imeFocused = imeBarVisible
-          }
-
-          Menu {
-            Button {
-              stream.sendMacro(.copy)
-            } label: {
-              Label(stream.hostIsMacOS ? "Copy (⌘C)" : "Copy (Ctrl+C)", image: .copy)
-            }
-            Button {
-              stream.sendMacro(.paste)
-            } label: {
-              Label(stream.hostIsMacOS ? "Paste (⌘V)" : "Paste (Ctrl+V)", image: .doc)
-            }
-            Button {
-              stream.sendMacro(.undo)
-            } label: {
-              Label(stream.hostIsMacOS ? "Undo (⌘Z)" : "Undo (Ctrl+Z)", image: .undo)
-            }
-            Divider()
-            Button {
-              stream.sendMacro(.switchApp)
-            } label: {
-              Label(stream.hostIsMacOS ? "Switch App (⌘Tab)" : "Switch App (Alt+Tab)", image: .apps)
-            }
-          } label: {
-            toolbarPillLabel(icon: .command, title: Text("Shortcuts"), active: false)
-          }
-          .menuOrder(.fixed)
-        }
-
-        toolbarPillButton(
-          icon: touchMode == .trackpad ? .cursor : .hand,
-          title: touchMode == .trackpad ? Text("Trackpad") : Text("Direct"),
-          active: false
-        ) {
-          touchMode = touchMode == .trackpad ? .direct : .trackpad
-        }
-
-        if viewport.scale > 1.01 {
-          toolbarPillButton(
-            icon: .fit,
-            title: Text(verbatim: String(format: "%.1f×", viewport.scale)),
-            active: true
-          ) {
-            viewport.reset()
-          }
-        }
-
-        Menu {
-          Picker(
-            "Quality",
-            selection: Binding(
-              get: { stream.quality },
-              set: { stream.setQuality($0) }
-            )
-          ) {
-            Text("Smooth").tag(RemoteDesktopQuality.smooth)
-            Text("Auto").tag(RemoteDesktopQuality.auto)
-            Text("Crisp").tag(RemoteDesktopQuality.crisp)
-            Text("Native").tag(RemoteDesktopQuality.native)
-          }
-        } label: {
-          toolbarPillLabel(icon: .sliders, title: qualityLabel(stream.quality), active: false)
-        }
-        .menuOrder(.fixed)
-
-        toolbarPillButton(
-          icon: stream.touchLocked || stream.mode == .view ? .lock : .eye,
-          title: stream.touchLocked || stream.mode == .view ? Text("Read-only") : Text("Lock"),
-          active: stream.touchLocked || stream.mode == .view,
-          tint: Palette.paneYou
-        ) {
-          if stream.controlledByAnotherDevice {
-            stream.takeOver()
-          } else {
-            stream.setTouchLocked(!stream.touchLocked)
-          }
-        }
-
-        if !OrientationLock.supportsFreeRotation() {
-          toolbarPillButton(
-            icon: .screenRotate,
-            title: nil,
-            active: false
-          ) {
-            OrientationLock.toggleOrientation()
-          }
-          .accessibilityLabel("Rotate screen")
-        }
-
-        toolbarPillButton(
-          icon: .chevronDown,
-          title: nil,
-          active: false
-        ) {
-          imeFocused = false
-          imeBarVisible = false
-          collapsed = true
-        }
-        .accessibilityLabel("Collapse toolbar")
-
-        Button(action: onDisconnect) {
-          HStack(spacing: 4) {
-            Image(icon: .power)
-              .font(Typography.icon(13.5, .semibold))
-            Text("Disconnect")
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-          }
-          .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.70))
-          .padding(.horizontal, 11)
-          .frame(height: 32)
-          .background(Palette.dangerStrong.opacity(0.28), in: Capsule())
-          .overlay(Capsule().strokeBorder(Palette.dangerStrong.opacity(0.55), lineWidth: 0.75))
-        }
-        .buttonStyle(.plain)
-      }
-      .padding(.horizontal, 2)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
     }
-    .scrollIndicators(.hidden)
+    .buttonStyle(RemoteDesktopPressStyle())
+    .accessibilityAddTraits(isOn ? .isSelected : [])
   }
 
-  private func toolbarPillButton(
-    icon: ImageResource,
-    title: Text?,
-    active: Bool,
-    tint: Color = Palette.switchOn,
-    action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      toolbarPillLabel(icon: icon, title: title, active: active, tint: tint)
-    }
-    .buttonStyle(.plain)
-  }
-
-  private func toolbarPillLabel(
-    icon: ImageResource,
-    title: Text?,
-    active: Bool,
-    tint: Color = Palette.switchOn
-  ) -> some View {
-    HStack(spacing: 5) {
-      Image(icon: icon)
-        .font(Typography.icon(13.5, .medium))
-      if let title {
-        title
-          .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-          .lineLimit(1)
-      }
-    }
-    .foregroundStyle(.white.opacity(active ? 1.0 : 0.92))
-    .padding(.horizontal, title == nil ? 9 : 11)
-    .frame(height: 32)
-    .background(active ? tint.opacity(0.75) : Color.white.opacity(0.11), in: Capsule())
-    .overlay(
-      Capsule().strokeBorder(active ? Color.white.opacity(0.45) : Color.white.opacity(0.15), lineWidth: 0.65)
-    )
-  }
-
-  // MARK: - Direct IME Input Bar
-
-  private var imeInputBar: some View {
-    HStack(spacing: 8) {
-      RemoteDesktopIMEField(
-        text: $imeDraft,
-        isFocused: $imeFocused,
-        placeholder: String(localized: "Type or dictate text to send…"),
-        onSendText: { text in
-          stream.sendText(text)
-        },
-        onEmptyBackspace: {
-          stream.sendKey(code: "Backspace", action: .press)
-        },
-        onEmptyReturn: {
-          stream.sendKey(code: "Enter", action: .press)
-        },
-        onHardwareKey: { code, action, modifiers in
-          stream.sendKey(code: code, action: action, extraModifiers: modifiers, applyStickyModifiers: true)
-        }
-      )
-      .frame(height: 34)
-
-      if !imeDraft.isEmpty {
-        Button {
-          let payload = imeDraft
-          imeDraft = ""
-          stream.sendText(payload)
-        } label: {
-          HStack(spacing: 4) {
-            Image(icon: .send)
-              .font(Typography.icon(13, .semibold))
-            Text("Send")
-              .font(Typography.scaled(13, .semibold, relativeTo: .caption))
-          }
-          .foregroundStyle(.white)
-          .padding(.horizontal, 12)
-          .frame(height: 30)
-          .background(Palette.switchOn, in: Capsule())
-        }
-        .buttonStyle(.plain)
-      }
-
-      Button {
-        imeFocused = false
-        imeBarVisible = false
-      } label: {
-        Image(icon: .close)
-          .font(Typography.icon(13, .semibold))
-          .foregroundStyle(.white.opacity(0.78))
-          .frame(width: 28, height: 28)
-          .background(Color.white.opacity(0.12), in: Circle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Hide keyboard")
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
-    .yuyuGlass(in: Capsule(), interactive: true, tint: .black.opacity(0.65), fallback: .darkOverlay)
-  }
-
-  // MARK: - Labels & Glyphs
-
-  private func qualityLabel(_ quality: RemoteDesktopQuality) -> Text {
-    switch quality {
-    case .smooth: Text("Smooth")
-    case .auto: Text("Auto")
-    case .crisp: Text("Crisp")
-    case .native: Text("Native")
+  private func icon(of item: Item) -> ImageResource {
+    switch item {
+    case .allWindows: .allWindows
+    case .desktop: .showDesktop
+    case .keyboard: .screenKeyboard
+    case .controls: .sliders
     }
   }
 
-  private static func orderedModifiers(macOS: Bool) -> [RemoteDesktopModifier] {
-    macOS ? [.meta, .alt, .ctrl, .shift] : [.ctrl, .alt, .shift, .meta]
-  }
-
-  private static func modifierGlyph(_ modifier: RemoteDesktopModifier, macOS: Bool) -> String {
-    switch modifier {
-    case .meta: macOS ? "⌘" : "⊞"
-    case .alt: macOS ? "⌥" : "Alt"
-    case .ctrl: macOS ? "⌃" : "Ctrl"
-    case .shift: "⇧"
-    }
-  }
-
-  private static func modifierAccessibilityName(_ modifier: RemoteDesktopModifier) -> String {
-    switch modifier {
-    case .meta: String(localized: "Command")
-    case .alt: String(localized: "Option")
-    case .ctrl: String(localized: "Control")
-    case .shift: String(localized: "Shift")
+  private func name(of item: Item) -> String {
+    switch item {
+    case .allWindows: RemoteDesktopText.string("All windows")
+    case .desktop: RemoteDesktopText.string("Desktop (remote desktop)")
+    case .keyboard:
+      String(localized: "Keyboard", bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+    case .controls: RemoteDesktopText.string("Controls (remote desktop)")
     }
   }
 }
 
-/// Native `UITextField` wrapper built specifically for multi-character IME composition (e.g.
-/// Chinese Pinyin and iOS dictation) plus instant Backspace/Enter and hardware-keyboard forwarding.
-private struct RemoteDesktopIMEField: UIViewRepresentable {
-  @Binding var text: String
-  @Binding var isFocused: Bool
-  let placeholder: String
-  let onSendText: (String) -> Void
-  let onEmptyBackspace: () -> Void
-  let onEmptyReturn: () -> Void
-  let onHardwareKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
+/// A button that dims and gives a little under the finger, whatever shape it has.
+struct RemoteDesktopPressStyle: ButtonStyle {
+  /// Hears when the finger comes down and when it is gone.
+  var onPress: (Bool) -> Void = { _ in }
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  func makeUIView(context: Context) -> IMEInputTextField {
-    let field = IMEInputTextField()
-    field.delegate = context.coordinator
-    field.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
-    field.textColor = .white
-    field.tintColor = UIColor(Palette.switchOn)
-    field.font = UIFont.systemFont(ofSize: 15)
-    field.returnKeyType = .send
-    field.enablesReturnKeyAutomatically = false
-    field.autocorrectionType = .default
-    field.autocapitalizationType = .none
-    field.attributedPlaceholder = NSAttributedString(
-      string: placeholder,
-      attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.48)]
-    )
-    field.onEmptyBackspace = onEmptyBackspace
-    field.onHardwareKey = onHardwareKey
-    return field
-  }
-
-  func updateUIView(_ field: IMEInputTextField, context: Context) {
-    context.coordinator.parent = self
-    field.onEmptyBackspace = onEmptyBackspace
-    field.onHardwareKey = onHardwareKey
-    if field.markedTextRange == nil, field.text != text {
-      field.text = text
-    }
-    if isFocused && !field.isFirstResponder {
-      DispatchQueue.main.async { [weak field] in
-        _ = field?.becomeFirstResponder()
-      }
-    } else if !isFocused && field.isFirstResponder {
-      _ = field.resignFirstResponder()
-    }
-  }
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator(parent: self)
-  }
-
-  final class Coordinator: NSObject, UITextFieldDelegate {
-    var parent: RemoteDesktopIMEField
-
-    init(parent: RemoteDesktopIMEField) {
-      self.parent = parent
-    }
-
-    @objc func textChanged(_ sender: UITextField) {
-      let current = sender.text ?? ""
-      if parent.text != current {
-        parent.text = current
-      }
-    }
-
-    func textFieldDidBeginEditing(_ textField: UITextField) {
-      if !parent.isFocused { parent.isFocused = true }
-    }
-
-    func textFieldDidEndEditing(_ textField: UITextField) {
-      if parent.isFocused { parent.isFocused = false }
-    }
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      // Allow an active IME composition to commit its candidates first.
-      guard textField.markedTextRange == nil else { return true }
-      let draft = textField.text ?? ""
-      if draft.isEmpty {
-        parent.onEmptyReturn()
-      } else {
-        textField.text = ""
-        parent.text = ""
-        parent.onSendText(draft)
-      }
-      return false
-    }
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(configuration.isPressed ? 0.55 : 1)
+      .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+      .animation(configuration.isPressed ? nil : .easeOut(duration: 0.18), value: configuration.isPressed)
+      .onChange(of: configuration.isPressed) { onPress($1) }
   }
 }
 
-private final class IMEInputTextField: UITextField {
-  var onEmptyBackspace: (() -> Void)?
-  var onHardwareKey: ((String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void)?
+extension Font {
+  /// The words on Remote Desktop's controls, which share a small screen with the computer's picture
+  /// and so grow by a third at most.
+  static func desktop(_ size: CGFloat, _ weight: UIFont.Weight = .regular) -> Font {
+    Typography.scaled(size, weight, relativeTo: .caption, largest: desktopGrowth)
+  }
 
-  override func deleteBackward() {
-    if markedTextRange == nil && (text?.isEmpty ?? true) {
-      onEmptyBackspace?()
-      return
+  /// The same for the names of keys that share a row: all as large as the one with the least room
+  /// allows, so that on up to `lines` lines each breaks between words only.
+  static func desktop(
+    _ size: CGFloat, _ weight: UIFont.Weight, for names: [String], on lines: Int, in width: CGFloat
+  ) -> Font {
+    let font = Typography.system(size, weight, like: .caption1, largest: desktopGrowth)
+    guard font.pointSize > size else { return Font(font) }
+    // A word that fits to the point may still be broken, so it gets one to spare.
+    let need = (names.map { narrowest($0, font, on: lines) }.max() ?? 0) + 1
+    return Font(need > width ? font.withSize(font.pointSize * width / need) : font)
+  }
+
+  private static func narrowest(_ name: String, _ font: UIFont, on lines: Int) -> CGFloat {
+    func width(_ part: Substring) -> CGFloat {
+      (part.trimmingCharacters(in: .whitespaces) as NSString).size(withAttributes: [.font: font]).width
     }
-    super.deleteBackward()
-  }
-
-  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    let remaining = forwardHardwareKeys(presses, action: .down)
-    if !remaining.isEmpty { super.pressesBegan(remaining, with: event) }
-  }
-
-  override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    let remaining = forwardHardwareKeys(presses, action: .up)
-    if !remaining.isEmpty { super.pressesEnded(remaining, with: event) }
-  }
-
-  override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    let remaining = forwardHardwareKeys(presses, action: .up)
-    if !remaining.isEmpty { super.pressesCancelled(remaining, with: event) }
-  }
-
-  private func forwardHardwareKeys(
-    _ presses: Set<UIPress>,
-    action: RemoteDesktopInputEvent.KeyAction
-  ) -> Set<UIPress> {
-    guard markedTextRange == nil else { return presses }
-    var remaining = Set<UIPress>()
-    for press in presses {
-      guard let key = press.key, let code = Self.specialCode(key) else {
-        remaining.insert(press)
-        continue
-      }
-      var mods: [RemoteDesktopModifier] = []
-      if key.modifierFlags.contains(.command) { mods.append(.meta) }
-      if key.modifierFlags.contains(.control) { mods.append(.ctrl) }
-      if key.modifierFlags.contains(.alternate) { mods.append(.alt) }
-      if key.modifierFlags.contains(.shift) { mods.append(.shift) }
-      onHardwareKey?(code, action, mods)
+    var narrowest = width(name[...])
+    guard lines > 1 else { return narrowest }
+    name.enumerateSubstrings(in: name.startIndex..., options: [.byWords, .substringNotRequired]) { _, word, _, _ in
+      narrowest = min(narrowest, max(width(name[..<word.lowerBound]), width(name[word.lowerBound...])))
     }
-    return remaining
+    return narrowest
   }
 
-  private static func specialCode(_ key: UIKey) -> String? {
-    switch key.keyCode {
-    case .keyboardEscape: "Escape"
-    case .keyboardTab: "Tab"
-    case .keyboardUpArrow: "ArrowUp"
-    case .keyboardDownArrow: "ArrowDown"
-    case .keyboardLeftArrow: "ArrowLeft"
-    case .keyboardRightArrow: "ArrowRight"
-    case .keyboardDeleteForward: "Delete"
-    case .keyboardHome: "Home"
-    case .keyboardEnd: "End"
-    case .keyboardPageUp: "PageUp"
-    case .keyboardPageDown: "PageDown"
-    default: nil
-    }
+  /// `length` grown as those words are.
+  static func desktopSpace(_ length: CGFloat) -> CGFloat {
+    let metrics = UIFontMetrics(forTextStyle: .caption1)
+    return min(metrics.scaledValue(for: length, compatibleWith: Typography.sizeTraits), length * desktopGrowth)
+  }
+
+  private static let desktopGrowth: CGFloat = 1.3
+}
+
+/// Yuyu's own words where no SwiftUI text can look them up, in the language the app shows.
+enum RemoteDesktopText {
+  static func string(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu", bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
   }
 }

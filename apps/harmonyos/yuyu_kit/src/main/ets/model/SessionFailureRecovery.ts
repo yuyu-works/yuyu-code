@@ -17,7 +17,8 @@ import type {
 } from './DomainModels';
 import type { AgentProvidersConfig, HostModelProvider, SessionProviderView } from './HostAdminModels';
 import { defaultProviderViewFor, isOfficialDisabledFor } from './AgentProviderModels';
-import { isWorktreeGone, isWorktreeUnreadable } from './SessionMenuModel';
+import { goneWorktreeHidesComposer, isWorktreeUnreadable } from './SessionMenuModel';
+import { noticeMessageText, wordedText } from '../yuyu/HostMessage';
 
 export interface NoticeCausesMap {
   readonly TURN_FAILED: string;
@@ -110,7 +111,8 @@ export interface SwitchAgentTarget {
   name: string;
   accountLabel: string;
   retryParams: RetrySwitchAgentParams;
-  officialRoute: boolean;
+  /** Its own sign-in can run it, even when it is set to use the user's model API. */
+  official: boolean;
 }
 
 export interface SwitchAgentChoices {
@@ -182,14 +184,6 @@ export interface ResolveSwitchAgentExecutionInput {
   source: 'notice_card' | 'limit_card' | 'startup_card';
   selectedAgentId: string;
   choices: SwitchAgentChoices;
-  entries: ReadonlyArray<ThreadEntry>;
-  hasOlder: boolean;
-  status?: SessionStatus;
-  origin?: SessionOrigin;
-  summary?: SessionSummary;
-  activeAgentId?: string;
-  heldOutside?: boolean;
-  online: boolean;
   queuePaused?: boolean;
   queuedCount?: number;
   hostVersion?: string;
@@ -356,8 +350,8 @@ export function resolveNoticePresentation(entry: ThreadEntry): NoticePresentatio
   }
 }
 
-export function noticeTitleOf(entry: ThreadEntry): string {
-  const title = (entry.noticeTitle ?? '').trim();
+export function noticeTitleOf(entry: ThreadEntry, language: string): string {
+  const title = wordedText(entry.noticeMessages?.title, entry.noticeTitle ?? '', language).trim();
   if (title.length > 0) return title;
   const raw = (entry.text ?? '').trim();
   if (raw.length === 0) return '';
@@ -365,8 +359,9 @@ export function noticeTitleOf(entry: ThreadEntry): string {
   return nl >= 0 ? raw.slice(0, nl).trim() : raw;
 }
 
-export function noticeDescriptionOf(entry: ThreadEntry): string {
-  if (entry.noticeDescription !== undefined) return entry.noticeDescription.trim();
+export function noticeDescriptionOf(entry: ThreadEntry, language: string): string {
+  const description = noticeMessageText(entry.noticeMessages, language) ?? entry.noticeDescription;
+  if (description !== undefined) return description.trim();
   const title = (entry.noticeTitle ?? '').trim();
   if (title.length > 0) return '';
   const raw = (entry.text ?? '').trim();
@@ -375,9 +370,9 @@ export function noticeDescriptionOf(entry: ThreadEntry): string {
 }
 
 /** Builds plain-text details copied by "Copy details", excluding raw protocol causes. */
-export function formatNoticeCopyText(entry: ThreadEntry): string {
-  const title = noticeTitleOf(entry);
-  const description = noticeDescriptionOf(entry);
+export function formatNoticeCopyText(entry: ThreadEntry, language: string): string {
+  const title = noticeTitleOf(entry, language);
+  const description = noticeDescriptionOf(entry, language);
   if (title.length > 0 && description.length > 0) return `${title}\n${description}`;
   return title.length > 0 ? title : description;
 }
@@ -595,7 +590,7 @@ export function resolveNoticeCardActionsMap(input: NoticeCardActionsInput): Reco
 }
 
 /**
- * Resolves the bottom bar state when a session's worktree and branch were removed (#418).
+ * Resolves the bar in the composer's place once a session's worktree and branch were removed (#418).
  * Mirrors iOS `WorktreeGoneBar`: when a failed `bot_work` turn still offers Retry on a readable
  * worktree record, explains that Retry runs the request again in a new worktree.
  */
@@ -604,7 +599,7 @@ export function resolveWorktreeGoneBarState(
   noticeActionsById: Record<string, NoticeCardActions>,
   botWorkFailure: BotWorkFailureState | null,
 ): WorktreeGoneBarState {
-  if (summary === undefined || !isWorktreeGone(summary.worktree)) {
+  if (summary === undefined || !goneWorktreeHidesComposer(summary)) {
     return { showBar: false, canRetryInNewWorktree: false, canArchive: false };
   }
   const unreadable = isWorktreeUnreadable(summary.worktree);
@@ -698,7 +693,7 @@ export function resolveSwitchAgentTargets(input: ResolveSwitchAgentTargetsInput)
         name: agent.name,
         accountLabel: customProvider !== null ? customProvider.model : (agent.accountEmail ?? ''),
         retryParams,
-        officialRoute: official && customProvider === null,
+        official,
       });
       if (suggestion !== undefined && official && agent.id === suggestion.agentId) {
         backup = suggestion;
@@ -725,7 +720,7 @@ export function resolveSwitchAgentTargets(input: ResolveSwitchAgentTargetsInput)
         name: agent.name,
         accountLabel: customProvider !== null ? customProvider.model : (agent.accountEmail ?? ''),
         retryParams,
-        officialRoute: official && customProvider === null,
+        official,
       });
       if (suggestion !== undefined && official && agent.id === suggestion.agentId) {
         backup = suggestion;
@@ -782,11 +777,10 @@ export function hasRetryableFailureForSwitch(
 
 /**
  * Resolves what selecting an alternative agent does:
- * - On a failed or quota-stopped turn (`notice_card`, `startup_card`, or `limit_card` after a failure/limit):
- *   re-runs the failed turn atomically via `sessions.retry` with `switchAgent`, leaving any paused
- *   queued messages paused until the user taps Resume.
- * - On an idle completed turn whose live plan window is already at 100%: stages the switch in the
- *   composer for the next message.
+ * - On a failed turn (`notice_card`, `startup_card`): re-runs it atomically via `sessions.retry` with
+ *   `switchAgent`, leaving any paused queued messages paused until the user taps Resume.
+ * - On the plan-limit card: stages the switch in the composer for the next message, as the desktop
+ *   does. That card has a "Retry with" of its own for going on at once.
  */
 export function resolveSwitchAgentExecution(
   input: ResolveSwitchAgentExecutionInput,
@@ -799,23 +793,9 @@ export function resolveSwitchAgentExecution(
     }
   }
   if (chosen === undefined) return null;
-  const wouldRetry = input.source === 'notice_card' ||
-    input.source === 'startup_card' ||
-    hasRetryableFailureForSwitch(
-      input.entries,
-      input.hasOlder,
-      input.status,
-      input.origin,
-      input.summary,
-      input.activeAgentId,
-      input.heldOutside === true,
-      input.online,
-    );
-  if (wouldRetry) {
-    if (isRetryBlockedByLegacyPausedQueue(input.queuePaused, input.queuedCount ?? 0, input.hostVersion)) {
-      return { kind: 'blocked_legacy_paused_queue', agentId: chosen.agentId };
-    }
-    return { kind: 'retry', target: chosen.retryParams };
+  if (input.source === 'limit_card') return { kind: 'stage', agentId: chosen.agentId };
+  if (isRetryBlockedByLegacyPausedQueue(input.queuePaused, input.queuedCount ?? 0, input.hostVersion)) {
+    return { kind: 'blocked_legacy_paused_queue', agentId: chosen.agentId };
   }
-  return { kind: 'stage', agentId: chosen.agentId };
+  return { kind: 'retry', target: chosen.retryParams };
 }

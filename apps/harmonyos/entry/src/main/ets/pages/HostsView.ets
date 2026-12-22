@@ -42,6 +42,10 @@ import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { showAppToast } from '../components/ToastOverlay';
+import { hostRenamedText } from '../yuyu/YuyuHostText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -1772,6 +1776,7 @@ export struct HostAddedSetupSheet {
   onDismiss: () => void = () => {};
 
   @State nameDraft: string = '';
+  @State nameError: string = '';
   @State notifyPermission: boolean = true;
   @State notifyTurnEnded: boolean = true;
   @State notifyErrors: boolean = true;
@@ -1784,18 +1789,24 @@ export struct HostAddedSetupSheet {
   private async finish(): Promise<void> {
     if (this.saving) return;
     this.saving = true;
+    this.nameError = '';
     try {
       const clean = normalizedDeviceName(this.nameDraft);
       const current = this.store.hostById(this.hostId)?.name ?? '';
       if (clean !== null && clean !== current) {
-        await this.store.renameHost(this.hostId, clean).catch((): void => {});
+        try {
+          const tookIt = await this.store.renameHost(this.hostId, clean);
+          if (tookIt === 'this_device') showAppToast(hostRenamedText(tookIt, this.strings.language));
+        } catch (err) {
+          this.nameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
+        }
       }
       await this.store.updateHostNotifications(this.hostId, {
         permission: this.notifyPermission,
         turnEnded: this.notifyTurnEnded,
         errors: this.notifyErrors,
       }).catch((): void => {});
-      this.onDismiss();
+      if (this.nameError.length === 0) this.onDismiss();
     } finally {
       this.saving = false;
     }
@@ -1830,6 +1841,13 @@ export struct HostAddedSetupSheet {
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .onChange((val: string): void => { this.nameDraft = val; });
+
+      if (this.nameError.length > 0) {
+        Text(this.nameError)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.dangerStrong)
+          .width('100%');
+      }
 
       Column({ space: 6 }) {
         Text(providersThemesStrings(this.strings.language).hostAddedNotifySection)

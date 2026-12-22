@@ -4,6 +4,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
   buildBeforeYouInstallFacts,
   classifyMarketplaceInstallMode,
@@ -421,9 +422,7 @@ export struct MarketplaceItemPage {
     if (trimmed.length === 0) return;
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-      if (ctx !== undefined) {
-        void ctx.openLink(trimmed, { appLinkingOnly: false }).catch((): void => {});
-      }
+      openGuardedExternalLink(ctx, trimmed, this.lang, { appLinkingOnly: false });
     } catch {
       // Ignore link-open errors.
     }

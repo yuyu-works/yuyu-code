@@ -35,7 +35,13 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
 
   if (!entry) return null
   if (entry.title) {
-    return <HandoffSentCard entry={{ ...entry, title: entry.title }} className={animation} />
+    return (
+      <HandoffSentCard
+        sessionId={sessionId}
+        entry={{ ...entry, title: entry.title }}
+        className={animation}
+      />
+    )
   }
 
   const avatar = bot?.avatar ?? {

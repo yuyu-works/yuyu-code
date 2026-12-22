@@ -89,7 +89,8 @@
     "copyCommand": "复制命令",
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
-    "mcp": "{{server}}：{{tool}}"
+    "mcp": "{{server}}：{{tool}}",
+    "hookFailed": "Hook 失败"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",
@@ -120,6 +121,7 @@
     "start_session": "开始新会话",
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",
+    "switch_session_agent": "切换会话智能体",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
     "post_inbox": "发送总览评审",
@@ -201,6 +203,9 @@
     "install_extension": "安装扩展",
     "switch_extension": "切换扩展设置",
     "list_workflows": "列出工作流",
+    "get_workflow": "查看工作流详情",
+    "list_tasks": "列出工作流任务",
+    "get_task": "查看工作流任务",
     "suggest_workflow": "推荐工作流",
     "revoke_workflow_suggestion": "作废工作流建议卡片",
     "create_workflow": "创建工作流",
@@ -333,6 +338,7 @@
       "allowSession": "本会话始终允许",
       "allowBotMcp": "对此 Bot 始终允许",
       "deny": "拒绝",
+      "unlisted": "这里没列出它要哪些权限，弄清楚再允许。",
       "touches": "涉及的内容",
       "more": "还有 {{count}} 项",
       "showLess": "收起",
@@ -440,7 +446,7 @@
   "projectMcp": {
     "where": "来自项目的 .mcp.json；使用后它们在这台电脑上以你的权限运行。",
     "whereFiles": "来自项目的 {{files}}；使用后它们在这台电脑上以你的权限运行，在那之前这个会话照常工作，不用它们。",
-    "selfRun_one": "使用后 {{names}} 由 {{agent}} 自己运行，Kettu 看不到它的调用和工具变化。",
+    "selfRunSingle": "使用后 {{names}} 由 {{agent}} 自己运行，Kettu 看不到它的调用和工具变化。",
     "selfRun_other": "使用后 {{names}} 由 {{agent}} 自己运行，Kettu 看不到它们的调用和工具变化。",
     "everything": "这个项目会运行或改动的",
     "kind": {
@@ -777,6 +783,8 @@
       "listLabel": "已结束的会话列表",
       "archiveAll": "全部归档",
       "archived_other": "已归档 {{count}} 个已结束会话",
+      "archivedWithSkipped_other": "已归档 {{count}} 个已结束会话，已跳过 {{skipped}} 个仍有运行中或无法确认终端的会话",
+      "skippedOnly_other": "已跳过 {{count}} 个仍有运行中或无法确认终端的会话",
       "undo": "撤销",
       "filterPlaceholder": "筛选已结束会话…",
       "filterLabel": "筛选已结束会话",
@@ -905,6 +913,18 @@
     "stopped": "{{agent}} 被停止了",
     "failed": "{{agent}} 出错了",
     "failedWith": "{{agent}} 出错了 · {{reason}}",
+    "failedRetry": "{{agent}} 出错了 · {{reason}} · 可于 {{time}} 重试",
+    "failureReason": {
+      "usage_limit": "用量限额已用尽",
+      "out_of_credit": "额度已用尽",
+      "rate_limit": "触发速率限制",
+      "auth_required": "需要重新登录",
+      "context_overflow": "上下文已满",
+      "service_unavailable": "服务暂时不可用",
+      "agent_stopped": "智能体意外退出",
+      "timeout": "请求超时",
+      "network_error": "网络异常"
+    },
     "round": "第 {{round}} 轮",
     "openSession": "打开 {{title}}",
     "openRound": "打开 {{title}} 的第 {{round}} 轮"
@@ -1073,6 +1093,7 @@
     "notGranted": "未授权",
     "cwdOnlyHint": "{{agent}} 仅支持访问主工作目录（cwd），外部额外目录不会授予其沙箱。",
     "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。",
+    "outsideSessionHint": "当前会话位于 {{host}}（不在工作区「{{workspace}}」内）",
     "openIn": {
       "fileManagerAction": "在{{name}}中打开",
       "appAction": "在 {{name}} 中打开",
@@ -1130,8 +1151,8 @@
   },
   "undoTurn": {
     "title": "撤销本轮更改",
-    "description": "核对受影响的文件与将要反向应用的改动。若任何改动与后来编辑冲突，整次操作不会写入任何文件。",
-    "confirm": "确认撤销",
+    "description": "核对受影响的文件和要反向应用的改动。只要有一处和后来的编辑冲突，就一个文件都不写。",
+    "confirm": "撤销",
     "applying": "正在撤销…",
     "recheck": "重新核对",
     "applied_other": "已撤销 {{count}} 个文件的改动",
@@ -1263,8 +1284,16 @@
     "noProject": "无项目",
     "searchProjects": "搜索项目…",
     "searchProjectsLabel": "搜索项目",
+    "searchProjectsOrBots": "搜索项目或 Bot…",
+    "searchProjectsOrBotsLabel": "搜索项目或 Bot",
+    "botsGroup": "Bot",
+    "moreBots": "更多 Bot…",
+    "botTarget": "Bot：{{name}}",
+    "botOnHost": "Bot：{{host}} 上的 {{name}}",
+    "pinned": "已置顶",
     "recent": "最近",
     "noMatchingProjects": "没有匹配的项目",
+    "noMatchingTargets": "没有匹配的项目或 Bot",
     "greeting": {
       "hello": {
         "morning": "早上好",
@@ -1283,6 +1312,26 @@
         "monday": ["新的一周，先做什么？", "周一，慢慢进入状态"],
         "friday": ["周五了，收个尾", "这周辛苦了"],
         "weekend": ["周末也在忙？", "周末，做点轻松的"]
+      }
+    },
+    "pet": {
+      "next": "换一只",
+      "hide": "隐藏小宠物",
+      "choose": "选一只…",
+      "hidden": "已隐藏小宠物",
+      "greetings": {
+        "newyear": "新年快乐，新的一年也请多关照",
+        "eve": "除夕快乐，早点回家吃饭",
+        "spring": "春节快乐，年年有余",
+        "lantern": "元宵节快乐，记得吃汤圆",
+        "dragon": "端午安康，甜粽咸粽都好吃",
+        "qixi": "七夕快乐，今天早点下班",
+        "moon": "中秋快乐，今晚记得看月亮",
+        "moonNational": "中秋、国庆双节快乐",
+        "national": "国庆快乐，好好休息几天",
+        "valentine": "情人节快乐",
+        "halloween": "万圣节快乐，不给糖就捣蛋",
+        "xmas": "圣诞快乐"
       }
     },
     "branchHint": "会话从这个分支开始",
@@ -1761,7 +1810,16 @@
     "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
     "cancel": "取消自动继续",
-    "cancelFailed": "没能取消自动继续"
+    "cancelFailed": "没能取消自动继续",
+    "coldCacheTitle": "预计 {{time}} 限额重置，但不会自动继续",
+    "coldCacheTitleWithLimit": "预计 {{time}} 限额重置 · {{limit}}限额，但不会自动继续",
+    "coldCacheTitleReset": "限额已过重置时间，未自动继续",
+    "coldCacheTitleResetWithLimit": "{{limit}}限额已过重置时间，未自动继续",
+    "coldCacheTitleNoTime": "已暂停自动继续（提示词缓存将过期）",
+    "coldCacheDetail": "当前上下文约 {{tokens}} tokens，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
   },
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"
@@ -2095,6 +2153,7 @@
     "keepPlanning": "继续计划，告诉 {{agent}} 要改什么…",
     "sendNote": "发送意见",
     "keepPlanningButton": "继续计划",
+    "stop": "停止",
     "startBuilding": "开始构建",
     "implement": "实施",
     "approved": "计划已批准",
@@ -2156,7 +2215,8 @@
       "output": "输出",
       "content": "内容",
       "result": "结果",
-      "changes": "更改"
+      "changes": "更改",
+      "details": "详情"
     },
     "exitCode": "退出码 {{code}}",
     "earlierLines_other": "前面 {{count}} 行",
@@ -2184,6 +2244,9 @@
     "local": "本地",
     "new": "新工作树",
     "newTrigger": "工作树 · <name>{{branch}}</name>",
+    "existingTrigger": "工作树 · <name>{{branch}}</name>",
+    "existingBadge": "当前工作树",
+    "existingHint": "新会话将与已有会话共用这个工作树，可以自由选择任意智能体和模型。",
     "newMultiTrigger_other": "新工作树 · {{count}} 个仓库",
     "reposHeading": "工作树仓库",
     "reposCount": "{{selected}} / {{total}}",
@@ -2208,6 +2271,7 @@
     "useNewWorktree": "改用新工作树",
     "showLog": "查看日志",
     "localRunningWarning_other": "此文件夹有 {{count}} 个会话正在运行，切换分支会改动它们的文件。",
+    "folderRunningWarning_other": "此文件夹有 {{count}} 个会话正在运行，同时运行会改动同一批文件。",
     "basedOn": "基于",
     "auto": "自动",
     "autoHint": "按你的消息起名",
@@ -2533,11 +2597,8 @@
       "hideDetails": "收起"
     },
     "delivery": {
-      "done_one": "需求完成 · {{count}} 步 · {{time}}",
       "done_other": "需求完成 · {{count}} 步 · {{time}}",
-      "dropped_one": "需求结束：不值得做 · {{count}} 步 · {{time}}",
       "dropped_other": "需求结束：不值得做 · {{count}} 步 · {{time}}",
-      "cancelled_one": "需求已取消 · {{count}} 步 · {{time}}",
       "cancelled_other": "需求已取消 · {{count}} 步 · {{time}}",
       "openTask": "打开需求",
       "written": "这个工作流是 {{agent}} 为这次需求写的，已经跑通：",
@@ -2554,7 +2615,8 @@
       "mcp-server": "MCP 服务器",
       "agent-plugin": "插件",
       "workflow": "工作流",
-      "theme": "主题"
+      "theme": "主题",
+      "avatar-pack": "Bot 头像包"
     },
     "visibility": {
       "public": "所有人",
@@ -2624,7 +2686,7 @@
     "notesYours": "更新说明",
     "notesPlaceholder": "这个版本改了什么",
     "publisherName": "发布者名",
-    "publisherHint": "这是你第一次发布：这个名字会公开显示在你发布的每一项上，别用 QQ 号、手机号。以后能在“已发布”里改。",
+    "publisherHint": "这是你第一次发布：这个名字会公开显示在你发布的每一项上，别用 QQ 号、手机号。以后能在“市场 › 你发布的内容”里改。",
     "handleInvalid": "发布者名是 1 到 32 个小写字母、数字和连字符，开头和结尾是字母或数字。",
     "handleDigits": "发布者名不能只有数字和连字符。",
     "handlePublic": "会公开显示，别用 QQ 号、手机号。",
@@ -3195,6 +3257,7 @@
       "allow": "允许访问",
       "revoke": "撤销",
       "revokedToast": "已撤销 SSH 授权并强制断开连接。",
+      "revokeNotFoundToast": "未撤销 SSH 授权，该租约可能已过期或已结束。",
       "settledGranted_other": "已授予 {{count}} 台服务器的 SSH {{level}} 访问（{{duration}}）",
       "settledRevoked_other": "已撤销 {{count}} 台服务器的 SSH 访问",
       "settledDenied_other": "已拒绝 {{count}} 台服务器的 SSH 访问",

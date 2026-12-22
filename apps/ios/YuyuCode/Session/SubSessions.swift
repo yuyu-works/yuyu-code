@@ -64,7 +64,7 @@ struct SubSessionDetail {
 
   init(thread: ThreadState, whole: Bool) {
     let entries = thread.entries
-    mode = thread.session.config.first { $0.category == .mode }?.valueName
+    mode = thread.session.config.first { $0.category == .mode }?.shownValueName
     turnStartedAt = thread.session.turnStartedAt
     ask = PendingAsk.latest(in: entries)
     if whole {
@@ -124,10 +124,11 @@ final class SubSessionDetails {
 }
 
 extension PendingAsk {
-  /// A plain permission, which Deny and Allow once answer where it shows; a question or a plan
-  /// is answered on the session's page.
+  /// A plain permission, which Deny and Allow once answer where it shows; a question, a plan or a
+  /// request for more access is answered on the session's page.
   var plainTool: ToolEntry? {
-    guard case .tool(let tool) = self, tool.permission?.questions == nil, tool.permission?.plan == nil,
+    guard case .tool(let tool) = self, !tool.asksForAccess, tool.permission?.questions == nil,
+      tool.permission?.plan == nil,
       tool.permission?.options.contains(where: { $0.kind == .allowOnce }) == true
     else { return nil }
     return tool
@@ -313,7 +314,7 @@ struct StartedSessionCard: View {
   }
 
   private static func mode(_ thread: ThreadState) -> String? {
-    thread.session.config.first { $0.category == .mode }?.valueName
+    thread.session.config.first { $0.category == .mode }?.shownValueName
   }
 
   /// What it waits on, with Deny and Allow once for a plain permission, else the way to its page.

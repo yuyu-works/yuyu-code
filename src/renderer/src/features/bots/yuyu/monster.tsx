@@ -3,7 +3,7 @@ import type { BotAvatarPreset, BotAvatarSet } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { BlobFigure } from './blob'
 import { GeoFigure } from './geo'
-import type { FigureMood, FigureState } from './paint'
+import { isCompact, type FigureMood, type FigureState } from './paint'
 import './monster.css'
 
 export type { FigureMood, FigureState } from './paint'
@@ -12,7 +12,7 @@ export type { FigureMood, FigureState } from './paint'
  * The state's mark in the tile's top-left corner, from 28 px. A geometric monster carries nothing
  * that says what it is doing, and a plush blob does only from 32 px.
  */
-function Mark({ state }: { state: FigureState }) {
+export function Mark({ state }: { state: FigureState }) {
   if (state === 'working') {
     return (
       <span className="kbf-mark kbf-mark--run">
@@ -76,7 +76,7 @@ export const BotFigure = memo(function BotFigure({
   quiet: boolean
   ref?: Ref<HTMLSpanElement>
 }) {
-  const compact = size <= 30
+  const compact = isCompact(size)
   return (
     <span
       ref={ref}

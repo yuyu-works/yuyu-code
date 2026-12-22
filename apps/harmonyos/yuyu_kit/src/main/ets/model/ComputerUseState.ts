@@ -207,11 +207,14 @@ export function resolveComputerUsePlatformDisplay(
 
 // MARK: - Live Session Computer Use State (D4, `g6-live/computer*.html`)
 
+/** A session's use of a computer, the host's `ComputerUseView`. */
 export interface SessionComputerUseState {
   app?: string;
   action?: string;
   heldByYou: boolean;
   windowTitle?: string;
+  /** It uses another computer, not the one the session runs on. */
+  elsewhere: boolean;
 }
 
 export function parseSessionComputerUseState(raw: unknown): SessionComputerUseState | null {
@@ -221,9 +224,10 @@ export function parseSessionComputerUseState(raw: unknown): SessionComputerUseSt
   const rec = raw as Record<string, unknown>;
   const app = typeof rec['app'] === 'string' && rec['app'].trim().length > 0 ? rec['app'].trim() : undefined;
   const action = typeof rec['action'] === 'string' && rec['action'].trim().length > 0 ? rec['action'].trim() : undefined;
-  const windowTitle = typeof rec['windowTitle'] === 'string' && rec['windowTitle'].trim().length > 0
-    ? rec['windowTitle'].trim()
-    : (typeof rec['title'] === 'string' && rec['title'].trim().length > 0 ? rec['title'].trim() : undefined);
-  const heldByYou = rec['heldByYou'] === true || rec['by'] === 'you';
-  return { app, action, heldByYou, windowTitle };
+  const window = (rec['window'] ?? {}) as Record<string, unknown>;
+  const windowTitle = typeof window['title'] === 'string' && window['title'].trim().length > 0
+    ? window['title'].trim() : undefined;
+  const heldByYou = rec['control'] === 'you';
+  const elsewhere = rec['remoteHost'] !== undefined && rec['remoteHost'] !== null;
+  return { app, action, heldByYou, windowTitle, elsewhere };
 }

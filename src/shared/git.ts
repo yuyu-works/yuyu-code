@@ -108,6 +108,12 @@ export function gitlabLoginCommand(gitlab: Pick<GitLabRepository, 'glabHost'>): 
     : `glab auth login --hostname ${hostname}`
 }
 
+/** Default cap on working-tree files returned by `git.changes`. */
+export const GIT_CHANGES_LIMIT = 500
+
+/** Cap on recent branch commits returned inside `GitStatus['commits']`. */
+export const GIT_STATUS_COMMIT_LIMIT = 20
+
 export interface GitStatus {
   projectPath: string
   repo: { root: string; gitDir: string } | null // null: not a repository
@@ -122,12 +128,18 @@ export interface GitStatus {
     staged: number
     unstaged: number
     untracked: number
+    /**
+     * True when `untracked` counts individual files without collapsed directory entries or
+     * expansion truncation; false when only directory-level entries are known. Absent on older
+     * hosts whose status read did not expand untracked directories.
+     */
+    untrackedExact?: boolean
     conflicted: number
     insertions: number
     deletions: number
   }
   operation: { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; step?: [number, number] } | null
-  commits: CommitSummary[] // on HEAD but not on the base, newest first, at most 20
+  commits: CommitSummary[] // on HEAD but not on the base, newest first, at most GIT_STATUS_COMMIT_LIMIT
   remote: {
     name: string
     url: string
@@ -199,6 +211,8 @@ export interface PullRequest {
   crossRepository?: boolean
   checks: {
     state: 'none' | 'pending' | 'passing' | 'failing'
+    /** True when the hosting CLI omitted CI/pipeline status so `'none'` cannot be treated as confirmed no-CI. */
+    unknown?: boolean
     passed: number
     failed: number
     pending: number
@@ -231,6 +245,20 @@ export function pullRequestNumberPrefix(pr: Pick<PullRequest, 'provider'>): '#' 
   return pr.provider === 'gitlab' ? '!' : '#'
 }
 
+/** Open, with nothing failing, nothing pending, CI status known, no conflicts and no review that blocks it. */
+export function isPullRequestReadyToMerge(
+  pr: Pick<PullRequest, 'state' | 'checks' | 'mergeable' | 'review'>,
+): boolean {
+  return (
+    pr.state === 'open' &&
+    !pr.checks.unknown &&
+    (pr.checks.state === 'passing' || pr.checks.state === 'none') &&
+    pr.mergeable === 'clean' &&
+    pr.review !== 'review_required' &&
+    pr.review !== 'changes_requested'
+  )
+}
+
 export interface PullRequestAuthor {
   login: string // a bot's as `<slug>[bot]`, its user name on GitHub
   name: string | null
@@ -246,6 +274,36 @@ export type ChangeStatus =
   | 'typechange'
   | 'untracked'
   | 'conflicted'
+
+const CHANGE_STATUSES: ReadonlySet<string> = new Set<ChangeStatus>([
+  'added',
+  'modified',
+  'deleted',
+  'renamed',
+  'copied',
+  'typechange',
+  'untracked',
+  'conflicted',
+])
+
+/** True when `value` is a known `ChangeStatus`. */
+export function isChangeStatus(value: unknown): value is ChangeStatus {
+  return typeof value === 'string' && CHANGE_STATUSES.has(value)
+}
+
+/** A specific working-tree change entry, disambiguating same-path records (e.g. `D ` + `??`). */
+export interface ChangeSelection {
+  path: string
+  status: ChangeStatus
+}
+
+/** Identifies a working-tree change by path alone (must match unambiguously) or by path and status. */
+export type ChangeTarget = string | ChangeSelection
+
+/** Stable key distinguishing change entries that share the same repository-relative path. */
+export function changeEntryKey(file: Pick<ChangedFile, 'path' | 'status'>): string {
+  return `${file.status}\0${file.path}`
+}
 
 /** A file changed in the working tree or by a commit; paths are relative to the repository root. */
 export interface ChangedFile {
@@ -309,6 +367,9 @@ export const GIT_GRAPH_DEFAULT_LIMIT = 80
 export const GIT_GRAPH_MAX_LIMIT = 200
 export const GIT_GRAPH_MAX_SKIP = 100_000
 
+/** Why a large file diff could not provide a bounded unified patch preview. */
+export type FileDiffTooLargeReason = 'file-too-large' | 'diff-too-large' | 'long-lines'
+
 /** The two sides of one file's change; a side is null where the file does not exist. */
 export interface FileDiff {
   path: string
@@ -316,6 +377,13 @@ export interface FileDiff {
   newText: string | null
   binary: boolean
   tooLarge: boolean
+  /**
+   * Bounded git unified patch (`-U3`) for tracked text modifications whose whole-file size
+   * exceeded the single-side limit, kept alongside `tooLarge: true` for older client compatibility.
+   */
+  patch?: string
+  /** Specific reason why no bounded patch preview could be built when `tooLarge` is true. */
+  tooLargeReason?: FileDiffTooLargeReason
 }
 
 /** A local branch, as the branch switcher lists it. */
@@ -966,9 +1034,12 @@ export interface WorktreeInspection {
   head: string | null
   /** Changed, staged and untracked files in the worktree; 0 when it is gone. */
   uncommitted: number
-  /** Commits on the branch that no remote branch has. */
+  /** Commits on the branch, or on what the worktree has checked out, that no remote branch has. */
   unpushed: number
-  /** Every change of the branch is already in its base, by ancestry or as a squash merge. */
+  /**
+   * Every change of the branch, and of what the worktree has checked out, is already in its base,
+   * by ancestry or as a squash merge.
+   */
   merged: boolean
   /** Per-repository inspection entries for a task-folder worktree. */
   repositories?: WorktreeRepositoryInspection[]

@@ -46,7 +46,7 @@ public enum PermissionOptionCopy {
     }
   }
 
-  /// Localized title for an option, falling back to `fallback` (or `option.name`) for unknown IDs.
+  /// Localized title for an option, falling back to `fallback` (or `option.shownName`) for unknown IDs.
   public static func title(
     for option: PendingPermission.Option,
     isEdit: Bool = false,
@@ -58,7 +58,7 @@ public enum PermissionOptionCopy {
       isEdit: isEdit,
       note: option.note == true,
       hasMultipleRejects: hasMultipleRejects
-    ) ?? fallback ?? option.name
+    ) ?? fallback ?? option.shownName
   }
 
   /// Returns the localized title for a settled permission answer when `optionId` is a known fixed
@@ -113,7 +113,7 @@ public enum PermissionOptionCopy {
     for option: PendingPermission.Option,
     isClaude: Bool = false
   ) -> String? {
-    if let localized = description(optionId: option.id, isClaude: isClaude) {
+    if let localized = description(optionId: option.id, isClaude: isClaude) ?? option.descriptionTemplate?.text {
       return localized
     }
     switch (option.id, option.description) {

@@ -19,6 +19,9 @@ struct YuyuCodeApp: App {
     // The boot screen's three seconds count from here.
     _ = BootClock.start
     Typography.registerFonts()
+    ProjectIconImageCache.registerSvgRasterizer { svg in
+      await BlockRenderer.shared.renderSvg(svg)?.image
+    }
     let textSize = UserDefaults.standard.object(forKey: TextSizeChoice.key) as? Int ?? TextSizeChoice.followsIOS
     Typography.sizeTraits = TextSizeChoice.traits(textSize)
     _drawnTextSize = State(initialValue: textSize)
@@ -50,6 +53,16 @@ struct YuyuCodeApp: App {
             .environment(app)
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .onAppear { themeStore.syncWindowScenes() }
+        } else if PersonalAgentGallery.isStandaloneSheet {
+          PersonalAgentSheetGallery(stage: PersonalAgentGallery.stageName)
+            .modifier(LanguageStage())
+            .environment(app)
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .toggleStyle(.soft)
+            .tint(Palette.control)
+            .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.bool(forKey: "KettuGallery") {
           KitGallery()
@@ -200,6 +213,7 @@ struct RootView: View {
       if opened != nil && app.sample != nil { app.exitSample() }
     }
     .linkConfirmation()
+    .environment(\.openURL, OpenURLAction { LinkConfirmation.shared.route($0) })
   }
 }
 

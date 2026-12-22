@@ -5,6 +5,7 @@ import {
   botActiveChannels,
   botManagedProjectsSummary,
   botSortTimestamp,
+  isPictureAvatar,
 } from '@yuyu/kit';
 import type { BotChannelView, BotStatus, BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -12,6 +13,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings } from '../theme/BotV2Strings';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { scaledFont } from '../theme/Typography';
 import { formatRelativeClock } from '../pages/HomeSessionsTab';
 import { BotAvatarView } from './BotAvatarView';
@@ -27,6 +29,8 @@ export struct BotCompactRow {
   @Prop showEditActions: boolean = false;
   @Prop isPinned: boolean = false;
   @Prop showPinAction: boolean = false;
+  @Prop isPersonalAssistant: boolean = false;
+  @Prop supportsPersonalAgent: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -35,9 +39,10 @@ export struct BotCompactRow {
   onEdit: () => void = () => {};
   onEditProjects: () => void = () => {};
   onTogglePin: () => void = () => {};
+  onTogglePersonal: () => void = () => {};
 
   aboutToAppear(): void {
-    if (this.bot.avatar.kind === 'image' && (this.bot.avatar.file?.length ?? 0) > 0) {
+    if (isPictureAvatar(this.bot.avatar) && (this.bot.avatar.file?.length ?? 0) > 0) {
       this.store.loadBotAvatar(this.bot.hostId, this.bot.id);
     }
   }
@@ -69,6 +74,15 @@ export struct BotCompactRow {
   @Builder
   private ContextMenu() {
     Menu() {
+      if (this.supportsPersonalAgent) {
+        MenuItem({
+          content: this.isPersonalAssistant
+            ? personalAgentCopy(this.strings.language).unsetPersonalAction
+            : personalAgentCopy(this.strings.language).setAsPersonalAction,
+        })
+          .enabled(this.hostConnected())
+          .onClick((): void => this.onTogglePersonal());
+      }
       if (this.showPinAction) {
         MenuItem({
           content: this.isPinned
@@ -129,7 +143,17 @@ export struct BotCompactRow {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .flexShrink(1);
 
-          if (this.isPinned) {
+          if (this.isPersonalAssistant) {
+            Text(personalAgentCopy(this.strings.language).assistantBadge)
+              .fontSize(scaledFont(11, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+              .backgroundColor(this.palette.controlTint)
+              .borderRadius(999);
+          }
+
+          if (this.isPinned && !this.isPersonalAssistant) {
             YuyuIcon({ icon: 'pin', iconSize: 11, tint: this.palette.faint });
           }
 

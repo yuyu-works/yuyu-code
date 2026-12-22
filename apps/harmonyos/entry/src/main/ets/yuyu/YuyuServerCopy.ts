@@ -400,7 +400,9 @@ export function formatRpcFailure(
     }
     return zh ? '电脑已离线，恢复连接后再试。' : 'Computer is offline. Try again once it reconnects.';
   }
-  if (cleanCode === 'host_restarted') {
+  // The connection rejects its waiting requests with these as plain messages.
+  if (cleanCode === 'host_restarted' || lowerMessage === 'host_restarted' ||
+    cleanCode === 'transport' || lowerMessage === 'transport') {
     if (hasComputer) {
       return zh
         ? `与 ${host} 的连接已断开，恢复后再试。`
@@ -408,8 +410,11 @@ export function formatRpcFailure(
     }
     return zh ? '连接已断开，恢复后再试。' : 'The connection dropped. Try again once it reconnects.';
   }
-  if (cleanCode === 'timeout' || cleanReason === 'timeout') {
+  if (cleanCode === 'timeout' || cleanReason === 'timeout' || lowerMessage === 'request timed out') {
     return zh ? '请求超时，请重试。' : 'The request timed out. Try again.';
+  }
+  if (lowerMessage === 'request cancelled') {
+    return zh ? '请求已取消，请重试。' : 'The request was cancelled. Try again.';
   }
   if (cleanCode === 'unknown_method' || cleanCode === 'method_not_found') {
     if (hasComputer) {
@@ -470,7 +475,7 @@ export function rpcFailureWords(
   computerName?: string,
 ): string {
   if (error instanceof HostCallError) {
-    return formatRpcFailure(error.code, error.reason, error.message, language, fallback, computerName);
+    return formatRpcFailure(error.code, error.reason, error.textIn(language), language, fallback, computerName);
   }
   if (error instanceof Error) {
     return formatRpcFailure(

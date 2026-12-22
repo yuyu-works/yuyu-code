@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -77,7 +78,6 @@ import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.model.BotChannelReplyWait
 import com.anzhiyu.yuyucode.kit.model.BotGrantAsk
-import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
@@ -90,8 +90,10 @@ import com.anzhiyu.yuyucode.kit.model.canArchive
 import com.anzhiyu.yuyucode.kit.model.endTimestampMs
 import com.anzhiyu.yuyucode.kit.model.groupDoneByChat
 import com.anzhiyu.yuyucode.kit.model.groupDoneByDay
+import com.anzhiyu.yuyucode.kit.model.isCutOff
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.notDoneBuckets
-import com.anzhiyu.yuyucode.kit.model.oneLineError
+import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
 
 // ============================================================================
 // 1. BotTasksView (Live forward-flow tasks + bottom floating Not-Done dock)
@@ -155,8 +157,28 @@ fun BotTasksView(
         if (selectedChatId == null) waits
         else waits.filter { it.chatId == selectedChatId }
     }
-    val runningHandoffs = remember(bot.handoffs) {
-        bot.handoffs.orEmpty().filter { it.status == BotHandoffStatus.RUNNING }
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
+
+    /** Rows for [jobs] of the group that own jobs in [status] are listed in. */
+    fun LazyListScope.handedOffRows(jobs: List<BotHandoffView>, status: BotRequestStatus) {
+        items(LazyListKeyUtils.deduplicateByKey(jobs) { it.id }, key = { "ho_${it.id}" }) { handoff ->
+            BotHandoffRow(
+                handoff = handoff,
+                status = status,
+                targetBotName = hostState.bot(handoff.toBotId)?.name ?: handoff.toBotId,
+                cutOff = status == BotRequestStatus.WaitingUser &&
+                    resolveLinkedHandoffRequest(hostState.botRequests, handoff.id)?.isCutOff == true,
+                onClick = {
+                    // What it asks waits in the chat that handed the job out.
+                    val askedIn = bot.chatForSessionId(handoff.fromSessionId)
+                        .takeIf { status == BotRequestStatus.WaitingUser }
+                    when {
+                        askedIn != null -> onNavigate(AppRoute.BotChat(host.id, bot.id, askedIn.id))
+                        handoff.toBotId.isNotBlank() -> onNavigate(AppRoute.BotPage(host.id, handoff.toBotId))
+                    }
+                },
+            )
+        }
     }
 
     fun dismissRequestsWithUndo(ids: List<String>) {
@@ -190,10 +212,10 @@ fun BotTasksView(
         channelReplies.isNotEmpty() ||
         sections.needsYou.isNotEmpty() ||
         sections.running.isNotEmpty() ||
-        runningHandoffs.isNotEmpty() ||
         sections.queued.isNotEmpty() ||
         sections.waitingHost.isNotEmpty() ||
-        sections.todayDone.isNotEmpty()
+        sections.todayDone.isNotEmpty() ||
+        handedOff != HandedOffJobs()
 
     val bottomDockPadding = if (sections.notDone.isNotEmpty()) 116.dp else 28.dp
 
@@ -214,7 +236,11 @@ fun BotTasksView(
         ) {
             // Slot & daily usage meter
             item(key = "tasks_meter") {
-                BotQuotaMeterCard(bot = bot, activeCount = sections.running.size + sections.needsYou.count { it.status == BotRequestStatus.WaitingUser })
+                BotQuotaMeterCard(
+                    bot = bot,
+                    activeCount = sections.running.size + sections.needsYou.count { it.status == BotRequestStatus.WaitingUser },
+                    handedOffCount = handedOff.running.size,
+                )
             }
 
             // Per-chat filter chips
@@ -256,9 +282,11 @@ fun BotTasksView(
             }
 
             // 1. Needs you (grant asks + channel reply waits + waiting requests/deliveries)
-            if (grantAsks.isNotEmpty() || channelReplies.isNotEmpty() || sections.needsYou.isNotEmpty()) {
+            if (grantAsks.isNotEmpty() || channelReplies.isNotEmpty() || sections.needsYou.isNotEmpty() ||
+                handedOff.needsYou.isNotEmpty()
+            ) {
                 item(key = "sec_needs_you") {
-                    val total = grantAsks.size + channelReplies.size + sections.needsYou.size
+                    val total = grantAsks.size + channelReplies.size + sections.needsYou.size + handedOff.needsYou.size
                     BotTaskSectionHeader(
                         title = YuyuStrings.t("Needs you"),
                         count = total,
@@ -289,16 +317,36 @@ fun BotTasksView(
                         req = req,
                         highlight = true,
                         onClick = { onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, req.id)) },
+                        inlineActions = if (isOnline && req.isInterruptedWaiting) {
+                            {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Resume"),
+                                        icon = YuyuIcon.Play,
+                                        style = YuyuButtonStyle.Primary,
+                                        compact = true,
+                                        onClick = { host.retryPendingBotRequest(req.id) },
+                                    )
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Cancel"),
+                                        style = YuyuButtonStyle.Ghost,
+                                        compact = true,
+                                        onClick = { host.cancelBotRequest(req.id) },
+                                    )
+                                }
+                            }
+                        } else null,
                     )
                 }
+                handedOffRows(handedOff.needsYou, BotRequestStatus.WaitingUser)
             }
 
-            // 2. Running (+ active inter-Bot handoffs)
-            if (sections.running.isNotEmpty() || runningHandoffs.isNotEmpty()) {
+            // 2. Running
+            if (sections.running.isNotEmpty() || handedOff.running.isNotEmpty()) {
                 item(key = "sec_running") {
                     BotTaskSectionHeader(
                         title = YuyuStrings.t("Running"),
-                        count = sections.running.size + runningHandoffs.size,
+                        count = sections.running.size + handedOff.running.size,
                         tint = colors.fox,
                     )
                 }
@@ -308,23 +356,16 @@ fun BotTasksView(
                         onClick = { onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, req.id)) },
                     )
                 }
-                items(LazyListKeyUtils.deduplicateByKey(runningHandoffs) { it.id }, key = { "ho_${it.id}" }) { handoff ->
-                    BotRunningHandoffRow(
-                        handoff = handoff,
-                        targetBotName = hostState.bot(handoff.toBotId)?.name ?: handoff.toBotId,
-                        onClick = {
-                            if (handoff.toBotId.isNotBlank()) {
-                                onNavigate(AppRoute.BotPage(host.id, handoff.toBotId))
-                            }
-                        },
-                    )
-                }
+                handedOffRows(handedOff.running, BotRequestStatus.Running)
             }
 
             // 3. Queued
-            if (sections.queued.isNotEmpty()) {
+            if (sections.queued.isNotEmpty() || handedOff.queued.isNotEmpty()) {
                 item(key = "sec_queued") {
-                    BotTaskSectionHeader(title = YuyuStrings.t("Queued"), count = sections.queued.size)
+                    BotTaskSectionHeader(
+                        title = YuyuStrings.t("Queued"),
+                        count = sections.queued.size + handedOff.queued.size,
+                    )
                 }
                 items(LazyListKeyUtils.deduplicateByKey(sections.queued) { it.id }, key = { "q_${it.id}" }) { req ->
                     BotTaskRequestRow(
@@ -355,14 +396,15 @@ fun BotTasksView(
                         } else null,
                     )
                 }
+                handedOffRows(handedOff.queued, BotRequestStatus.Queued)
             }
 
             // 4. Waiting for computer
-            if (sections.waitingHost.isNotEmpty()) {
+            if (sections.waitingHost.isNotEmpty() || handedOff.waitingHost.isNotEmpty()) {
                 item(key = "sec_waiting_host") {
                     BotTaskSectionHeader(
                         title = YuyuStrings.t("Waiting for computer"),
-                        count = sections.waitingHost.size,
+                        count = sections.waitingHost.size + handedOff.waitingHost.size,
                     )
                 }
                 items(LazyListKeyUtils.deduplicateByKey(sections.waitingHost) { it.id }, key = { "wh_${it.id}" }) { req ->
@@ -396,12 +438,16 @@ fun BotTasksView(
                         } else null,
                     )
                 }
+                handedOffRows(handedOff.waitingHost, BotRequestStatus.WaitingHost)
             }
 
             // 5. Done today (swipe Dismiss + Undo)
-            if (sections.todayDone.isNotEmpty()) {
+            if (sections.todayDone.isNotEmpty() || handedOff.todayDone.isNotEmpty()) {
                 item(key = "sec_done_today") {
-                    BotTaskSectionHeader(title = YuyuStrings.t("Done today"), count = sections.todayDone.size)
+                    BotTaskSectionHeader(
+                        title = YuyuStrings.t("Done today"),
+                        count = sections.todayDone.size + handedOff.todayDone.size,
+                    )
                 }
                 items(LazyListKeyUtils.deduplicateByKey(sections.todayDone) { it.id }, key = { "done_${it.id}" }) { req ->
                     val cardShape = RoundedCornerShape(14.dp)
@@ -434,6 +480,7 @@ fun BotTasksView(
                         )
                     }
                 }
+                handedOffRows(handedOff.todayDone, BotRequestStatus.Delivered)
             }
 
             // 7-day grouped history entry row
@@ -529,6 +576,7 @@ fun BotTasksView(
 private fun BotQuotaMeterCard(
     bot: BotView,
     activeCount: Int,
+    handedOffCount: Int,
 ) {
     val colors = Palette.colors
     // 仅在用户主动设置上限时展示「当前 / 上限」，默认无限制只展示计数
@@ -554,7 +602,8 @@ private fun BotQuotaMeterCard(
                     color = colors.ink3,
                 )
                 Text(
-                    text = if (maxSlots != null) "$activeCount / $maxSlots" else "$activeCount",
+                    // A job handed on takes a slot of the Bot doing it.
+                    text = if (maxSlots != null) "$activeCount / $maxSlots" else "${activeCount + handedOffCount}",
                     style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = if (maxSlots != null && activeCount >= maxSlots) colors.att else colors.ink,
                 )
@@ -727,16 +776,39 @@ private fun BotChannelReplyWaitRow(
 }
 
 @Composable
-private fun BotRunningHandoffRow(
+private fun BotTaskStatusIcon(status: BotRequestStatus, awaitsDeliveryAction: Boolean = false) {
+    val colors = Palette.colors
+    Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        when {
+            status == BotRequestStatus.Running -> DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+            status == BotRequestStatus.WaitingUser || awaitsDeliveryAction ->
+                YuyuIconView(icon = YuyuIcon.AlertCircle, size = 16.dp, tint = colors.att)
+            status == BotRequestStatus.Delivered ->
+                YuyuIconView(icon = YuyuIcon.CheckCircle, size = 16.dp, tint = colors.success)
+            status == BotRequestStatus.Failed || status == BotRequestStatus.ApprovalTimeout ->
+                YuyuIconView(icon = YuyuIcon.XCircle, size = 16.dp, tint = colors.dangerStrong)
+            status == BotRequestStatus.WaitingHost ->
+                YuyuIconView(icon = YuyuIcon.WifiOff, size = 15.dp, tint = colors.ink3)
+            else ->
+                YuyuIconView(icon = YuyuIcon.Clock, size = 15.dp, tint = colors.ink3)
+        }
+    }
+}
+
+@Composable
+private fun BotHandoffRow(
     handoff: BotHandoffView,
+    status: BotRequestStatus,
     targetBotName: String,
+    cutOff: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val waits = status == BotRequestStatus.WaitingUser
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = colors.card,
-        border = BorderStroke(0.5.dp, colors.line),
+        border = BorderStroke(if (waits) 1.dp else 0.5.dp, if (waits) colors.attRing else colors.line),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -749,7 +821,7 @@ private fun BotRunningHandoffRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+            BotTaskStatusIcon(status)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = handoff.title.ifBlank { YuyuStrings.tf("Handed off to %@", targetBotName) },
@@ -759,7 +831,10 @@ private fun BotRunningHandoffRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = YuyuStrings.tf("Handoff · %@", targetBotName),
+                    text = listOfNotNull(
+                        YuyuStrings.tf("Handoff · %@", targetBotName),
+                        YuyuStrings.t("Interrupted").takeIf { cutOff },
+                    ).joinToString(" · "),
                     style = YuyuType.tag,
                     color = colors.ink3,
                 )
@@ -811,21 +886,7 @@ private fun BotTaskRequestRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        req.status == BotRequestStatus.Running -> DotMatrix(size = 14.dp, color = colors.fox, animated = true)
-                        req.status == BotRequestStatus.WaitingUser || req.awaitsDeliveryAction ->
-                            YuyuIconView(icon = YuyuIcon.AlertCircle, size = 16.dp, tint = colors.att)
-                        req.status == BotRequestStatus.Delivered ->
-                            YuyuIconView(icon = YuyuIcon.CheckCircle, size = 16.dp, tint = colors.success)
-                        req.status == BotRequestStatus.Failed || req.status == BotRequestStatus.ApprovalTimeout ->
-                            YuyuIconView(icon = YuyuIcon.XCircle, size = 16.dp, tint = colors.dangerStrong)
-                        req.status == BotRequestStatus.WaitingHost ->
-                            YuyuIconView(icon = YuyuIcon.WifiOff, size = 15.dp, tint = colors.ink3)
-                        else ->
-                            YuyuIconView(icon = YuyuIcon.Clock, size = 15.dp, tint = colors.ink3)
-                    }
-                }
+                BotTaskStatusIcon(req.status, req.awaitsDeliveryAction)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = req.title.ifBlank { YuyuStrings.t("Bot task") },
@@ -843,17 +904,23 @@ private fun BotTaskRequestRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val interrupted = req.isInterruptedWaiting
                     val detailLine = when {
+                        interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
-                        !req.oneLineError.isNullOrBlank() -> req.oneLineError!!
-                        !req.summary.isNullOrBlank() -> req.summary!!
+                        !req.failureLine.isNullOrBlank() -> req.failureLine!!
+                        !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
                         else -> null
                     }
                     if (!detailLine.isNullOrBlank()) {
                         Text(
                             text = detailLine,
                             style = YuyuType.tag,
-                            color = if (!req.oneLineError.isNullOrBlank()) colors.dangerStrong else colors.ink2,
+                            color = when {
+                                interrupted -> colors.att
+                                !req.failureLine.isNullOrBlank() -> colors.dangerStrong
+                                else -> colors.ink2
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -866,6 +933,22 @@ private fun BotTaskRequestRow(
         }
     }
 }
+
+/**
+ * What went wrong, with its line breaks. An expired job names the computer that stayed away, the others say
+ * what [BotRequest.shownError] does. Not named like that member, which would win over this.
+ */
+internal val BotRequest.failureText: String?
+    get() {
+        val expired = if (status == BotRequestStatus.Expired) expiredJobReason(this) else null
+        // The computer's own words are left to the member, which has some of them in the app's language.
+        val words = expired?.takeIf { it != error } ?: shownError
+        return words?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+/** [failureText] on one line, for rows. */
+internal val BotRequest.failureLine: String?
+    get() = failureText?.replace(Regex("\\s+"), " ")
 
 @Composable
 private fun BotNotDoneFloatingDock(
@@ -909,7 +992,7 @@ private fun BotNotDoneFloatingDock(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val reason = single.oneLineError ?: BotV2Labels.requestStatusLabel(single.status)
+                        val reason = single.failureLine ?: BotV2Labels.requestStatusLabel(single.status)
                         Text(
                             text = reason,
                             style = YuyuType.tag,
@@ -1445,7 +1528,7 @@ fun BotTaskDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             BotMiniTag(
-                                text = BotV2Labels.requestStatusLabel(req.status),
+                                text = BotV2Labels.requestStatusLabel(req.status, req),
                                 fg = when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.att
                                     BotRequestStatus.Running -> colors.fox
@@ -1475,15 +1558,23 @@ fun BotTaskDetailScreen(
                             style = YuyuType.navTitle.copy(fontSize = 18.sp),
                             color = colors.ink,
                         )
-                        if (!req.summary.isNullOrBlank()) {
-                            Text(text = req.summary!!, style = YuyuType.facts, color = colors.ink2)
+                        if (req.isInterruptedWaiting) {
+                            Text(
+                                text = YuyuStrings.t("What it did so far is kept"),
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
+                        }
+                        if (!req.shownSummary.isNullOrBlank()) {
+                            Text(text = req.shownSummary!!, style = YuyuType.facts, color = colors.ink2)
                         }
                     }
                 }
             }
 
             // Error card with copy button
-            if (!req.error.isNullOrBlank()) {
+            val errorText = req.failureText
+            if (!errorText.isNullOrBlank()) {
                 item(key = "detail_err") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1514,7 +1605,7 @@ fun BotTaskDetailScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(req.error!!))
+                                            clipboard.setText(AnnotatedString(errorText))
                                             app.showToast(YuyuStrings.t("Copied"))
                                         }
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1522,7 +1613,7 @@ fun BotTaskDetailScreen(
                             }
                             SelectionContainer {
                                 Text(
-                                    text = req.error!!,
+                                    text = errorText,
                                     style = YuyuType.code.copy(fontSize = 12.sp),
                                     color = colors.dangerStrong,
                                 )
@@ -1627,7 +1718,7 @@ fun BotTaskDetailScreen(
                                     color = colors.ink,
                                 )
                                 Text(
-                                    text = BotV2Labels.requestStatusLabel(old.status),
+                                    text = BotV2Labels.requestStatusLabel(old.status, old),
                                     style = YuyuType.tag,
                                     color = colors.ink3,
                                     modifier = Modifier.weight(1f),
@@ -1662,11 +1753,22 @@ fun BotTaskDetailScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val canResume = isOnline && req.isInterruptedWaiting && req.archivedAt == null
+                if (canResume) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Resume"),
+                        icon = YuyuIcon.Play,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = { host.retryPendingBotRequest(req.id) },
+                    )
+                }
                 if (!req.sessionId.isNullOrBlank()) {
                     YuyuButton(
                         text = YuyuStrings.t("Work session"),
                         icon = YuyuIcon.External,
-                        style = YuyuButtonStyle.Primary,
+                        style = if (canResume) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
                         compact = true,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -1692,7 +1794,7 @@ fun BotTaskDetailScreen(
                         onClick = { host.retryPendingBotRequest(req.id) },
                     )
                 }
-                if (isOnline && (req.status == BotRequestStatus.Queued || req.status == BotRequestStatus.Running || req.status == BotRequestStatus.WaitingHost)) {
+                if (canResume || isOnline && (req.status == BotRequestStatus.Queued || req.status == BotRequestStatus.Running || req.status == BotRequestStatus.WaitingHost)) {
                     YuyuButton(
                         text = YuyuStrings.t("Cancel"),
                         style = YuyuButtonStyle.Danger,
