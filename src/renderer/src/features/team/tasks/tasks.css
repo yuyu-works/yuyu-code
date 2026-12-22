@@ -516,17 +516,51 @@
   color: var(--muted);
 }
 
-.yy-task-admin > p {
+.yy-task-admin p {
   margin: 0;
 }
 
-.yy-task-admin > .yy-team-code-box {
+.yy-task-admin > .yy-task-admin__affects {
+  color: var(--ink);
+}
+
+.yy-task-admin > ol {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.yy-task-admin li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* In line with the first line of its command. */
+.yy-task-admin .yy-team-steps__num {
+  margin-top: 12px;
+}
+
+.yy-task-admin .yy-team-code-box {
+  flex: 1;
   flex-wrap: nowrap;
   align-items: flex-start;
+  min-width: 0;
   margin: 0;
+}
+
+.yy-task-admin__after {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
 }
 
 .yy-task-admin pre {
+  flex: 1;
   min-width: 0;
   margin: 0;
   font-family: var(--code-face);
@@ -534,6 +568,12 @@
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Whole beside a long command, and in line with its first line. */
+.yy-task-admin .yy-team-code-box > button {
+  flex: none;
+  margin: -5px -6px -4px 0;
 }
 
 /* What tasks left here, inside the question whether to remove their server. Its rows reach the

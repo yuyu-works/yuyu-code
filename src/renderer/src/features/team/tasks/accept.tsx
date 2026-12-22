@@ -13,6 +13,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
+import type { TeamIsolationRemedy } from '@shared/team-isolation'
 import type { AgentId } from '@shared/thread'
 import type {
   TeamTaskDetail,
@@ -282,7 +283,7 @@ export function AcceptPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                   </TeamCard>
                 )
               ) : byHandOnly ? (
-                <ByHand preview={preview} />
+                <ByHand support={preview.support} checking={checking} onCheck={check} />
               ) : (
                 <HowItRuns
                   preview={preview}
@@ -380,62 +381,59 @@ function FactRow({
   )
 }
 
-/** Lets every user's bubblewrap make the namespaces that Ubuntu 24.04 keeps from programs. */
-const ALLOW_BUBBLEWRAP = `sudo apt install bubblewrap
-sudo tee /etc/apparmor.d/bwrap <<'EOF'
-abi <abi/4.0>,
-include <tunables/global>
-
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-}
-EOF
-sudo apparmor_parser -r /etc/apparmor.d/bwrap`
-
-function byHandReason({ platform, reasonCode, sandboxBackend }: TeamTaskRunPreview['support']) {
+function byHandReason({
+  platform,
+  reasonCode,
+  sandboxBackend,
+  remedy,
+}: TeamTaskRunPreview['support']) {
   if (reasonCode === 'policy_denied' || reasonCode === 'model_destination_not_allowed') {
     return 'accept.manualPolicy'
   }
   if (platform !== 'linux') return 'accept.manualBody'
+  if (remedy) return 'accept.manualAdmin'
   // With a sandbox that works, it is Pi or Node.js that is missing.
   return reasonCode === 'sandbox_unavailable' && sandboxBackend === 'none'
-    ? 'accept.manualAdmin'
+    ? 'accept.manualBlocked'
     : 'accept.manualLinux'
 }
 
 /** This computer cannot keep a task apart from the member's own things, so nothing runs here. */
-function ByHand({ preview: { support } }: { preview: TeamTaskRunPreview }) {
+function ByHand({
+  support,
+  checking,
+  onCheck,
+}: {
+  support: TeamTaskRunPreview['support']
+  checking: boolean
+  onCheck: () => void
+}) {
   const t = useTaskText()
-  const commandId = useId()
-  const [showsCommand, setShowsCommand] = useState(false)
-  const reason = byHandReason(support)
+  const remedyId = useId()
+  const [showsRemedy, setShowsRemedy] = useState(false)
+  const { remedy } = support
   return (
     <TeamCard>
       <FactRow
         icon={LaptopIcon}
         title={t('accept.manualTitle')}
-        note={t(reason)}
+        note={t(byHandReason(support))}
         under={
-          showsCommand && (
-            <div id={commandId} className="yy-task-admin">
-              <p>{t('accept.adminBody')}</p>
-              <div className="yy-team-code-box">
-                <pre data-selectable="">{ALLOW_BUBBLEWRAP}</pre>
-                <CopyAction text={ALLOW_BUBBLEWRAP} label={t('accept.adminCopy')} />
-              </div>
-            </div>
+          remedy &&
+          showsRemedy && (
+            <Remedy id={remedyId} remedy={remedy} checking={checking} onCheck={onCheck} />
           )
         }
       >
-        {reason === 'accept.manualAdmin' && (
+        {remedy && (
           <Button
             size="md"
             variant="secondary"
-            aria-expanded={showsCommand}
-            aria-controls={commandId}
-            onClick={() => setShowsCommand(!showsCommand)}
+            aria-expanded={showsRemedy}
+            aria-controls={remedyId}
+            onClick={() => setShowsRemedy(!showsRemedy)}
           >
-            {t(showsCommand ? 'accept.loadHide' : 'accept.adminShow')}
+            {t(showsRemedy ? 'accept.loadHide' : 'accept.adminShow')}
           </Button>
         )}
       </FactRow>
@@ -451,6 +449,57 @@ function ByHand({ preview: { support } }: { preview: TeamTaskRunPreview }) {
         </div>
       </div>
     </TeamCard>
+  )
+}
+
+/**
+ * What an administrator runs, as the host names it. Each is copied by itself: apt asks before it
+ * installs, and would take a line that was pasted with it for the answer.
+ */
+function Remedy({
+  id,
+  remedy: { commands, affects },
+  checking,
+  onCheck,
+}: {
+  id: string
+  remedy: TeamIsolationRemedy
+  checking: boolean
+  onCheck: () => void
+}) {
+  const t = useTaskText()
+  const hasSteps = commands.length > 1
+  return (
+    <div id={id} className="yy-task-admin">
+      <p>{t(hasSteps ? 'accept.adminBodySteps' : 'accept.adminBody')}</p>
+      {affects === 'whole_computer' && (
+        <p className="yy-task-admin__affects">{t('accept.adminAffects')}</p>
+      )}
+      <ol>
+        {commands.map((line, index) => (
+          <li key={line}>
+            {hasSteps && (
+              <span className="yy-team-steps__num" aria-hidden="true">
+                {index + 1}
+              </span>
+            )}
+            <div className="yy-team-code-box">
+              <pre data-selectable="">{line}</pre>
+              <CopyAction
+                text={line}
+                label={
+                  hasSteps ? t('accept.adminCopyStep', { step: index + 1 }) : t('accept.adminCopy')
+                }
+              />
+            </div>
+          </li>
+        ))}
+      </ol>
+      <div className="yy-task-admin__after">
+        <p>{t('accept.adminAfter')}</p>
+        <Again checking={checking} onClick={onCheck} />
+      </div>
+    </div>
   )
 }
 

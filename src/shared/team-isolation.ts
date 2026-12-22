@@ -81,6 +81,18 @@ export type TeamExecutionUnsupportedCode =
   | 'sandbox_unavailable'
   | 'policy_denied'
 
+/**
+ * What an administrator can run so that this computer isolates tasks after all. It gives every
+ * program on the computer more rights, not only this app: say so beside the commands.
+ */
+export interface TeamIsolationRemedy {
+  /** Since 23.10 Ubuntu lets only programs with an AppArmor profile create user namespaces. */
+  kind: 'ubuntu_user_namespaces'
+  affects: 'whole_computer'
+  /** For a terminal, in this order. */
+  commands: string[]
+}
+
 /** Result of evaluating whether a `(platform, harness, apiMode, sandbox)` tuple may auto-run. */
 export interface TeamExecutionSupport {
   supported: boolean
@@ -90,6 +102,8 @@ export interface TeamExecutionSupport {
   sandboxBackend: TeamSandboxBackend
   reasonCode?: TeamExecutionUnsupportedCode
   reason?: string
+  /** Only with `sandbox_unavailable`, and only if what is in the way is known. */
+  remedy?: TeamIsolationRemedy
 }
 
 /** Organization / team policy limits governing a team task execution. */
