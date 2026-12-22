@@ -834,14 +834,23 @@ struct PersonalAgentTests {
     #expect(PendingShare.classifyDeliveryError(timeoutErr, sendDispatched: false) == .retryWhenOnline)
     #expect(PendingShare.classifyDeliveryError(disconnectErr, sendDispatched: false) == .retryWhenOnline)
     // Conflict (e.g. paused Bot) must stop auto-retrying immediately even before dispatch.
-    #expect(PendingShare.classifyDeliveryError(conflictErr, sendDispatched: false) == .markFailed(uncertainDelivery: false))
-    #expect(PendingShare.classifyDeliveryError(conflictErr, sendDispatched: true) == .markFailed(uncertainDelivery: false))
-    // Permanent errors drop the item.
-    #expect(PendingShare.classifyDeliveryError(notFoundErr, sendDispatched: false) == .dropPermanent)
-    #expect(PendingShare.classifyDeliveryError(notFoundErr, sendDispatched: true) == .dropPermanent)
+    #expect(
+      PendingShare.classifyDeliveryError(conflictErr, sendDispatched: false) == .markFailed(uncertainDelivery: false))
+    #expect(
+      PendingShare.classifyDeliveryError(conflictErr, sendDispatched: true) == .markFailed(uncertainDelivery: false))
+    // Whatever else the computer refuses stops retrying too, but what was shared is never dropped.
+    #expect(
+      PendingShare.classifyDeliveryError(notFoundErr, sendDispatched: false) == .markFailed(uncertainDelivery: false))
+    #expect(
+      PendingShare.classifyDeliveryError(notFoundErr, sendDispatched: true) == .markFailed(uncertainDelivery: false))
+    let missingFile = CocoaError(.fileReadNoSuchFile)
+    #expect(
+      PendingShare.classifyDeliveryError(missingFile, sendDispatched: false) == .markFailed(uncertainDelivery: false))
     // After sendBotMain/sendBotChat is dispatched, timeout or disconnect must NOT auto-resend.
-    #expect(PendingShare.classifyDeliveryError(timeoutErr, sendDispatched: true) == .markFailed(uncertainDelivery: true))
-    #expect(PendingShare.classifyDeliveryError(disconnectErr, sendDispatched: true) == .markFailed(uncertainDelivery: true))
+    #expect(
+      PendingShare.classifyDeliveryError(timeoutErr, sendDispatched: true) == .markFailed(uncertainDelivery: true))
+    #expect(
+      PendingShare.classifyDeliveryError(disconnectErr, sendDispatched: true) == .markFailed(uncertainDelivery: true))
 
     // Crash recovery: persisted `.sending` share without an active in-flight ID turns into `.failed`.
     let tempDir = FileManager.default.temporaryDirectory
@@ -871,6 +880,13 @@ struct PersonalAgentTests {
     #expect(reloaded.count == 1)
     #expect(reloaded.first?.effectiveDeliveryStatus == .failed)
     #expect(reloaded.first?.lastError == uncertain)
+    // Sending it again could send it twice, which the queue says before it does.
+    #expect(reloaded.first?.mayHaveArrived == true)
+
+    var refused = share
+    refused.deliveryStatus = .failed
+    refused.lastError = "Bot not found"
+    #expect(refused.mayHaveArrived == false)
   }
 
   @Test func inFlightOfflineShareCannotBeDeletedAndCancelledShareNeverResurrects() async throws {
@@ -947,6 +963,7 @@ struct PersonalAgentTests {
     let store = PendingShareStore(folder: tempDir)
 
     let shareA1 = PendingShare(
+      sharedAt: Date(timeIntervalSince1970: 1),
       destination: .bot(hostId: "h1", botId: "bot-1", botName: "Bot 1"),
       text: "A1",
       files: [],
@@ -955,6 +972,7 @@ struct PersonalAgentTests {
       accountId: "acct-a"
     )
     let shareA2 = PendingShare(
+      sharedAt: Date(timeIntervalSince1970: 2),
       destination: .bot(hostId: "h1", botId: "bot-2", botName: "Bot 2"),
       text: "A2",
       files: [],
@@ -963,6 +981,7 @@ struct PersonalAgentTests {
       accountId: "acct-a"
     )
     let shareB1 = PendingShare(
+      sharedAt: Date(timeIntervalSince1970: 3),
       destination: .bot(hostId: "h1", botId: "bot-3", botName: "Bot 3"),
       text: "B1",
       files: [],
@@ -971,6 +990,7 @@ struct PersonalAgentTests {
       accountId: "acct-b"
     )
     let shareH2 = PendingShare(
+      sharedAt: Date(timeIntervalSince1970: 4),
       destination: .bot(hostId: "h2", botId: "bot-9", botName: "Bot 9"),
       text: "H2",
       files: [],
@@ -1036,6 +1056,20 @@ struct PersonalAgentTests {
       from: Data(#"{"handoff":{"id":"ho-2","toBotId":"bot-b","title":"T","status":"running","createdAt":1}}"#.utf8)
     )
     #expect(PersonalAgentHelpers.classifyReassignResult(okRes) == .succeeded)
+
+    // The host says so too when it reassigned from what it still had after a restart. Asking for the
+    // instructions then would only be refused as already reassigned.
+    let reassignedWithoutPrompt = try JSONDecoder().decode(
+      BotReassignResult.self,
+      from: Data(
+        #"""
+        {
+          "previousHandoffId": "ho-1", "originalPromptUnavailable": true,
+          "handoff": { "id": "ho-2", "toBotId": "bot-b", "title": "T", "status": "running", "createdAt": 1 }
+        }
+        """#.utf8)
+    )
+    #expect(PersonalAgentHelpers.classifyReassignResult(reassignedWithoutPrompt) == .succeeded)
 
     // Paused Bots are sorted after active Bots when included, excluded when includePaused == false,
     // and never selectable as a reassignment target.
@@ -1116,7 +1150,6 @@ struct PersonalAgentTests {
     #expect(del.deliverables == [])
     #expect(del.delivery.empty == true)
   }
-}
 
   // MARK: - Handed-off jobs
 
@@ -1344,3 +1377,4 @@ struct PersonalAgentTests {
     #expect(refusal("offline", "Studio Mac is offline.") == nil)
     #expect(refusal("host_offline", "The host is offline.") == .sourceOffline)
   }
+}

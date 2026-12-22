@@ -66,6 +66,8 @@ extension AppModel {
 
     for share in pending {
       if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
+        // Without an account the sign-in may only be unread yet; signing out clears the queue itself.
+        guard activeAccountId != nil else { continue }
         Logger.appGroup.notice("Dropped a share belonging to a different account")
         cancelledBotShareIds.insert(share.id)
         store.remove(share)
@@ -115,16 +117,7 @@ extension AppModel {
               _ = store.updateIfPresent(queued)
             }
             remainingOffline.append(queued)
-            if newlyQueued {
-              let resolvedName = host.bot(botId)?.name ?? botName ?? String(localized: "Assistant", table: "Yuyu")
-              toast = Toast(
-                message: String(
-                  localized: "Saved on this iPhone. Will hand off to \(resolvedName) when \(host.displayName) is online.",
-                  table: "Yuyu"
-                ),
-                action: String(localized: "OK")
-              ) {}
-            }
+            if newlyQueued { unannouncedBotShareIds.insert(share.id) }
           }
           continue
         }
@@ -194,6 +187,29 @@ extension AppModel {
       }
     }
     pendingOfflineBotShares = remainingOffline
+    Set(remainingOffline.map(\.destination.hostId)).forEach { announceQueuedBotShares(for: $0) }
+  }
+
+  /// Says, once, that what was shared waits for its computer. Only when that is known to be offline:
+  /// one still connecting, as on every return to the app, most often takes it a moment later.
+  func announceQueuedBotShares(for hostId: String) {
+    guard !unannouncedBotShareIds.isEmpty, let host = host(hostId) else { return }
+    switch host.state {
+    case .hostOffline, .unreachable: break
+    case .connecting, .connected, .reconnecting: return
+    }
+    let waiting = pendingOfflineBotShares.filter {
+      $0.destination.hostId == hostId && unannouncedBotShareIds.contains($0.id)
+    }
+    guard !waiting.isEmpty else { return }
+    unannouncedBotShareIds.subtract(waiting.map(\.id))
+    toast = Toast(
+      message: String(
+        localized: "\(host.displayName) is offline. This will send once it’s online and Yuyu Code is open.",
+        table: "Yuyu"
+      ),
+      action: String(localized: "OK")
+    ) {}
   }
 
   /// Sends locally queued Bot shares waiting for `hostId` once it reconnects.
@@ -212,6 +228,7 @@ extension AppModel {
     let activeAccountId = account.signedInId.value
     let queued = recovered.filter { share in
       if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
+        guard activeAccountId != nil else { return false }
         cancelledBotShareIds.insert(share.id)
         store.remove(share)
         pendingOfflineBotShares.removeAll { $0.id == share.id }
@@ -356,7 +373,9 @@ extension AppModel {
       pendingOfflineBotShares.removeAll { $0.id == share.id }
       return
     }
-    if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != account.signedInId.value {
+    let activeAccountId = account.signedInId.value
+    if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
+      guard activeAccountId != nil else { return }
       cancelledBotShareIds.insert(share.id)
       store.remove(share)
       pendingOfflineBotShares.removeAll { $0.id == share.id }
@@ -381,6 +400,7 @@ extension AppModel {
     sendingShare.queuedOffline = true
     sendingShare.deliveryStatus = .sending
     sendingShare.lastError = nil
+    sendingShare.uncertainDelivery = nil
     guard store.updateIfPresent(sendingShare) else {
       pendingOfflineBotShares.removeAll { $0.id == share.id }
       return
@@ -393,16 +413,9 @@ extension AppModel {
       let trimmedText = share.text.trimmingCharacters(in: .whitespacesAndNewlines)
       if !fileURLs.isEmpty {
         guard host.carriesBytes else {
-          if trimmedText.isEmpty {
-            store.remove(share)
-            pendingOfflineBotShares.removeAll { $0.id == share.id }
-            toast = Toast(
-              message: String(localized: "Couldn’t send shared files to \(host.displayName)", table: "Yuyu"),
-              action: String(localized: "OK")
-            ) {}
-            return
-          }
-          throw HostRequestError(code: "unsupported", message: "Host does not support file attachments")
+          throw HostRequestError(
+            code: "unsupported",
+            message: String(localized: "Couldn’t send shared files to \(host.displayName)", table: "Yuyu"))
         }
         for (url, meta) in zip(fileURLs, fileMeta) {
           let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
@@ -430,12 +443,14 @@ extension AppModel {
       }
       store.remove(share)
       pendingOfflineBotShares.removeAll { $0.id == share.id }
+      unannouncedBotShareIds.remove(share.id)
       let resolvedChatId = result.bot.chat(forSessionId: result.sessionId)?.id ?? defaultChat?.id ?? "main"
-      let resolvedName = result.bot.name.isEmpty ? (botName ?? String(localized: "Assistant", table: "Yuyu")) : result.bot.name
+      let resolvedName =
+        result.bot.name.isEmpty ? (botName ?? String(localized: "Bot")) : result.bot.name
       if openChat {
         open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
         toast = Toast(
-          message: String(localized: "Handed off to \(resolvedName)", table: "Yuyu"),
+          message: String(localized: "Handed over to \(resolvedName)", table: "Yuyu"),
           action: String(localized: "OK")
         ) {}
       } else {
@@ -454,11 +469,6 @@ extension AppModel {
         return
       }
       switch PendingShare.classifyDeliveryError(error, sendDispatched: sendDispatched) {
-      case .dropPermanent:
-        store.remove(share)
-        pendingOfflineBotShares.removeAll { $0.id == share.id }
-        let detail = host.words(for: error) ?? error.localizedDescription
-        toast = Toast(message: detail, action: String(localized: "OK")) {}
       case .markFailed(let uncertainDelivery):
         var failed = share
         failed.queuedOffline = true
@@ -468,6 +478,7 @@ extension AppModel {
           ? Self.uncertainDeliveryMessage
           : (host.botWords(for: error) ?? error.localizedDescription)
         failed.lastError = detail
+        failed.uncertainDelivery = uncertainDelivery
         if store.updateIfPresent(failed) {
           upsertOfflineBotShare(failed)
         } else {
@@ -479,6 +490,7 @@ extension AppModel {
         queued.queuedOffline = true
         queued.deliveryStatus = .queued
         queued.lastError = nil
+        queued.uncertainDelivery = nil
         if store.updateIfPresent(queued) {
           upsertOfflineBotShare(queued)
         } else {

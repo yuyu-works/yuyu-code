@@ -2017,6 +2017,8 @@ final class HostModel: Identifiable {
         resuming = false
         sessionModels.values.forEach { $0.sendHeld() }
         app?.flushOfflineBotShares(for: id)
+      } else {
+        app?.announceQueuedBotShares(for: id)
       }
     case .reach(let reach):
       self.reach = reach

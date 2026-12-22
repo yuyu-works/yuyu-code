@@ -19,10 +19,9 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   public enum DeliveryErrorOutcome: Equatable, Sendable {
     /// Safe to retry automatically when the computer reconnects (RPC was not dispatched).
     case retryWhenOnline
-    /// Stop automatic retries and persist `.failed` with manual retry/cancel controls.
+    /// Stop automatic retries and persist `.failed` with manual retry/cancel controls. What was
+    /// shared stays until the user sends it again or removes it, also when the computer refused it.
     case markFailed(uncertainDelivery: Bool)
-    /// Permanently drop the share and discard its copied files.
-    case dropPermanent
   }
 
   /// Whether the main app sends the shared content immediately or leaves it in the composer draft.
@@ -80,6 +79,8 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   public var deliveryStatus: DeliveryStatus?
   /// Human-readable error shown when `deliveryStatus == .failed`.
   public var lastError: String?
+  /// True when the send was cut off after it may have reached the computer.
+  public var uncertainDelivery: Bool?
   /// Signed-in account ID when the share was created; nil in local-only mode or legacy shares.
   public var accountId: String?
 
@@ -98,6 +99,9 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   /// True when delivery stopped with an error or uncertain outcome requiring user review.
   public var isFailed: Bool { effectiveDeliveryStatus == .failed }
 
+  /// True when sending it again could send it twice.
+  public var mayHaveArrived: Bool { isFailed && uncertainDelivery == true }
+
   /// True while a delivery attempt is actively in flight.
   public var isSending: Bool { effectiveDeliveryStatus == .sending }
 
@@ -111,6 +115,7 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     queuedOffline: Bool? = nil,
     deliveryStatus: DeliveryStatus? = nil,
     lastError: String? = nil,
+    uncertainDelivery: Bool? = nil,
     accountId: String? = nil
   ) {
     self.id = id
@@ -122,30 +127,28 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     self.queuedOffline = queuedOffline
     self.deliveryStatus = deliveryStatus
     self.lastError = lastError
+    self.uncertainDelivery = uncertainDelivery
     self.accountId = accountId
   }
 
   /// Classifies a Bot share delivery error. Once `bots.sendMain` / `bots.sendChat` has been
   /// dispatched (`sendDispatched == true`), ambiguous transport errors (timeouts, disconnects)
-  /// must NOT auto-resend because the RPC has no client idempotency key yet. `conflict` errors
-  /// (such as a paused Bot) also stop auto-retrying immediately to avoid infinite upload loops.
+  /// must NOT auto-resend because the RPC has no client idempotency key yet. What the computer
+  /// refused (such as for a paused Bot) and a copied file that is gone also stop auto-retrying
+  /// immediately to avoid infinite upload loops.
   public static func classifyDeliveryError(
     _ error: any Error,
     sendDispatched: Bool
   ) -> DeliveryErrorOutcome {
-    if let hostError = error as? HostRequestError {
-      let permanentCodes: Set<String> = [
-        "not_found", "invalid_params", "permission_denied", "forbidden", "unsupported", "method_not_found",
-      ]
-      if permanentCodes.contains(hostError.code) {
-        return .dropPermanent
-      }
-      if hostError.code == "conflict" {
-        return .markFailed(uncertainDelivery: false)
-      }
+    let refusals: Set<String> = [
+      "conflict", "not_found", "invalid_params", "permission_denied", "forbidden", "unsupported",
+      "unknown_method", "method_not_found",
+    ]
+    if let hostError = error as? HostRequestError, refusals.contains(hostError.code) {
+      return .markFailed(uncertainDelivery: false)
     }
     if let cocoa = error as? CocoaError, cocoa.code == .fileReadNoSuchFile {
-      return .dropPermanent
+      return .markFailed(uncertainDelivery: false)
     }
     if sendDispatched {
       return .markFailed(uncertainDelivery: true)
@@ -306,6 +309,7 @@ public struct PendingShareStore: Sendable {
       recovered.queuedOffline = true
       recovered.deliveryStatus = .failed
       recovered.lastError = uncertainMessage
+      recovered.uncertainDelivery = true
       _ = updateIfPresent(recovered)
       return recovered
     }

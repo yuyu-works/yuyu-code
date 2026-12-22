@@ -366,7 +366,7 @@ extension AppModel {
     )]
   {
     hosts.filter { !$0.wasRemoved }.map { host in
-      let offline = !host.state.isConnected
+      let offline = if case .hostOffline = host.state { true } else { false }
       guard host.loaded else { return (host.info, nil, offline) }
       let sessions = host.visibleSessions.map {
         ShareChoices.Session(hostId: host.id, summary: $0, projectName: host.projectName($0.projectPath))

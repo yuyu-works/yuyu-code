@@ -187,6 +187,9 @@ final class AppModel {
   @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
   /// Bot shares currently queued in the per-host serial sender (waiting or in-flight).
   @ObservationIgnored var scheduledBotShareIds: Set<UUID> = []
+  /// Bot shares queued before it was known whether their computer is offline, which the user has not
+  /// been told of yet.
+  @ObservationIgnored var unannouncedBotShareIds: Set<UUID> = []
   /// Share IDs explicitly cancelled by the user so late callbacks never resurrect them.
   @ObservationIgnored var cancelledBotShareIds: Set<UUID> = []
   /// Per-host FIFO queue serializing offline Bot share deliveries.
@@ -348,8 +351,9 @@ final class AppModel {
         // Hosts of another account than this one end their connections; the others are tried again.
         let id = status.account?.profile.id
         if status != .signingIn && id != accountId {
+          // What was queued while signed out waits for a computer this iPhone keeps after signing in.
+          if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
           accountId = id
-          prunePendingSharesForAccountChange(activeAccountId: id)
           allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
         }
         if now {
