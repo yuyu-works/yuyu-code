@@ -114,6 +114,8 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     draft: { title: string; description: string; body: string }
   }>
   let saveMemoryBehavior: 'ok' | 'null' | 'throw'
+  let latestReply: string
+  let workPrompts: string[]
   let sendMessageSpy: ReturnType<typeof vi.fn<BotSessionBridge['sendMessage']>>
   let stopSessionSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['stopSession']>>>
   let deliverReportSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['deliverReport']>>>
@@ -139,10 +141,13 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     markBotContextDirtySpy = vi.fn<NonNullable<BotSessionBridge['markBotContextDirty']>>()
     const sessions: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
-      createWorkSession: vi.fn(async () => ({ sessionId: `work-${seq++}`, branch: null })),
+      createWorkSession: vi.fn(async ({ prompt }) => {
+        workPrompts.push(prompt)
+        return { sessionId: `work-${seq++}`, branch: null }
+      }),
       sendMessage: sendMessageSpy,
       deliverReport: deliverReportSpy,
-      readLatestReply: vi.fn(async () => 'done'),
+      readLatestReply: vi.fn(async () => latestReply),
       stopSession: stopSessionSpy,
       archiveSession: vi.fn(async () => {}),
       deleteSession: vi.fn(async () => {}),
@@ -191,6 +196,8 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     events = []
     savedMemories = []
     saveMemoryBehavior = 'ok'
+    latestReply = 'done'
+    workPrompts = []
     botSettings = { maxConcurrent: 6, allowAgentHandoff: true }
     await startManager()
   })
@@ -1643,5 +1650,58 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     ])
     expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect(race.filter((r) => r.status === 'rejected')).toHaveLength(1)
+  })
+
+  it('gives the Personal Agent the words to send on apart from the result', async () => {
+    const quotes = await manager.create({
+      name: 'Quotes',
+      handle: 'quotes',
+      agentId: 'claude-code',
+    })
+    const personal = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+    })
+    const other = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
+    await manager.setPersonal({ botId: personal.id })
+    latestReply = 'The quote is ready.\n\nReply to Mr. Wang:\n> Hello, here is the quote.'
+
+    const handOut = async (botId: string): Promise<{ prompt: string; handoff: unknown }> => {
+      const { sessionId } = await manager.sendMain({ botId, text: 'Quote these models' })
+      const { requestId } = await manager.handoff({
+        botId: quotes.id,
+        sessionId,
+        title: 'Quote',
+        text: 'Quote these models.',
+      })
+      const request = (await manager.list()).requests.find((item) => item.id === requestId)!
+      deliverReportSpy.mockClear()
+      await manager.onLocalSessionUpdate({
+        sessionId: request.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+      })
+      await expect.poll(() => deliverReportSpy.mock.calls.length).toBe(1)
+      return { prompt: workPrompts.at(-1)!, handoff: deliverReportSpy.mock.calls[0]![2].handoff }
+    }
+
+    const assistant = await handOut(personal.id)
+    expect(assistant.prompt).toContain('end your answer with the words to send')
+    expect(assistant.handoff).toMatchObject({
+      result: latestReply,
+      replySuggestion: {
+        label: 'Reply to Mr. Wang',
+        text: 'Hello, here is the quote.',
+        rest: 'The quote is ready.',
+      },
+    })
+
+    // Any other Bot hands work out as before.
+    const plain = await handOut(other.id)
+    expect(plain.prompt).not.toContain('words to send')
+    expect(plain.handoff).toMatchObject({ result: latestReply })
+    expect(plain.handoff).not.toHaveProperty('replySuggestion')
   })
 })

@@ -34,6 +34,7 @@ import type {
   SyncUnavailableItem,
 } from '@shared/config-sync-bridge'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
+import { splitHandoffReply } from '@shared/bot-handoff-reply'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
   isValidAvatarPackAvatarId,
@@ -647,6 +648,12 @@ const RESUME_PROMPT =
 
 const RESUME_BACKGROUND_PROMPT =
   'The computer this session runs on went to sleep, shut down or lost its connection while you were waiting on background tasks or subagents. Check the current workspace and background work state, do not repeat side effects that already happened, and restart or continue any unfinished work.'
+
+/** How a job for the Personal Agent ends, so that `splitHandoffReply` finds the words to send. */
+const HANDOFF_REPLY_NOTE =
+  'If the user has to answer someone with this job, end your answer with the words to send: a ' +
+  'short line that says whom they are for and ends with a colon, then exactly those words as one ' +
+  'Markdown quote. Otherwise leave both out.'
 
 /**
  * Marks Kettu's prompt that resumes a Bot's work as Kettu's own: drawn as an event line, never a
@@ -5308,6 +5315,15 @@ export class BotManager {
       }
       void this.deps.sessions.dropPreparedForBot?.(bot.id).catch(() => {})
     }
+  }
+
+  /** Whether `botId` is the user's Personal Agent, while the feature is on. */
+  private isPersonalBot(botId: string | null): boolean {
+    return (
+      this.personalAgentV1 &&
+      botId !== null &&
+      botPersonalBotId(this.deps.settings().bots) === botId
+    )
   }
 
   /** Marks open chats of the Personal Agent (and optional prior Personal Agent) dirty to refresh the routing catalog. */
@@ -13191,9 +13207,7 @@ export class BotManager {
       })(),
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
       `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
-      this.personalAgentV1 &&
-      !isBotOutsideChat(chat) &&
-      botPersonalBotId(this.deps.settings().bots) === bot.id
+      !isBotOutsideChat(chat) && this.isPersonalBot(bot.id)
         ? this.buildPersonalRoutingPreambleSection(bot)
         : '',
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
@@ -13941,6 +13955,7 @@ export class BotManager {
             `Bots already on this job's chain, which cannot be handed it again: ${chainNames.join(', ')}.`,
           ]
         : []),
+      ...(this.isPersonalBot(record.fromBotId) ? [HANDOFF_REPLY_NOTE] : []),
     ].join(' ')
     const body = params.contextSummary
       ? `${params.contextSummary}\n\nUser request:\n${params.text}`
@@ -25205,6 +25220,10 @@ export class BotManager {
         ? ['Files it handed back:', ...files.map((file) => `- ${file.absolute}`)]
         : []),
     ].join('\n')
+    const replySuggestion =
+      summary && status === 'completed' && this.isPersonalBot(handoff.fromBotId)
+        ? splitHandoffReply(summary)
+        : null
     const from: FromSession = {
       sessionId: bot?.mainSessionId ?? handoff.botId,
       title: name,
@@ -25221,6 +25240,7 @@ export class BotManager {
         title: handoff.title,
         status,
         result: summary ? summary.slice(0, BOT_HANDOFF_RESULT_CHARS) : null,
+        ...(replySuggestion ? { replySuggestion } : {}),
         tookMs: Math.max(0, endedAt - handoff.createdAt),
         ...(files.length > 0
           ? {
