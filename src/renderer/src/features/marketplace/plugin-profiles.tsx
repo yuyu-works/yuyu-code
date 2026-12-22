@@ -228,6 +228,9 @@ function Editor({
   const [enabled, setEnabled] = useState(row?.enabled ?? true)
   const [keyState, setKeyState] = useState<'empty' | 'valid' | 'invalid'>('empty')
   const [consent, setConsent] = useState(false)
+  const [proxyCheck, setProxyCheck] = useState<{ address: string; restricted: boolean } | null>(
+    null,
+  )
   const entered = keyState !== 'empty'
   const changed = address !== (row?.address ?? '') || model !== (row?.model ?? '')
   const mustEnter = edit.action !== 'edit' || changed || row?.secretState !== 'set'
@@ -236,8 +239,35 @@ function Editor({
   const validModel = validProfileModel(model)
   const targets =
     edit.action === 'secret' || !validModel ? null : profileTargets(edit.template, address, model)
-  const invalidAddress = Boolean(address && validModel && !targets)
-  const canEnter = field ? !field.sync || consent : Boolean(targets)
+  const hasTargets = targets !== null
+  useEffect(() => {
+    if (edit.action === 'secret' || !hasTargets || !address) return
+    const check = window.kettu.pluginProfiles?.checkAddress
+    if (!check) return
+    let active = true
+    const timer = setTimeout(() => {
+      void check(address)
+        .then((res) => {
+          if (active) setProxyCheck({ address, restricted: res.restricted })
+        })
+        .catch(() => {
+          if (active) setProxyCheck({ address, restricted: false })
+        })
+    }, 150)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [edit.action, address, hasTargets])
+  const proxyRestricted = Boolean(
+    edit.action !== 'secret' &&
+    hasTargets &&
+    address &&
+    proxyCheck?.address === address &&
+    proxyCheck.restricted,
+  )
+  const invalidAddress = Boolean(address && validModel && (!targets || proxyRestricted))
+  const canEnter = field ? !field.sync || consent : Boolean(targets && !proxyRestricted)
   const valid =
     canEnter && (!mustEnter || entered) && keyState !== 'invalid' && Boolean(field || label.trim())
   const clearInput = () => {
@@ -348,7 +378,7 @@ function Editor({
                 }}
               />
               {invalidAddress && <ControlError error={t('plugin.profiles.restricted')} wrap />}
-              {targets && (
+              {targets && !proxyRestricted && (
                 <div className="kettu-sd__hint">
                   {t('plugin.profiles.targets', { auth: edit.template.auth })}
                   {targets.map((url, index) => (

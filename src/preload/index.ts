@@ -739,6 +739,7 @@ const api: YuyuApi = {
   pluginProfiles: {
     read: (id) => invoke('plugin-profiles:read', id),
     save: (id, version, change) => invoke('plugin-profiles:save', id, version, change),
+    checkAddress: (address) => invoke('plugin-profiles:check-address', address),
     onManage: (listener) =>
       subscribe('plugin-profiles:manage')((event) => {
         const opened = listener(event)

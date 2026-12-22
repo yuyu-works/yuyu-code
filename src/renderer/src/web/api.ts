@@ -1097,6 +1097,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     pluginProfiles: {
       read: () => unsupported('read desktop plugin profiles'),
       save: () => unsupported('edit desktop plugin profiles'),
+      checkAddress: async () => ({ restricted: false }),
       onManage: never,
     },
     island: {

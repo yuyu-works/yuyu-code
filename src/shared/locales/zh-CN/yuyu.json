@@ -907,6 +907,122 @@
       "errServiceBody": "过一会儿再试；一直这样就找 IT。"
     }
   },
+  "pluginJobs": {
+    "consent": {
+      "title": "确认这次请求",
+      "titleWithPlugin": "{{plugin}} 要发起一次请求",
+      "loading": "正在加载请求详情…",
+      "empty": "当前没有待确认的请求。",
+      "errorFallback": "没能提交你的选择，请重试。",
+      "fields": {
+        "plugin": "插件",
+        "target": "目标地址",
+        "model": "模型",
+        "requests": "请求数",
+        "maxOutputs": "最多张数",
+        "parameters": "参数",
+        "cost": "预计费用",
+        "prompt": "提示词",
+        "refs": "参考图"
+      },
+      "requestCount_other": "{{count}} 次",
+      "outputCount": "最多 {{count}} 张",
+      "outputCountUnknown": "由服务决定",
+      "outputCountInParameters": "由服务决定，见下方参数",
+      "showAll_other": "展开全部（{{count}} 个字符）",
+      "costUnknown": "可能收费，金额由服务商决定",
+      "noPrompt": "无提示词",
+      "noRefs": "无",
+      "refLabel": "参考图 {{index}}（{{width}}×{{height}}）",
+      "remoteMaskedNotice": "此请求来自另一台设备。提示词和参考图已折叠，请展开核对后再确认。",
+      "revealContent": "展开提示词与参考图",
+      "hideContent": "收起提示词与参考图",
+      "revealRequired": "请先展开核对提示词与参考图后再确认。",
+      "expires": "{{time}} 后失效",
+      "arming": "请先核对内容…",
+      "decline": "拒绝",
+      "confirmOnce": "确认这一次",
+      "submitting": "正在提交…",
+      "footerNote": "仅限这一次请求，不支持始终允许。"
+    },
+    "card": {
+      "loading": "正在加载任务状态…",
+      "empty": "暂无任务详情。",
+      "loadError": "没能读取最新任务状态。",
+      "retryLoad": "重新读取",
+      "sentMayBeCharged": "请求已经发出，可能已计费。",
+      "notSentSafe": "未发出，可重新生成。",
+      "unknownTitle": "结果待确认",
+      "unknownExplain": "等待回应期间应用关闭或断线。重新生成前，请先查原任务或核对服务商账单。",
+      "failure": {
+        "address_restricted": {
+          "title": "地址受限",
+          "body": "首版只支持公网 HTTPS 直连，暂不支持代理和局域网地址。"
+        },
+        "download_domain_blocked": {
+          "title": "下载域名未获准",
+          "body": "服务返回的图片地址不在插件已核准的下载域名列表中，已阻止下载。"
+        },
+        "connection_failed": {
+          "title": "连接失败",
+          "bodyNotSent": "发出请求前无法连接服务，未发出，可重新生成。",
+          "bodySent": "请求发出后连接中断，可能已计费。"
+        },
+        "timeout": {
+          "title": "请求超时",
+          "body": "服务在规定时间内没有回应。"
+        },
+        "too_large": {
+          "title": "返回内容过大",
+          "body": "服务返回的数据超过了允许的上限。"
+        },
+        "service_error": {
+          "title": "服务商返回错误",
+          "body": "服务商拒绝了此次请求或处理失败。"
+        },
+        "parse_failed": {
+          "title": "无法解析服务返回",
+          "body": "返回格式或图片内容未能通过校验。"
+        },
+        "quota_exceeded": {
+          "title": "图库空间已满",
+          "body": "请先清理这个插件图库的空间后再生成。"
+        },
+        "revoked": {
+          "title": "配置已变更",
+          "body": "任务完成前插件或服务配置已变更，已停止执行。"
+        },
+        "unavailable": {
+          "title": "服务暂不可用",
+          "body": "请到设置中检查服务配置与密钥状态。"
+        },
+        "cancelled": {
+          "title": "已停止",
+          "body": "任务已停止。"
+        },
+        "declined": {
+          "title": "已拒绝",
+          "body": "你已拒绝这次请求，未向服务发送数据。"
+        },
+        "expired": {
+          "title": "确认已超时",
+          "body": "超过 90 秒未确认，请求已取消且未发送。"
+        }
+      },
+      "actions": {
+        "openSettings": "去设置改地址",
+        "switchService": "换服务",
+        "cancel": "取消",
+        "stop": "停止",
+        "retryDownload": "重新下载",
+        "retryItemDownload": "重试第 {{index}} 张",
+        "checkStatus": "查原任务",
+        "regenerate": "重新生成",
+        "mayChargeAgain": "可能再次收费",
+        "actionFailed": "操作失败，请重试。"
+      }
+    }
+  },
   "queueReorder": {
     "drag": "拖动排序",
     "moreActions": "调整顺序",
