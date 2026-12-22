@@ -43,6 +43,7 @@ import {
 } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotAddResourceSheet } from '../components/BotAddResourceSheet';
 import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
@@ -254,7 +255,10 @@ export struct NewBotPage {
       }
       this.onCreated(this.hostId, created.id);
     } catch (error) {
-      this.createError = (error as Error).message;
+      this.createError = this.setAsPersonal
+        ? botActionErrorWords(error as Error, this.name.trim(), personalAgentCopy(this.lang()).jobActionFailed,
+          this.lang(), this.store.hostById(this.hostId)?.name)
+        : (error as Error).message;
     } finally {
       this.creating = false;
     }

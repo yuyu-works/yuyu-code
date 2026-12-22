@@ -5,8 +5,9 @@ import { common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { filePreview } from '@kit.PreviewKit';
 import { systemShare } from '@kit.ShareKit';
-import { isHostOfflineErrorCode, shouldUseArtifactExportRpcForPdf } from '@yuyu/kit';
+import { isHostOfflineErrorCode, otherSourceHostId, shouldUseArtifactExportRpcForPdf } from '@yuyu/kit';
 import type {
   ArtifactExportFile,
   ArtifactExportFormat,
@@ -110,13 +111,6 @@ function sanitizeExportTitle(title: string): string {
   return cleaned.length > 0 ? cleaned : 'artifact';
 }
 
-function isRemoteProxiedArtifactSummary(art: ArtifactSummary): boolean {
-  return art.deliverableSourceHostId !== undefined &&
-    art.deliverableSourceHostId !== null &&
-    art.deliverableSourceHostId.length > 0 &&
-    art.deliverableSourceHostId !== art.hostId;
-}
-
 async function fetchArtifactExportBytes(
   store: AppStore,
   art: ArtifactSummary,
@@ -126,7 +120,8 @@ async function fetchArtifactExportBytes(
 ): Promise<Uint8Array> {
   const copy = artifactCopy(language);
   const paCopy = personalAgentCopy(language);
-  const useExportRpc = format !== 'pdf' || shouldUseArtifactExportRpcForPdf(art.kind);
+  const useExportRpc = format !== 'pdf' ||
+    (store.hostSupportsPersonalAgent(art.hostId) && shouldUseArtifactExportRpcForPdf(art.kind));
   if (useExportRpc) {
     let exported: ArtifactExportResult | null = null;
     try {
@@ -150,7 +145,7 @@ async function fetchArtifactExportBytes(
     return decoded;
   }
 
-  if (isRemoteProxiedArtifactSummary(art)) {
+  if (otherSourceHostId(art.deliverableSourceHostId, art.hostId) !== null) {
     throw new Error(paCopy.artifactPdfRemoteUnsupported);
   }
   try {
@@ -227,27 +222,100 @@ export async function exportArtifactToDevice(
   store.showToast(`${copy.exportSaved}: ${fileName}`);
 }
 
-function writeExportCacheFile(
+// MARK: - What a Bot handed back, as files (#408)
+
+/** Something to send on: an artifact in a format, or a file from a Bot's workspace. */
+export interface DeliverableExport {
+  artifact?: ArtifactSummary;
+  format?: ArtifactExportFormat;
+  file?: BotDeliverableFile;
+}
+
+/** A file in the app's cache, ready to look at or to send on. */
+export interface LocalDeliverable {
+  path: string;
+  name: string;
+}
+
+/** Splits off the ending, which decides what other apps take the file for. */
+function exportFileName(name: string, ending?: string): string {
+  const dot = name.lastIndexOf('.');
+  const own = ending === undefined && dot > 0 && name.length - dot <= 10 ? name.slice(dot) : '';
+  return sanitizeExportTitle(name.slice(0, name.length - own.length)) + (ending !== undefined ? `.${ending}` : own);
+}
+
+/** The first free name, so that two files with one name both arrive. */
+function freeFileName(name: string, taken: ReadonlySet<string>): string {
+  const dot = name.lastIndexOf('.');
+  let free = name;
+  for (let n = 2; taken.has(free.toLowerCase()); n++) {
+    free = dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+  }
+  return free;
+}
+
+async function readDeliverableFile(
+  store: AppStore,
+  hostId: string,
+  botId: string,
+  file: BotDeliverableFile,
+): Promise<Uint8Array | null> {
+  return loadDeliverableFileBytes(hostId, botId, file, {
+    readWorkspace: (hId: string, bId: string, relPath: string) =>
+      store.botWorkspaceRead(hId, bId, relPath),
+    readMedia: (hId: string, projectPath: string, path: string, offset?: number, length?: number): Promise<MediaReadResult> =>
+      store.readMediaFile(hId, projectPath, path, undefined, offset, length),
+    readRawFile: (hId: string, path: string, projectPath: string, offset?: number, length?: number): Promise<RawFileChunkReadResult> =>
+      store.readHostRawFile(hId, path, projectPath, offset, length),
+  });
+}
+
+/** Fetches everything into one folder of the cache. Rejects when a single item cannot be had. */
+export async function prepareDeliverables(
+  store: AppStore,
   context: common.UIAbilityContext | undefined,
-  fileName: string,
-  bytes: Uint8Array,
-): string {
+  hostId: string,
+  botId: string,
+  items: ReadonlyArray<DeliverableExport>,
+  language: AppLanguage,
+): Promise<LocalDeliverable[]> {
   const root = context !== undefined ? context.cacheDir : linkIconCacheRoot().replace(/\/link-icons\/?$/, '');
-  const exportDir = `${root}/exports`;
-  try {
-    if (!fileIo.accessSync(exportDir)) fileIo.mkdirSync(exportDir);
-  } catch {
-    try { fileIo.mkdirSync(exportDir); } catch { /* ignore */ }
+  const folder = `${root}/exports/${Date.now()}`;
+  const taken = new Set<string>();
+  const ready: LocalDeliverable[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const artifact = items[i].artifact;
+    const file = items[i].file;
+    let name = '';
+    let bytes: Uint8Array | null = null;
+    if (artifact !== undefined) {
+      const format: ArtifactExportFormat = items[i].format ?? 'pdf';
+      name = exportFileName(artifact.title, format);
+      bytes = await fetchArtifactExportBytes(store, artifact, artifact.version, format, language);
+    } else if (file !== undefined) {
+      name = exportFileName(file.name);
+      bytes = await readDeliverableFile(store, hostId, botId, file);
+    }
+    if (bytes === null || (bytes.byteLength === 0 && (file === undefined || file.bytes > 0))) {
+      throw new Error(personalAgentCopy(language).sendBackExportFailed);
+    }
+    if (i === 0) fileIo.mkdirSync(folder, true);
+    name = freeFileName(name, taken);
+    taken.add(name.toLowerCase());
+    writeLocalFile(`${folder}/${name}`, bytes);
+    ready.push({ path: `${folder}/${name}`, name });
   }
-  const outPath = `${exportDir}/${fileName}`;
-  const exactBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  const f = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+  return ready;
+}
+
+function writeLocalFile(path: string, bytes: Uint8Array): void {
+  const target = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
   try {
-    fileIo.writeSync(f.fd, exactBuffer);
+    fileIo.writeSync(target.fd,
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   } finally {
-    fileIo.closeSync(f);
+    fileIo.closeSync(target);
   }
-  return outPath;
 }
 
 function resolveUtdForFileName(fileName: string): string {
@@ -263,26 +331,36 @@ function resolveUtdForFileName(fileName: string): string {
   return uniformTypeDescriptor.UniformDataType.FILE;
 }
 
-async function openSystemShareForLocalFile(
+function mimeTypeOf(fileName: string): string {
+  try {
+    return uniformTypeDescriptor.getTypeDescriptor(resolveUtdForFileName(fileName)).mimeTypes[0] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Opens the system's share panel with all files; false when this device has none. */
+export async function shareLocalDeliverables(
   context: common.UIAbilityContext | undefined,
-  localPath: string,
-  fileName: string,
+  files: ReadonlyArray<LocalDeliverable>,
 ): Promise<boolean> {
-  if (context === undefined || !canIUse('SystemCapability.Collaboration.SystemShare')) {
+  if (context === undefined || files.length === 0 || !canIUse('SystemCapability.Collaboration.SystemShare')) {
     return false;
   }
   try {
-    const uri = fileUri.getUriFromPath(localPath);
-    const utd = resolveUtdForFileName(fileName);
-    const sharedData = new systemShare.SharedData({
-      utd,
-      uri,
-      title: fileName,
+    const records: systemShare.SharedRecord[] = files.map((file: LocalDeliverable): systemShare.SharedRecord => {
+      const record: systemShare.SharedRecord = {
+        utd: resolveUtdForFileName(file.name),
+        uri: fileUri.getUriFromPath(file.path),
+        title: file.name,
+      };
+      return record;
     });
-    const controller = new systemShare.ShareController(sharedData);
-    await controller.show(context, {
+    const data = new systemShare.SharedData(records[0]);
+    for (let i = 1; i < records.length; i++) data.addRecord(records[i]);
+    await new systemShare.ShareController(data).show(context, {
       previewMode: systemShare.SharePreviewMode.DEFAULT,
-      selectionMode: systemShare.SelectionMode.SINGLE,
+      selectionMode: records.length > 1 ? systemShare.SelectionMode.BATCH : systemShare.SelectionMode.SINGLE,
     });
     return true;
   } catch {
@@ -290,93 +368,52 @@ async function openSystemShareForLocalFile(
   }
 }
 
-/**
- * Exports an artifact in the requested format and invokes the HarmonyOS system share panel
- * so the user can send it straight back to WeChat, Feishu, or other apps.
- * Falls back to DocumentViewPicker save when ShareKit is unavailable.
- */
-export async function shareArtifactViaSystemShare(
-  store: AppStore,
+/** Asks where to put the files; false when the user dismissed the dialog. */
+export async function saveLocalDeliverables(
   context: common.UIAbilityContext | undefined,
-  art: ArtifactSummary,
-  version: number,
-  format: ArtifactExportFormat | 'pdf',
-  language: AppLanguage,
-): Promise<void> {
-  const copy = artifactCopy(language);
-  const paCopy = personalAgentCopy(language);
-  const safeTitle = sanitizeExportTitle(art.title);
-  const ext: string = format;
-  const bytes: Uint8Array = await fetchArtifactExportBytes(store, art, version, format, language);
-
-  if (bytes.byteLength === 0) {
-    throw new Error(copy.exportFailed);
+  files: ReadonlyArray<LocalDeliverable>,
+): Promise<boolean> {
+  let left: LocalDeliverable[] = files.slice();
+  while (left.length > 0) {
+    const options = new picker.DocumentSaveOptions();
+    options.newFileNames = left.map((file: LocalDeliverable): string => file.name);
+    const view = context !== undefined ? new picker.DocumentViewPicker(context) : new picker.DocumentViewPicker();
+    // A system that takes only the first name is asked again for the rest.
+    const uris = await view.save(options);
+    if (uris.length === 0) return false;
+    for (let i = 0; i < Math.min(uris.length, left.length); i++) {
+      const target = await fileIo.open(uris[i], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try {
+        const source = await fileIo.open(left[i].path, fileIo.OpenMode.READ_ONLY);
+        try {
+          await fileIo.copyFile(source.fd, target.fd);
+        } finally {
+          await fileIo.close(source);
+        }
+      } finally {
+        await fileIo.close(target);
+      }
+    }
+    left = left.slice(uris.length);
   }
-
-  const fileName = `${safeTitle}.${ext}`;
-  const outPath = writeExportCacheFile(context, `${safeTitle}-v${version}.${ext}`, bytes);
-  const shared = await openSystemShareForLocalFile(context, outPath, fileName);
-  if (!shared) {
-    store.showToast(paCopy.sendBackShareUnavailable);
-    await exportArtifactToDevice(store, context, art, version, format, language);
-  }
+  return true;
 }
 
-/**
- * Reads a Bot workspace deliverable file on the Bot's Home Host (`hostId`, using `media.read`
- * for `mediaFile` descriptors and `file.read` for arbitrary binary/truncated files) and opens the
- * HarmonyOS system share panel (or saves via DocumentViewPicker when `saveOnly` is true or
- * ShareKit is unavailable).
- */
-export async function exportOrShareDeliverableFile(
-  store: AppStore,
+/** Shows a file with the system's viewer, or offers it to other apps where that cannot. */
+export async function openLocalDeliverable(
   context: common.UIAbilityContext | undefined,
-  hostId: string,
-  botId: string,
-  file: BotDeliverableFile,
-  saveOnly: boolean,
-  language: AppLanguage,
+  file: LocalDeliverable,
 ): Promise<void> {
-  const copy = artifactCopy(language);
-  const paCopy = personalAgentCopy(language);
-  const rawBytes = await loadDeliverableFileBytes(hostId, botId, file, {
-    readWorkspace: (hId: string, bId: string, relPath: string) =>
-      store.botWorkspaceRead(hId, bId, relPath),
-    readMedia: (hId: string, projectPath: string, path: string, offset?: number, length?: number): Promise<MediaReadResult> =>
-      store.readMediaFile(hId, projectPath, path, undefined, offset, length),
-    readRawFile: (hId: string, path: string, projectPath: string, offset?: number, length?: number): Promise<RawFileChunkReadResult> =>
-      store.readHostRawFile(hId, path, projectPath, offset, length),
-  });
-  if (rawBytes === null || (rawBytes.byteLength === 0 && file.bytes > 0)) {
-    throw new Error(paCopy.sendBackExportFailed);
-  }
-  const safeName = sanitizeExportTitle(file.name);
-  const outPath = writeExportCacheFile(context, safeName, rawBytes);
-  if (!saveOnly) {
-    const shared = await openSystemShareForLocalFile(context, outPath, safeName);
-    if (shared) return;
-    store.showToast(paCopy.sendBackShareUnavailable);
-  }
-  const exactBuffer = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength) as ArrayBuffer;
-  if (context !== undefined) {
+  if (context !== undefined && canIUse('SystemCapability.FileManagement.FilePreview.Core')) {
     try {
-      const saveOpts = new picker.DocumentSaveOptions();
-      saveOpts.newFileNames = [safeName];
-      const uris = await new picker.DocumentViewPicker(context).save(saveOpts);
-      if (uris.length > 0) {
-        const dest = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-        try {
-          await fileIo.write(dest.fd, exactBuffer);
-        } finally {
-          await fileIo.close(dest);
-        }
-        store.showToast(`${copy.exportSaved}: ${safeName}`);
+      const uri = fileUri.getUriFromPath(file.path);
+      if (await filePreview.canPreview(context, uri)) {
+        await filePreview.openPreview(context, { title: file.name, uri, mimeType: mimeTypeOf(file.name) });
         return;
       }
-      return;
     } catch {
-      // Cache file already written above.
+      // The share panel still opens it in another app.
     }
   }
-  store.showToast(`${copy.exportSaved}: ${safeName}`);
+  if (!await shareLocalDeliverables(context, [file])) await saveLocalDeliverables(context, [file]);
 }

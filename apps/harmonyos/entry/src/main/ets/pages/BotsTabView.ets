@@ -3,9 +3,12 @@
 // - Populated state with N Bots header, BotNeedsApprovalCard, Active now / Quiet sections, compact flat rows
 //   with swipe-to-pause and long-press actions, and bottom Channel plugins card.
 
-import { botSortTimestamp, orderBotsWithPersonalFirst, standardBotLimits } from '@yuyu/kit';
+import {
+  botSortTimestamp, orderBotsWithPersonalFirst, pickPersonalHandle, standardBotLimits,
+} from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, QueuedBotShare } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
   loadStoredStringListPref,
@@ -160,7 +163,9 @@ export struct BotsTabView {
         ? copy.personalBotUpdatedToast.replace('{name}', bot.name)
         : copy.personalBotClearedToast);
     } catch (error) {
-      this.store.showToast(error instanceof Error ? error.message : String(error), '', undefined, 'alert');
+      this.store.showToast(botActionErrorWords(
+        error instanceof Error ? error : new Error(''), bot.name, copy.jobActionFailed, this.strings.language,
+        this.store.hostById(bot.hostId)?.name), '', undefined, 'alert');
     }
   }
 
@@ -171,7 +176,9 @@ export struct BotsTabView {
     const copy = personalAgentCopy(this.strings.language);
     const prefill: NewBotPrefill = {
       name: copy.assistantDefaultName,
-      handle: 'me',
+      handle: pickPersonalHandle(this.store.bots
+        .filter((b: BotView): boolean => b.hostId === host.id)
+        .map((b: BotView): string => b.handle)),
       description: copy.personalEmptyHeadline,
       avatar: { kind: 'preset', preset: 'fox', palette: 'indigo' },
       agentId: '',

@@ -2,7 +2,7 @@
 // newer ones also give a `reason`, which is surer than the words but names no Bot, so both are read.
 // Pure TypeScript with no .ets imports so Node.js unit tests can check the sentences.
 
-import { botJobEnding } from '@yuyu/kit';
+import { botJobEnding } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from '../state/HostSessions';
 import { formatRpcFailure } from './YuyuServerCopy';
 
@@ -146,7 +146,20 @@ export function botActionErrorText(
   const refusal = readBotRefusal(code, reason, sentence);
   return refusal !== undefined
     ? botRefusalText(refusal, target, language)
-    : formatRpcFailure(code, reason, sentence, language, fallback, computer);
+    : failureWords(code, reason, sentence, fallback, language, computer);
+}
+
+/** The app's words for the failure. A sentence nobody translated only shows where English is read. */
+function failureWords(
+  code: string | undefined,
+  reason: string | undefined,
+  sentence: string,
+  fallback: string,
+  language: string,
+  computer: string | undefined,
+): string {
+  const text = formatRpcFailure(code, reason, sentence, language, fallback, computer);
+  return isZh(language) && !/[\u3400-\u9fff]/.test(text) ? fallback : text;
 }
 
 export function botActionErrorWords(
@@ -158,8 +171,12 @@ export function botActionErrorWords(
 ): string {
   return error instanceof HostCallError
     ? botActionErrorText(error.code, error.reason, error.sentence, target, fallback, language, computer)
-    : formatRpcFailure(undefined, undefined, error.message, language, fallback, computer);
+    : failureWords(undefined, undefined, error.message, fallback, language, computer);
 }
+
+// The computer words this one in its own language.
+const QUEUE_EXPIRED: RefusalWords =
+  { zh: '排了 24 小时还没轮到。', en: 'It waited in line for 24 hours without its turn.' };
 
 const FAILURE_SENTENCES: Map<string, RefusalWords | null> = new Map([
   ['Failed.', null],
@@ -178,6 +195,8 @@ const FAILURE_SENTENCES: Map<string, RefusalWords | null> = new Map([
     { zh: '这件事的记录已经不在了。', en: 'The record of this job is no longer there.' }],
   ['Bot main conversation was reset before replying.',
     { zh: '它还没回复，对话就被清空了。', en: 'Its chat was cleared before it answered.' }],
+  ['Waited in line for 24 hours without its turn.', QUEUE_EXPIRED],
+  ['排了 24 小时还没轮到', QUEUE_EXPIRED],
   ['The target Bot no longer exists.', { zh: '找不到这个 Bot。', en: 'Bot not found.' }],
 ]);
 
@@ -190,6 +209,10 @@ const FAILURE_PATTERNS: FailurePattern[] = [
   {
     pattern: /^No one answered within (\d+) hours\.$/,
     words: { zh: '{1} 小时内没人回应。', en: 'No one answered within {1} hours.' },
+  },
+  {
+    pattern: /^Circular dependency with "(.+)" \(\S+\) prevents queued work from starting\.$/,
+    words: { zh: '它和「{1}」互相等着，开始不了。', en: 'It and “{1}” wait for each other, so neither can start.' },
   },
   {
     pattern: /^Stopped at the (\d+)-minute time limit\.$/,

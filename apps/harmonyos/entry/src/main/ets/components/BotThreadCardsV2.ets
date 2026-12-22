@@ -15,10 +15,10 @@ import {
   botDeliveryAwaitsChoice,
   botDeliveryIsUnfinished,
   botGrantLevelsUpTo,
+  botJobEnding,
   botTargetAccessRequestedLevel,
   botWorkRequestWaits,
   defaultBotChat,
-  deliverablesRenderKey,
   findBotWorkRequest,
   isDestructivePermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -55,7 +55,6 @@ import type {
   SessionSummary,
   SessionThread,
 } from '@yuyu/kit';
-import { PersonalAgentDeliverableCard, PersonalAgentReceiptRow } from './PersonalAgentCards';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -72,17 +71,20 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag, BotSourceBadge } from './BotBadges';
+import { BotDeliverableList } from './BotDeliverableList';
 import {
   BotDeliveryDetailBlock,
   BotGrantLevelPill,
   BotSshLevelPill,
 } from './BotV2Parts';
+import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -90,23 +92,16 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 export struct BotReceiptCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
-  @Prop parentSessionId: string = '';
   @Prop entry: BotReceiptEntry;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBotTasks: (hostId: string, botId: string) => void = () => {};
-  onOpenArtifact: (art: ArtifactSummary) => void = () => {};
-  onAskToRevise: (prompt: string) => void = () => {};
 
   private liveReq(requestId: string): BotRequest | undefined {
     return this.store.botRequests.find((r: BotRequest): boolean =>
       r.hostId === this.hostId && r.id === requestId);
-  }
-
-  private jobDeliverables(job: BotReceiptJob): BotDeliverable[] {
-    return resolveEffectiveDeliverables(this.liveReq(job.requestId)?.deliverables, job.deliverables);
   }
 
   private openJob(job: BotReceiptJob): void {
@@ -188,93 +183,31 @@ export struct BotReceiptCard {
   }
 
   build() {
-    if (this.store.hostSupportsPersonalAgent(this.hostId)) {
-      Column({ space: 8 }) {
-        ForEach(this.entry.jobs, (job: BotReceiptJob) => {
-          Column({ space: 8 }) {
-            PersonalAgentReceiptRow({
-              store: this.store,
-              hostId: this.hostId,
-              originBotId: this.entry.botId,
-              targetBotId: job.targetBotId ?? this.entry.botId,
-              targetBotName: job.targetBotName ?? '',
-              isSelfAssigned: job.targetBotId === undefined || job.targetBotId === this.entry.botId,
-              requestId: job.requestId,
-              jobTitle: job.title.length > 0 ? job.title : job.projectName,
-              targetHostName: this.liveReq(job.requestId)?.targetHostName ?? job.targetHostName,
-              projectName: this.liveReq(job.requestId)?.projectName ?? job.projectName,
-              workspace: this.liveReq(job.requestId)?.workspace ?? (job.workspace === true),
-              status: this.liveReq(job.requestId)?.status ?? job.status,
-              errorReason: this.liveReq(job.requestId)?.error ?? '',
-              reassignedTo: this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo,
-              routingReason: this.liveReq(job.requestId)?.routingReason ?? job.routingReason ?? '',
-              routingMeta: this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta,
-              canOpenSession: (this.liveReq(job.requestId)?.sessionId ?? job.sessionId) !== undefined,
-              palette: this.palette,
-              lang: this.lang,
-              isDark: this.isDark,
-              onOpenSession: (): void => this.openJob(job),
-              onRetry: (): void => { void this.store.retryBotRequest(this.hostId, job.requestId).catch(() => {}); },
-              onCancel: (): void => { void this.store.cancelBotRequest(this.hostId, job.requestId).catch(() => {}); },
-            });
-
-            if ((this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo) === undefined &&
-              (this.liveReq(job.requestId)?.status ?? job.status) === 'delivered' &&
-              previewableDeliverables(this.jobDeliverables(job)).length > 0) {
-              PersonalAgentDeliverableCard({
-                store: this.store,
-                hostId: this.hostId,
-                botId: job.targetBotId ?? this.entry.botId,
-                botName: job.targetBotName ?? '',
-                isSelf: job.targetBotId === undefined || job.targetBotId === this.entry.botId,
-                isFailed: false,
-                title: job.title.length > 0 ? job.title : job.projectName,
-                summary: this.liveReq(job.requestId)?.summary ?? '',
-                tookMs: this.liveReq(job.requestId)?.workedMs ?? job.routingMeta?.tookMs,
-                deliverables: this.jobDeliverables(job),
-                suggestedReply: (this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta)?.suggestedReply ?? '',
-                replyTo: (this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta)?.replyTo ?? '',
-                parentSessionId: this.parentSessionId,
-                palette: this.palette,
-                lang: this.lang,
-                isDark: this.isDark,
-                onOpenArtifact: (art: ArtifactSummary): void => this.onOpenArtifact(art),
-                onAskToRevise: (prompt: string): void => this.onAskToRevise(prompt),
-              });
-            }
-          }
-          .width('100%');
-        }, (job: BotReceiptJob): string =>
-          `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}:${(this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo)?.at ?? 0}:${this.liveReq(job.requestId)?.routingReason ?? job.routingReason ?? ''}:${deliverablesRenderKey(this.jobDeliverables(job))}`);
-      }
-      .width('100%');
-    } else {
-      Column({ space: 8 }) {
-        Row({ space: 6 }) {
-          YuyuIcon({ icon: 'task-daily', iconSize: 14, tint: this.palette.primaryInk });
-          Text(this.entry.jobs.length === 1
-            ? botV2Strings(this.lang).dispatchedOneTask
-            : botV2Strings(this.lang).dispatchedManyTasks.replace('{n}', String(this.entry.jobs.length)))
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink2);
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
-
-        Column({ space: 6 }) {
-          ForEach(this.entry.jobs, (job: BotReceiptJob) => {
-            this.JobRow(job);
-          }, (job: BotReceiptJob): string => `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}`);
-        }
-        .width('100%');
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        YuyuIcon({ icon: 'task-daily', iconSize: 14, tint: this.palette.primaryInk });
+        Text(this.entry.jobs.length === 1
+          ? botV2Strings(this.lang).dispatchedOneTask
+          : botV2Strings(this.lang).dispatchedManyTasks.replace('{n}', String(this.entry.jobs.length)))
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink2);
       }
       .width('100%')
-      .padding(12)
-      .backgroundColor(this.palette.card)
-      .borderRadius(16)
-      .border({ width: 0.5, color: this.palette.line });
+      .alignItems(VerticalAlign.Center);
+
+      Column({ space: 6 }) {
+        ForEach(this.entry.jobs, (job: BotReceiptJob) => {
+          this.JobRow(job);
+        }, (job: BotReceiptJob): string => `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}`);
+      }
+      .width('100%');
     }
+    .width('100%')
+    .padding(12)
+    .backgroundColor(this.palette.card)
+    .borderRadius(16)
+    .border({ width: 0.5, color: this.palette.line });
   }
 }
 
@@ -287,6 +220,7 @@ export struct BotDeliveryCard {
   @Prop parentSessionId: string = '';
   @Prop entry: BotDeliveryEntry;
   @Prop online: boolean = true;
+  @Prop highlighted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -297,13 +231,9 @@ export struct BotDeliveryCard {
   });
   onOpenSession: (fullSessionId: string) => void = () => {};
   onAnswered: () => void = () => {};
-  onOpenArtifact: (art: ArtifactSummary) => void = () => {};
-  onAskToRevise: (prompt: string) => void = () => {};
-
-  private liveReq(): BotRequest | undefined {
-    return this.store.botRequests.find((r: BotRequest): boolean =>
-      r.hostId === this.hostId && r.id === this.entry.requestId);
-  }
+  /** Without it the card shows no files. */
+  onOpenArtifact?: (art: ArtifactSummary) => void;
+  onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -323,12 +253,36 @@ export struct BotDeliveryCard {
     return key.startsWith('del:') ? key.substring(4) : '';
   }
 
+  private liveReq(): BotRequest | undefined {
+    return this.store.botRequests.find((r: BotRequest): boolean =>
+      r.hostId === this.hostId && r.id === this.entry.requestId);
+  }
+
   private liveDelivery(): BotDelivery {
     return this.liveReq()?.delivery ?? this.entry.delivery;
   }
 
-  private attachedDeliverables(): BotDeliverable[] {
-    return resolveEffectiveDeliverables(this.liveReq()?.deliverables, this.entry.deliverables);
+  /** What came back besides the code change, which the card itself is about. */
+  private files(): BotDeliverable[] {
+    if (this.onOpenArtifact === undefined || !this.store.hostSupportsPersonalAgent(this.hostId)) return [];
+    return previewableDeliverables(
+      resolveEffectiveDeliverables(this.liveReq()?.deliverables, this.entry.deliverables));
+  }
+
+  private sendBack(): void {
+    if (this.onOpenSheet === undefined) return;
+    const said = this.liveDelivery().summary;
+    this.onOpenSheet({
+      kind: 'send_back',
+      content: {
+        hostId: this.hostId,
+        botId: this.entry.botId,
+        title: this.entry.title,
+        summary: botJobEnding(said) === undefined ? said : '',
+        deliverables: this.files(),
+        parentSessionId: this.parentSessionId,
+      },
+    });
   }
 
   private needsAttention(): boolean {
@@ -416,28 +370,34 @@ export struct BotDeliveryCard {
         onAction: (action: BotDeliveryAction): void => { void this.runAction(action); },
       });
 
-      if (this.store.hostSupportsPersonalAgent(this.hostId) &&
-        this.liveReq()?.reassignedTo === undefined &&
-        previewableDeliverables(this.attachedDeliverables()).length > 0) {
-        PersonalAgentDeliverableCard({
+      if (this.files().length > 0) {
+        BotDeliverableList({
           store: this.store,
           hostId: this.hostId,
-          botId: this.entry.botId,
-          isSelf: this.store.personalBotIdForHost(this.hostId) === this.entry.botId,
-          isFailed: false,
-          title: this.entry.title.length > 0 ? this.entry.title : this.entry.projectName,
-          summary: this.liveDelivery().summary,
-          tookMs: this.liveReq()?.workedMs ?? this.entry.routingMeta?.tookMs,
-          deliverables: this.attachedDeliverables(),
-          suggestedReply: (this.liveReq()?.routingMeta ?? this.entry.routingMeta)?.suggestedReply ?? '',
-          replyTo: (this.liveReq()?.routingMeta ?? this.entry.routingMeta)?.replyTo ?? '',
+          ownerBotId: this.entry.botId,
           parentSessionId: this.parentSessionId,
+          items: this.files(),
           palette: this.palette,
           lang: this.lang,
-          isDark: this.isDark,
-          onOpenArtifact: (art: ArtifactSummary): void => this.onOpenArtifact(art),
-          onAskToRevise: (prompt: string): void => this.onAskToRevise(prompt),
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
         });
+        if (this.onOpenSheet !== undefined) {
+          Row() {
+            Text(personalAgentCopy(this.lang).resultSendBack)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.controlTint)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick((): void => this.sendBack());
+          }
+          .width('100%');
+        }
       }
     }
     .width('100%')
@@ -447,7 +407,8 @@ export struct BotDeliveryCard {
     .border({
       width: this.needsAttention() ? 0.8 : 0.5,
       color: this.needsAttention() ? this.palette.attRing : this.palette.line,
-    });
+    })
+    .outline({ width: this.highlighted ? 2 : 0, color: this.palette.control, radius: 16 });
   }
 }
 

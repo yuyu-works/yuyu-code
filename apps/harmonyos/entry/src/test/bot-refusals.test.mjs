@@ -59,6 +59,7 @@ test('no refusal leaves its English sentence or its reason in the Chinese interf
     ['host_offline', undefined, 'The host is offline.'],
     ['conflict', 'some_new_reason', 'some_new_reason'],
     ['timeout', undefined, 'bots.reassign timed out'],
+    ['agent_error', undefined, 'A sentence nobody translated.'],
   ];
   for (const [code, reason, sentence] of known) {
     assert.doesNotMatch(said(code, reason, sentence), /[A-Za-z_]{4,}/, sentence);
@@ -87,5 +88,7 @@ test('the sentence a computer closes a job with is only how it ended', () => {
   assert.equal(botJobFailureText('Task "周报" failed.', 'zh-CN'), undefined);
   assert.equal(botJobFailureText('Session failed.', 'zh-CN'), undefined);
   assert.equal(botJobFailureText('Studio Mac did not come back online within 24 hours.', 'zh-CN'), 'Studio Mac 一直没上线。');
+  assert.equal(botJobFailureText('Waited in line for 24 hours without its turn.', 'zh-CN'), '排了 24 小时还没轮到。');
+  assert.equal(botJobFailureText('排了 24 小时还没轮到', 'en'), 'It waited in line for 24 hours without its turn.');
   assert.equal(botJobFailureText('The numbers do not add up.', 'zh-CN'), 'The numbers do not add up.');
 });
