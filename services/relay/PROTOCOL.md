@@ -541,10 +541,11 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
     `"pin": null` is dropped.
   - `operator` is `"yuyu"` or `"sponsor"`: who runs a node. The main relay has none.
   - Entries in the signed `sponsors` list can include `pool` (`"sponsor"` or `"premium"`) and,
-    only for Pro viewers, `"pro": true`. For Pro, prefer official and premium nodes over ordinary
-    sponsors. Treat an unknown or missing pool as ordinary. Without the Pro flag, keep the usual
-    ranking. These hints leave ownership, official-only filtering and independent `rd` approval
-    unchanged. Different views of the same serial can have different ETags.
+    only for Pro viewers, `"pro": true`. Clients rank nodes by speed, not by pool. A sponsor node
+    counts as 30 ms slower than it is, so that an official one goes before it when about as fast;
+    for Pro viewers a premium node is spared that. Treat an unknown or missing pool as ordinary.
+    These hints leave ownership, official-only filtering and independent `rd` approval unchanged.
+    Different views of the same serial can have different ETags.
   - `penaltyMs`, from 0 to 60000, counts as that much more latency when a client ranks regions.
   - Desktop and daemon clients accept additional custom region signing keys via `KETTU_REGION_KEYS`
     (`id=base64urlKey,...`).

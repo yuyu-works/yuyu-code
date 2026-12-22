@@ -45,6 +45,7 @@ import { memoryPorts, memoryTransports } from './testing/memory'
 
 const MAIN = 'https://relay.test'
 const HK = 'https://hk-1.relay.test'
+const SH = 'https://sh-1.relay.test'
 const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
 const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
@@ -254,19 +255,22 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 /**
  * A host on the relay at MAIN, which it hears through 250 ms late and sends through `sendsLate` ms
  * late unless `main` says how, and with `regions` also on HK, which it hears at once unless
- * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first.
+ * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. With
+ * `shMs` it is on SH as well, which it hears through that late and the device ranks last.
  */
 async function setup({
   regions = false,
   sendsLate = 0,
   main: mainThrough = (transport) => late(transport, 250, sendsLate),
   hkTakes = () => 0,
+  shMs,
   keepalive,
 }: {
   regions?: boolean
   sendsLate?: number
   main?: (transport: Transport) => Transport
   hkTakes?: (n: number) => number
+  shMs?: number
   keepalive?: KeepaliveTimings
 } = {}) {
   if (!vi.isFakeTimers()) stopClock()
@@ -311,6 +315,9 @@ async function setup({
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
       void webSocketTransport(socket, true).then((transport) => {
+        if (socket.url.startsWith(SH.replace('https', 'wss'))) {
+          return server.accept(takes(transport, shMs!), 'official-relay')
+        }
         if (!socket.url.startsWith(HK.replace('https', 'wss'))) {
           return server.accept(mainThrough(transport), 'official-relay')
         }
@@ -326,6 +333,7 @@ async function setup({
   const plan: RelayRegion[] = [
     { id: 'main', url: MAIN },
     { id: 'hk-1', url: HK },
+    ...(shMs === undefined ? [] : [{ id: 'sh-1', url: SH }]),
   ]
   if (regions) relay.setPlan(plan)
   relay.start()
@@ -396,7 +404,9 @@ async function setup({
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
   if (regions) {
-    await expect.poll(() => relays.relay(HK).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+    for (const { url } of plan) {
+      await expect.poll(() => relays.relay(url).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+    }
   }
 
   const connection = () => client.list().find((known) => known.id === host.id)!.connection
@@ -600,6 +610,35 @@ describe('a device moving its session between paths', () => {
       expect(t.states).toEqual(['online'])
     },
   )
+
+  it.each([
+    { to: HK, how: 'a far faster ordinary sponsor', ms: 250, hkMs: 20, shMs: 230 },
+    {
+      to: SH,
+      how: 'a premium one, not an ordinary one about as fast',
+      ms: 250,
+      hkMs: 20,
+      shMs: 40,
+    },
+    { to: HK, how: 'the one of two worth a move, though ordinary', ms: 120, hkMs: 40, shMs: 60 },
+  ])('moves Pro off a slower official node to $how', { timeout: 60_000 }, async (nodes) => {
+    runClock()
+    const t = await setup({
+      regions: true,
+      main: (transport) => late(transport, nodes.ms),
+      hkTakes: () => nodes.hkMs,
+      shMs: nodes.shMs,
+    })
+    const regions = t.client.options.relay!.regions!
+    regions.isSponsor = (url) => url !== MAIN
+    regions.proPool = (url) => (url === HK ? 'sponsor' : url === SH ? 'premium' : undefined)
+    t.client.start()
+    await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+
+    t.client.regionsChanged(false)
+    await until(() => expect(t.connection()).toMatchObject({ relay: nodes.to }))
+    expect(t.states).toEqual(['online'])
+  })
 
   it(
     'moves to a faster region once a second handshake shows the first was held up',

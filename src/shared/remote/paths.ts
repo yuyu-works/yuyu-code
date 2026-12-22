@@ -111,6 +111,8 @@ export interface PathRef {
   relay: boolean
   /** Optional server-reported load penalty in ms for relay paths (default 0). */
   penaltyMs?: number
+  /** How much slower (ms) the path counts when paths are ranked, but not in whether to move. */
+  handicapMs?: number
 }
 
 /** The round trips and failures of each path, by key. */
@@ -260,10 +262,13 @@ export class PathTimes {
     return this.doubted.has(key)
   }
 
-  /** Composite stability score of `path`, or null before its first sample. Lower is better. */
-  score(path: PathRef): number | null {
+  /**
+   * Composite stability score of `path`, as if it were `handicapMs` slower, or null before its
+   * first sample. Lower is better.
+   */
+  score(path: PathRef, handicapMs = 0): number | null {
     const rtt = this.rtt(path.key)
-    return rtt === null ? null : this.scoreAt(path, rtt)
+    return rtt === null ? null : this.scoreAt(path, rtt + handicapMs)
   }
 
   /** The score `path` had until its last sample, or null when that is its first. */
@@ -469,10 +474,13 @@ export class CompareTimer {
   }
 }
 
-/** The paths best first; those whose score is unknown last, in the order given. */
+/**
+ * The paths best first, each with its handicap; those whose score is unknown last, in the order
+ * given.
+ */
 export function rankPaths<T extends PathRef>(paths: readonly T[], times: PathTimes): T[] {
   return paths
-    .map((path, order) => ({ path, order, score: times.score(path) }))
+    .map((path, order) => ({ path, order, score: times.score(path, path.handicapMs) }))
     .sort((a, b) => {
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
