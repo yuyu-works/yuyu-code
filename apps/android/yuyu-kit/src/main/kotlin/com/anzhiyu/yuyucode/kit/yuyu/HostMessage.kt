@@ -19,7 +19,7 @@ import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.objOrNull
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
-import com.anzhiyu.yuyucode.kit.core.strList
+import com.anzhiyu.yuyucode.kit.core.strVal
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
@@ -55,8 +55,9 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
 
     private fun value(name: String): String? {
         val param = params[name].primOrNull()?.takeIf { it !is JsonNull } ?: return null
-        // The status of a busy session is an id too.
+        // The status of a busy session is an id too, and so is the mode an option switches to.
         if (key == "session.busy" && name == "status") return HostMessage("session.status.${param.content}").text
+        if (key == "permission.setMode" && name == "mode") return HostMessage("claude.mode.${param.content}.name").text
         // Only a count is grouped, "1,234 files"; an exit code or a status is not.
         val count = param.longOrNull.takeIf { name == "count" && !param.isString } ?: return param.content
         val locale = if (showsChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
@@ -128,13 +129,14 @@ val PendingPermission.Option.wordedName: String?
         return label.with("changes" to parts.joinToString(separator)).text
     }
 
-/** One thing the option remembers: rules or folders, and where they count. */
+/** One thing the option remembers: rules or folders and where they count, or the mode it switches to. */
 private fun wordedChange(change: JsonObject?): String? {
     val label = HostMessage.fromJson(change.obj("label")) ?: return null
-    val place = HostMessage.fromJson(change.obj("place"))?.text ?: return null
-    val items = change.strList("items").joinToString(HostMessage("permission.listSeparator").text ?: return null)
+    val separator = HostMessage("permission.listSeparator").text ?: return null
+    val items = change.arr("items")?.mapNotNull { it.strVal() }?.joinToString(separator)
+    val place = HostMessage.fromJson(change.obj("place"))?.text
     return label.with("rules" to items, "directories" to items, "place" to place).text
 }
 
-private fun HostMessage.with(vararg values: Pair<String, String>): HostMessage =
-    copy(params = JsonObject(values.associate { (name, value) -> name to JsonPrimitive(value) } + params))
+private fun HostMessage.with(vararg values: Pair<String, String?>): HostMessage =
+    copy(params = JsonObject(values.toMap().filterValues { it != null }.mapValues { JsonPrimitive(it.value) } + params))

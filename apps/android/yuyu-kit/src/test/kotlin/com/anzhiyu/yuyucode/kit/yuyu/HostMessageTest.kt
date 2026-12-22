@@ -144,6 +144,15 @@ class HostMessageTest {
                           "items": ["`pnpm dev`", "`pnpm test`"]}]}
             """,
         )
+        fun write(mode: String) = option(
+            "Always allow access to `/tmp` for this session; switch to Accept edits",
+            """
+            {"label": {"key": "permission.allowAlways"},
+             "changes": [{"label": {"key": "permission.addDirectories"}, "place": {"key": "permission.place.session"},
+                          "items": ["`/tmp`"]},
+                         {"label": {"key": "permission.setMode", "params": {"mode": "$mode"}}}]}
+            """,
+        )
         val codex = option(
             "Always allow `git push`",
             """{"label": {"key": "codex.approval.allowPrefix", "params": {"command": "git push"}}}""",
@@ -151,13 +160,19 @@ class HostMessageTest {
         val known = claude("permission.place.project")
         val newer = claude("permission.place.melted")
         val older = option("Always allow `pnpm dev` in this project", null)
+        val writes = write("acceptEdits")
         inChinese {
             assertEquals("始终允许 `git push`", codex.wordedName)
             assertEquals("始终允许本项目中的 `pnpm dev`、`pnpm test`", known.wordedName)
             assertNull(newer.wordedName)
             assertNull(older.wordedName)
+            assertEquals("始终允许在本会话中访问 `/tmp`；切换到 接受编辑", writes.wordedName)
+            assertNull(write("melt").wordedName)
         }
-        inEnglish { assertEquals(known.name, known.wordedName) }
+        inEnglish {
+            assertEquals(known.name, known.wordedName)
+            assertEquals(writes.name, writes.wordedName)
+        }
     }
 
     @Test
