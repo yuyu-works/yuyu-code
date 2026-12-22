@@ -9,6 +9,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes as formatBytes } from '@renderer/lib/format'
 import { useActionState, usePage } from './page-context'
+import { PAGE_ICONS } from './page-icons'
 import { MediaThumb } from './page-media'
 
 const SPACE_WARN_RATIO = 0.8
@@ -86,17 +87,35 @@ function GridCard({ item, openAction }: { item: PageGridItem; openAction?: strin
 }
 
 function SpaceAction({ button }: { button: PageButton }) {
+  const { t } = useTranslation('plugin-pages')
   const action = useActionState(button.action, button.disabled)
-  return (
-    <Button
-      size="xs"
-      variant={button.variant === 'danger' ? 'destructive-outline' : 'outline'}
-      disabled={action.disabled}
-      onClick={action.press}
-    >
-      {action.running && <Spinner className="size-3" />}
+  const variant =
+    button.variant === 'primary'
+      ? 'default'
+      : button.variant === 'danger'
+        ? 'destructive-outline'
+        : button.variant === 'quiet'
+          ? 'quiet'
+          : 'outline'
+  const note = button.hint ?? (button.cost === 'maybe' ? t('summary.maybeCost') : undefined)
+  const btn = (
+    <Button size="xs" variant={variant} disabled={action.disabled} onClick={action.press}>
+      {action.running ? (
+        <Spinner className="size-3" />
+      ) : (
+        button.icon && <Glyph icon={PAGE_ICONS[button.icon]} size={13} data-icon="inline-start" />
+      )}
       {button.label}
     </Button>
+  )
+  if (!note) return btn
+  return (
+    <span className="kpp-btn-wrap">
+      {btn}
+      <span className="kpp-btn-hint" data-cost={button.cost === 'maybe' || undefined}>
+        {note}
+      </span>
+    </span>
   )
 }
 

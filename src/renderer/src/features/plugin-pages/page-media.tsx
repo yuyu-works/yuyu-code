@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { ImageNotFound01Icon } from '@hugeicons/core-free-icons'
 import type { PageMedia } from '@shared/plugin-pages'
 import { cn } from '@renderer/lib/utils'
@@ -30,12 +30,14 @@ function useMediaUrl(ref: string | undefined): string | null | undefined {
 export function MediaThumb({
   media,
   className,
+  style,
   fit = 'cover',
   missing,
   children,
 }: {
   media: Pick<PageMedia, 'ref' | 'width' | 'height' | 'alt'>
   className?: string
+  style?: CSSProperties
   fit?: 'cover' | 'contain'
   /** What the placeholder says when the image cannot be had. */
   missing?: ReactNode
@@ -46,7 +48,7 @@ export function MediaThumb({
     <span
       className={cn('kpp-thumb', className)}
       data-loading={url === undefined || undefined}
-      style={{ aspectRatio: `${media.width} / ${media.height}` }}
+      style={{ aspectRatio: `${media.width} / ${media.height}`, ...style }}
     >
       {url ? (
         <img src={url} alt={media.alt ?? ''} draggable={false} data-fit={fit} />

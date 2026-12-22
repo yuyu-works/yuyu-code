@@ -1,6 +1,7 @@
 // Generation batches (flow layout) and job progress cards (split layout), drawn with the app's
 // status colors, progress bar, placeholders and separated retry / regenerate actions.
 
+import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   PageBatchCell,
@@ -76,9 +77,11 @@ function JobAction({ button, job }: { button: PageButton; job: string }) {
 function BatchCellView({ cell, progress }: { cell: PageBatchCell; progress?: number }) {
   const { t } = useTranslation('plugin-pages')
   const state = cell.state ?? (cell.ref ? 'ready' : 'waiting')
+  const ratio = cell.height > 0 ? cell.width / cell.height : 1
+  const cellStyle = { '--kpp-cell-ar': String(ratio) } as CSSProperties
   if (cell.ref && state === 'ready') {
     return (
-      <div className="kpp-cell" data-state="ready">
+      <div className="kpp-cell" data-state="ready" style={cellStyle}>
         <MediaThumb media={{ ref: cell.ref, width: cell.width, height: cell.height }} />
       </div>
     )
@@ -90,7 +93,7 @@ function BatchCellView({ cell, progress }: { cell: PageBatchCell; progress?: num
     <div
       className="kpp-cell kpp-cell--placeholder"
       data-state={state}
-      style={{ aspectRatio: `${cell.width} / ${cell.height}` }}
+      style={{ ...cellStyle, aspectRatio: `${cell.width} / ${cell.height}` }}
     >
       {(state === 'running' || state === 'queued') && (
         <span className="kpp-cell__pill">
@@ -154,7 +157,11 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
         </div>
       </header>
       {node.cells.length > 0 && (
-        <div className="kpp-batch__cells" data-count={node.cells.length}>
+        <div
+          className="kpp-batch__cells"
+          data-count={node.cells.length}
+          style={{ '--kpp-cols': String(Math.min(node.cells.length, 4)) } as CSSProperties}
+        >
           {node.cells.map((cell, i) => (
             <BatchCellView key={cell.ref ?? i} cell={cell} progress={node.progress} />
           ))}

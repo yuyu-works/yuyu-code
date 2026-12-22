@@ -1059,7 +1059,12 @@ export class PluginsService {
     const record = this.data?.plugins[id]
     if (!record?.enabled || !record.contents.platform?.optionalPermissions.includes(permission))
       return null
-    return { title: record.contents.title, source: record.source, dir: record.dir }
+    return {
+      title: record.contents.title,
+      source: record.source,
+      origin: record.origin,
+      dir: record.dir,
+    }
   }
 
   /** Granted permissions of the installed version of a plugin; empty when missing or off. */

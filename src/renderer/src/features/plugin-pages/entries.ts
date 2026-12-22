@@ -4,7 +4,7 @@
 
 import { useTranslation } from 'react-i18next'
 import { entryNameProblem, isPageIcon, type PageIconName } from '@shared/plugin-pages'
-import { pluginText, type PluginTexts } from '@shared/plugins'
+import { pluginText, type PluginSource, type PluginTexts } from '@shared/plugins'
 import type { PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
 
 export interface PluginPageEntry {
@@ -83,23 +83,43 @@ export function sourceKind(surface: Pick<PluginPagesSurface, 'source'>): PluginS
       : 'local'
 }
 
-/** Who a plugin comes from, in a few words: never a folder's path, which stays in the tooltip. */
-export function useSourceText(): (surface: PluginPagesSurface) => { short: string; full: string } {
-  const { t } = useTranslation('plugin-pages')
-  return (surface) => {
-    const { source } = surface
-    if (source.kind === 'kettu') {
-      const publisher = /^@([^/]+)\//.exec(surface.origin ?? '')?.[1]
-      return {
-        short: t('source.market'),
-        full: publisher ? t('source.marketBy', { publisher }) : t('source.market'),
-      }
+export function formatPluginSource(
+  source: PluginSource,
+  origin: string | null | undefined,
+  labels: {
+    market: string
+    marketBy(publisher: string): string
+    github: string
+    local: string
+    localFull: string
+  },
+): { short: string; full: string } {
+  if (source.kind === 'kettu') {
+    const publisher = /^@([^/]+)\//.exec(origin ?? '')?.[1]
+    return {
+      short: labels.market,
+      full: publisher ? labels.marketBy(publisher) : labels.market,
     }
-    if (source.kind === 'github') {
-      const parts = URL.parse(source.url)?.pathname.split('/').filter(Boolean) ?? []
-      const repo = parts.slice(0, 2).join('/')
-      return { short: t('source.github'), full: repo ? `GitHub · ${repo}` : t('source.github') }
-    }
-    return { short: t('source.local'), full: t('source.localFull') }
   }
+  if (source.kind === 'github') {
+    const parts = URL.parse(source.url)?.pathname.split('/').filter(Boolean) ?? []
+    const repo = parts.slice(0, 2).join('/')
+    return { short: labels.github, full: repo ? `GitHub · ${repo}` : labels.github }
+  }
+  return { short: labels.local, full: labels.localFull }
+}
+
+/** Who a plugin comes from, in a few words: never a folder's path, which stays in the tooltip. */
+export function useSourceText(): (
+  surface: Pick<PluginPagesSurface, 'source' | 'origin'>,
+) => { short: string; full: string } {
+  const { t } = useTranslation('plugin-pages')
+  const labels = {
+    market: t('source.market'),
+    marketBy: (publisher: string) => t('source.marketBy', { publisher }),
+    github: t('source.github'),
+    local: t('source.local'),
+    localFull: t('source.localFull'),
+  }
+  return (surface) => formatPluginSource(surface.source, surface.origin, labels)
 }

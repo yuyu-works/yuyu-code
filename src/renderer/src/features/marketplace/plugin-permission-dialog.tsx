@@ -7,10 +7,11 @@ import { SettingsDialogContent } from '@renderer/features/settings/settings-dial
 import { countdown } from '@renderer/lib/format'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { useSeconds } from '@renderer/lib/use-now'
+import { useSourceText } from '@renderer/features/plugin-pages/entries'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { dismissPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
+import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { Group, PermissionLine } from './plugin-consent'
-import { pluginSourceLabel } from './plugin-consent-model'
 import { permissionRows } from './plugin-model'
 import './marketplace-item.css'
 
@@ -23,7 +24,13 @@ const PERMISSION_ARM_MS = 500
 
 function PermissionCard({ ask }: { ask: PluginPermissionAsk }) {
   const { t } = useTranslation('marketplace')
+  const sourceText = useSourceText()
   const host = useResolvedHostLabel(null)
+  const surfaceOrigin = usePluginSurfacesStore(
+    (state) =>
+      state.byHost['']?.pages.find((item) => item.pluginId === ask.pluginId)?.origin ?? null,
+  )
+  const source = sourceText({ source: ask.source, origin: ask.origin ?? surfaceOrigin }).full
   const [row] = permissionRows([ask.permission])
   const [busy, setBusy] = useState(false)
   const [armed, setArmed] = useState(false)
@@ -79,13 +86,17 @@ function PermissionCard({ ask }: { ask: PluginPermissionAsk }) {
               {t('pluginConsent.confirm', { plugin: ask.title })}
             </DialogTitle>
             <p className="mx-sheet-head__sub" data-selectable="">
-              {pluginSourceLabel(ask.source)} · {host}
+              {source} · {host}
             </p>
           </div>
         </header>
         <div className="mx-sheet-body">
-          <Group heading={ask.permission}>
-            {row ? <PermissionLine row={row} /> : t('pluginConsent.unavailable')}
+          <Group>
+            {row ? (
+              <PermissionLine row={row} />
+            ) : (
+              <div className="mx-sheet-li">{t('pluginConsent.unavailable')}</div>
+            )}
           </Group>
           <p className="text-muted-foreground text-sm">{t('pluginConsent.duration')}</p>
           {error && (

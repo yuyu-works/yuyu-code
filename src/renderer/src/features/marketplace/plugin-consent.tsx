@@ -62,18 +62,20 @@ export function Group({
   icon,
   children,
 }: {
-  heading: ReactNode
+  heading?: ReactNode
   icon?: IconSvgElement
   children: ReactNode
 }) {
   return (
     <section className="mx-sheet-sec">
-      <div className="mx-sheet-lbl">
-        <span>
-          {icon && <Icon icon={icon} size={13} />}
-          {heading}
-        </span>
-      </div>
+      {heading && (
+        <div className="mx-sheet-lbl">
+          <span>
+            {icon && <Icon icon={icon} size={13} />}
+            {heading}
+          </span>
+        </div>
+      )}
       <div className="mx-sheet-list">{children}</div>
     </section>
   )

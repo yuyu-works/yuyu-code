@@ -29,6 +29,30 @@ export function ImageComposer({ node }: { node: PageImageComposer }) {
   )
   const add = useActionState(node.media?.add ?? '', !node.media?.add)
   const narrow = page.widthClass === 'narrow'
+  const submitNote =
+    node.submit.hint ??
+    (node.submit.cost === 'maybe' && node.summary?.cost !== 'maybe'
+      ? t('summary.maybeCost')
+      : undefined)
+  const submitButton = (
+    <Button
+      size="sm"
+      className="kpp-composer__submit"
+      disabled={submit.disabled}
+      onClick={submit.press}
+    >
+      {submit.running ? (
+        <Spinner className="size-3.5" />
+      ) : (
+        <Glyph
+          icon={node.submit.icon ? PAGE_ICONS[node.submit.icon] : MagicWand01Icon}
+          size={14}
+          data-icon="inline-start"
+        />
+      )}
+      {node.submit.label}
+    </Button>
+  )
   return (
     <div className="kpp-composer" data-narrow={narrow || undefined}>
       {node.media && <MediaStrip picker={node.media} compact />}
@@ -74,23 +98,16 @@ export function ImageComposer({ node }: { node: PageImageComposer }) {
           ) : (
             node.summary && <SummaryText summary={node.summary} />
           )}
-          <Button
-            size="sm"
-            className="kpp-composer__submit"
-            disabled={submit.disabled}
-            onClick={submit.press}
-          >
-            {submit.running ? (
-              <Spinner className="size-3.5" />
-            ) : (
-              <Glyph
-                icon={node.submit.icon ? PAGE_ICONS[node.submit.icon] : MagicWand01Icon}
-                size={14}
-                data-icon="inline-start"
-              />
-            )}
-            {node.submit.label}
-          </Button>
+          {submitNote ? (
+            <span className="kpp-btn-wrap kpp-composer__submit-wrap">
+              {submitButton}
+              <span className="kpp-btn-hint" data-cost={node.submit.cost === 'maybe' || undefined}>
+                {submitNote}
+              </span>
+            </span>
+          ) : (
+            submitButton
+          )}
         </span>
       </div>
     </div>

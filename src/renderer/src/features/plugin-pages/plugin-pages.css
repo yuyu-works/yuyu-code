@@ -30,6 +30,18 @@
   padding: calc(10px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
 }
 
+.kpp-head[data-cornered] {
+  padding-left: 0;
+}
+
+.kpp-head[data-cornered] .kpp-head__row {
+  padding-left: var(--corner-inset);
+}
+
+.kpp-head[data-cornered] .kpp-head__origin-row {
+  padding-left: calc(14px * var(--spacing-scale));
+}
+
 .kpp-head__row {
   display: flex;
   align-items: center;
@@ -83,12 +95,17 @@
   max-width: 75%;
 }
 
+.kpp-head[data-narrow][data-cornered] .kpp-head__tools {
+  max-width: 55%;
+}
+
 .kpp-head__actions {
   min-width: 0;
   overflow-x: auto;
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
+  padding: 2px;
 }
 
 .kpp-head__origin-row {
@@ -1513,28 +1530,57 @@
 }
 
 .kpp-batch__cells {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: calc(8px * var(--spacing-scale));
+  --kpp-cell-gap: calc(8px * var(--spacing-scale));
+  --kpp-cell-max-h: min(360px, 48vh);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: var(--kpp-cell-gap);
 }
 
 .kpp-batch[data-narrow] .kpp-batch__cells {
-  display: flex;
+  --kpp-cell-max-h: min(320px, 46vh);
+  flex-wrap: nowrap;
   overflow-x: auto;
   scroll-snap-type: x proximity;
   padding-bottom: 4px;
 }
 
+.kpp-cell {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
+  width: min(
+    calc((100% - (var(--kpp-cols, 1) - 1) * var(--kpp-cell-gap)) / var(--kpp-cols, 1)),
+    calc(var(--kpp-cell-max-h) * var(--kpp-cell-ar, 1)),
+    480px
+  );
+  max-height: var(--kpp-cell-max-h);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
 .kpp-batch[data-narrow] .kpp-cell {
-  flex: 0 0 68%;
+  width: min(
+    68%,
+    calc(var(--kpp-cell-max-h) * var(--kpp-cell-ar, 1)),
+    360px
+  );
   scroll-snap-align: start;
 }
 
-.kpp-cell {
-  position: relative;
-  min-width: 0;
-  border-radius: var(--radius);
-  overflow: hidden;
+.kpp-batch[data-narrow] .kpp-batch__cells[data-count='1'] .kpp-cell {
+  width: min(
+    100%,
+    calc(var(--kpp-cell-max-h) * var(--kpp-cell-ar, 1)),
+    360px
+  );
+}
+
+.kpp-cell > .kpp-thumb {
+  width: 100%;
+  max-height: var(--kpp-cell-max-h);
 }
 
 .kpp-cell--placeholder {
@@ -1630,6 +1676,8 @@
 
 .kpp-space__actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 6px;
 }
 
@@ -1727,6 +1775,10 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+.kpp-viewer[data-zoomed] {
+  min-height: 0;
+}
+
 .kpp-viewer__stage {
   position: relative;
   display: flex;
@@ -1740,6 +1792,13 @@
   overflow: hidden;
 }
 
+.kpp-viewer[data-zoomed] .kpp-viewer__stage {
+  padding: 0;
+  height: 64vh;
+  min-height: 380px;
+  max-height: 68vh;
+}
+
 .kpp-viewer__canvas {
   display: flex;
   align-items: center;
@@ -1750,8 +1809,17 @@
 }
 
 .kpp-viewer[data-zoomed] .kpp-viewer__canvas {
+  align-items: flex-start;
+  justify-content: flex-start;
+  height: 100%;
+  max-height: none;
   overflow: auto;
-  cursor: zoom-out;
+  cursor: grab;
+}
+
+.kpp-viewer[data-zoomed] .kpp-viewer__canvas[data-panning] {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .kpp-viewer__media {
@@ -1762,8 +1830,10 @@
 }
 
 .kpp-viewer[data-zoomed] .kpp-viewer__media {
-  transform: scale(1.75);
-  transform-origin: center;
+  flex: none;
+  max-width: none;
+  max-height: none;
+  margin: auto;
 }
 
 .kpp-viewer__nav {
@@ -1805,15 +1875,15 @@
   right: 10px;
   bottom: 10px;
   z-index: 2;
-  width: 84px;
-  height: 64px;
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-xs);
   overflow: hidden;
   background: var(--bg-surface);
+  pointer-events: none;
 }
 
 .kpp-viewer__minimap-thumb {
+  width: 100%;
   height: 100%;
   border: 0;
   border-radius: 0;
@@ -1821,9 +1891,10 @@
 
 .kpp-viewer__minimap-box {
   position: absolute;
-  inset: 22%;
+  box-sizing: border-box;
   border: 1.5px solid var(--focus);
   border-radius: 2px;
+  background: color-mix(in srgb, var(--focus) 14%, transparent);
 }
 
 .kpp-viewer__side {
@@ -1910,6 +1981,7 @@
 .kpp-viewer__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: calc(6px * var(--spacing-scale));
 }
 
