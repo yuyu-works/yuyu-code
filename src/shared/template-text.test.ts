@@ -50,19 +50,18 @@ describe("the words of a host's templates", () => {
       }
     }
     expect(texts.length).toBeGreaterThan(400)
-    const ids: Record<string, string | number> = { status: 'running', mode: 'plan', time: 0 }
+    const ids: Record<string, string> = { status: 'running', mode: 'plan', limit: 'five_hour' }
     for (const [key, text] of texts) {
       const names = Array.from(text.matchAll(/{{(\w+)}}/g), (match) => match[1]!)
       const params = Object.fromEntries(names.map((name) => [name, ids[name] ?? 1]))
       const wire = key.replace(/_(?:one|other)$/, '')
       for (const locale of ['en', ZH] as const) {
         const words = templateText({ key: wire, params }, locale)
-        expect(words, `${key} in ${locale}`).toMatch(/\S/)
+        expect(words, `${key} in ${locale}`).toEqual(expect.stringMatching(/\S/))
         expect(words, `${key} in ${locale}`).not.toMatch(/{{|\bKettu\b/)
       }
-      const [missing] = names
-      if (missing) {
-        const { [missing]: _, ...rest } = params
+      if (names.length > 0) {
+        const rest = Object.fromEntries(Object.entries(params).slice(1))
         expect(templateText({ key: wire, params: rest }, ZH), key).toBeNull()
       }
     }
@@ -182,8 +181,7 @@ describe("the words of a host's templates", () => {
       ZH,
     )
     expect([title, body]).toEqual([alert.title, alert.body])
-    const { title: _title, body: _body, ...hidden } = alert
-    expect(alertText(hidden, ZH)).not.toHaveProperty('title')
-    expect(alertText(hidden, ZH)).not.toHaveProperty('body')
+    const { titleTemplate, bodyTemplate } = alert
+    expect(alertText({ titleTemplate, bodyTemplate }, ZH)).toEqual({ titleTemplate, bodyTemplate })
   })
 })
