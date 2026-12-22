@@ -353,3 +353,7 @@ describe('agent-availability (#6726)', () => {
     })
   })
 })
+
+it('exp989 fails on purpose', () => {
+  expect(1).toBe(2)
+})
