@@ -80,6 +80,8 @@ export function within(inner: DesktopRect, outer: DesktopRect): boolean {
     inner.y >= outer.y && inner.y + inner.height <= outer.y + outer.height;
 }
 
+function isPhone(width: number, height: number): boolean { return Math.min(width, height) < 600; }
+
 // As near the middle as the free part lets it. What is too large for that part is shown whole,
 // under what covers the screen if need be.
 function place(length: number, screen: number, start: number, end: number): number {
@@ -92,8 +94,10 @@ export function desktopPicture(
   width: number, height: number, aspect: number, free: DesktopRect = rect(0, 0, width, height),
 ): DesktopRect {
   const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
-  const w = Math.min(width, height * ratio);
-  const h = Math.min(height, width / ratio);
+  // A tablet can do with a little less and keep a Dock or a taskbar clear of the toolbar.
+  const room = isPhone(width, height) ? rect(0, 0, width, height) : free;
+  const w = Math.min(room.width, room.height * ratio);
+  const h = Math.min(room.height, room.width / ratio);
   return rect(place(w, width, free.x, free.x + free.width), place(h, height, free.y, free.y + free.height), w, h);
 }
 
@@ -105,7 +109,7 @@ export function desktopHeight(area: number, windowHeight: number): number {
 export function desktopLayout(space: DesktopSpace): DesktopLayout {
   const width = Math.max(1, space.width);
   const height = Math.max(1, space.height);
-  const phone = Math.min(width, height) < 600;
+  const phone = isPhone(width, height);
   const sideways = phone && width > height;
   const cells: DesktopRect[] = [];
   let free: DesktopRect;

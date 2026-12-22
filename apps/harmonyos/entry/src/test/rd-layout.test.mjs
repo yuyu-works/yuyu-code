@@ -44,10 +44,15 @@ test('the picture is whole and in the middle of the screen, and moves only out f
     const where = JSON.stringify(space) + ' ' + JSON.stringify(picture);
     const middle = desktopPicture(space.width, space.height, space.aspect);
     assert.ok(within(picture, { x: 0, y: 0, width: space.width + 0.001, height: space.height + 0.001 }), where);
-    assert.deepEqual([picture.width, picture.height], [middle.width, middle.height], where);
     if (within(middle, free)) assert.ok(Math.hypot(picture.x - middle.x, picture.y - middle.y) < 0.001, where);
-    // Under the toolbar only with nowhere left to go.
+    // Only a tablet makes it smaller, and no smaller than it has to be.
+    const room = Math.min(space.width, space.height) < 600 ? space : free;
+    const scale = Math.min(room.width / middle.width, room.height / middle.height);
+    assert.ok(Math.abs(picture.width - middle.width * scale) < 0.001 &&
+      Math.abs(picture.height - middle.height * scale) < 0.001, where);
+    // Under the toolbar only on a phone with nowhere left to go.
     if (overlaps(picture, bar)) assert.equal(sideways ? picture.x : picture.y, 0, where);
+    if (room === free) assert.ok(!overlaps(picture, bar), where);
   }
   assert.deepEqual(desktopPicture(360, 780, 16 / 9), { x: 0, y: 288.75, width: 360, height: 202.5 });
 });
