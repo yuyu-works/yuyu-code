@@ -221,6 +221,8 @@ import {
   PairingQueueNotificationSummary,
   PairingRequestQueue,
   ParentSubSessionStats,
+  RetrySwitchAgentParams,
+  isRetryBlockedByLegacyPausedQueue,
   parseHomeProjectLayout,
   parseHomeProjectSort,
   parseHomeProjectStyle,
@@ -1440,6 +1442,12 @@ export class AppStore {
     }
     if (session && this.hostOnline(session.hostId)) {
       limitsFeed.ensureHostAgents(session.hostId);
+      if ((this.allAgentsByHost[session.hostId] ?? []).length === 0) {
+        void this.refreshHostAgents(session.hostId);
+      }
+      if ((this.agentOptionsByHost[session.hostId] ?? []).length === 0) {
+        void this.refreshAgentOptions(session.hostId);
+      }
     }
   }
 
@@ -2970,6 +2978,7 @@ export class AppStore {
       agentId: routine.agentId,
       projectPath: routine.projectPath,
       botId: routine.botId,
+      botFullAccess: routine.botFullAccess,
       options: routine.options,
       trigger: routine.trigger,
       scope: routine.scope,
@@ -3052,6 +3061,20 @@ export class AppStore {
       }
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
+  }
+
+  async fetchFreshRoutine(hostId: string, routineId: string): Promise<Routine | undefined> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const res = await client.call(client.wire.listRoutines());
+    if (this.clients.get(hostId) !== client) throw new Error('Host connection changed');
+    if (res.fullRoutines === undefined) throw new Error('Missing routines');
+    this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
+    this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
+    this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+    this.routinesFallbackErrorByHost.delete(hostId);
+    this.refreshPendingAsks();
+    return res.fullRoutines.find((r: Routine): boolean => r.id === routineId);
   }
 
   async createRoutine(hostId: string, draft: RoutineDraft): Promise<Routine> {
@@ -7279,11 +7302,60 @@ export class AppStore {
     }
   }
 
+  private isRetryBlockedForLegacyPausedQueue(id: string): boolean {
+    const thread: SessionThread | undefined = this.threads[id] ??
+      (id === this.activeSessionId ? this.activeThread : undefined);
+    if (thread === undefined) return false;
+    const summary = this.findSession(id);
+    const hostId = summary?.hostId ?? (id.indexOf('/') > 0 ? id.substring(0, id.indexOf('/')) : '');
+    const host = hostId.length > 0 ? this.hostById(hostId) : this.activeHost;
+    return isRetryBlockedByLegacyPausedQueue(
+      thread.queuePaused,
+      thread.queuedMessages.length,
+      host?.version,
+    );
+  }
+
   async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<boolean> {
     if (!this.isLive(id)) return false;
+    if (action === 'retry' && this.isRetryBlockedForLegacyPausedQueue(id)) return false;
     const target = this.target(id);
     if (target === undefined) return false;
     return await this.call(id, target, target.client.wire.sessionAction(action, target.id));
+  }
+
+  /**
+   * Retries a failed turn, optionally handing over to another agent atomically on the host.
+   * Keeps queued user messages paused until the user explicitly taps Resume.
+   */
+  async retrySessionTurn(id: string, switchAgent?: RetrySwitchAgentParams): Promise<boolean> {
+    if (!this.isLive(id)) return false;
+    if (this.isRetryBlockedForLegacyPausedQueue(id)) return false;
+    this.clearIssue(id);
+    const target = this.target(id);
+    if (target === undefined) return false;
+    try {
+      await target.client.call(target.client.wire.retrySession(target.id, switchAgent));
+      return true;
+    } catch {
+      this.issue(id, 'action');
+      return false;
+    }
+  }
+
+  /** Resumes a cut turn (`agent_stopped` / `update_resume_blocked`) by queueing a continue message. */
+  async resumeCutTurn(id: string, promptText: string): Promise<boolean> {
+    if (!this.isLive(id) || promptText.trim().length === 0) return false;
+    this.clearIssue(id);
+    const target = this.target(id);
+    if (target === undefined) return false;
+    try {
+      await target.client.call(target.client.wire.queueText(target.id, promptText));
+      return true;
+    } catch {
+      this.issue(id, 'action');
+      return false;
+    }
   }
 
   private async sendNow(id: string, target: LiveSessionTarget, itemId: string): Promise<void> {

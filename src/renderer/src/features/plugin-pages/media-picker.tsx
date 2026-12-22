@@ -41,12 +41,21 @@ function Thumb({
   onRemove(): void
 }) {
   const { t } = useTranslation('plugin-pages')
-  const { ref, isDragging } = useSortable({ id: item.ref, index, disabled: !reorderable })
+  const { ref, handleRef, isDragging } = useSortable({
+    id: item.ref,
+    index,
+    disabled: !reorderable,
+  })
   const place = index + 1
   return (
-    <li className="kpp-pick" data-over={over || undefined} data-dragging={isDragging || undefined}>
+    <li
+      ref={ref}
+      className="kpp-pick"
+      data-over={over || undefined}
+      data-dragging={isDragging || undefined}
+    >
       <button
-        ref={ref}
+        ref={handleRef}
         type="button"
         className="kpp-pick__thumb"
         aria-label={t('media.item', { place, count })}

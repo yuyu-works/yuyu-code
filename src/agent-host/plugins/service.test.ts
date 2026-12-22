@@ -855,7 +855,7 @@ describe('updating a plugin', () => {
     h.market.attack = 'unsigned'
     next(h, '2.0.0', packageFiles(main, { ...script, api: 99 }))
     expect((await h.plugins.inspect(fromMarket, true)).contents.version).toBe('1.0.0')
-    next(h, '2.1.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '2.1.0', platformPackage({ requires: ['yuyu.future@1'] }))
     await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
   })
 
@@ -892,7 +892,7 @@ describe('updating a plugin', () => {
 
   it('requires a separate review for every compatibility candidate', async () => {
     const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
-    next(h, '2.0.0', platformPackage({ requires: ['yuyu.pages@2'] }))
+    next(h, '2.0.0', platformPackage({ requires: ['yuyu.future@1'] }))
     h.market.attack = 'unsigned fallback'
     await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
   })

@@ -51,9 +51,12 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/account/plan-ring.test.ts',
   'src/renderer/src/features/board/language-switch-sync.test.ts',
+  'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
+  'src/renderer/src/features/plugin-pages/plugin-pages-ui.test.ts',
   'src/renderer/src/features/session/i18n-regressions.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
+  'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
@@ -66,6 +69,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
   'src/renderer/src/features/overview/auto-failure-localization.test.ts',
+  'src/renderer/src/features/plugin-pages/media-viewer-model.test.ts',
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
   'src/renderer/src/features/session/new-session/start-options.test.ts',

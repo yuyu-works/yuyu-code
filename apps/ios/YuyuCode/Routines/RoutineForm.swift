@@ -250,6 +250,13 @@ struct RoutineScopeRows: View {
         "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.")
   }
 
+  static var fullConfirmWarning: String {
+    String(
+      localized:
+        "When enabled, scheduled runs for this Bot can edit files and run commands without asking. Requests that require your approval still wait for you.",
+      table: "Yuyu")
+  }
+
   private func choose(_ choice: Choice) {
     guard choice != selected else { return }
     switch choice {

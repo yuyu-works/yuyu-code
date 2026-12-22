@@ -3,7 +3,7 @@
 // download-domain failure cards, loading / empty / error states, and separated safe recovery vs.
 // billed regenerate actions.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginJobCardView, PluginJobFailureCode, PluginJobItem } from '@shared/plugin-jobs'
 import type {
@@ -344,6 +344,10 @@ function BatchCellView({
 }) {
   const { t } = useTranslation(['plugin-pages', 'yuyu'])
   const effectiveRef = liveItem?.ref ?? cell.ref
+  const effectiveWidth = liveItem?.width ?? cell.width
+  const effectiveHeight = liveItem?.height ?? cell.height
+  const ratio = effectiveHeight > 0 ? effectiveWidth / effectiveHeight : 1
+  const cellStyle = { '--kpp-cell-ar': String(ratio) } as CSSProperties
   const state: PageBatchCell['state'] = liveItem
     ? liveItem.state === 'pending'
       ? 'queued'
@@ -354,12 +358,12 @@ function BatchCellView({
 
   if (effectiveRef && state === 'ready') {
     return (
-      <div className="kpp-cell" data-state="ready">
+      <div className="kpp-cell" data-state="ready" style={cellStyle}>
         <MediaThumb
           media={{
             ref: effectiveRef,
-            width: liveItem?.width ?? cell.width,
-            height: liveItem?.height ?? cell.height,
+            width: effectiveWidth,
+            height: effectiveHeight,
           }}
         />
       </div>
@@ -374,7 +378,7 @@ function BatchCellView({
     <div
       className="kpp-cell kpp-cell--placeholder"
       data-state={state}
-      style={{ aspectRatio: `${cell.width} / ${cell.height}` }}
+      style={{ ...cellStyle, aspectRatio: `${cell.width} / ${cell.height}` }}
     >
       {(state === 'running' || state === 'queued') && (
         <span className="kpp-cell__pill">
@@ -515,7 +519,6 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
           </span>
         </div>
       </header>
-
       {managed && loading && !liveJob && (
         <div
           className="kpp-job-skel"
@@ -561,7 +564,11 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
       )}
 
       {node.cells.length > 0 ? (
-        <div className="kpp-batch__cells" data-count={node.cells.length}>
+        <div
+          className="kpp-batch__cells"
+          data-count={node.cells.length}
+          style={{ '--kpp-cols': String(Math.min(node.cells.length, 4)) } as CSSProperties}
+        >
           {node.cells.map((cell, i) => {
             const liveItem = liveJob?.items.find((item) => item.index === i)
             const retryableError = liveJob?.errors.some(

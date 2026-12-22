@@ -14,6 +14,7 @@ export function pluginCapabilities(profiles: boolean): string[] {
     (name) => profiles || (name !== 'yuyu.profiles@1' && name !== 'yuyu.jobs@1'),
   )
 }
+
 export const PLATFORM_LIMITS = {
   pages: 8,
   sidebar: 1,

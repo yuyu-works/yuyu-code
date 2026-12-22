@@ -39,7 +39,9 @@ import { toast } from '@renderer/components/ui/toast'
 import { FILL, Turning } from '@renderer/components/ui/turning'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
+import { useCornered } from '@renderer/features/shell/corner'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import {
   openMarketplace,
@@ -376,6 +378,7 @@ export default function PluginPage({
   const hasAside = state.status === 'ready' && Boolean(state.data.aside?.length)
   const headerActions = state.status === 'ready' ? (state.data.actions ?? []) : []
   const narrow = widthClass === 'narrow'
+  const cornered = useCornered()
 
   return (
     <div
@@ -386,8 +389,13 @@ export default function PluginPage({
       data-state={state.status}
     >
       {/* Host-owned header outside the plugin tree: provenance, Back and Manage cannot be covered. */}
-      <header className="kpp-head app-region-drag" data-narrow={narrow || undefined}>
+      <header
+        className="kpp-head app-region-drag"
+        data-narrow={narrow || undefined}
+        data-cornered={cornered || undefined}
+      >
         <div className="kpp-head__row">
+          {cornered && <CornerControlsSpace />}
           <div className="kpp-head__lead app-region-no-drag">
             {returnTo && backTargetLabel && (
               <Button
@@ -405,7 +413,7 @@ export default function PluginPage({
               <Glyph icon={pageIcon} size={17} />
             </span>
             <h1 className="kpp-head__title">{title ?? pageId}</h1>
-            {!narrow && surface && <PluginOriginPill surface={surface} />}
+            {!narrow && surface && <PluginOriginPill surface={surface} compact={cornered} />}
           </div>
           <div className="kpp-head__tools app-region-no-drag">
             {context && headerActions.length > 0 && (

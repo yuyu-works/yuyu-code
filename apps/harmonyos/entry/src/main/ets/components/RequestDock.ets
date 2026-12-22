@@ -125,6 +125,8 @@ export struct RequestDock {
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @State activeIndex: number = 0;
+  // Dock-wide busy flag used solely by extension-approval submissions.
+  @State busy: boolean = false;
   @State private pendingTick: number = 0;
   @State dockError: string = '';
   // PlanDock state

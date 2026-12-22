@@ -365,10 +365,43 @@ describe('BotStorage space', () => {
 
     // 并发发起扫描与清空操作，确保旧扫描结果绝不会覆盖清理后的 0 字节状态。
     const staleScan = cachedStorage.listSpace(BOT, 'darwin')
-    await cachedStorage.cleanWorkspace(BOT, undefined, 'darwin')
-    await staleScan
+    await Promise.all([staleScan, cachedStorage.cleanWorkspace(BOT, undefined, 'darwin')])
 
     const afterClean = await cachedStorage.listSpace(BOT, 'darwin')
+    expect(afterClean.totalBytes).toBe(0)
+  })
+
+  it('treats a space folder deleted mid-listSpace by cleanWorkspace as empty', async () => {
+    await writeFile(path.join(root, 'inbox', 'note.txt'), 'hello')
+    let inboxDirSeen!: () => void
+    const inboxResolved = new Promise<void>((resolve) => {
+      inboxDirSeen = resolve
+    })
+    let releaseInboxRead!: () => void
+    const proceedInboxRead = new Promise<void>((resolve) => {
+      releaseInboxRead = resolve
+    })
+
+    let pausedOnce = false
+    const racingStorage = new BotStorage(tmpDir, () => {}, {
+      readWorkspaceDir: async (dir) => {
+        if (!pausedOnce && path.basename(dir) === 'inbox') {
+          pausedOnce = true
+          inboxDirSeen()
+          await proceedInboxRead
+        }
+        return readdir(dir, { withFileTypes: true })
+      },
+    })
+
+    const listing = racingStorage.listSpace(BOT, 'darwin')
+    await inboxResolved
+    await racingStorage.cleanWorkspace(BOT, undefined, 'darwin')
+    releaseInboxRead()
+
+    const space = await listing
+    expect(space.inbox).toEqual([])
+    const afterClean = await racingStorage.listSpace(BOT, 'darwin')
     expect(afterClean.totalBytes).toBe(0)
   })
 })

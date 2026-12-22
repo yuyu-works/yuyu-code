@@ -108,8 +108,8 @@ What Yuyu Code has and upstream Kettu does not. An app before 0.2.2 passes over 
 Platform `1` remains the default for packages with only the original fields. To opt in to
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
-and permission requests. Desktop hosts also offer `yuyu.profiles@1` for local settings.
-No release includes this trial yet.
+and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
+offer `yuyu.profiles@1` for local settings. No release includes this trial yet.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -134,15 +134,15 @@ minimum to the first release that provides every required capability.
   access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
   until the plugin is disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
-  `yuyu.pages`, `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export`
-  and `yuyu.sessions.attach` describe access in the preview. Each required permission
+  `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export` and
+  `yuyu.sessions.attach` describe access in the preview. Each required permission
   must also name its capability in
   `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
   one of those unavailable capabilities blocks installation.
 
 The installer checks the following declarations even when the capability is optional.
 Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
-They do not create runtime pages, tools or network operations in this trial.
+They do not create runtime tools or network operations in this trial.
 
 - `pages` declare an `id`, `title` and optional `icon`. Each `sidebar` entry links its `id` to
   a declared `page` and can specify a `title` and `icon`. Name `yuyu.pages@1` in the capability

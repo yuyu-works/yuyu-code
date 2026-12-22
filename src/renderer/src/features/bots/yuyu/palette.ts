@@ -1,6 +1,6 @@
 // The colors a palette gives a figure, as tokens: its body's color and, from the palette across
-// the wheel, what it wears and the plush set's signs. tools/yuyu/bot-figures.mjs writes the phone
-// apps' palettes from these.
+// the wheel, the plush set's signs. tools/yuyu/bot-figures.mjs writes the phone apps' palettes
+// from these.
 import type { BotAvatarPalette } from '@shared/bots'
 
 /** The palette's main color fills the body. */
@@ -16,8 +16,8 @@ export const FIGURE_PAPER: Record<BotAvatarPalette, string> = {
 }
 
 /**
- * The palette across the wheel, for what a figure wears and the plush set's signs: blue on warm
- * bodies, orange on cool ones.
+ * The palette across the wheel: blue on warm bodies, orange on cool ones. No figure wears it any
+ * more, but the phone apps' palettes still carry it as their accent.
  */
 export const FIGURE_ACCENT: Record<BotAvatarPalette, BotAvatarPalette> = {
   fox: 'indigo',
@@ -40,11 +40,10 @@ export const FIGURE_BADGE: Record<BotAvatarPalette, BotAvatarPalette> = {
   cyan: 'fox',
 }
 
-/** The figure's color variables for a palette: the body, the accent and the plush set's badge. */
+/** The figure's color variables for a palette: the body and the plush set's badge. */
 export function figureColors(palette: BotAvatarPalette) {
   return {
     '--c': FIGURE_PAPER[palette] ?? FIGURE_PAPER.fox,
-    '--ym-accent': FIGURE_PAPER[FIGURE_ACCENT[palette] ?? 'indigo'],
     '--ym-badge': FIGURE_PAPER[FIGURE_BADGE[palette] ?? 'indigo'],
   }
 }

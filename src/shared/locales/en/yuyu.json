@@ -1002,5 +1002,16 @@
         "actionFailed": "Could not complete that action. Try again."
       }
     }
+  },
+  "queueReorder": {
+    "drag": "Drag to reorder",
+    "moreActions": "Reorder",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moveToFront": "Move to front",
+    "movedTo": "Moved to position {{position}}",
+    "restoredAt": "Couldn't move. Still at position {{position}}.",
+    "restored": "Order restored.",
+    "failed": "Couldn't reorder: {{reason}}"
   }
 }
