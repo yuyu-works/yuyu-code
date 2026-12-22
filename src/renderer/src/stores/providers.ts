@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import type { ProviderImportLink } from '@shared/provider-links'
 import { applyProviderPatchOptimistic } from '@shared/provider-mutation-queue'
 import {
+  withProviderModels,
   type ModelProvider,
   type ProviderBalance,
   type ProviderCreateInput,
@@ -144,6 +145,9 @@ function maybeRefreshRemotePresetsInBackground(scope: Pick<HostScope, 'hostId' |
     .catch(() => {})
 }
 
+/** The newest read of each host's library, so an older one's late reply changes nothing. */
+const latestReads = new Map<string, symbol>()
+
 /** 加载指定主机作用域下的模型服务商列表与内置预设清单。 */
 export async function loadHostProviders(
   scope: Pick<HostScope, 'hostId' | 'request'>,
@@ -151,11 +155,15 @@ export async function loadHostProviders(
   const { hostId, request } = scope
   const mHostKey = providerMutationHostKey(hostId)
   const listToken = providerMutationQueue.beginHostRead(mHostKey, 'providers')
+  const read = Symbol()
+  latestReads.set(mHostKey, read)
   patchHost(hostId, (prev) => ({ ...prev, loading: true, error: null, windowRevoked: false }))
   const [providersRes, presetsRes] = await Promise.allSettled([
     request('providers.list', undefined),
     request('providers.presets', undefined),
   ])
+
+  if (latestReads.get(mHostKey) !== read) return
 
   const firstError = [providersRes, presetsRes].find((r) => r.status === 'rejected') ?? null
   const errText =
@@ -183,6 +191,12 @@ export async function loadHostProviders(
   }))
 
   maybeRefreshRemotePresetsInBackground(scope)
+}
+
+/** A connection to the host opened: a library shown before, or that failed to load, is read again. */
+export function providersHostOpened(hostId: string): void {
+  if (!useProvidersStore.getState().byHost[hostKey(hostId)]) return
+  void loadHostProviders({ hostId, request: (method, params) => hostAt(hostId, method, params) })
 }
 
 export function receiveProvidersChanged(hostId: string | null): void {
@@ -232,6 +246,8 @@ export interface ProvidersScopeActions {
     fallbackProvider?: ModelProvider,
   ): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  /** Uses the saved key with the provider's addresses as this client shows them. */
+  confirmKey(provider: ModelProvider): Promise<ModelProvider>
   clearKey(providerId: string): Promise<ModelProvider>
   removeProvider(providerId: string): Promise<void>
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
@@ -270,7 +286,7 @@ export function useProvidersActions(): ProvidersScopeActions {
         const mHostKey = providerMutationHostKey(hostId)
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           initialBaseline: fallbackProvider,
-          applyOptimistic: (base) => ({ ...base, models: transform(base.models) }),
+          applyOptimistic: (base) => withProviderModels(base, transform(base.models)),
           execute: (base) => {
             if (!base) {
               return Promise.reject(new Error(`Provider "${providerId}" was not found.`))
@@ -286,6 +302,12 @@ export function useProvidersActions(): ProvidersScopeActions {
         const mHostKey = providerMutationHostKey(hostId)
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           execute: () => request('providers.setKey', { providerId, apiKey }),
+        })
+      },
+      confirmKey: ({ id: providerId, endpoints }) => {
+        const mHostKey = providerMutationHostKey(hostId)
+        return providerMutationQueue.enqueue(mHostKey, providerId, {
+          execute: () => request('providers.confirmKey', { providerId, endpoints }),
         })
       },
       clearKey: (providerId) => {

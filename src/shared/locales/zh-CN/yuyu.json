@@ -7,10 +7,10 @@
       "name": "显示赞助的服务商",
       "description": "关掉后，这里和添加服务商时都不再列出赞助的服务商；已经添加的不受影响。",
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
-      "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
+      "linkHidden": "赞助的服务商已在「设置 › 模型服务商」里关闭，打开「显示赞助的服务商」后即可添加。"
     },
     "keyGoesTo": "点「测试」或「添加」后才发给 {{hosts}}",
-    "signInOptional": "正在用模型 API，登录是可选的",
+    "signInOptional": "正在用模型服务商，登录是可选的",
     "readyFor": "已添加，{{agents}} 可以直接用了。"
   },
   "turnRetry": {
@@ -29,11 +29,11 @@
     },
     "quota": {
       "title": "这个密钥的额度用完了",
-      "next": "到 {{provider}} 调高密钥额度，或在「设置 › 模型 API」里换一个密钥，再点「重试」。"
+      "next": "到 {{provider}} 调高密钥额度，或在「设置 › 模型服务商」里换一个密钥，再点「重试」。"
     },
     "key": {
       "title": "{{provider}} 不认这个密钥",
-      "next": "密钥可能填错了，或者已停用、过期。在「设置 › 模型 API › {{provider}}」里更换后点「重试」。"
+      "next": "密钥可能填错了，或者已停用、过期。在「设置 › 模型服务商 › {{provider}}」里更换后点「重试」。"
     },
     "denied": {
       "title": "这个密钥不能用 {{model}}",
@@ -54,7 +54,7 @@
     "offline": {
       "title": "连不上 {{provider}}",
       "next": "检查网络或代理后点「重试」。",
-      "route": "也可以在「设置 › 模型 API › {{provider}}」里换一条线路。"
+      "route": "也可以在「设置 › 模型服务商 › {{provider}}」里换一条线路。"
     },
     "server": {
       "title": "{{provider}} 出错了",
@@ -265,7 +265,10 @@
       "reset_leave_failed": "无法在本机停止等待。请腾出磁盘空间或检查数据文件夹的权限，然后重试。",
       "reset_record_failed": "这台电脑无法保存重置请求，云端副本未清空。请腾出磁盘空间或检查数据文件夹的权限，然后重新确认重置。",
       "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
-      "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试"
+      "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试",
+      "sync_rollback_partial": "备份只恢复了一部分。请检查磁盘空间和数据文件夹的权限，再恢复一次。归插件或另一台电脑管的内容不会恢复。",
+      "sync_rollback_failed": "备份没有恢复。请检查磁盘空间和数据文件夹的权限，再试一次。",
+      "sync_rollback_deferred": "备份没有恢复：里面的内容归插件或另一台电脑管，或和这台电脑上的重名。"
     },
     "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
     "reset": "重置云端内容"
@@ -481,7 +484,7 @@
     },
     "outOfCredit": {
       "title": "{{model}} 余额不足",
-      "titleNoModel": "{{agent}} 的模型 API 余额不足"
+      "titleNoModel": "{{agent}} 的模型服务商余额不足"
     },
     "contextOverflow": {
       "title": "上下文窗口已满",

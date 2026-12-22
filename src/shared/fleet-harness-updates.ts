@@ -2,7 +2,7 @@
 // and per-host serialized / cross-host parallel idle-aware queue orchestration.
 
 import type { AgentStatus, AgentTask } from './agent-host'
-import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
+import { listsUpdate, updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
@@ -227,6 +227,11 @@ export function fleetTaskRowId(taskId: string): string {
 /** Stable anchor ID for a specific computer row in Settings › Updates. */
 export function fleetNodeRowId(hostId: string | null): string {
   return `fleet-node:${fleetHarnessHostKey(hostId)}`
+}
+
+/** Stable anchor ID for a specific host's harness row in Settings › Updates. */
+export function fleetHarnessRowId(hostId: string | null, agentId: AgentId): string {
+  return `fleet-harness:${fleetHarnessHostKey(hostId)}:${agentId}`
 }
 
 /** Stable dismissal key for a Kettu client update or attention state, immune to requestId/error churn. */
@@ -572,6 +577,11 @@ export function deriveFleetHarnessSummary(input: FleetHarnessSummaryInput): Flee
     for (const status of defaultById.values()) {
       const key = fleetHarnessKey(host.hostId, status.id)
       const batchEntry = batchByKey.get(key) ?? null
+      const requested = installingSet.has(key) || waitingSet.has(key) || queuedSet.has(key)
+      if (!listsUpdate(status, requested)) {
+        handledKeys.add(key)
+        continue
+      }
       const offer = updateOffer(status)
       const manualNewer = !offer ? (status.cli?.newerVersion ?? null) : null
       const task = status.task

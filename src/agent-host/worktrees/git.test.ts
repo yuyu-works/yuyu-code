@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
@@ -345,6 +345,104 @@ describe('createWorktreeGit', () => {
         unpushed: 0,
         merged: true,
       })
+    })
+  })
+
+  describe('remembering merge checks', () => {
+    let calls: string[][]
+    let fail: string | null
+    let counted: WorktreeGit
+
+    beforeEach(() => {
+      calls = []
+      fail = null
+      counted = createWorktreeGit({
+        exec: async (file, args, options) => {
+          calls.push([...args])
+          if (args[0] === fail) {
+            return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+    })
+
+    const expensive = (): string[] =>
+      calls
+        .filter(([command]) => command === 'merge-tree' || command === 'cherry')
+        .map((args) => args.join(' '))
+
+    it('computes a pair of commits once, and again after a new commit', async () => {
+      const record = await create('checked once')
+      await commit(record.path, 'once.txt', 'once\n')
+      // Two inspections at the same time share the checks as well.
+      const [first, second] = await Promise.all([
+        counted.inspect(project, record),
+        counted.inspect(project, record),
+      ])
+      expect(first.merged).toBe(false)
+      expect(second.merged).toBe(false)
+      const pass = expensive()
+      expect(pass.some((call) => call.startsWith('merge-tree'))).toBe(true)
+      expect(pass.some((call) => call.startsWith('cherry'))).toBe(true)
+      expect(new Set(pass).size).toBe(pass.length)
+
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      expect(expensive()).toEqual(pass)
+
+      await commit(record.path, 'once.txt', 'twice\n')
+      const head = git(record.path, 'rev-parse', 'HEAD').trim()
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      const added = expensive().slice(pass.length)
+      expect(added.length).toBeGreaterThan(0)
+      expect(added.every((call) => call.endsWith(head))).toBe(true)
+    })
+
+    it('recognizes a squash merge after remembering the branch as unmerged', async () => {
+      const record = await create('squashed later')
+      await commit(record.path, 'later.txt', 'later\n')
+      expect((await counted.inspect(project, record)).merged).toBe(false)
+      git(project, 'merge', '--squash', '-q', record.branch)
+      git(project, 'commit', '-q', '-m', 'squash later')
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      const pass = expensive()
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      expect(expensive()).toEqual(pass)
+    })
+
+    it.each(['merge-tree', 'cherry'])('does not remember a %s that failed to run', async (name) => {
+      const record = await create(`failed ${name}`)
+      await commit(record.path, 'a.txt', `from ${name}\n`)
+      const picked = git(record.path, 'rev-parse', 'HEAD').trim()
+      // On the same parent the pick could be the very same commit, an ancestor.
+      await commit(project, `beside-${name}.txt`, 'beside\n')
+      git(project, 'cherry-pick', picked)
+      if (name === 'cherry') await commit(project, 'a.txt', 'changed after the pick\n')
+      fail = name
+      const ran = (): number => calls.filter(([command]) => command === name).length
+      await counted.inspect(project, record)
+      const failed = ran()
+      expect(failed).toBeGreaterThan(0)
+      fail = null
+      expect((await counted.inspect(project, record)).merged).toBe(true)
+      expect(ran()).toBeGreaterThan(failed)
+    })
+
+    it('asks every target for the ancestor before any expensive check', async () => {
+      const record = await create('ancestor first')
+      await commit(record.path, 'ancestor.txt', 'ancestor\n')
+      // Merged on the remote only: the local base, looked at first, is behind.
+      git(project, 'push', '-q', 'origin', `${record.branch}:refs/heads/ahead`)
+      const before = git(project, 'rev-parse', 'refs/remotes/origin/main').trim()
+      git(project, 'update-ref', 'refs/remotes/origin/main', record.branch)
+      try {
+        expect((await counted.inspect(project, record)).merged).toBe(true)
+        expect(expensive()).toEqual([])
+      } finally {
+        git(project, 'update-ref', 'refs/remotes/origin/main', before)
+      }
     })
   })
 
@@ -1419,7 +1517,7 @@ describe('createWorktreeGit', () => {
       expect(await worktrees.isIntact!(retried)).toBe(true)
     })
 
-    it('never deletes a pre-existing or concurrently created branch when git worktree add fails because the branch already exists', async () => {
+    it('moves on from a branch created right before git worktree add, and never deletes it', async () => {
       const repoDir = path.join(dir, 'hook-single-race-repo')
       const customRoot = path.join(dir, 'hook-single-race-root')
       await mkdir(repoDir, { recursive: true })
@@ -1430,9 +1528,11 @@ describe('createWorktreeGit', () => {
       const repoReal = await realpath(repoDir)
 
       // 1. Branch appears standalone right before `git worktree add -b` runs.
+      let raced = false
       const standaloneRaceGit = createWorktreeGit({
         exec: async (file, args, options) => {
-          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+          if (!raced && args.includes('worktree') && args.includes('add')) {
+            raced = true
             git(repoReal, 'branch', 'race-existing', v1Oid)
           }
           return exec(file, args, options)
@@ -1450,14 +1550,16 @@ describe('createWorktreeGit', () => {
           text: 'race standalone',
           branch: 'race-existing',
         }),
-      ).rejects.toMatchObject({ code: 'git_error' })
+      ).resolves.toMatchObject({ branch: 'race-existing-2' })
       expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-existing').trim()).toBe(v1Oid)
 
       // 2. Branch appears checked out in another worktree right before `git worktree add -b` runs.
       const otherWt = path.join(dir, 'hook-single-race-other-wt')
+      raced = false
       const checkedOutRaceGit = createWorktreeGit({
         exec: async (file, args, options) => {
-          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+          if (!raced && args.includes('worktree') && args.includes('add')) {
+            raced = true
             git(repoReal, 'worktree', 'add', '-q', '-b', 'race-elsewhere', otherWt, v1Oid)
           }
           return exec(file, args, options)
@@ -1475,10 +1577,103 @@ describe('createWorktreeGit', () => {
           text: 'race elsewhere',
           branch: 'race-elsewhere',
         }),
-      ).rejects.toMatchObject({ code: 'git_error' })
+      ).resolves.toMatchObject({ branch: 'race-elsewhere-2' })
       expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-elsewhere').trim()).toBe(v1Oid)
       expect(await isThere(otherWt)).toBe(true)
       expect(git(otherWt, 'branch', '--show-current').trim()).toBe('race-elsewhere')
+    })
+  })
+
+  describe('names wanted more than once (#9281)', () => {
+    let repo: string
+    let root: string
+    let seq = 0
+
+    beforeEach(async () => {
+      repo = path.join(dir, `names-repo-${++seq}`)
+      root = path.join(dir, `names-root-${seq}`)
+      await mkdir(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      await commit(repo, 'a.txt', 'a\n')
+    })
+
+    const make = (text: string, extra: Partial<Parameters<WorktreeGit['create']>[0]> = {}) =>
+      worktrees.create({ ...base, projectPath: repo, root, text, ...extra })
+
+    it('gives calls that arrive together a worktree each', async () => {
+      const records = await Promise.all(Array.from({ length: 5 }, () => make('GitHub issues')))
+      expect(records.map((record) => record.branch).sort()).toEqual([
+        'kettu/github-issues',
+        'kettu/github-issues-2',
+        'kettu/github-issues-3',
+        'kettu/github-issues-4',
+        'kettu/github-issues-5',
+      ])
+      expect(new Set(records.map((record) => record.path)).size).toBe(5)
+      for (const record of records) {
+        expect(git(record.path, 'branch', '--show-current').trim()).toBe(record.branch)
+        expect(git(record.path, 'status', '--porcelain')).toBe('')
+      }
+    })
+
+    it('gives task folders that are made together a branch each', async () => {
+      const other = path.join(dir, `names-other-${seq}`)
+      await mkdir(other)
+      git(other, 'init', '-q', '-b', 'main')
+      await commit(other, 'b.txt', 'b\n')
+      const together = { projectRoot: dir, projectRepositories: [repo, other] }
+      const records = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          make('GitHub issues', { ...together, repositories: [repo, other] }),
+        ),
+      )
+      expect(new Set(records.map((record) => record.branch)).size).toBe(3)
+      for (const record of records) {
+        expect(record.repositories).toHaveLength(2)
+        for (const entry of record.repositories!) {
+          expect(git(entry.path, 'branch', '--show-current').trim()).toBe(record.branch)
+        }
+      }
+    })
+
+    it('moves past a leftover branch, a leftover folder and a folder Git still lists', async () => {
+      const first = await make('12 issues')
+      await worktrees.remove(repo, first, {
+        branch: 'keep',
+        expected: await worktrees.inspect(repo, first),
+      })
+      const second = await make('12 issues')
+      expect(second.branch).toBe('kettu/12-issues-2')
+
+      await worktrees.remove(repo, second, {
+        branch: 'delete',
+        expected: await worktrees.inspect(repo, second),
+      })
+      await mkdir(second.path)
+      await writeFile(path.join(second.path, 'left.txt'), 'mine\n')
+      const third = await make('12 issues')
+      expect(third.branch).toBe('kettu/12-issues-3')
+      expect(await readdir(second.path)).toEqual(['left.txt'])
+
+      git(third.path, 'branch', '-m', 'renamed')
+      await rm(third.path, { recursive: true })
+      expect((await make('12 issues')).branch).toBe('kettu/12-issues-4')
+    })
+
+    it('still finds a name after a hundred, and when the name has no room for a suffix', async () => {
+      const head = git(repo, 'rev-parse', 'HEAD').trim()
+      const refs = Array.from({ length: 100 }, (_, i) =>
+        i === 0 ? 'kettu/busy' : `kettu/busy-${i + 1}`,
+      )
+      execFileSync('git', ['update-ref', '--stdin'], {
+        cwd: repo,
+        input: refs.map((ref) => `create refs/heads/${ref} ${head}\n`).join(''),
+      })
+      expect((await make('busy')).branch).toBe('kettu/busy-abcdef')
+
+      const long = 'b'.repeat(100)
+      expect((await make('x', { branch: long })).branch).toBe(long)
+      expect((await make('x', { branch: long })).branch).toBe(`${'b'.repeat(98)}-2`)
     })
   })
 })

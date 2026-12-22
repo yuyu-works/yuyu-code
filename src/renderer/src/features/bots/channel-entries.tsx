@@ -18,6 +18,9 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
+  BOT_GRANT_LEVELS,
+  botChannelCeiling,
+  botGrantHold,
   botChannelConnection,
   botChats,
   channelModeOf,
@@ -96,6 +99,7 @@ import { closeBotManage, openMarketplace } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
 import { botChannelTodayCount } from './bot-tasks'
+import { PlaceMark } from './grant-rows'
 import {
   grantedProjects,
   isPrivateEntry,
@@ -104,16 +108,25 @@ import {
   usesChannel,
 } from './channel-view'
 
-const LEVELS = ['read', 'write', 'commands', 'full'] as const satisfies readonly BotGrantLevel[]
-type Level = (typeof LEVELS)[number]
 type T = TFunction<'bots'>
 
 function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
 }
 
+/** Sets how far a channel may go. A level the user picks here also settles one on hold. */
+async function setChannelLevel(
+  bot: BotView,
+  channelKey: string,
+  maxLevel: BotGrantLevel,
+): Promise<void> {
+  const { bindChannel, confirmGrant } = useBotsStore.getState()
+  const ref = { kind: 'channel', channelKey } as const
+  await bindChannel(bot.id, channelKey, { maxLevel })
+  if (maxLevel !== 'read' && botGrantHold(bot, ref)) await confirmGrant(bot.id, ref)
+}
+
 function openPluginPage(pluginId: string, hostId: string | null): void {
-  closeBotManage()
   openMarketplacePluginPage(pluginId, { tab: 'plugins', hostId })
 }
 
@@ -392,18 +405,18 @@ export function ChannelEntryRows({
               trouble(conn, t) ?? chatsLine(channel, t),
             ]
           : [formatChannelHowToAsk(channel.howToAsk, bot.handle), t('channel.perThing')]
-        const level: Level = binding?.maxLevel ?? 'read'
+        const level = botChannelCeiling(bot, channel.channelKey)
         const controls = (
           <span className="kbm-pair">
             <SettingSelect
               label={t('manage.channelLevel', { name })}
               value={level}
               className="kbm-select"
-              options={LEVELS.map((value) => ({
+              options={BOT_GRANT_LEVELS.map((value) => ({
                 value,
                 label: t(`manage.channelMax.${value}`),
               }))}
-              onChange={(maxLevel) => bind(channel, { maxLevel })}
+              onChange={(next) => void setChannelLevel(bot, channel.channelKey, next).catch(warn)}
             />
             <SettingSwitch
               label={t('manage.channelEnabled', { name })}
@@ -513,6 +526,7 @@ function ChannelPicker({
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
         >
+          <span className="kbg-add__fill" aria-hidden />
           <Icon icon={Add01Icon} size={15} />
           {t('channel.add')}
         </button>
@@ -573,7 +587,6 @@ function ChannelPicker({
               null,
               () => {
                 setOpen(false)
-                closeBotManage()
                 openMarketplace({ tab: 'plugins', hostId: home })
               },
             )}
@@ -636,7 +649,7 @@ export function ChannelEntryPage({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onBack])
 
-  const entries = t('manage.pages.entries')
+  const entries = t('manage.pages.channels')
   if (!channel) {
     return (
       <>
@@ -845,7 +858,7 @@ export function ChannelEntryPage({
         )}
       </Dialog>
 
-      <AlertDialog open={leaving} onOpenChange={setLeaving}>
+      <AlertDialog protected surface="confirm" open={leaving} onOpenChange={setLeaving}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -1359,6 +1372,15 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
                   ...grantedProjects(bot, binding?.project).map((project) => ({
                     value: projectKey(project),
                     label: project.name,
+                    icon: (
+                      <PlaceMark
+                        kind="project"
+                        hostId={project.hostId}
+                        path={project.path}
+                        home={home}
+                        size={16}
+                      />
+                    ),
                   })),
                 ]}
                 onChange={(value) =>
@@ -1374,13 +1396,13 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
             <PlainRow name={t('channel.ceiling')} line={t('channel.ceilingHint')}>
               <SettingSelect
                 label={t('channel.ceiling')}
-                value={binding?.maxLevel ?? 'read'}
+                value={botChannelCeiling(bot, channel.channelKey)}
                 className="kbm-select"
-                options={LEVELS.map((value) => ({
+                options={BOT_GRANT_LEVELS.map((value) => ({
                   value,
                   label: t(`manage.channelMax.${value}`),
                 }))}
-                onChange={(maxLevel) => bind({ maxLevel })}
+                onChange={(next) => void setChannelLevel(bot, channel.channelKey, next).catch(warn)}
               />
             </PlainRow>
           </Section>

@@ -110,7 +110,8 @@ export default defineConfig([
   },
   {
     // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
-    // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
+    // Store selectors whose snapshot is a new reference on every call trigger React #185, and a hook
+    // passed as state is called by React as an initializer or updater.
     files: ['src/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { yuyu },
@@ -118,7 +119,15 @@ export default defineConfig([
       'yuyu/no-color-literals': 'error',
       'yuyu/no-unstable-store-selector': 'error',
       'yuyu/no-heavy-i18n-types': 'error',
+      'yuyu/no-hook-as-state': 'error',
     },
+  },
+  {
+    // A window outlives its page while it closes, and reading either once destroyed ends the app.
+    files: ['src/main/**/*.ts'],
+    ignores: ['src/main/live-contents.ts', '**/*.test.ts'],
+    plugins: { yuyu },
+    rules: { 'yuyu/no-unguarded-window-contents': 'error' },
   },
   {
     // shadcn/ui components export their variant helpers next to the component.

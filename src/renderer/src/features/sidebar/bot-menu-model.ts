@@ -3,12 +3,11 @@ import { errorMessage } from '@renderer/lib/host'
 import { closeBotMemoryDoc, setBotRecord } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { guardNavigation } from '@renderer/stores/unsaved-guard'
-import { closeBotManage, openBot, type BotSidebarDensity } from '@renderer/stores/view'
+import { openBot } from '@renderer/stores/view'
 
 /** 从侧边栏为指定 Bot 创建新对话并直接切入该对话。 */
 export function startNewBotChat(botId: string): void {
   guardNavigation(['settings', 'main'], () => {
-    closeBotManage()
     closeBotMemoryDoc()
     setBotRecord(botId, false)
     openBot(botId)
@@ -19,20 +18,12 @@ export function startNewBotChat(botId: string): void {
   })
 }
 
-/** 侧边栏 Bot 行展示尺寸档位顺序（紧凑 S / 舒适 M / 详览 L）。 */
-export const BOT_SIDEBAR_DENSITIES: readonly BotSidebarDensity[] = [
-  'compact',
-  'comfortable',
-  'detailed',
-]
-
 /** 侧边栏 Bot 行的菜单项标识。 */
 export type BotMenuItem =
   | 'newChat'
   | 'edit'
   | 'togglePersonal'
   | 'toggleChats'
-  | 'rowSize'
   | 'showInFileManager'
   | 'export'
   | 'togglePause'
@@ -51,21 +42,25 @@ export interface BotMenuContext {
 }
 
 /**
- * 按能力与语义生成 Bot 行菜单的分组列表（与 ProjectMenuItems 分组韵律对齐），自动滤除空组。
+ * A Bot row's menu in groups: start and edit, its files, then pause and delete. Expand
+ * conversations shows only with several chats, Show workspace only where it can be revealed.
  */
 export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
-  const groups: BotMenuItem[][] = [
-    ['newChat', 'edit', ...(ctx.supportsPersonal ? (['togglePersonal'] as const) : [])],
-    [...(ctx.hasMultipleChats ? (['toggleChats'] as const) : []), 'rowSize'],
+  return [
+    [
+      'newChat',
+      'edit',
+      ...(ctx.supportsPersonal ? (['togglePersonal'] as const) : []),
+      ...(ctx.hasMultipleChats ? (['toggleChats'] as const) : []),
+    ],
     [...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export'],
     ['togglePause', 'delete'],
   ]
-  return groups.filter((group) => group.length > 0)
 }
 
 /**
- * 判断 Bot 菜单单项是否置灰禁用：离线时仅允许查看配置、展开/收起对话与切换侧栏行尺寸，
- * 涉及远端主机执行的操作统一置灰。
+ * Whether a Bot menu item is disabled: while its computer is offline only Edit and showing its
+ * chats stay available.
  */
 export function isBotMenuItemDisabled(
   item: BotMenuItem,
@@ -81,7 +76,6 @@ export function isBotMenuItemDisabled(
       return ctx.away
     case 'edit':
     case 'toggleChats':
-    case 'rowSize':
       return false
   }
 }

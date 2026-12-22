@@ -229,6 +229,9 @@ export const ArtifactCard = memo(function ArtifactCard({
     versions: summary?.version ?? 0,
     files: summary?.files ?? 0,
     sessionId: summary?.sessionId ?? '',
+    kind: summary ? artifactKind(summary) : 'web',
+    project: summary?.project ?? '',
+    scratch: summary?.scratch ?? false,
     deletedAt: summary?.deletedAt ?? null,
     type: summary?.type ?? null,
   }
@@ -517,6 +520,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   return (
     <div
       ref={card}
+      data-kettu-slot="artifact-card"
       className="k-art"
       data-kind={kind ?? undefined}
       data-form={form}

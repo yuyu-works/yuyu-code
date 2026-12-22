@@ -93,11 +93,26 @@ export const YUYU_STRINGS: Strings = {
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
       'manage.webhookRelayUpgradeHint':
         'Your self-hosted relay does not advertise webhook support. Update yuyu-relay and serve it on an HTTPS domain (or set KETTU_RELAY_WEBHOOKS=on).',
+      // Upstream has two levels, adds what the user asks for in person, and one level for SSH.
+      'manage.pageSubs.projects':
+        '{{name}} reaches only what is listed here, each at the level you pick. For anything else it asks you in the chat.',
+      'manage.pageSubs.ssh':
+        'Servers {{name}} may use, read-only or with commands. High-risk commands, and every command on a production server, ask you each time.',
+      'channel.levelOwnerHint':
+        'What you say yourself follows your grants in Resources, up to full access',
     },
     host: {
+      // Yuyu Code downloads no program of Kettu's to run; see WORKBENCH_MIGRATION.
+      'migration.helperNotTrusted':
+        'Yuyu Code does not download a migration helper. You can still import a migration folder or a Bot export (.zip).',
+      'migration.helperAddressNotHttps':
+        'The migration helper can only be downloaded from an https address.',
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
       'detect.cliFailed': '{{agent}} found {{path}}, but it does not work: {{reason}}',
+      // A held key is entered again; there is no switch to confirm it.
+      'modelProviders.keyUnconfirmed':
+        'The address of {{name}} has changed, so its saved key is not used. Enter the key again in Settings › Model providers.',
       'marketPublish.failure.storage_full':
         'Your Marketplace storage is full. Every listing counts, so delete one you no longer need.',
     },
@@ -133,6 +148,11 @@ export const YUYU_STRINGS: Strings = {
       'redesign.listing.visUnlistedDesc':
         'Hidden from the directory and search. Only you and people who already installed it can open, use and update it.',
       'redesign.you.anyoneWithLink': 'Only you and people who already installed it',
+      // The Marketplace takes no avatar packs, so these leave them out.
+      'publishPage.list.subtitle':
+        'Put the skills, plugins, workflows and themes you made on the Marketplace.',
+      'yourListings.signedOutSubtitle':
+        'Share a Skill, plugin, workflow or theme under your own name.',
     },
     artifacts: CLOUD_SHARING
       ? {
@@ -174,12 +194,14 @@ export const YUYU_STRINGS: Strings = {
         'Permissions required · Allow screen recording and control in Marketplace',
       'remote.keywords':
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
+      // The workbenches Kettu names here have no row; see WORKBENCH_MIGRATION.
+      'migration.keywords': 'import migrate migration bot role soul memory offline zip',
       'remote.devices.emptyHint':
-        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Hosts › Add computer…',
+        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Computers › Add computer…',
       'remote.pair.scan':
         'Scan with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview).',
       'remote.pair.otherComputer':
-        'Or enter the 8-character code or paste the link in the app or under Settings › Hosts › Add computer.',
+        'Or enter the 8-character code or paste the link in the app or under Settings › Computers › Add computer.',
       'remote.relay.note.pinned':
         'The desktop, iPhone, iPad, Android and HarmonyOS (community preview) apps support pinned certificates. Browsers need a relay with a domain.',
       ...(!CLOUD_SYNC && {
@@ -287,6 +309,23 @@ export const YUYU_STRINGS: Strings = {
       'remote.relay.combo.communitySignedOut': 'Sign in to Yuyu Code to use the official relay.',
       'remote.relay.combo.freeBadge': 'Official',
       'remote.relay.combo.freeUnlimitedBadge': 'Official',
+      'remote.topology.path.official': 'Dedicated relay',
+      'remote.topology.path.community': 'Official relay',
+      'remote.topology.short.official': 'Dedicated',
+      'remote.topology.short.community': 'Official',
+      'remote.topology.pool.official': 'Dedicated',
+      'remote.topology.pool.community': 'Official',
+      'remote.topology.legend.official': 'Dedicated relay',
+      'remote.topology.legend.community': 'Official relay',
+      'remote.topology.breakdown.official': 'Dedicated relay',
+      'remote.topology.breakdown.community': 'Official relay',
+      'remote.topology.how.official':
+        'Forwarded by the dedicated relay, which sees only ciphertext.',
+      'remote.topology.how.community':
+        'Forwarded by an official or a sponsored node, which sees only ciphertext.',
+      'remote.topology.rule.official': 'Remote Desktop may use it.',
+      'remote.topology.rule.community':
+        'Free. Official nodes do not carry Remote Desktop video; a sponsored node marked “Remote Desktop” may.',
       'appearance.trayIcon.descriptionMac':
         'Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fish or a custom color.',
       'appearance.trayIcon.keywords':
@@ -339,8 +378,13 @@ export const YUYU_STRINGS: Strings = {
       }),
     },
     host: {
+      'migration.helperNotTrusted':
+        '鱼鱼 Code 不下载迁移脚本。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。',
+      'migration.helperAddressNotHttps': '迁移脚本只能从 https 地址下载。',
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
       'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
+      'modelProviders.keyUnconfirmed':
+        '{{name}} 的地址变了，已保存的 key 暂不使用。请到「设置 › 模型服务商」重新填写 key。',
       'marketPublish.failure.storage_full':
         '你的市场空间满了。发布的每一项都算在里面，可以删掉不再需要的。',
     },
@@ -369,6 +413,8 @@ export const YUYU_STRINGS: Strings = {
       'redesign.listing.visUnlistedDesc':
         '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',
       'redesign.you.anyoneWithLink': '仅你和装过的人可见',
+      'publishPage.list.subtitle': '把你做的技能、插件、工作流和主题发到市场。',
+      'yourListings.signedOutSubtitle': '以你自己的名义分享技能、插件、工作流和主题。',
     },
     onboarding: HOSTED_WEB_APP
       ? {}
@@ -381,6 +427,11 @@ export const YUYU_STRINGS: Strings = {
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':
         '当前自建中继未开启 Webhook 能力。请更新 yuyu-relay 并使用 HTTPS 域名模式（或设置 KETTU_RELAY_WEBHOOKS=on）。',
+      'manage.pageSubs.projects':
+        '{{name}} 只碰得到列在这里的，每个给到哪一级由你选。要碰别的，它会在对话里问你。',
+      'manage.pageSubs.ssh':
+        '{{name}} 能用的服务器，每台给只读或可执行命令。高危命令，和生产服务器上的每条命令，每次都会问你。',
+      'channel.levelOwnerHint': '你本人说的，按资源里的授权走，最高到完全访问',
     },
     artifacts: CLOUD_SHARING
       ? {
@@ -419,6 +470,7 @@ export const YUYU_STRINGS: Strings = {
       'remote.remoteDesktop.status.permissionsRequired': '需要授权 · 前往市场允许录屏和控制电脑',
       'remote.keywords':
         '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
+      'migration.keywords': '导入 迁移 import migrate migration bot 角色 记忆 离线包 zip',
       'remote.devices.emptyHint':
         '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
@@ -518,6 +570,21 @@ export const YUYU_STRINGS: Strings = {
       'remote.relay.combo.communitySignedOut': '登录鱼鱼 Code 账号后即可使用官方中继。',
       'remote.relay.combo.freeBadge': '官方',
       'remote.relay.combo.freeUnlimitedBadge': '官方',
+      'remote.topology.path.official': '专属中继',
+      'remote.topology.path.community': '官方中继',
+      'remote.topology.short.official': '专属',
+      'remote.topology.short.community': '官方',
+      'remote.topology.pool.official': '专属',
+      'remote.topology.pool.community': '官方',
+      'remote.topology.legend.official': '专属中继',
+      'remote.topology.legend.community': '官方中继',
+      'remote.topology.breakdown.official': '专属中继',
+      'remote.topology.breakdown.community': '官方中继',
+      'remote.topology.how.official': '经专属中继转发，中继只看得到密文。',
+      'remote.topology.how.community': '经官方节点或赞助节点转发，中继只看得到密文。',
+      'remote.topology.rule.official': '远程桌面可以走。',
+      'remote.topology.rule.community':
+        '免费。官方节点不传输远程桌面画面，标有「远程桌面」的赞助节点可以。',
       'appearance.trayIcon.descriptionMac':
         '显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色鱼鱼或自定义颜色。',
       'appearance.trayIcon.keywords':

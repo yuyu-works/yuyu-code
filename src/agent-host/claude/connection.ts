@@ -3,7 +3,7 @@
 // the host so that it is recorded and stopped as the agent's own.
 
 import type { ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { open, readdir, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -72,6 +72,7 @@ import { GATEWAY_TOOL } from '../tool-gateway'
 import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
 import { versionAtLeast } from '../versions'
 import {
+  autoCompactWindow,
   compactWindows,
   hasOneMillionContextSuffix,
   resolveContextWindow,
@@ -122,7 +123,7 @@ import {
 import { findClaudeTranscript } from '../prompt-cache'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
-import { applyEntrypoint } from './entrypoint'
+import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
@@ -165,6 +166,7 @@ import type {
   ModelUsage,
   PermissionMode,
   PermissionResult,
+  ModelRefusalFallbackMessage,
   PostModelSwitchHookInput,
   PreToolUseHookInput,
   PreToolUseHookOutput,
@@ -363,6 +365,10 @@ export interface TurnAssistantReply {
 
 const NORMAL_RESULT_STOP_REASONS: ReadonlySet<string> = new Set(['end_turn', 'stop_sequence'])
 
+function isRecurringJob(job: unknown): boolean {
+  return typeof job === 'object' && job !== null && 'recurring' in job && job.recurring === true
+}
+
 function normalizeReplyText(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim()
 }
@@ -524,12 +530,16 @@ interface Session {
   compact: CompactWindows
   /** Raw model context windows reported by `getContextUsage().rawMaxTokens`, keyed by model id. */
   rawWindows: Map<string, number>
+  /** Tells its model provider apart from others that may serve a model of the same id. */
+  provider: string
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
   busy: boolean
   /** The jobs its Stop hook last said will wake it later, such as cron and /loop wakeups. */
   jobs: number
+  /** Those of them that repeat. */
+  recurringJobs: number
   /** The latest main-thread model. */
   model: string | null
   /** The main thread's message uuids, by API message id, for a fork point. */
@@ -1003,6 +1013,11 @@ export class ClaudeConnection implements AgentConnection {
   /** Detected or observed Claude Code CLI version used for capability gating. */
   private cliVersion: string | null = null
   private readonly sessions = new Map<string, Session>()
+  /**
+   * The window each model's latest unclamped result reported, by provider and lowercase id, for the
+   * sessions without a result yet whose context report is clamped to the auto-compact window.
+   */
+  private readonly modelWindows = new Map<string, number>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Pending>()
   /** Prompts awaiting `ready()` by session id so `cancel()` aborts dispatch even across reopens. */
@@ -1694,6 +1709,7 @@ export class ClaudeConnection implements AgentConnection {
       states: false,
       busy: false,
       jobs: 0,
+      recurringJobs: 0,
       model: null,
       uuids: new Map(),
       commands: [],
@@ -1706,6 +1722,7 @@ export class ClaudeConnection implements AgentConnection {
       titleRev: 0,
       titleForRev: null,
       titling: null,
+      provider: '',
       titleConfig: {
         customGateway: false,
         smallFastModel: null,
@@ -1826,6 +1843,9 @@ export class ClaudeConnection implements AgentConnection {
       ...settings.values,
       env: { ...baseSettingsEnv, ...flagEnv },
     }
+    session.provider = providerKey((name) =>
+      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
+    )
     session.titleConfig = {
       customGateway:
         Boolean(options.providerLaunch) ||
@@ -1923,7 +1943,26 @@ export class ClaudeConnection implements AgentConnection {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
     }
-    applyEntrypoint(env as Env, cliPlatform)
+    const effectiveEntrypointEnv: Record<string, unknown> = {}
+    for (const layer of [baseSettingsEnv, flagEnv, providerFlagEnv]) {
+      if (!layer) continue
+      for (const [key, value] of Object.entries(layer)) {
+        if (cliPlatform === 'win32') {
+          const upper = key.toUpperCase()
+          for (const existing of Object.keys(effectiveEntrypointEnv)) {
+            if (existing.toUpperCase() === upper) delete effectiveEntrypointEnv[existing]
+          }
+        }
+        effectiveEntrypointEnv[key] = value
+      }
+    }
+    applyEntrypoint(env as Env, cliPlatform, {
+      customEndpoint: usesCustomClaudeEndpoint(
+        env as Env,
+        { ...settings.values, env: effectiveEntrypointEnv },
+        cliPlatform,
+      ),
+    })
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null
@@ -2043,7 +2082,11 @@ export class ClaudeConnection implements AgentConnection {
             hooks: [
               async (stopped) => {
                 if (Array.isArray(stopped.session_crons)) {
-                  this.scheduled(session, stopped.session_crons.length)
+                  this.scheduled(
+                    session,
+                    stopped.session_crons.length,
+                    stopped.session_crons.filter(isRecurringJob).length,
+                  )
                 }
                 return {}
               },
@@ -2178,8 +2221,10 @@ export class ClaudeConnection implements AgentConnection {
   private rememberUuids(session: Session, history: readonly StoredMessage[]): void {
     for (const message of history) {
       if (message.type !== 'assistant' || message.parent_tool_use_id) continue
-      const id = (message.message as { id?: unknown } | undefined)?.id
-      if (typeof id === 'string') session.uuids.set(id, message.uuid)
+      if (typeof message.uuid !== 'string' || message.uuid === '') continue
+      const rawId = (message.message as { id?: unknown } | undefined)?.id
+      const id = typeof rawId === 'string' && rawId !== '' ? rawId : message.uuid
+      session.uuids.set(id, message.uuid)
     }
   }
 
@@ -2344,6 +2389,11 @@ export class ClaudeConnection implements AgentConnection {
         }
       } else if (system.subtype === 'status' && typeof system.permissionMode === 'string') {
         this.setChoice(session, 'mode', system.permissionMode)
+      } else if (system.subtype === 'model_refusal_fallback') {
+        const { scope, direction, fallback_model: fallback } = system as ModelRefusalFallbackMessage
+        // Claude Code itself goes on with that model, unless only one answer came from it.
+        if (scope !== 'local' && direction !== 'revert' && typeof fallback === 'string' && fallback)
+          this.takeModel(session, fallback)
       } else if (system.subtype === 'elicitation_complete') {
         this.pageDone(message as ElicitationCompleteMessage)
       } else if (system.subtype === 'session_title_changed') {
@@ -2386,19 +2436,34 @@ export class ClaudeConnection implements AgentConnection {
         this.noteTurnResumedActivity(turn)
       }
       if (synthetic || assistant.error) {
-        const text = assistant.message.content
-          .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
+        const blocks = Array.isArray(assistant.message.content) ? assistant.message.content : []
+        const text = blocks
+          .flatMap((block) =>
+            block.type === 'text' && typeof (block as { text?: unknown }).text === 'string'
+              ? [(block as { text: string }).text]
+              : [],
+          )
           .join('\n')
         if (turn && top) {
           turn.notice = text || assistant.error || null
           turn.failure = assistant.error ?? null
           turn.lastReply = null
         }
-        if (synthetic && assistant.error) return
+        if (synthetic && assistant.error) {
+          // The error is the turn's; of a refusal, which ends the turn without one, a notice says why.
+          if (top && !turn?.texts) {
+            for (const delivery of session.mapper.live(message) ?? []) this.deliver(delivery)
+          }
+          return
+        }
       }
       if (top && !synthetic) {
         if (assistant.message.model) session.model = assistant.message.model
-        session.uuids.set(assistant.message.id, assistant.uuid)
+        if (typeof assistant.uuid === 'string' && assistant.uuid !== '') {
+          const rawId = assistant.message.id
+          const rememberedId = typeof rawId === 'string' && rawId !== '' ? rawId : assistant.uuid
+          session.uuids.set(rememberedId, assistant.uuid)
+        }
         const contentBlocks = Array.isArray(assistant.message.content)
           ? assistant.message.content
           : []
@@ -2466,9 +2531,9 @@ export class ClaudeConnection implements AgentConnection {
         if (event.type === 'message_start') {
           if (event.message?.model === SYNTHETIC_MODEL) {
             turn.lastReply = null
-          } else if (event.message?.id) {
+          } else if (event.message) {
             turn.lastReply = {
-              messageId: event.message.id,
+              messageId: typeof event.message.id === 'string' ? event.message.id : '',
               blocks: [],
               lastFrameBlocks: [],
               streamedBlocks: [],
@@ -2712,6 +2777,12 @@ export class ClaudeConnection implements AgentConnection {
         ? new Map([[session.model ?? 'claude', tokenTotals(result.usage ?? {})]])
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
+    for (const [model, usage] of Object.entries(totals)) {
+      const size = positiveContextWindow(usage.contextWindow)
+      // A window equal to the auto-compact one may be clamped to it, so it says nothing sure.
+      if (size === null || size === autoCompactWindow(session.compact, model)) continue
+      this.modelWindows.set(modelWindowKey(session, model), size)
+    }
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
     this.deliver({
@@ -2970,7 +3041,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     if (session.titleText === null) return
     const value = title ? titleWithoutAhead(title).replace(/\s+/g, ' ').trim() : ''
-    if (!value || !this.keepTitle(session, value, asked)) {
+    if (!value || !this.keepTitle(session, value, asked, !generated)) {
       // The same text gets one answer. Text that arrived while asking, after a repeat, is asked.
       if (!value || session.titleRev === rev) session.titleForRev = session.titleRev
       if (generated && !value && session.titleConfig.customGateway) {
@@ -2992,8 +3063,11 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  /** Whether `value` says more than the message it came from, and so can replace the title. */
-  private keepTitle(session: Session, value: string, asked: string): boolean {
+  /**
+   * Whether `value` says more than the message it came from, and so can replace the title. A
+   * `stored` one is Claude Code's custom title, which a `/rename` gives.
+   */
+  private keepTitle(session: Session, value: string, asked: string, stored: boolean): boolean {
     if (repeatsFirstMessage(value, asked)) return false
     let accepted = false
     this.deliver({
@@ -3010,7 +3084,7 @@ export class ClaudeConnection implements AgentConnection {
         accepted = true
         return {
           patches: [{ op: 'session.update', changes: { title: value, updatedAt: ctx.now } }],
-          effects: [{ kind: 'title', title: value }],
+          effects: [{ kind: 'title', title: value, ...(stored ? { byUser: true as const } : {}) }],
         }
       },
     })
@@ -3855,19 +3929,25 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** Tells the session how many jobs will wake it later, when that changed. */
-  private scheduled(session: Session, jobs: number): void {
-    if (session.jobs === jobs) return
+  private scheduled(session: Session, jobs: number, recurring = 0): void {
+    if (session.jobs === jobs && session.recurringJobs === recurring) return
     session.jobs = jobs
+    session.recurringJobs = recurring
     this.deliver({
       sessionId: session.id,
-      map: () => ({ patches: [], effects: [{ kind: 'scheduled', jobs }] }),
+      map: () => ({ patches: [], effects: [{ kind: 'scheduled', jobs, recurring }] }),
     })
   }
 
   /** A model the user switched to in Claude Code, with `/model` or its picker, is their choice. */
   private modelSwitched(session: Session, switched: PostModelSwitchHookInput): void {
     if (switched.source !== 'command' && switched.source !== 'picker') return
-    const model = settingsModel(session.models, switched.requested_model)
+    this.takeModel(session, switched.requested_model)
+  }
+
+  /** Shows the model Claude Code now runs the session with as the session's choice. */
+  private takeModel(session: Session, value: string | null): void {
+    const model = settingsModel(session.models, value)
     if (session.choices.model === model) return
     session.choices.model = model
     session.config = buildConfig(
@@ -4557,13 +4637,22 @@ export class ClaudeConnection implements AgentConnection {
     session: Session,
     model: string,
     main: boolean,
-    reportedOverride?: number | null,
+    contextReported: number | null = null,
   ): ResolvedContextWindow {
     const effective = main ? (mainModelWithSuffix(session, model) ?? model) : model
-    const reported =
-      reportedOverride !== undefined ? reportedOverride : ownWindow(session.totals, effective)
-    const rawWindow = session.rawWindows.get(effective.toLowerCase()) ?? null
-    return resolveContextWindow(session.compact, effective, reported, rawWindow)
+    const key = effective.toLowerCase()
+    // Claude Code clamps either `rawMaxTokens` or `modelUsage[model].contextWindow` to the
+    // auto-compact window, depending on its version, so the widest report is the model's own.
+    const known = Math.max(
+      ownWindow(session.totals, effective) ?? 0,
+      session.rawWindows.get(key) ?? 0,
+      contextReported ?? 0,
+    )
+    const clamped = known > 0 && known === autoCompactWindow(session.compact, effective)
+    const reported = clamped
+      ? Math.max(known, this.modelWindows.get(modelWindowKey(session, effective)) ?? 0)
+      : known
+    return resolveContextWindow(session.compact, effective, reported > 0 ? reported : null)
   }
 
   async readContext(
@@ -4666,6 +4755,16 @@ function mainModelWithSuffix(session: Session, observed: string | null): string 
     return choice
   }
   return observed
+}
+
+/** Hashed, since two providers can share an address and differ only in their credentials. */
+function providerKey(read: (name: string) => string | null): string {
+  const parts = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'].map(read)
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+
+function modelWindowKey(session: Session, model: string): string {
+  return `${session.provider}:${model.toLowerCase()}`
 }
 
 function positiveContextWindow(value: unknown): number | null {

@@ -90,8 +90,8 @@ export async function host(
   const loadProviders = async (): Promise<ProviderLibrary> => {
     const providers = new ProviderLibrary({
       userDataPath: root,
-      saveSecretKey: (id, key, removeProvider) =>
-        keys.setProviderKey(id, removeProvider ? { removeProvider } : key),
+      saveSecretKey: (id, key, addresses, removeProvider) =>
+        keys.setProviderKey(id, removeProvider ? { removeProvider } : key, addresses),
       saveHeldQueries: (id, heldQueries) => keys.setProviderKey(id, { heldQueries }),
     } as ConstructorParameters<typeof ProviderLibrary>[0])
     await providers.load()

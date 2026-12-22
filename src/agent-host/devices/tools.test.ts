@@ -1,3 +1,4 @@
+import { gatePasses } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   DeviceAccessAnswer,
@@ -321,7 +322,7 @@ describe('DeviceTools screenshot MIME emission', () => {
     })
   })
 
-  it('allows physical devices directly when isFullAccess is true, while relaxed fullAccess still prompts', async () => {
+  it('allows physical devices directly in Full access, while relaxed surface access still prompts', async () => {
     const askFull = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
     const usedFull = vi.fn()
     const fullTools = new DeviceTools({
@@ -337,7 +338,7 @@ describe('DeviceTools screenshot MIME emission', () => {
       alwaysAllowed: () => false,
       allowAlways: () => {},
       fullAccess: () => true,
-      isFullAccess: () => true,
+      physicalDirect: () => gatePasses('full', 'device.physical'),
       used: usedFull,
     })
 
@@ -364,7 +365,7 @@ describe('DeviceTools screenshot MIME emission', () => {
       alwaysAllowed: () => false,
       allowAlways: () => {},
       fullAccess: () => true,
-      isFullAccess: () => false,
+      physicalDirect: () => gatePasses('ask', 'device.physical'),
     })
 
     const relaxedRes = await relaxedTools.call(

@@ -11,6 +11,7 @@ import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
 import { JobRow } from './bot-job'
 import { PersonalWorkTicket } from './personal-routing-ticket'
+import { glideJobs } from './bot-row-glide'
 
 export const BotReceiptEntry = memo(function BotReceiptEntry({ sessionId, entryId }: EntryProps) {
   const { t } = useTranslation('bots')
@@ -33,7 +34,7 @@ export const BotReceiptEntry = memo(function BotReceiptEntry({ sessionId, entryI
     )
   }
   return (
-    <div data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
+    <div ref={glideJobs} data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
       <div className="ks-botcard__head">
         <Glyph icon={Task01Icon} size={13} />
         {t('receipt.head', { count: entry.jobs.length })}

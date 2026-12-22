@@ -270,7 +270,7 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 ## Starting one
 
 1. \`list_targets\` shows this computer and all paired computers under your Kettu account with their online status, registered projects, and available agents.
-2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. For a review, pick an agent other than yours when there is one.
+2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. The one marked as the current account is yours: leave \`agent\` empty to stay on it, and use another account of the same agent only when the user asks for it. For a review, pick an agent other than yours when there is one.
 3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`baseBranch\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, \`title\`, \`detach\`, \`replaces\`, and (in Bot main chats) \`visibility\` (\`"bot_private"\` or \`"project"\`). Pass \`detach: true\` (direct user-prompt turns in regular user sessions only) to create an independent top-level session with no parent/startedBy link and no completion report or parent wakeup—ideal when splitting off a standalone conversation, kicking off an independent top-level session in another project, or starting a new session after the user took over a child session. Pass \`replaces\` (a session id or array of ids you started) to auto-archive idle superseded child sessions right after the new one starts (running or unrelated sessions are safely skipped). Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories, and \`baseBranch\` to cut the worktree from a specific branch/ref instead of the repo's currently checked-out branch. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.${crossProjectArtifactHint}
 4. Set \`report\` to false for work whose result you do not need.
 
@@ -288,6 +288,10 @@ You can inspect and coordinate any existing session on this computer or a paired
 - \`send_message\` sends follow-up instructions (or \`now: true\` urgent steers/interrupts) to a session you started or an existing session on any paired host; Kettu labels the origin host and session and reports back when the turn ends.
 - \`switch_session_agent\` hands an idle local or remote session over to another \`agent\` (or updates its \`model\`, \`effort\`, \`service_tier\`, or \`mode\`) in place while preserving its ID, history, git worktree, and parent-child link, with optional \`summarize\`, follow-up \`text\`, and \`report\`. You can never switch your own session, an ancestor session, or a Bot main conversation, and never escalate above your permission ceiling or Bot grant.
 - \`stop_session\` stops a running session (local or remote, with \`cascade: true\` by default, or \`cascade: false\` to stop only that session's turn); you can never stop your own session or an ancestor session.
+
+## Naming a session in your reply
+
+Link a session as \`[title](kettu://session/<id>)\`, or \`[title](kettu://session/<host>/<id>)\` on a paired computer: Kettu shows its live status and opens it on a click.
 
 ## Getting the result
 
@@ -386,6 +390,10 @@ When the user asks for a workflow to keep, write it with \`create_workflow\` and
   - Single target: \`next\` — a step id, a list of step ids to run in parallel, \`done\`, or \`dropped\`.
   - Conditional branches or send-back: \`branches\` — a list of \`{ label, to?, end?, limit? }\` where \`to\` names one step or a parallel list and \`end\` is \`done\` or \`dropped\`. An arrow to the step itself or an earlier one sends the work back and may set \`limit\`.
 - Optional \`options\` groups engineering settings (not allowed on \`mode: input\`): \`review_of\` (steps it reviews whose agent+model it should not share), \`tools\` (\`mcp\` and \`skills\` installed or Marketplace refs), \`host\` and \`project\` (remote execution), \`role\`, \`model_hint\` (hint for Auto model selection), \`permission\` (\`read-only\`, \`ask\`, \`accept-edits\`, or \`auto\`; narrows only, never widens to \`full-access\`), and \`allowed_paths\` (relative file/folder allowlist constraining edits in that step).
+- \`allowed_paths\` entries are relative to the project folder. \`docs\` or \`docs/guide.md\` covers that folder or file; in a pattern \`*\` and \`?\` match within one name and \`**\` any number of folders, as in \`src/**\` or \`src/**/*.test.ts\`. A leading \`!\` and \`{a,b}\` lists are refused. How it is enforced:
+  - An edit made with a file tool outside the list is not approved automatically. A shell command is checked afterwards, not prevented: when the step reports, Kettu compares the files changed since it started with the list, and stops the workflow for the user, naming the files, when any lies outside.
+  - The comparison needs a project in Git, and for a step on another \`host\` a Kettu there that is new enough to report the files; without either the step goes on unchecked. It does not cover files outside the project folder or files Git ignores.
+  - Without a worktree, every change in the project folder during the step counts, also the user's own and those of a parallel step without \`allowed_paths\`. Run the task in a worktree to keep them apart.
 - Inspect workflow definitions and task state read-only with \`get_workflow\` (step roles, permission caps/pins, \`allowed_paths\`, routing), \`list_tasks\` (running, queued, completed, dropped, and cancelled tasks plus duplicate active/queued task counts), and \`get_task\` (full task permission policy, per-step role/effective permission, queued/waiting rounds, and related active tasks).
 - Every step must be reachable from the first, and every path must be able to reach \`done\` or \`dropped\`. Never name an agent, harness or model. (\`format: 1\` files remain 100% supported for backward compatibility.)
 
@@ -597,9 +605,9 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 ## Installing (\`install_extension\`, one per call)
 
 - Give \`kind\` (\`plugin\` | \`skill\` | \`theme\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\` or \`skill\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
-- **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, trusted skills (built-in skill repositories or Kettu Marketplace reviewed listings), Tier 1 content-only Marketplace plugins, and official Tier 2 sandbox plugins whose script permissions are all \`normal\` risk.
-- **Full access** skips confirmation only in top-level sessions the user started and direct Bot chats. Bot work sessions cannot install or change extensions.
-- **Otherwise requires a card**: any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
+- **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, skills from a trusted source (official or verified skill repositories, official Kettu Marketplace listings, the user's own private listings) without \`allowed-tools\`, and Tier 1 content-only Marketplace plugins.
+- **Full access** skips confirmation only in top-level sessions the user started and direct Bot chats. Bot work sessions cannot install or change extensions. A plugin's workflows wait for the user to approve them in every case.
+- **Otherwise requires a card**: any skill with \`allowed-tools\` or from the community, any plugin containing an MCP server or a script, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
 - Plugins are pre-inspected with zero side effects before confirmation; if declined or expired, the staged package is discarded. Never ask the user to paste secrets into chat: when a plugin has missing required settings, tell the user which keys are missing and point them to the plugin's page in Marketplace${toolOn(flags, 'settings', 'open_settings') ? ' (or `open_settings`)' : ''}.
 
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
@@ -894,6 +902,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '`unarchive_session`, `set_session_visibility`) plus `read_bot_work` for the Bot ledger and ' +
       'offline pending queue. Calling `list_sessions` without `project` returns all sessions in ' +
       'granted projects plus this Bot’s own work sessions (including `bot_private`).\n' +
+      '- Name work in a reply as `[title](kettu://request/<request id>)` or ' +
+      '`[title](kettu://session/<session id>)`, with `<host>/` before the id for a session on a ' +
+      'paired computer: Kettu shows its live status and opens it on a click.\n' +
       '- Work session visibility (`bot_private` ↔ `project`): by default, project work sessions ' +
       'start `bot_private` (hidden from outside project sidebars/overview/search and read-only to ' +
       'the user unless the Bot enabled `showWorkInProjects`). Pass `visibility: "project"` or ' +
@@ -914,9 +925,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'mode and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
-      'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
-      'run directly in place without a worktree, use a read-only grant, an authorized extra ' +
-      'folder, or a regular user session). In multi-repo projects with more than 8 repositories, ' +
+      'git worktree. Only where the user turned on "Let Bots work on the current branch" (Project ' +
+      'settings > Worktree settings, off by default, kept on the computer the project is on; ' +
+      '`list_targets` marks such projects) does `worktree: false` run it on the current branch: it ' +
+      'then changes the user’s own checkout, waits for other Bot work doing the same there, and has ' +
+      'no `report_delivery`. Pass it only when the user asked for that. Elsewhere `worktree: false` ' +
+      'is overridden with a note in the `start_session` result; a read-only grant, an authorized ' +
+      'extra folder, or a regular user session runs in place. In multi-repo projects with more than 8 repositories, ' +
       'pass `repositories` (relative or full paths) to `start_session` to pick which ' +
       'sub-repositories to include.\n' +
       '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +

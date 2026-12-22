@@ -61,7 +61,7 @@ import type {
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
-import type { FileAccessStatus } from './file-access'
+import type { FileAccessStatus, StartAccessRecovery } from './file-access'
 import type { EditorApp, EditorList } from './editors'
 import type { AttentionNotice } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
@@ -100,7 +100,7 @@ import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
-import type { HostInboxStatus } from './remote/inbox'
+import type { HostInboxStatus, InboxAsk } from './remote/inbox'
 import type {
   ClientForwardTunnel,
   DownloadRemoteArchiveInput,
@@ -115,7 +115,13 @@ import type {
   OwnRelayInput,
   UpdateOwnRelayInput,
 } from './remote/own-relay'
-import type { AgentColor, RelayRoutingMode, SettingsFile, SettingsPatch } from './settings'
+import type {
+  AgentColor,
+  RelayRoutingMode,
+  SettingsFile,
+  SettingsPatch,
+  ZoomLevel,
+} from './settings'
 import type {
   BroughtSite,
   SignInChoice,
@@ -182,6 +188,7 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
+import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
   BetaVoteRequest,
@@ -339,6 +346,8 @@ export type AppCommand =
   | { kind: 'show-history' }
   /** The first Mod+Q (Cmd+Q on macOS, Ctrl+Q on Windows/Linux): say a second one quits. */
   | { kind: 'quit-hint'; countdown: { expiresAt: number; duration: number } | null }
+  /** The zoom the View menu or its keys just chose, for the window they were used in. */
+  | { kind: 'zoom-hint'; zoom: ZoomLevel }
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
@@ -521,6 +530,11 @@ export interface IpcInvokeContract {
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
+  'dialog:choose-migration-folder': { args: [defaultPath: string | null]; result: string | null }
+  'dialog:choose-migration-package': {
+    args: [mode: 'auto' | 'file' | 'folder']
+    result: string | null
+  }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
     args: [
@@ -587,6 +601,7 @@ export interface IpcInvokeContract {
   'report:dismiss-crash-notice': { args: []; result: void }
   'shell:show-data-folder': { args: []; result: void }
   'shell:show-item': { args: [path: string, withinRoot?: string]; result: void }
+  'shell:locate-item': { args: [path: string]; result: void }
   'shell:open-file': { args: [path: string, withinRoot?: string]; result: void }
   'editors:list': { args: []; result: EditorList }
   // `editorId`: one `editors:list` gave; `path`: an existing file or folder, absolute.
@@ -1011,6 +1026,9 @@ export interface IpcInvokeContract {
   'remote:inbox-choose-dir': { args: []; result: HostInboxStatus | null }
   /** 在系统访达/文件管理器中打开当前本机文件收件箱目录。 */
   'remote:inbox-open-dir': { args: []; result: void }
+  // The inbox offers that wait for the user, for a window that opens after they came.
+  'remote:inbox-asks-pending': { args: []; result: InboxAsk[] }
+  'remote:inbox-answer': { args: [askId: string, receive: boolean]; result: void }
   /** 探测当前主机本机回环监听端口列表。 */
   'remote:list-host-ports': { args: []; result: DiscoveredLoopbackPort[] }
   /** 弹出保存对话框并从远端主机流式下载任意文件到本地。 */
@@ -1165,12 +1183,17 @@ export interface IpcInvokeContract {
   'browser:close': { args: [sessionId: string]; result: void }
   /** A blank tab, selected; null when the browser holds all the tabs it may. */
   'browser:new-tab': { args: [sessionId: string]; result: string | null }
+  /** A tab at the address, selected; null when the browser holds all the tabs it may. */
+  'browser:open-tab': { args: [sessionId: string, url: string]; result: string | null }
+  'browser:restore-tab': { args: [sessionId: string, url: string]; result: string | null }
   'browser:select-tab': { args: [sessionId: string, tabId: string]; result: void }
   /** Closing the last tab closes the browser. */
   'browser:close-tab': { args: [sessionId: string, tabId: string]; result: void }
   // Takes back the session's agent the use of a tab the user opened, from the tab's menu.
   'browser:revoke-tab': { args: [sessionId: string, tabId: string]; result: void }
   'browser:bounds': { args: [sessionId: string, bounds: BrowserBounds | null]; result: void }
+  // Whether a divider that moves or resizes the page is dragged.
+  'browser:resizing': { args: [resizing: boolean]; result: void }
   // A URL the renderer normalised; only http(s) ever reaches the page.
   'browser:navigate': { args: [sessionId: string, url: string]; result: void }
   // Opens a session link: activates a matching tab without reloading, else opens a tab.
@@ -1271,6 +1294,10 @@ export interface IpcInvokeContract {
   'computer:app-icon': { args: [path: string]; result: string | null }
   /** Read-only probe of macOS Full Disk Access from a fresh child process. */
   'file-access:status': { args: []; result: FileAccessStatus }
+  /** What fixes a local agent start that failed with this error, when macOS privacy blocked it. */
+  'file-access:start-recovery': { args: [error: string]; result: StartAccessRecovery | null }
+  /** Restarts Kettu to renew its macOS file access, asking first as quitting does. */
+  'file-access:restart': { args: []; result: void }
   /** Opens macOS System Settings › Privacy & Security › Full Disk Access. */
   'file-access:open-settings': { args: []; result: void }
   /** Starts a native drag of the running Kettu.app bundle for dropping into System Settings. */
@@ -1418,6 +1445,8 @@ export interface IpcEventContract {
   'remote:user-forwards-changed': UserForwardsStatus
   /** 本机流式文件收件箱状态或新文件接收摘要实时更新。 */
   'remote:inbox-changed': HostInboxStatus
+  /** Sent to every window: all inbox offers that wait for the user, the first to answer first. */
+  'remote:inbox-asks': InboxAsk[]
   /** 内置双向文件/目录传输的实时进度与终态推送。 */
   'remote:transfer-event': RemoteTransferItem
   /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
@@ -1511,6 +1540,8 @@ export interface IpcSendContract {
   'app:page-visibility': [hidden: boolean]
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
   'window:color-mode': [mode: 'light' | 'dark']
+  /** What the page shows, by kind only, for the log to name when it stops responding. */
+  'window:content': [main: WindowMainKind, side: WindowSideKind | null]
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
   /** Reloads the sender's own main window, allowed even while subframe revocation refuses normal IPC. */
@@ -1620,6 +1651,8 @@ export interface YuyuApi {
     setPageVisibility?(hidden: boolean): void
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
+    /** Tells main what the page shows, by kind only. */
+    reportContent?(main: WindowMainKind, side: WindowSideKind | null): void
     closeWindow(): void
     /** Reloads the current app window without restarting background hosts. */
     reloadWindow(): void
@@ -1881,6 +1914,10 @@ export interface YuyuApi {
     chooseInboxDir(): Promise<HostInboxStatus | null>
     /** 在系统访达/文件管理器中打开本机文件收件箱目录。 */
     openInboxDir(): Promise<void>
+    /** The inbox offers that wait for this computer's user, the first to answer first. */
+    pendingInboxAsks(): Promise<InboxAsk[]>
+    /** Takes or declines an offer; one that was answered or withdrawn meanwhile is left alone. */
+    answerInboxAsk(askId: string, receive: boolean): Promise<void>
     /** 探测当前主机本机活跃回环监听端口。 */
     listHostPorts(): Promise<DiscoveredLoopbackPort[]>
     /** 从远端主机下载任意文件到本地（桌面端弹出保存框；Web 端直接触发浏览器流式下载）。 */
@@ -1904,6 +1941,7 @@ export interface YuyuApi {
     onChanged(listener: (status: RemoteStatus) => void): () => void
     onUserForwardsChanged(listener: (status: UserForwardsStatus) => void): () => void
     onInboxChanged(listener: (status: HostInboxStatus) => void): () => void
+    onInboxAsks(listener: (asks: InboxAsk[]) => void): () => void
     onTransferEvent(listener: (item: RemoteTransferItem) => void): () => void
     onPairing(listener: (event: RemotePairingEvent) => void): () => void
   }
@@ -2091,6 +2129,10 @@ export interface YuyuApi {
     chooseExtensionFile(): Promise<string | null>
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
+    /** Picks an external workbench directory to scan read-only (shows hidden folders). */
+    chooseMigrationFolder(defaultPath?: string | null): Promise<string | null>
+    /** Picks a standard migration folder (`kettu-migration.json`), Bot `.zip`, or `ROLE.md` folder. */
+    chooseMigrationPackage(mode?: 'auto' | 'file' | 'folder'): Promise<string | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path
@@ -2153,6 +2195,11 @@ export interface YuyuApi {
     showDataFolder(): Promise<void>
     /** Shows a file or folder in the system file manager; optional `withinRoot` enforces canonical containment. */
     showItem(path: string, withinRoot?: string): Promise<void>
+    /**
+     * Selects a file or folder a reply names outside the project in the system file manager, after
+     * checking that it still exists. Never opens it.
+     */
+    locateItem(path: string): Promise<void>
     /** Opens an existing local regular file in the system's default app; optional `withinRoot` enforces canonical containment. */
     openFile(path: string, withinRoot?: string): Promise<void>
   }
@@ -2257,6 +2304,8 @@ export interface YuyuApi {
   /** macOS Full Disk Access status, System Settings deep link, and Kettu.app drag helper. */
   fileAccess: {
     status(): Promise<FileAccessStatus>
+    startRecovery(error: string): Promise<StartAccessRecovery | null>
+    restart(): Promise<void>
     openSettings(): Promise<void>
     startAppDrag(): Promise<boolean>
   }
@@ -2270,6 +2319,16 @@ export interface YuyuApi {
     close(sessionId: string): Promise<void>
     /** Opens a blank tab and selects it; null when the browser holds all the tabs it may. */
     newTab(sessionId: string): Promise<string | null>
+    /**
+     * Opens the address in a new tab and selects it, in one step so that it never loads in another
+     * tab; null when the browser holds all the tabs it may.
+     */
+    openTab(sessionId: string, url: string): Promise<string | null>
+    /**
+     * Opens a page an earlier run left in a tab of its own, leaving the selected tab as it is; null
+     * when the browser takes no tab now.
+     */
+    restoreTab(sessionId: string, url: string): Promise<string | null>
     /** Shows another tab; the agent keeps its own. */
     selectTab(sessionId: string, tabId: string): Promise<void>
     /** Closes a tab; closing the last one closes the browser. */
@@ -2277,6 +2336,8 @@ export interface YuyuApi {
     revokeTab(sessionId: string, tabId: string): Promise<void>
     /** Where the pane's page sits, in device-independent pixels; null while it is not shown. */
     setBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
+    /** Whether a divider that moves or resizes the page is dragged, which simplifies its light. */
+    setResizing(resizing: boolean): Promise<void>
     navigate(sessionId: string, url: string): Promise<void>
     /** Opens a link in the session's active browser (built-in or connected external), falling back to the system browser when external is offline. */
     openLink(sessionId: string, url: string): Promise<BrowserOpenLinkResult>

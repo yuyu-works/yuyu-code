@@ -3,6 +3,9 @@
 import type { PortError, PortErrorCode } from '@shared/port-rpc'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 
+/** `data.reason` of the `busy` error for a message to a session being closed or removed. */
+export const SESSION_CLOSING = 'closing'
+
 export class HostError extends Error {
   constructor(
     readonly code: PortErrorCode,

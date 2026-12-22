@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { singleLineCommandPreview } from '@shared/command-preview'
-import { failedToolFallbackDetails } from '@shared/hook-failure'
+import { failedToolFallbackDetails, parseHookFailureEntry } from '@shared/hook-failure'
 import { isBinaryMediaPlaceholder } from '@shared/media'
 import { entryTextLineage, hasToolDigest, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -111,6 +111,13 @@ export const ToolBody = memo(function ToolBody({
       : content
   const path = entry.locations[0]?.path
   const failureDetails = command ? null : failedToolFallbackDetails(entry)
+  const fromHook = !command && parseHookFailureEntry(entry) !== null
+  // The card's own row already names the file and its counts, so a diff alone needs no head.
+  const onlyBlock =
+    visibleContent.length === 1 &&
+    media.length === 0 &&
+    !command &&
+    !Object.values(failureDetails ?? {}).some(Boolean)
   return (
     <>
       {command && (
@@ -139,6 +146,7 @@ export const ToolBody = memo(function ToolBody({
           </ContextMenuContent>
         </ContextMenu>
       )}
+      {fromHook && <p className="ks-hook-origin">{t('tool.hookOrigin')}</p>}
       {failureDetails?.command && (
         <ToolCallSection
           label={t('toolCall.section.command')}
@@ -218,7 +226,7 @@ export const ToolBody = memo(function ToolBody({
             </ToolCallSection>
           )
         }
-        if (c.type === 'diff') {
+        if (c.type === 'diff' && !onlyBlock) {
           return (
             <ToolCallSection key={index} label={t('toolCall.section.changes')} labels={labels}>
               {block(c)}

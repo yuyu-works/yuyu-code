@@ -89,6 +89,11 @@ const PLACEHOLDER_MISMATCH_ALLOWLIST: Readonly<Record<string, PlaceholderExcepti
     zhCN: ['cost', 'count'],
     reason: 'Caller passes { cost, count, more }; en uses remaining count, zh-CN uses total.',
   },
+  'settings:migration.wizard.reviewSubtitle': {
+    en: [],
+    zhCN: ['tool'],
+    reason: 'Caller passes { tool }; zh-CN names the app whose folders stay untouched.',
+  },
 }
 
 function listNamespaces(locale: string): string[] {
@@ -535,8 +540,9 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'host:detect.devecoInstallNotice',
       'host:detect.hint.deveco',
       'host:deveco.noModel',
-      'host:deveco.auth.login',
-      'host:deveco.auth.description',
+      'host:deveco.auth.huawei',
+      'host:deveco.auth.huaweiDescription',
+      'host:deveco.auth.required',
       'session:workflow.pace',
       'settings:agents.claudeSettings.auto',
     ]

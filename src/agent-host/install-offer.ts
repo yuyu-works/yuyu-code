@@ -188,7 +188,12 @@ function planRoute(input: OfferInput, plan: InstallPlan | ReinstallPlan): Instal
         details: {
           ...details,
           source: npmSource(input.npm, installs.npm ?? ''),
-          needs: [...(samePackage ? [nodeNeed(def, input.node)] : []), npmNeed(input.node)],
+          needs: [
+            ...(samePackage || (launch.kind === 'binary' && def.requiresNode)
+              ? [nodeNeed(def, input.node)]
+              : []),
+            npmNeed(input.node),
+          ],
         },
       }
     case 'brew':

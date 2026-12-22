@@ -5,7 +5,8 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
-import type { SettingsPatch } from '@shared/settings'
+import type { SettingsFile, SettingsPatch } from '@shared/settings'
+import type { GateAction, GateDecision } from '../permission-gates'
 import {
   asksAlways,
   CATALOG,
@@ -189,8 +190,11 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
-  /** Whether Full access lets this caller skip a confirmation card. */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies ordinary settings directly;
+   * `default` keeps the rule above. The rows that always ask do so whatever it says.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -330,7 +334,7 @@ export class SettingsTools {
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
-    const patches: SettingsPatch[] = []
+    const changes: { row: Row; to: SettingScalar }[] = []
     const plugins: { row: Row; to: SettingScalar }[] = []
     const memoryItems: { row: Row; to: SettingScalar }[] = []
     for (const item of items) {
@@ -347,9 +351,9 @@ export class SettingsTools {
       }
       if (row.entry.store === 'plugin') plugins.push({ row, to: item.from.value })
       else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
-      else patches.push(row.entry.patch!(item.from.value, snapshot.file, row.item))
+      else changes.push({ row, to: item.from.value })
     }
-    await this.applyAll(patches, plugins, memoryItems)
+    await this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
   }
 
   /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
@@ -359,10 +363,10 @@ export class SettingsTools {
   ): Promise<void> {
     const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
     const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
-    const patches = items
-      .filter(({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory')
-      .map(({ row, to }) => row.entry.patch!(to, snapshot.file, row.item))
-    return this.applyAll(patches, plugins, memoryItems)
+    const changes = items.filter(
+      ({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory',
+    )
+    return this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
@@ -821,10 +825,10 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (
-      !askAlways &&
-      (this.deps.fullAccess?.(caller.sessionId) || this.deps.directAccess(caller.sessionId))
-    ) {
+    const direct =
+      this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow' ||
+      this.deps.directAccess(caller.sessionId)
+    if (direct && !askAlways) {
       try {
         await this.applyItems(items, snapshot)
       } catch (error) {
@@ -911,6 +915,22 @@ export class SettingsTools {
     if (left.length > 0) this.jobs.set(sessionId, left)
     else this.jobs.delete(sessionId)
   }
+}
+
+/**
+ * The patches that set `changes` in order, each made from the settings the ones before it leave,
+ * since rows of one list each patch the whole list.
+ */
+function filePatches(
+  changes: readonly { row: Row; to: SettingScalar }[],
+  file: SettingsFile,
+): SettingsPatch[] {
+  let current = file
+  return changes.map(({ row, to }) => {
+    const patch = row.entry.patch!(to, current, row.item)
+    current = mergePatches([current as unknown as SettingsPatch, patch]) as unknown as SettingsFile
+    return patch
+  })
 }
 
 /** An undo refused because a row changed again since: its line no longer offers it. */

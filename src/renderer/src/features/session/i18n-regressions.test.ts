@@ -65,6 +65,8 @@ vi.mock('@renderer/lib/platform', () => ({
   formatShortcut: (shortcut: string) => shortcut,
   isMod: () => false,
   fileManagerName: () => 'Finder',
+  TITLE_ROW: 44,
+  hasCaptionButtons: false,
 }))
 
 const initialLocale = currentLocale()

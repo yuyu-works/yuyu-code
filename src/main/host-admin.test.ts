@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
 import { PortRequestError } from '@shared/port-rpc'
+import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
   HostAdmin,
+  PRINT_PDF_MAX_BYTES,
   runnableProgram,
   type AdminRemote,
   type AdminStorage,
@@ -630,6 +632,26 @@ describe('host-admin-remote', () => {
   }
 
   describe('HostAdmin remote trust boundary', () => {
+    it("answers the device sessions to the host's own devices alone", async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin, status } = createAdmin(settings)
+      status.sessions = [
+        {
+          device: OTHER_ID,
+          via: 'lan-direct',
+          address: '192.168.1.9',
+          rtt: 3,
+          since: 1,
+          bytesIn: 0,
+          bytesOut: 0,
+        },
+      ]
+      const owner = await admin.answer(CALLER_ID, 'remote.status', undefined)
+      expect('result' in owner && (owner.result as RemoteStatus).sessions).toEqual(status.sessions)
+      const stranger = await admin.answer('f'.repeat(32), 'remote.status', undefined)
+      expect('result' in stranger && 'sessions' in (stranger.result as RemoteStatus)).toBe(false)
+    })
+
     it('forbids paired devices from invoking host-only device-lifecycle and relay RPCs', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin, remote } = createAdmin(settings)
@@ -2119,6 +2141,27 @@ describe('host-admin-remote', () => {
       await expect(
         admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_html', version: 1 }),
       ).resolves.toEqual({ result: pdf.toString('base64') })
+
+      const largest = Buffer.alloc(PRINT_PDF_MAX_BYTES)
+      const tooLarge = Buffer.alloc(PRINT_PDF_MAX_BYTES + 1)
+      const encode = vi.spyOn(tooLarge, 'toString')
+      const sized = createAdmin(
+        settings,
+        {},
+        { printPdf: async (id) => (id === 'art_largest' ? largest : tooLarge) },
+      )
+      const fits = await sized.admin.answer(OTHER_ID, 'artifacts.printPdf', {
+        id: 'art_largest',
+        version: 1,
+      })
+      expect(JSON.stringify(fits).length).toBeLessThan(MAX_MESSAGE)
+      expect(fits).toHaveProperty('result')
+      await expect(
+        sized.admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_huge', version: 1 }),
+      ).resolves.toMatchObject({
+        error: { code: 'unsupported', message: enMain.hostAdmin.pdfTooLarge },
+      })
+      expect(encode).not.toHaveBeenCalled()
 
       await expect(
         admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_canvas', version: 1 }),

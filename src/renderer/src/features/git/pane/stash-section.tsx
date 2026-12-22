@@ -36,6 +36,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
+import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { gitFailureText, openGitDialog, useGitStore } from '@renderer/stores/git'
@@ -43,6 +44,12 @@ import { Count, ErrorRow } from '../rows'
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
 import { useStashes } from '../use-git-data'
+
+const attachStashesGlide = glideRef({
+  // Only gaps lie between the entries, so the fill waits there.
+  resolve: (target) => target.closest('[data-stash-row]') ?? undefined,
+  ownsFill: (row) => row.matches('[data-popup-open]'),
+})
 
 /**
  * Compact collapsible Stash section inside the Git pane's Changes tab.
@@ -316,7 +323,10 @@ export function StashSection({
             </form>
           )}
 
-          <div className="max-h-44 overflow-y-auto overscroll-contain">
+          <div
+            ref={attachStashesGlide}
+            className="relative isolate max-h-44 overflow-y-auto overscroll-contain [--glide-fill-bg:var(--bg-hover)]"
+          >
             {stashes.data === null ? (
               stashes.error ? (
                 <div className="flex flex-col gap-1.5 px-2 py-1">
@@ -387,7 +397,10 @@ function StashRow({
       <ContextMenu>
         <ContextMenuTrigger
           render={
-            <div className="group/stash flex items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-(--duration-fast) focus-within:bg-hover hover:bg-hover" />
+            <div
+              data-stash-row=""
+              className="group/stash flex items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-(--duration-fast) has-[:focus-visible]:bg-hover data-popup-open:bg-hover"
+            />
           }
         >
           <div className="min-w-0 flex-1">

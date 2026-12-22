@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
 } from 'react'
 import {
   Alert02Icon,
@@ -94,12 +95,15 @@ import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
+import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
+import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { problemText } from '@renderer/lib/host-words'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { isMod } from '@renderer/lib/platform'
+import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
@@ -219,6 +223,11 @@ export default function WorkflowEditorPage({
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const titleInputRef = useRef<HTMLInputElement>(null)
+  // The title button's width and where it was pressed, for the field that takes its place.
+  const [titlePress, setTitlePress] = useState<{ width: number; at: CaretPoint | null }>({
+    width: 0,
+    at: null,
+  })
 
   // Bottom in-place AI planner state (updates YAML directly with full Undo/Redo support)
   const [aiPrompt, setAiPrompt] = useState('')
@@ -311,13 +320,13 @@ export default function WorkflowEditorPage({
     }
   }, [commitDraft, workflowId, hostId, loadKey, readAttempt])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editingTitle) return
     const input = titleInputRef.current
     if (!input) return
     input.focus()
-    input.select()
-  }, [editingTitle])
+    placeCaret(input, titlePress.at)
+  }, [editingTitle, titlePress])
 
   const selectedStep = useMemo(
     () => steps.find((s) => s.id === selectedStepId) ?? steps[0] ?? null,
@@ -708,8 +717,12 @@ export default function WorkflowEditorPage({
     if (next !== current && stepId) applyYaml(next, stepId)
   }, [selectedStep, steps, applyYaml])
 
-  const startTitleEdit = () => {
+  const startTitleEdit = (event: MouseEvent<HTMLButtonElement>) => {
     if (!editorReady || inspection.syntaxError) return
+    setTitlePress({
+      width: event.currentTarget.getBoundingClientRect().width,
+      at: pressPoint(event),
+    })
     setTitleDraft(activeView?.name ?? '')
     setEditingTitle(true)
   }
@@ -862,9 +875,14 @@ export default function WorkflowEditorPage({
   )
 
   const leftSheet = (
-    <div className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
-      {/* 52px 瘦身顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
-      <TopBar className="border-b border-(--border-subtle)">
+    <div
+      data-kettu-region={
+        !narrow && (!editorReady || !inspectorOpen) ? 'workflow-editor' : undefined
+      }
+      className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}
+    >
+      {/* 顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
+      <TopBar>
         <NoDrag className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
           <Button
             variant="quiet"
@@ -894,16 +912,16 @@ export default function WorkflowEditorPage({
                   setEditingTitle(false)
                 }
               }}
-              className="h-7 min-w-28 max-w-64 flex-1 rounded-md border border-(--focus) bg-surface px-2 text-label font-medium text-primary outline-none ring-[2px] ring-(--control-on-tint)"
+              style={{ minWidth: titlePress.width }}
+              className={cn(TITLE_FIELD, 'mr-0')}
             />
           ) : (
             <Button
               variant="ghost"
-              size="sm"
               title={workflowTitle}
               disabled={!editorReady || !!inspection.syntaxError}
               onClick={startTitleEdit}
-              className="-mx-0.5 h-7 min-w-14 max-w-full shrink px-1.5 font-sans text-label font-semibold text-primary"
+              className={cn(TITLE_NAME, 'mr-0 min-w-14')}
             >
               <span className="truncate">{workflowTitle}</span>
               {dirty && <UnsavedDot />}
@@ -1148,6 +1166,7 @@ export default function WorkflowEditorPage({
 
   const rightSheet = (
     <StepInspector
+      overlay={narrow}
       tab={inspectorTab}
       onTabChange={setInspectorTab}
       step={selectedStep}
@@ -1184,7 +1203,7 @@ export default function WorkflowEditorPage({
 
   if (narrow) {
     return (
-      <div className="relative flex h-full min-h-0 flex-1">
+      <div data-kettu-region="workflow-editor" className="relative flex h-full min-h-0 flex-1">
         {leftSheet}
         {editorReady && narrowInspectorOpen && (
           <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
@@ -1197,6 +1216,7 @@ export default function WorkflowEditorPage({
 
   return (
     <ResizablePanelGroup
+      data-kettu-region="workflow-editor"
       orientation="horizontal"
       defaultLayout={defaultLayout}
       onLayoutChanged={onLayoutChanged}
@@ -1208,7 +1228,7 @@ export default function WorkflowEditorPage({
         style={SHEET_PANEL}
         className="flex min-w-0 flex-col"
       >
-        {leftSheet}
+        <RowEndContext value={false}>{leftSheet}</RowEndContext>
       </ResizablePanel>
       <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
       <ResizablePanel

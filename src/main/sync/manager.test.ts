@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentId } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
+  CONFIG_SYNC_SCHEMA_VERSION,
   decodeSyncItemId,
   encodeSyncItemId,
   isValidSyncItemId,
@@ -29,12 +31,23 @@ import type {
 } from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
+import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
+import type { CustomModelTier } from '@shared/workflow'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
+import { SettingsStore } from '../settings'
 import { YuyuCloudSyncBackend, SyncBackendError } from './cloud-backend'
-import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
-import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
+import { decryptSyncJson, encryptSyncJson, InMemorySyncKeyStore } from './crypto'
+import { DesktopLocalSyncAdapter } from './local-adapter'
+import {
+  ConfigSyncManager,
+  SyncRollbackError,
+  type LocalSyncAdapter,
+  type SyncApplyBatch,
+  type SyncApplyResult,
+  type SyncRestoreContext,
+} from './manager'
 import { SyncBackupStore } from './merge'
 import { placeNameOf } from './read-ranges'
 import {
@@ -299,6 +312,9 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
   botOwner: LocalBotOwnerIdentity | undefined = undefined
   botPersonas = new Map<string, LocalBotPersonaInput>()
   routines = new Map<string, Routine>()
+  modelProviders = new Map<string, ModelProvider>()
+  failProviderMove = false
+  failDeletes = false
   memories = new Map<string, HostSyncMemoryEntry>()
   secretsVault: LocalSecretsVaultInput | undefined = undefined
   hostsNetwork: LocalHostsNetworkInput | undefined = undefined
@@ -348,6 +364,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           ? { botPersonas: [...this.botPersonas.values()].map((b) => structuredClone(b)) }
           : {}),
         routines: [...this.routines.values()].map((r) => structuredClone(r)),
+        modelProviders: [...this.modelProviders.values()].map((p) => structuredClone(p)),
       },
       ...(this.memories.size > 0
         ? { memories: [...this.memories.values()].map((m) => structuredClone(m)) }
@@ -363,8 +380,31 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
     }
   }
 
-  async applyRemoteChanges(batch: SyncApplyBatch): Promise<void> {
+  /** Like the app: the provider and its key change id together, or not at all. */
+  async moveModelProvider(fromId: string, toId: string): Promise<void> {
+    if (this.failProviderMove) throw new Error('agent host unavailable')
+    const provider = this.modelProviders.get(fromId)!
+    this.modelProviders.delete(fromId)
+    this.modelProviders.set(toId, { ...provider, id: toId })
+    const keys = this.secretsVault?.providerKeys
+    if (keys?.[fromId]) {
+      keys[toId] = keys[fromId]
+      delete keys[fromId]
+      const addresses = this.secretsVault?.providerKeyAddresses
+      if (addresses?.[fromId]) {
+        addresses[toId] = addresses[fromId]
+        delete addresses[fromId]
+      }
+    }
+  }
+
+  async applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void> {
     this.appliedBatches.push(structuredClone(batch))
+    if (this.failDeletes && batch.deletes.length > 0) {
+      return {
+        deletes: batch.deletes.map((item) => ({ ...item, status: 'failed', reason: 'EBUSY' })),
+      }
+    }
     if (Object.keys(batch.settings).length > 0) {
       this.settings = applyPortableSettings(this.settings, batch.settings)
     }
@@ -457,6 +497,9 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         const val = u.value as { kind: string }
         if (val.kind === 'routine') {
           this.routines.set(u.itemId, val as unknown as Routine)
+        } else if (val.kind === 'model_provider') {
+          const provider = val as unknown as ModelProvider & { providerKind: ModelProvider['kind'] }
+          this.modelProviders.set(provider.id, { ...provider, kind: provider.providerKind })
         } else if (val.kind === 'bot_persona') {
           const persona = val as PortableBotPersonaItem
           const existing = this.botPersonas.get(u.itemId)
@@ -492,6 +535,10 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         if (val.kind === 'provider_key') {
           this.secretsVault.providerKeys ??= {}
           this.secretsVault.providerKeys[val.providerId] = val.apiKey
+          if (val.addresses) {
+            this.secretsVault.providerKeyAddresses ??= {}
+            this.secretsVault.providerKeyAddresses[val.providerId] = [...val.addresses]
+          }
         } else if (val.kind === 'ssh_secret') {
           this.secretsVault.sshSecrets ??= {}
           this.secretsVault.sshSecrets[val.credentialId] = structuredClone(val.secret)
@@ -556,6 +603,12 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       if (d.domain === 'optional') {
         this.routines.delete(d.itemId)
         this.botPersonas.delete(d.itemId)
+        if (d.itemId.startsWith('model-provider:')) {
+          // Like the app: removing a provider clears its key too.
+          const id = d.itemId.slice('model-provider:'.length)
+          this.modelProviders.delete(id)
+          if (this.secretsVault?.providerKeys) delete this.secretsVault.providerKeys[id]
+        }
       }
       if (d.domain === 'memory') this.memories.delete(d.itemId)
       if (d.domain === 'secrets' && this.secretsVault) {
@@ -3498,6 +3551,94 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     }
   })
 
+  describe('a round that cannot write the settings it pulled (#7465)', () => {
+    /** Two computers in step, of which the first has then changed its theme three times. */
+    const computers = async () => {
+      const vault = new FakeSyncVaultServer('kettu-cloud')
+      let clock = 1_705_000_000_000
+      const computer = async (deviceId: string) => {
+        const adapter = new InMemoryHostAdapter()
+        const manager = new ConfigSyncManager({
+          accountId: 'acc-7465-write',
+          deviceId,
+          dataDir: await makeTempDir('kettu-sync-7465-write-'),
+          keyStore: new InMemorySyncKeyStore(),
+          backend: vault,
+          adapter,
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+        const set = (theme: string, zoom: number): void => {
+          adapter.settings = { appearance: { theme, zoom } }
+        }
+        set('light', 1)
+        return {
+          adapter,
+          manager,
+          set,
+          appearance: () => adapter.settings.appearance,
+          sync: async () => (await manager.sync()).status,
+        }
+      }
+      const [a, b] = [await computer('dev_a'), await computer('dev_b')]
+      await a.manager.initializeNewKey()
+      await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+      expect([await a.sync(), await b.sync()]).toEqual(['ok', 'ok'])
+      for (const theme of ['system', 'light', 'dark']) {
+        a.set(theme, 1)
+        expect(await a.sync()).toBe('ok')
+      }
+      return { vault, a, b }
+    }
+
+    it.each([
+      { edit: 'no change', theme: 'light' },
+      { edit: 'a change from before it', theme: 'system' },
+    ])('uploads nothing and takes them once it can, with $edit', async ({ theme }) => {
+      const { vault, a, b } = await computers()
+      b.set(theme, 1.25)
+      const write = vi.spyOn(b.adapter, 'applyRemoteChanges').mockRejectedValue(new Error('full'))
+      const put = vi.spyOn(vault, 'put')
+      expect([await b.sync(), await b.sync()]).toEqual(['error', 'error'])
+      expect(b.appearance()).toEqual({ theme, zoom: 1.25 })
+      expect(put).not.toHaveBeenCalled()
+
+      write.mockRestore()
+      expect([await b.sync(), await a.sync()]).toEqual(['ok', 'ok'])
+      for (const { appearance } of [a, b]) {
+        expect(appearance()).toEqual({ theme: 'dark', zoom: 1.25 })
+      }
+    })
+
+    it('keeps a change made after it', async () => {
+      const { a, b } = await computers()
+      vi.spyOn(b.adapter, 'applyRemoteChanges').mockRejectedValueOnce(new Error('full'))
+      expect(await b.sync()).toBe('error')
+      b.set('system', 1)
+      expect([await b.sync(), await a.sync()]).toEqual(['ok', 'ok'])
+      for (const { appearance } of [a, b]) {
+        expect(appearance()).toEqual({ theme: 'system', zoom: 1 })
+      }
+    })
+
+    it('takes no setting it did write for a change made here', async () => {
+      const { a, b } = await computers()
+      const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+      vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementationOnce(async (batch) => {
+        await apply(batch)
+        throw new Error('full')
+      })
+      expect(await b.sync()).toBe('error')
+      expect(b.appearance()).toEqual({ theme: 'dark', zoom: 1 })
+
+      a.set('system', 1)
+      expect([await a.sync(), await b.sync(), await a.sync()]).toEqual(['ok', 'ok', 'ok'])
+      for (const { appearance } of [a, b]) {
+        expect(appearance()).toEqual({ theme: 'system', zoom: 1 })
+      }
+    })
+  })
+
   it('returns retryable error and preserves baseline on collection item etag_mismatch retry exhaustion (#7465)', async () => {
     const dir = await makeTempDir('kettu-sync-7465-item-exhaust-')
     const vault = new FakeSyncVaultServer('kettu-cloud')
@@ -3587,5 +3728,1547 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const retryRes = await manager.sync()
     expect(retryRes.status).toBe('ok')
     expect(retryRes.pushed).toBe(1)
+  })
+
+  it('propagates failed and deferred SyncApplyResult outcomes from custom adapter restoreBackupState and forwards retryItems (#7569)', async () => {
+    const dirA = await makeTempDir('kettu-rollback-7569-a-')
+    const dirB = await makeTempDir('kettu-rollback-7569-b-')
+    const vault = new FakeSyncVaultServer()
+    const adapterA = new InMemoryHostAdapter()
+    const baseB = new InMemoryHostAdapter()
+    adapterA.memories.set('global:m1', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'm1',
+      title: 'M1',
+      description: 'First memory',
+      body: 'v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 100,
+    })
+    adapterA.memories.set('global:m2', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'm2',
+      title: 'M2',
+      description: 'Second memory',
+      body: 'v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 100,
+    })
+
+    const restoreCalls: Array<SyncRestoreContext | undefined> = []
+    let nextRestoreResult: SyncApplyResult | void = undefined
+    const customAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => baseB.readLocalInput(),
+      applyRemoteChanges: (batch) => baseB.applyRemoteChanges(batch),
+      restoreBackupState: async (snapshotState, context) => {
+        restoreCalls.push(context ? structuredClone(context) : undefined)
+        if (nextRestoreResult !== undefined) {
+          return nextRestoreResult
+        }
+        await baseB.restoreBackupState(snapshotState)
+      },
+    }
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7569-mgr',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7569-mgr',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: customAdapterB,
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    // Device A updates m1; Device B pulls and saves a pre-sync backup snapshot.
+    adapterA.memories.set('global:m1', {
+      ...adapterA.memories.get('global:m1')!,
+      body: 'v2',
+      updatedAt: 200,
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+    const pullRes = await managerB.sync()
+    expect(pullRes.status).toBe('ok')
+    expect(pullRes.backupCreated).not.toBeNull()
+    const snapshotId = pullRes.backupCreated!.id
+
+    // 1. Fully failed SyncApplyResult returned directly by a custom adapter rejects with snapshot.
+    nextRestoreResult = {
+      upserts: [
+        {
+          domain: 'memory',
+          itemId: 'global:m1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ],
+    }
+    let failedErr: unknown = null
+    try {
+      await managerB.rollback(snapshotId)
+    } catch (error) {
+      failedErr = error
+    }
+    expect(failedErr).toBeInstanceOf(SyncRollbackError)
+    const errFailed = failedErr as SyncRollbackError
+    expect(errFailed.status).toBe('failed')
+    expect(errFailed.code).toBe('sync_rollback_failed')
+    expect(errFailed.snapshot?.id).toBe(snapshotId)
+    expect(errFailed.appliedCount).toBe(0)
+    expect(errFailed.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:m1',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+    expect(errFailed.retryItems).toEqual(errFailed.failed)
+
+    // 2. Mixed SyncApplyResult distinguishes partial completion and identifies failed + deferred retries.
+    nextRestoreResult = {
+      upserts: [
+        { domain: 'memory', itemId: 'global:m1', status: 'applied' },
+        {
+          domain: 'memory',
+          itemId: 'global:m2',
+          status: 'deferred',
+          reason: 'external_memory_backend',
+        },
+      ],
+      deletes: [
+        { domain: 'memory', itemId: 'global:extra', status: 'failed', reason: 'delete_failed' },
+      ],
+    }
+    let partialErr: unknown = null
+    try {
+      await managerB.rollback(snapshotId)
+    } catch (error) {
+      partialErr = error
+    }
+    expect(partialErr).toBeInstanceOf(SyncRollbackError)
+    const errPartial = partialErr as SyncRollbackError
+    expect(errPartial.status).toBe('partial')
+    expect(errPartial.code).toBe('sync_rollback_partial')
+    expect(errPartial.snapshot?.id).toBe(snapshotId)
+    expect(errPartial.appliedCount).toBe(1)
+    expect(errPartial.applied).toEqual([
+      { operation: 'upsert', domain: 'memory', itemId: 'global:m1' },
+    ])
+    expect(errPartial.failed).toEqual([
+      {
+        operation: 'delete',
+        domain: 'memory',
+        itemId: 'global:extra',
+        status: 'failed',
+        reason: 'delete_failed',
+      },
+    ])
+    expect(errPartial.deferred).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:m2',
+        status: 'deferred',
+        reason: 'external_memory_backend',
+      },
+    ])
+    expect(errPartial.retryItems).toEqual([...errPartial.failed, ...errPartial.deferred])
+
+    // 3. Passing retryItems forwards them into restoreBackupState context and succeeds when applied.
+    nextRestoreResult = {
+      upserts: [{ domain: 'memory', itemId: 'global:m2', status: 'applied' }],
+      deletes: [{ domain: 'memory', itemId: 'global:extra', status: 'applied' }],
+    }
+    const rolled = await managerB.rollback(snapshotId, { retryItems: errPartial.retryItems })
+    expect(rolled.id).toBe(snapshotId)
+    expect(restoreCalls[restoreCalls.length - 1]?.retryItems).toEqual(errPartial.retryItems)
+  })
+
+  it('recovers backup index on corrupt index.json and blocks sync apply without data loss on unreadable index.json (#7570)', async () => {
+    const dirA = await makeTempDir('kettu-backup-index-7570-a-')
+    const dirB = await makeTempDir('kettu-backup-index-7570-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_900_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    const adapterB = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7570',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      backend: vault,
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 1_000),
+    })
+    const { recoveryCode } = await managerA.initializeNewKey()
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7570',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      backend: vault,
+      keyStore: keyStoreB,
+      adapter: adapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 1_000),
+    })
+    await managerB.importRecoveryCode(recoveryCode)
+
+    const setCommand = (content: string): void => {
+      adapterA.commandsRoles.set('command:deploy', {
+        id: 'deploy',
+        kind: 'command',
+        name: 'deploy',
+        content,
+      })
+    }
+
+    // Pull two changes onto Device B so two backups exist on disk.
+    setCommand('v1')
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    setCommand('v2')
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    const initialBackups = await managerB.listBackups()
+    expect(initialBackups.length).toBe(2)
+
+    // 1. Corrupt backups/index.json on Device B; the next pull must rebuild the index with all 3 backups.
+    const backupIndexPath = join(dirB, 'backups', 'index.json')
+    await writeFile(backupIndexPath, '{', 'utf8')
+
+    setCommand('v3')
+    expect((await managerA.sync()).status).toBe('ok')
+    const pull3 = await managerB.sync()
+    expect(pull3.status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v3')
+    const afterCorruptBackups = await managerB.listBackups()
+    expect(afterCorruptBackups.map((b) => b.id)).toEqual([
+      pull3.backupCreated!.id,
+      ...initialBackups.map((b) => b.id),
+    ])
+
+    // 2. Replace backups/index.json with a directory (real OS EISDIR): sync must fail without advancing
+    // cursor or applying the remote change, while getStatus() still resolves and surfaces the error.
+    const validIndexBackup = await readFile(backupIndexPath, 'utf8')
+    const cursorBeforeUnreadable = (await managerB.getStatus()).cursor
+    await rm(backupIndexPath)
+    await mkdir(backupIndexPath)
+
+    setCommand('v4')
+    expect((await managerA.sync()).status).toBe('ok')
+    const failedPull = await managerB.sync()
+    expect(failedPull.status).toBe('error')
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v3')
+
+    const statusDuringFailure = await managerB.getStatus()
+    expect(statusDuringFailure.cursor).toBe(cursorBeforeUnreadable)
+    expect(statusDuringFailure.backupCount).toBe(0)
+    expect(statusDuringFailure.errorCode).toBe('write_failed')
+    expect(statusDuringFailure.error).toContain('index.json could not be read')
+
+    // 3. Restore valid index.json: earlier backups are still intact and the deferred pull succeeds.
+    await rm(backupIndexPath, { recursive: true, force: true })
+    await writeFile(backupIndexPath, validIndexBackup, 'utf8')
+    const recoveredPull = await managerB.sync()
+    expect(recoveredPull.status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v4')
+    expect((await managerB.listBackups()).map((b) => b.id)).toEqual([
+      recoveredPull.backupCreated!.id,
+      ...afterCorruptBackups.map((b) => b.id),
+    ])
+
+    // Earlier backup from before index corruption remains rollback-capable.
+    const secondBackup = initialBackups[0]!
+    await managerB.rollback(secondBackup.id)
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v1')
+  })
+})
+
+describe('ConfigSyncManager syncs cleared settings (#9067)', () => {
+  const FONT = 'terminal.fontFamily'
+
+  async function setup() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_709_000_000_000
+    const makeDevice = async (deviceId: string, settings: Record<string, unknown>) => {
+      const adapter = new InMemoryHostAdapter()
+      adapter.settings = settings
+      const dataDir = await makeTempDir(`kettu-sync-9067-${deviceId}-`)
+      const keyStore = new InMemorySyncKeyStore()
+      const start = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9067',
+          deviceId,
+          dataDir,
+          keyStore,
+          backend: vault,
+          adapter,
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+      const device = {
+        adapter,
+        manager: start(),
+        statePath: join(dataDir, 'state.json'),
+        restart: () => (device.manager = start()),
+        terminal: () => adapter.settings.terminal as Record<string, unknown>,
+        // Like the settings store, which drops the key when it is given null.
+        font: () => device.terminal().fontFamily ?? undefined,
+        sync: async () => {
+          const result = await device.manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+      return device
+    }
+    const terminal = (fontFamily?: string) => ({
+      terminal: { fontSize: 12, ...(fontFamily ? { fontFamily } : {}) },
+    })
+    const pairKey = async (
+      from: Awaited<ReturnType<typeof makeDevice>>,
+      to: Awaited<ReturnType<typeof makeDevice>>,
+      deviceId: string,
+    ) => to.manager.acceptKeyHandoff(await from.manager.createKeyHandoff(deviceId))
+    return { vault, makeDevice, terminal, pairKey }
+  }
+
+  async function syncedPair(font?: string) {
+    const { makeDevice, terminal, pairKey, vault } = await setup()
+    const a = await makeDevice('dev_a', { ...terminal(font), general: { defaultAgent: 'codex' } })
+    const b = await makeDevice('dev_b', { ...terminal(), general: { defaultAgent: 'codex' } })
+    await a.manager.initializeNewKey()
+    await a.sync()
+    await pairKey(a, b, 'dev_b')
+    await b.sync()
+    await a.sync()
+    expect(b.font()).toBe(font)
+    return { a, b, vault, makeDevice, terminal, pairKey }
+  }
+
+  it('clears the setting on the other device, and takes it again once it is set', async () => {
+    const { a, b } = await syncedPair('Menlo')
+    delete a.terminal().fontFamily
+    expect((await a.sync()).pushed).toBe(1)
+    await b.sync()
+    expect(b.font()).toBeUndefined()
+    expect((await b.sync()).pushed).toBe(0)
+    expect((await a.sync()).pushed).toBe(0)
+
+    b.terminal().fontFamily = 'Fira Code'
+    await b.sync()
+    await a.sync()
+    expect(a.font()).toBe('Fira Code')
+    expect(b.font()).toBe('Fira Code')
+  })
+
+  it('marks nothing as cleared for a setting that was never set', async () => {
+    const { a, b } = await syncedPair()
+    await a.sync()
+    await b.sync()
+    for (const device of [a, b]) {
+      expect(await readFile(device.statePath, 'utf8')).not.toContain(FONT)
+    }
+  })
+
+  it('leaves the other device alone when the value only makes sense here', async () => {
+    const { a, b } = await syncedPair('Menlo')
+    a.adapter.settings.general = { defaultAgent: 'codex~work' }
+    expect((await a.sync()).pushed).toBe(0)
+    await b.sync()
+    expect(b.adapter.settings.general).toEqual({ defaultAgent: 'codex' })
+    expect(a.adapter.settings.general).toEqual({ defaultAgent: 'codex~work' })
+  })
+
+  it('keeps settings of a newer version that this one does not know', async () => {
+    const { a } = await syncedPair('Menlo')
+    const state = JSON.parse(await readFile(a.statePath, 'utf8'))
+    const unknown = { value: 'x', lamport: 1, updatedAt: 1, deviceId: 'dev_new' }
+    state.settingsGroups.terminal.fields['terminal.fromTheFuture'] = unknown
+    await writeFile(a.statePath, JSON.stringify(state))
+    a.restart()
+    delete a.terminal().fontFamily
+    await a.sync()
+    const after = JSON.parse(await readFile(a.statePath, 'utf8'))
+    expect(after.settingsGroups.terminal.fields['terminal.fromTheFuture']).toEqual(unknown)
+    expect(after.settingsGroups.terminal.fields[FONT].value).toBeNull()
+  })
+
+  it('keeps a value that was never synced when the cloud holds a clear', async () => {
+    const { a, makeDevice, terminal, pairKey } = await syncedPair('Menlo')
+    delete a.terminal().fontFamily
+    await a.sync()
+
+    // Once on a first sync, once when the settings were tracked before they met the cloud's.
+    for (const deviceId of ['dev_c', 'dev_d']) {
+      const joining = await makeDevice(deviceId, terminal('Fira Code'))
+      if (deviceId === 'dev_d') {
+        delete a.terminal().fontFamily
+        await a.sync()
+        joining.manager.updateDomainConfig([], {
+          botPersonas: false,
+          routines: false,
+          sshBookmarks: false,
+          modelProviders: false,
+        })
+      }
+      await pairKey(a, joining, deviceId)
+      await joining.sync()
+      if (deviceId === 'dev_d') {
+        joining.manager.updateDomainConfig(['settings'], {
+          botPersonas: false,
+          routines: false,
+          sshBookmarks: false,
+          modelProviders: false,
+        })
+        await joining.sync()
+      }
+      expect(joining.font()).toBe('Fira Code')
+      await a.sync()
+      expect(a.font()).toBe('Fira Code')
+    }
+  })
+})
+
+describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
+  /** Devices with the app's own settings store and adapter, which apply start modes one by one. */
+  async function setup() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_710_000_000_000
+    const makeDevice = async (deviceId: string) => {
+      const dir = await makeTempDir(`kettu-sync-9189-${deviceId}-`)
+      const settings = await SettingsStore.load(dir)
+      const statePath = join(dir, 'sync', 'state.json')
+      const start = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9189',
+          deviceId,
+          dataDir: join(dir, 'sync'),
+          keyStore,
+          backend: vault,
+          adapter: new DesktopLocalSyncAdapter({ userDataPath: dir, settings }),
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+      const keyStore = new InMemorySyncKeyStore()
+      const device = {
+        manager: start(),
+        statePath,
+        restart: () => (device.manager = start()),
+        set: (startModes: Record<string, string | null>) => settings.update({ startModes }),
+        modes: () => settings.get().startModes,
+        sync: async () => {
+          const result = await device.manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+      return device
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b')
+    await a.manager.initializeNewKey()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    return { a, b, vault }
+  }
+
+  async function syncedPair() {
+    const pair = await setup()
+    pair.a.set({ 'claude-code': 'plan', codex: 'read-only' })
+    await pair.a.sync()
+    await pair.b.sync()
+    await pair.a.sync()
+    expect(pair.b.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+    return pair
+  }
+
+  it('clears the mode on the other device, which does not send it back', async () => {
+    const { a, b } = await syncedPair()
+    b.set({ 'codex~work': 'read-only' })
+    a.set({ 'claude-code': null })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ codex: 'read-only', 'codex~work': 'read-only' })
+
+    expect((await b.sync()).pushed).toBe(0)
+    expect((await a.sync()).pushed).toBe(0)
+    expect(a.modes()).toEqual({ codex: 'read-only' })
+  })
+
+  it('clears a mode synced before the ids of synced items were kept', async () => {
+    const { a, b } = await syncedPair()
+    const state = JSON.parse(await readFile(b.statePath, 'utf8'))
+    for (const group of Object.values<Record<string, unknown>>(state.settingsGroups)) {
+      delete group.syncedItems
+    }
+    await writeFile(b.statePath, JSON.stringify(state))
+    b.restart()
+    a.set({ 'claude-code': null })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ codex: 'read-only' })
+  })
+
+  it('keeps modes that were never synced, on a first sync and later', async () => {
+    const { a, b } = await setup()
+    a.set({ codex: 'read-only' })
+    b.set({ 'claude-code': 'plan' })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+    await b.sync()
+    await a.sync()
+    expect(a.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+
+    // Set on B while A's later changes win over B's whole value.
+    b.set({ grok: 'plan' })
+    a.set({ codex: null })
+    await a.sync()
+    a.set({ 'claude-code': 'acceptEdits' })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ 'claude-code': 'acceptEdits', grok: 'plan' })
+    await b.sync()
+    await a.sync()
+    expect(a.modes()).toEqual({ 'claude-code': 'acceptEdits', grok: 'plan' })
+  })
+
+  it('clears a mode set since the backup that is restored', async () => {
+    const { a, b } = await syncedPair()
+    a.set({ codex: 'auto' })
+    await a.sync()
+    await b.sync()
+    const [backup] = await b.manager.listBackups()
+    b.set({ grok: 'full-access' })
+    await b.manager.rollback(backup!.id)
+    expect(b.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+  })
+
+  it('clears the mode when the change is first met by an upload', async () => {
+    const { a, b, vault } = await syncedPair()
+    // A's clear lands after B listed the changes, so B's upload runs into it.
+    b.set({ codex: 'full-access' })
+    const list = vault.list.bind(vault)
+    vi.spyOn(vault, 'list').mockImplementationOnce(async (params) => {
+      const before = await list(params)
+      a.set({ 'claude-code': null })
+      await a.sync()
+      a.set({ codex: 'auto' })
+      await a.sync()
+      return before
+    })
+    await b.sync()
+    expect(b.modes()).toEqual({ codex: 'auto' })
+    await b.sync()
+    await a.sync()
+    expect(a.modes()).toEqual({ codex: 'auto' })
+  })
+})
+
+describe('ConfigSyncManager keeps variables of added agents on their device (#9300)', () => {
+  type AgentEnv = Record<string, Record<string, string>>
+
+  async function pair() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_712_000_000_000
+    const makeDevice = async (deviceId: string) => {
+      const dir = await makeTempDir(`kettu-sync-9300-${deviceId}-`)
+      const settings = await SettingsStore.load(dir)
+      const keyStore = new InMemorySyncKeyStore()
+      const env: AgentEnv = {}
+      const adapter = new DesktopLocalSyncAdapter({
+        userDataPath: dir,
+        settings,
+        marketKeys: {
+          isReadOnly: () => false,
+          contentsForHost: () => ({
+            values: {},
+            oauth: {},
+            agentEnv: structuredClone(env),
+            pluginSecrets: {},
+          }),
+          applySyncSecrets: async (patch) => {
+            for (const [id, values] of Object.entries(patch.agentEnv ?? {})) {
+              if (values === null) delete env[id]
+              else env[id] = values
+            }
+          },
+        },
+      })
+      const start = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9300',
+          deviceId,
+          dataDir: join(dir, 'sync'),
+          keyStore,
+          backend: vault,
+          adapter,
+          enabledDomains: ['secrets'],
+          now: () => (clock += 100),
+        })
+      const device = {
+        manager: start(),
+        adapter,
+        keyStore,
+        env,
+        statePath: join(dir, 'sync', 'state.json'),
+        restart: () => (device.manager = start()),
+        sync: async () => {
+          const result = await device.manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          expect(result.conflicts).toEqual([])
+          return result
+        },
+      }
+      return device
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b')
+    await a.manager.initializeNewKey()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    return { a, b, vault }
+  }
+
+  const WORK = 'agent-env:codex~work'
+  const wireId = encodeSyncItemId(WORK)
+
+  it('neither sends them nor takes a change or a clear of the same id', async () => {
+    const { a, b, vault } = await pair()
+    a.env.codex = { REGION: 'one' }
+    a.env['codex~work'] = { REGION: 'a-work' }
+    await a.sync()
+    await b.sync()
+    expect(b.env).toEqual({ codex: { REGION: 'one' } })
+    expect(vault.store.has(`secrets\0${wireId}`)).toBe(false)
+
+    b.env['codex~work'] = { REGION: 'b-work' }
+    await b.sync()
+    await a.sync()
+    expect(a.env['codex~work']).toEqual({ REGION: 'a-work' })
+
+    delete b.env['codex~work']
+    b.env.codex = { REGION: 'two' }
+    await b.sync()
+    await a.sync()
+    expect(a.env).toEqual({ codex: { REGION: 'two' }, 'codex~work': { REGION: 'a-work' } })
+
+    // The default agent's own still clear everywhere.
+    delete a.env.codex
+    await a.sync()
+    await b.sync()
+    expect(b.env).toEqual({})
+  })
+
+  it('leaves alone what an earlier version uploaded, and what it still changes there', async () => {
+    const { a, b, vault } = await pair()
+    a.env.codex = { REGION: 'one' }
+    await a.sync()
+    await b.sync()
+
+    const { masterKey } = (await a.keyStore.loadKey('acc-9300'))!
+    const value: PortableSecretItem = {
+      kind: 'agent_env',
+      agentId: 'codex~work',
+      env: { REGION: 'cloud' },
+    }
+    const upload = async (lamport: number) => {
+      const { ciphertext } = encryptSyncJson({
+        masterKey,
+        accountId: 'acc-9300',
+        domain: 'secrets',
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        itemId: wireId,
+        vaultGeneration: vault.vaultGeneration,
+        payload: {
+          kind: 'collection_item',
+          itemId: WORK,
+          value,
+          lamport,
+          updatedAt: 1_712_000_000_000 + lamport,
+          deviceId: 'dev_old',
+          baseChecksum: null,
+        },
+      })
+      const put = await vault.put({
+        domain: 'secrets',
+        itemId: wireId,
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        vaultGeneration: vault.vaultGeneration,
+        ciphertext,
+        deviceId: 'dev_old',
+      })
+      if (!put.ok) throw new Error(put.reason)
+      return put
+    }
+    const put = await upload(50)
+    // Both devices have synced it, as the earlier version recorded that.
+    for (const device of [a, b]) {
+      device.env['codex~work'] = { REGION: `${device === a ? 'a' : 'b'}-work` }
+      const state = JSON.parse(await readFile(device.statePath, 'utf8'))
+      const [key, entry] = Object.entries<Record<string, unknown>>(state.items).find(([each]) =>
+        each.includes('agent-env:codex'),
+      )!
+      state.items[key.replace('agent-env:codex', WORK)] = {
+        ...entry,
+        etag: put.etag,
+        revision: put.revision,
+        remoteItemId: wireId,
+        record: { ...(entry.record as object), itemId: WORK },
+      }
+      state.cursor = put.revision
+      await writeFile(device.statePath, JSON.stringify(state))
+      device.restart()
+    }
+    const stored = () => vault.store.get(`secrets\0${wireId}`)
+
+    expect((await a.sync()).deleted).toBe(0)
+    delete a.env['codex~work']
+    expect((await a.sync()).deleted).toBe(0)
+    expect(stored()).toMatchObject({ deleted: false, revision: put.revision })
+    await b.sync()
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+
+    await upload(60)
+    await a.sync()
+    await b.sync()
+    expect(a.env['codex~work']).toBeUndefined()
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+
+    await vault.delete({
+      domain: 'secrets',
+      itemId: wireId,
+      vaultGeneration: vault.vaultGeneration,
+    })
+    await b.sync()
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+
+    // A conflict kept from before is settled through the adapter, which takes neither side.
+    await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [{ domain: 'secrets', itemId: WORK, value }],
+      deletes: [],
+    })
+    await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: [{ domain: 'secrets', itemId: WORK }],
+    })
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+  })
+})
+
+describe('ConfigSyncManager keeps what belongs to added agents (#9200)', () => {
+  const MODELS = { codex: ['gpt-a'], 'claude-code': ['glm-a'] }
+  const TIERS = { 'codex:gpt-a': 'fast', 'claude-code:glm-a': 'strong' } as const
+
+  /** What 0.1.95 and earlier do: the cloud's value replaces the whole setting. */
+  class OldAdapter extends DesktopLocalSyncAdapter {
+    constructor(private readonly own: ConstructorParameters<typeof DesktopLocalSyncAdapter>[0]) {
+      super(own)
+    }
+
+    override async applyRemoteChanges(batch: SyncApplyBatch) {
+      const result = await super.applyRemoteChanges(batch)
+      const workflow = Object.fromEntries(
+        (['customModels', 'customModelTiers'] as const)
+          .filter((field) => Object.hasOwn(batch.settings, `workflow.${field}`))
+          .map((field) => [field, batch.settings[`workflow.${field}`]]),
+      )
+      if (Object.keys(workflow).length > 0) this.own.settings.update({ workflow })
+      return result
+    }
+  }
+
+  async function syncedPair(options: { oldB?: boolean } = {}) {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_711_000_000_000
+    const makeDevice = async (deviceId: string, old = false) => {
+      const dir = await makeTempDir(`kettu-sync-9200-${deviceId}-`)
+      const settings = await SettingsStore.load(dir)
+      const Adapter = old ? OldAdapter : DesktopLocalSyncAdapter
+      const manager = new ConfigSyncManager({
+        accountId: 'acc-9200',
+        deviceId,
+        dataDir: join(dir, 'sync'),
+        keyStore: new InMemorySyncKeyStore(),
+        backend: vault,
+        adapter: new Adapter({ userDataPath: dir, settings }),
+        enabledDomains: ['settings', 'mcp', 'skills'],
+        now: () => (clock += 100),
+      })
+      return {
+        manager,
+        settings,
+        workflow: () => settings.get().workflow,
+        // Adds an agent's items, or replaces those of the agents given.
+        set: (models: Record<string, string[]>, tiers: Record<string, CustomModelTier>) =>
+          settings.update({ workflow: { customModels: models, customModelTiers: tiers } }),
+        sync: async () => {
+          const result = await manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b', options.oldB)
+    await a.manager.initializeNewKey()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    a.set({ ...MODELS }, { ...TIERS })
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    expect(b.workflow().customModels).toEqual(MODELS)
+    expect(b.workflow().customModelTiers).toEqual(TIERS)
+    return { a, b }
+  }
+
+  // Both devices have an added agent of the same id, and one of their own.
+  const ownItems = (name: string) => ({
+    models: { 'codex~work': [`${name}-work`], [`codex~${name}`]: [`${name}-only`] },
+    tiers: {
+      [`codex~work:${name}-work`]: 'balanced',
+      [`codex~${name}:${name}-only`]: 'fast',
+    } as Record<string, CustomModelTier>,
+  })
+
+  it.each([
+    ['from A to B', false],
+    ['from B to A', true],
+  ])('takes changes and clears but keeps its own items, %s', async (_, reversed) => {
+    const { a, b } = await syncedPair()
+    const [from, to] = reversed ? [b, a] : [a, b]
+    const mine = ownItems('from')
+    const theirs = ownItems('to')
+    from.set({ ...MODELS, ...mine.models }, { ...TIERS, ...mine.tiers })
+    to.set({ ...MODELS, ...theirs.models }, { ...TIERS, ...theirs.tiers })
+    expect((await from.sync()).pushed).toBe(0)
+    expect((await to.sync()).pushed).toBe(0)
+
+    const settled = async (
+      models: Record<string, string[]>,
+      tiers: Record<string, CustomModelTier>,
+    ) => {
+      from.set({ ...models, ...mine.models }, { ...tiers, ...mine.tiers })
+      await from.sync()
+      await to.sync()
+      expect((await to.sync()).pushed).toBe(0)
+      expect((await from.sync()).pushed).toBe(0)
+      expect(to.workflow().customModels).toEqual({ ...models, ...theirs.models })
+      expect(to.workflow().customModelTiers).toEqual({ ...tiers, ...theirs.tiers })
+      expect(from.workflow().customModels).toEqual({ ...models, ...mine.models })
+      expect(from.workflow().customModelTiers).toEqual({ ...tiers, ...mine.tiers })
+    }
+    // A change that also drops one agent, then a clear of all that syncs.
+    await settled({ codex: ['gpt-a', 'gpt-b'] }, { 'codex:gpt-b': 'strong' })
+    await settled({}, {})
+  })
+
+  it('keeps its own items beside a device that still replaces the whole setting', async () => {
+    const { a, b } = await syncedPair({ oldB: true })
+    const mine = ownItems('new')
+    const old = ownItems('old')
+    a.set({ ...MODELS, ...mine.models }, { ...TIERS, ...mine.tiers })
+    b.set({ codex: ['gpt-b'], ...old.models }, { ...old.tiers })
+    await b.sync()
+    await a.sync()
+    expect(a.workflow().customModels).toEqual({ codex: ['gpt-b'], ...mine.models })
+    expect(a.workflow().customModelTiers).toEqual(mine.tiers)
+
+    // The old device still loses its own, which must not reach this one.
+    a.set({ codex: ['gpt-c'], ...mine.models }, { ...mine.tiers })
+    await a.sync()
+    await b.sync()
+    expect(b.workflow().customModels).toEqual({ codex: ['gpt-c'] })
+    expect((await b.sync()).pushed).toBe(0)
+    b.set({}, {})
+    await b.sync()
+    await a.sync()
+    expect(a.workflow().customModels).toEqual(mine.models)
+    expect(a.workflow().customModelTiers).toEqual(mine.tiers)
+  })
+
+  it('keeps added agents in the agent lists of MCP servers and skills', async () => {
+    const { a, b } = await syncedPair()
+    const server = (agents: MarketServer['agents']): MarketServer => ({
+      id: 'manual:7f3b1a52-6c1e-4b7e-9d43-2f5a8c0e9200',
+      name: 'docs',
+      title: 'Docs',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://docs.example.com/mcp',
+        headers: [],
+      },
+      agents,
+      on: true,
+    })
+    const skill = (agents: MarketSkill['agents']): MarketSkill => ({
+      id: 'github:owner/repo',
+      name: 'review',
+      description: 'Reviews',
+      source: 'github',
+      origin: 'https://github.com/owner/repo',
+      version: null,
+      agents,
+      on: true,
+    })
+    const set = (device: typeof a, agents: AgentId[]) =>
+      device.settings.update({
+        mcp: { kettu: { off: agents } },
+        marketplace: { mcp: [server(agents)], skills: [skill(agents)] },
+      })
+    const lists = (device: typeof a) => {
+      const { mcp, marketplace } = device.settings.get()
+      return [mcp.kettu.off, marketplace.mcp[0]?.agents, marketplace.skills[0]?.agents]
+    }
+    const all = (agents: AgentId[]) => [agents, agents, agents]
+
+    set(a, ['codex'])
+    await a.sync()
+    await b.sync()
+    expect(lists(b)).toEqual(all(['codex']))
+
+    set(b, ['codex', 'codex~work'])
+    expect((await b.sync()).pushed).toBe(0)
+    set(a, ['claude-code', 'codex~home'])
+    await a.sync()
+    await b.sync()
+    expect(lists(b)).toEqual(all(['claude-code', 'codex~work']))
+
+    set(b, ['codex~work'])
+    await b.sync()
+    await a.sync()
+    expect(lists(a)).toEqual(all(['codex~home']))
+    expect((await a.sync()).pushed).toBe(0)
+  })
+})
+
+describe('ConfigSyncManager never loses items that were not synced (#9136, #9137)', () => {
+  const COMMAND = 'command:deploy'
+  const PROVIDER = 'model-provider:openai'
+  const PROVIDER_KEY = 'provider-key:openai'
+
+  /** Refuses `If-Match` on a deleted item, and lets a test act just before an upload arrives. */
+  class RacingVault extends FakeSyncVaultServer {
+    beforePut: (() => Promise<void>) | null = null
+
+    override async put(params: Parameters<FakeSyncVaultServer['put']>[0]): Promise<SyncPutResult> {
+      const race = this.beforePut
+      this.beforePut = null
+      await race?.()
+      const existing = this.store.get(`${params.domain}\0${params.itemId}`)
+      if (params.ifMatch && existing?.deleted) {
+        return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+      }
+      return super.put(params)
+    }
+
+    remove(domain: ConfigSyncDomain, itemId: string): Promise<SyncDeleteResult> {
+      return this.delete({
+        domain,
+        itemId: encodeSyncItemId(itemId),
+        vaultGeneration: this.vaultGeneration,
+      })
+    }
+
+    stored(domain: ConfigSyncDomain, itemId: string) {
+      return this.store.get(`${domain}\0${encodeSyncItemId(itemId)}`)
+    }
+  }
+
+  function setup() {
+    const vault = new RacingVault('kettu-cloud')
+    let clock = 1_709_000_000_000
+    let recoveryCode: string | null = null
+    const device = async (
+      deviceId: string,
+      enabledDomains: ConfigSyncDomain[] = ['commands-roles', 'optional', 'secrets'],
+    ) => {
+      const adapter = new InMemoryHostAdapter()
+      const keyStore = new InMemorySyncKeyStore()
+      const manager = new ConfigSyncManager({
+        accountId: 'acc-9136',
+        deviceId,
+        dataDir: await makeTempDir(`kettu-sync-9136-${deviceId}-`),
+        keyStore,
+        backend: vault,
+        adapter,
+        enabledDomains,
+        optionalDomains: { modelProviders: true },
+        requireExecutableGate: false,
+        now: () => (clock += 100),
+      })
+      if (recoveryCode === null) recoveryCode = (await manager.initializeNewKey()).recoveryCode
+      else await manager.importRecoveryCode(recoveryCode)
+      return {
+        adapter,
+        keyStore,
+        manager,
+        write: (content: string) =>
+          adapter.commandsRoles.set(COMMAND, {
+            id: 'deploy',
+            kind: 'command',
+            name: 'deploy',
+            content,
+          }),
+        read: () => adapter.commandsRoles.get(COMMAND)?.content,
+        addProvider: (url: string, apiKey?: string) => {
+          adapter.modelProviders.set('openai', makeProvider(url))
+          if (apiKey) adapter.secretsVault = { providerKeys: { openai: apiKey } }
+        },
+        keys: () => adapter.secretsVault?.providerKeys ?? {},
+        deletes: () => adapter.appliedBatches.flatMap((batch) => batch.deletes),
+        sync: async () => {
+          const result = await manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+    }
+    return { vault, device }
+  }
+
+  function makeProvider(url: string): ModelProvider {
+    return {
+      id: 'openai',
+      name: 'OpenAI',
+      icon: 'openai',
+      kind: 'preset',
+      presetId: 'openai',
+      followPresetUpdates: true,
+      endpoints: { chat: url },
+      authKind: 'bearer',
+      headers: {},
+      currency: null,
+      budget: null,
+      models: [],
+    } as unknown as ModelProvider
+  }
+
+  it('keeps a local item on the first sync when the cloud holds its deletion', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(true)
+
+    b.write('from B')
+    const first = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(b.deletes()).toEqual([])
+    expect(first.conflicts).toHaveLength(1)
+    expect(first.conflicts[0]).toMatchObject({
+      itemId: COMMAND,
+      localValue: { content: 'from B' },
+      remoteValue: null,
+      remoteChecksum: 'deleted',
+    })
+
+    // It waits for the user, and keeping it uploads it again.
+    await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(await b.manager.listConflicts()).toHaveLength(1)
+    await b.manager.resolveConflict(first.conflicts[0]!.id, 'local')
+    await b.sync()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+    expect(b.read()).toBe('from B')
+  })
+
+  it('keeps a conflict open while the deletion that settles it cannot be made here', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    b.write('from B')
+    const [conflict] = (await b.sync()).conflicts
+
+    b.adapter.failDeletes = true
+    await expect(b.manager.resolveConflict(conflict!.id, 'remote')).rejects.toMatchObject({
+      code: 'write_failed',
+    })
+    expect(await b.manager.listConflicts()).toHaveLength(1)
+    expect(b.read()).toBe('from B')
+
+    b.adapter.failDeletes = false
+    await b.manager.resolveConflict(conflict!.id, 'remote')
+    expect(await b.manager.listConflicts()).toEqual([])
+    await b.sync()
+    expect(b.read()).toBeUndefined()
+  })
+
+  it('keeps an item created after the last sync when the cloud deleted its namesake', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    await a.sync()
+    await b.sync()
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+
+    b.write('from B')
+    const result = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(b.deletes()).toEqual([])
+    expect(result.conflicts).toHaveLength(1)
+  })
+
+  it('keeps items of a kind whose sync was turned on later', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b', ['themes'])
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+
+    b.write('from B')
+    await b.sync()
+    b.manager.updateDomainConfig(['themes', 'commands-roles'], {
+      botPersonas: false,
+      routines: false,
+      sshBookmarks: false,
+      modelProviders: false,
+    })
+    const result = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(b.deletes()).toEqual([])
+    expect(result.conflicts).toHaveLength(1)
+  })
+
+  it('leaves an item alone that is only on disk because it cannot be synced', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const deleted = await device('dev_b')
+    const live = await device('dev_c')
+    const unsyncable =
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQ==\n-----END PRIVATE KEY-----'
+
+    a.write('from A')
+    await a.sync()
+    live.write(unsyncable)
+    await live.sync()
+    await live.sync()
+    expect(live.read()).toBe(unsyncable)
+
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    deleted.write(unsyncable)
+    await deleted.sync()
+    await deleted.sync()
+    await live.sync()
+    expect(deleted.read()).toBe(unsyncable)
+    expect(deleted.deletes()).toEqual([])
+    expect(live.read()).toBe(unsyncable)
+    expect(live.deletes()).toEqual([])
+  })
+
+  it('keeps an unsynced model provider and its key when the cloud holds a deletion', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+    a.adapter.modelProviders.clear()
+    a.adapter.secretsVault = {}
+    await a.sync()
+
+    b.addProvider('https://b.example.com/v1', 'key-b-000000000001')
+    const result = await b.sync()
+    await b.sync()
+    expect([...b.adapter.modelProviders.keys()]).toEqual(['openai'])
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000001' })
+    expect(b.deletes()).toEqual([])
+    expect(result.conflicts.map((c) => c.itemId).sort()).toEqual([PROVIDER, PROVIDER_KEY])
+  })
+
+  it('still deletes items that were synced and not changed', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('shared')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+    await b.sync()
+    expect(b.read()).toBe('shared')
+    expect(b.keys()).toEqual({ openai: 'key-a-000000000001' })
+
+    a.adapter.commandsRoles.clear()
+    a.adapter.modelProviders.clear()
+    a.adapter.secretsVault = {}
+    await a.sync()
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    expect(b.read()).toBeUndefined()
+    expect(b.adapter.modelProviders.size).toBe(0)
+    expect(b.keys()).toEqual({})
+  })
+
+  it('asks before a deleted provider takes a key along that was never synced', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['optional'])
+    const b = await device('dev_b', ['optional'])
+    a.addProvider('https://a.example.com/v1')
+    await a.sync()
+    await b.sync()
+    b.adapter.secretsVault = { providerKeys: { openai: 'key-b-000000000001' } }
+    await b.sync()
+
+    a.adapter.modelProviders.clear()
+    await a.sync()
+    const result = await b.sync()
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000001' })
+    expect(b.adapter.modelProviders.has('openai')).toBe(true)
+    expect(result.conflicts.map((c) => c.itemId)).toEqual([PROVIDER])
+  })
+
+  it('asks before a deleted MCP server takes values along that were never synced', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['mcp'])
+    const b = await device('dev_b', ['mcp'])
+    const values = { docs: { TOKEN: 'token-b-000000000001' } }
+    a.adapter.mcpServers.set('server:docs', {
+      id: 'docs',
+      name: 'docs',
+      title: 'Docs',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://docs.example.com/mcp',
+        headers: [],
+      },
+      agents: 'all',
+      on: true,
+    })
+    await a.sync()
+    await b.sync()
+    b.adapter.secretsVault = { mcpValues: values }
+    await b.sync()
+
+    a.adapter.mcpServers.clear()
+    await a.sync()
+    const result = await b.sync()
+    expect(b.adapter.mcpServers.has('server:docs')).toBe(true)
+    expect(b.adapter.secretsVault?.mcpValues).toEqual(values)
+    expect(result.conflicts.map((c) => c.itemId)).toEqual(['server:docs'])
+  })
+
+  it('asks instead of overwriting a different local item on the first sync', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const same = await device('dev_c')
+    a.write('from A')
+    await a.sync()
+
+    b.write('from B')
+    const result = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(result.conflicts).toHaveLength(1)
+    expect(result.conflicts[0]).toMatchObject({
+      localValue: { content: 'from B' },
+      remoteValue: { content: 'from A' },
+    })
+
+    const revision = vault.stored('commands-roles', COMMAND)?.revision
+    same.write('from A')
+    expect((await same.sync()).conflicts).toEqual([])
+    expect(vault.stored('commands-roles', COMMAND)?.revision).toBe(revision)
+  })
+
+  it('keeps two different providers that share an id, each with its own key', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+
+    b.addProvider('https://b.example.com/v1', 'key-b-000000000001')
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    await a.sync()
+    for (const { adapter, keys } of [a, b]) {
+      expect(adapter.modelProviders.size).toBe(2)
+      const moved = [...adapter.modelProviders.keys()].find((id) => id !== 'openai')!
+      expect(moved).toMatch(/^openai-[a-z0-9]+$/)
+      expect(adapter.modelProviders.get('openai')?.endpoints.chat).toBe('https://a.example.com/v1')
+      expect(adapter.modelProviders.get(moved)?.endpoints.chat).toBe('https://b.example.com/v1')
+      expect(keys()).toEqual({ openai: 'key-a-000000000001', [moved]: 'key-b-000000000001' })
+    }
+    const settled = await b.sync()
+    expect(settled.pushed + settled.deleted).toBe(0)
+  })
+
+  it('syncs what a provider keeps about its address, and settles with earlier versions (#9080)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const url = 'https://proxy.example.com/v1'
+    const key = 'key-a-000000000001'
+    a.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    a.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: [url] },
+    }
+    await a.sync()
+    await b.sync()
+    expect(b.adapter.modelProviders.get('openai')).toMatchObject({
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    expect(b.keys()).toEqual({ openai: key })
+
+    /** Uploads an item as another version would, which may drop or add fields. */
+    const resend = async (
+      domain: ConfigSyncDomain,
+      logicalId: string,
+      change: (value: Record<string, unknown>) => void,
+    ) => {
+      const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
+      const stored = vault.stored(domain, logicalId)!
+      const { schemaVersion, itemId } = stored
+      const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
+      const payload = decryptSyncJson<{ value: Record<string, unknown>; lamport: number }>({
+        ...at,
+        ciphertext: stored.ciphertext!,
+      })
+      change(payload.value)
+      const { vaultGeneration } = vault
+      const { ciphertext } = encryptSyncJson({
+        ...at,
+        vaultGeneration,
+        payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_other' },
+      })
+      const put = await vault.put({
+        domain,
+        itemId,
+        schemaVersion,
+        vaultGeneration,
+        ciphertext,
+        deviceId: 'dev_other',
+        ifMatch: stored.etag,
+      })
+      expect(put.ok).toBe(true)
+    }
+    const settle = async () => {
+      for (const each of [a, b, a, b]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      }
+    }
+
+    // An earlier version sends the provider back without the fields it does not know.
+    await resend('optional', PROVIDER, (value) => {
+      for (const field of ['endpointsModified', 'routeId']) {
+        expect(value).toHaveProperty(field)
+        delete value[field]
+      }
+    })
+    await settle()
+
+    // Another one says in the key itself what this one has beside it, which goes unanswered too.
+    const newKey = 'key-a-000000000002'
+    await resend('secrets', PROVIDER_KEY, (value) => {
+      expect(value).not.toHaveProperty('addresses')
+      Object.assign(value, { apiKey: newKey, addresses: [url] })
+    })
+    await settle()
+    for (const { adapter, keys } of [a, b]) {
+      expect(keys()).toEqual({ openai: newKey })
+      expect(adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+    }
+
+    // On a first sync the same provider is not taken for another one either.
+    const c = await device('dev_c')
+    c.addProvider(url, newKey)
+    expect((await c.sync()).conflicts).toEqual([])
+    expect([...c.adapter.modelProviders.keys()]).toEqual(['openai'])
+  })
+
+  it.each([
+    ['asks about one provider named differently', 'key-a-000000000001', 1],
+    ['keeps two accounts of one vendor apart', 'key-b-000000000001', 2],
+  ])('%s', async (_, ownKey, count) => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const url = 'https://api.example.com/v1'
+    a.addProvider(url, 'key-a-000000000001')
+    await a.sync()
+
+    b.adapter.modelProviders.set('openai', { ...makeProvider(url), name: 'Mine' })
+    b.adapter.secretsVault = { providerKeys: { openai: ownKey } }
+    const result = await b.sync()
+    expect(b.adapter.modelProviders.size).toBe(count)
+    expect(result.conflicts.map((c) => c.itemId)).toEqual(count === 1 ? [PROVIDER] : [])
+    expect(Object.values(b.keys())).toContain(ownKey)
+  })
+
+  it('asks about a provider that shares an id when it cannot be moved', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+
+    b.addProvider('https://b.example.com/v1', 'key-b-000000000001')
+    b.adapter.failProviderMove = true
+    const result = await b.sync()
+    expect(result.conflicts.map((c) => c.itemId).sort()).toEqual([PROVIDER, PROVIDER_KEY])
+    expect(b.adapter.modelProviders.get('openai')?.endpoints.chat).toBe('https://b.example.com/v1')
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000001' })
+  })
+
+  it.each(['first', 'again'])(
+    'takes an item another device created again as "%s"',
+    async (text) => {
+      const { vault, device } = setup()
+      const a = await device('dev_a')
+      const b = await device('dev_b')
+      a.write('first')
+      await a.sync()
+      await b.sync()
+      a.adapter.commandsRoles.clear()
+      await a.sync()
+      // Local edits put B's clock far ahead of A's.
+      for (let i = 0; i < 5; i++) {
+        b.adapter.commandsRoles.set('command:other', {
+          id: 'other',
+          kind: 'command',
+          name: 'other',
+          content: `edit ${i}`,
+        })
+        await b.sync()
+      }
+      a.write(text)
+      await a.sync()
+      expect((await b.sync()).conflicts).toEqual([])
+      await b.sync()
+      expect(b.read()).toBe(text)
+      expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+      await a.sync()
+      expect(a.read()).toBe(text)
+    },
+  )
+
+  it('keeps a local edit and asks when the upload finds the item deleted', async () => {
+    const { vault, device } = setup()
+    const b = await device('dev_b')
+    b.write('v1')
+    await b.sync()
+    b.write('v2')
+    vault.beforePut = async () => void (await vault.remove('commands-roles', COMMAND))
+    const result = await b.sync()
+    expect(result.conflicts).toHaveLength(1)
+    expect(result.conflicts[0]).toMatchObject({
+      localValue: { content: 'v2' },
+      remoteValue: null,
+      remoteChecksum: 'deleted',
+    })
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(true)
+    expect(b.read()).toBe('v2')
+
+    await b.sync()
+    expect(await b.manager.listConflicts()).toHaveLength(1)
+    await b.manager.resolveConflict(result.conflicts[0]!.id, 'local')
+    await b.sync()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+  })
+
+  it('deletes an unchanged item when the upload finds it deleted', async () => {
+    const { vault, device } = setup()
+    const b = await device('dev_b')
+    b.write('v1')
+    await b.sync()
+    // An edit that never reached the cloud and was undone leaves an unchanged item to upload.
+    b.write('v2')
+    vault.beforePut = async () => {
+      throw new Error('offline')
+    }
+    expect((await b.manager.sync()).status).toBe('error')
+    b.write('v1')
+    vault.beforePut = async () => void (await vault.remove('commands-roles', COMMAND))
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    expect(result.backupCreated).not.toBeNull()
+    expect(b.read()).toBeUndefined()
+    await b.sync()
+    expect(b.read()).toBeUndefined()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(true)
+  })
+
+  it('uploads an item created again after its deletion was applied here', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('v1')
+    await a.sync()
+    await b.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    await b.sync()
+    expect(b.read()).toBeUndefined()
+
+    b.write('again')
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    expect(result.pushed).toBe(1)
+    expect(b.read()).toBe('again')
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
   })
 })

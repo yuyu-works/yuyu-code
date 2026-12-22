@@ -63,12 +63,24 @@
     "subagents_other": "{{count}} 个子智能体",
     "commands_other": "{{count}} 条命令",
     "monitors_other": "{{count}} 个监控任务",
+    "workflows_other": "{{count}} 个工作流",
     "scheduled_other": "{{count}} 个定时任务",
     "timerLeft": "定时器（剩余 {{left}}）",
     "cronExpr": "定时任务（{{cron}}）",
     "listSeparator": "、",
     "both": "{{subagents}}和 {{commands}}",
-    "openBoard": "查看看板"
+    "openBoard": "查看看板",
+    "openInBoard": "在看板中查看 {{title}}",
+    "longest": "最久",
+    "longRunning": "已运行较久",
+    "kind": {
+      "subagent": "子智能体",
+      "command": "命令",
+      "workflow": "工作流",
+      "monitor": "监控",
+      "timer": "定时器",
+      "cron": "定时任务"
+    }
   },
   "tool": {
     "verb": {
@@ -90,7 +102,10 @@
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
     "mcp": "{{server}}：{{tool}}",
-    "hookFailed": "Hook 失败"
+    "hookFailed": "Hook 失败",
+    "hookName": "{{event}} Hook",
+    "hookNameMatcher": "{{event}} Hook（{{matcher}}）",
+    "hookOrigin": "这个 Hook 来自智能体自己的设置，不是 Kettu 的。"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",
@@ -381,7 +396,7 @@
       "timeout": "没有及时回答",
       "revoked": "本次会话已允许，后来撤回"
     },
-    "where": "点按、输入和截图，截图会交给这个智能体的模型 API"
+    "where": "点按、输入和截图，截图会交给这个智能体的模型服务商"
   },
   "terminalAccess": {
     "decision": {
@@ -471,10 +486,22 @@
       "timeout": "未回答"
     },
     "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。",
+    "instructions": {
+      "where": "{{files}} 没有加载。信任这个文件夹后，这里的新会话会自动加载它的指令；在那之前这个会话照常工作，不用这些指令。",
+      "trust": "信任文件夹",
+      "skip": "不信任",
+      "answer": {
+        "use": "已信任文件夹",
+        "skip": "未信任，项目指令没有加载",
+        "timeout": "未回答，项目指令没有加载；会话下次启动时会再问"
+      }
+    },
     "skippedBanner": {
       "messageSettings": "此项目的自定义配置曾被跳过，项目级 Skill 与规则未加载",
       "messageMcp": "此项目的 MCP 配置曾被跳过，项目级 MCP 服务器未加载",
       "messageBoth": "此项目的自定义配置曾被跳过，项目级 Skill 与 MCP 未加载",
+      "messageInstructions": "项目指令没有加载，因为这个文件夹未被信任",
+      "messageInstructionsMcp": "项目指令和 MCP 服务器没有加载，因为此前在这个文件夹选择了跳过",
       "filesTooltip": "{{message}}（{{files}}）",
       "allowReload": "允许并重新加载",
       "reloading": "正在加载…",
@@ -868,6 +895,7 @@
       "elicitationBare": "在等回答",
       "open": "打开「{{title}}」"
     },
+    "workStall_other": "还在运行，但已 {{count}} 分钟没有动静",
     "resumed": {
       "cut": "电脑断开过，Kettu 让它从断开的地方接着做",
       "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
@@ -1210,18 +1238,7 @@
     "removedWithAttachments_other": "含 {{count}} 个附件 · {{seconds}} 秒内撤销可原位恢复",
     "undo": "撤销",
     "comments_other": "{{count}} 条评论 · {{text}}",
-    "more_other": "还有 {{count}} 条",
-    "header_other": "排队 {{count}} 条",
-    "headerNote": "这一轮结束后从上往下依次发出",
-    "headerPaused": "已暂停，点继续后从上往下依次发出",
-    "next": "下一条",
-    "hide": "收起",
-    "removeAll": "全部移除",
-    "removeAllAsk_other": "移除全部 {{count}} 条排队的消息？",
-    "removeAllNote": "移除后不能恢复",
-    "above_other": "上面还有 {{count}} 条",
-    "below_other": "下面还有 {{count}} 条",
-    "commentsTag_other": "{{count}} 条评论"
+    "count_other": "{{count}} 条排队"
   },
   "interSessionQueue": {
     "label": "等待执行的任务：{{count}} 项",
@@ -1251,7 +1268,11 @@
   "failed": {
     "reportProblem": "报告问题",
     "install": "安装…",
-    "installing": "正在安装…"
+    "installing": "正在安装…",
+    "accessStale": "Kettu 的 macOS 文件访问权限已失效，重启 Kettu 即可恢复。",
+    "restartKettu": "重启 Kettu",
+    "accessMissing": "macOS 阻止了对此位置的访问。请为 Kettu 开启“完全磁盘访问权限”，然后重试。",
+    "openPrivacySettings": "打开隐私设置"
   },
   "pending": {
     "back": "返回",
@@ -1419,6 +1440,7 @@
       "attachScopeNotice": "仅当前会话临时授权附加，不修改左侧项目配置。",
       "up": "上一级",
       "location": "位置",
+      "editPath": "编辑路径",
       "list": "{{folder}} 里的文件夹",
       "folders": "文件夹",
       "goIn": "进入",
@@ -1545,7 +1567,7 @@
       "about": {
         "claude-code": "Anthropic 出品，用 Claude 订阅或 API key 登录。",
         "codex": "OpenAI 出品，用 ChatGPT 或 API key 登录。",
-        "opencode": "开源，可以接任意模型 API。",
+        "opencode": "开源，可以接任意模型服务商。",
         "pi": "小巧、可扩展的终端智能体。"
       },
       "found": "已在这台电脑上找到",
@@ -1642,14 +1664,9 @@
       "aiPrefParallel": "允许并行与跨主机",
       "libraryGroup": "我的工作流",
       "libraryMeta": "我的工作流 · {{count}} 步",
-      "marketGroup": "市场工作流模板",
-      "marketGroupHint": "选中即预览蓝图",
-      "marketAutoAddMeta": "市场 · {{handle}} · 启动时自动添加",
-      "marketSignedOut": "登录 Kettu 账号即可直接浏览和选用市场模板。",
-      "marketEmpty": "暂无更多匹配的市场工作流模板。",
-      "pickerSearch": "搜索我的工作流或市场模板…",
+      "pickerSearch": "搜索已批准的工作流",
       "pickerFooter": "选中后直接在主屏预览完整执行蓝图",
-      "browseMarketplace": "全部市场 →",
+      "browseMarketplace": "去市场找",
       "editSchema": "编排",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
@@ -1657,7 +1674,7 @@
       "autoNode": "自动选模型",
       "nodeClickHint": "点击任意智能体节点可单独指定该步模型或跨主机目标",
       "toolsLabel": "所需工具",
-      "needsApprovalHint": "该工作流尚未批准或已改动，批准后即可直接启动。",
+      "needsApprovalHint": "这个工作流还没批准，或者有新版本等你批准。去它的页面看过流程再批准。",
       "approveNow": "批准并启用",
       "approvedToast": "已批准「{{name}}」",
       "stepStrategyLabel": "节点「{{step}}」模型：",
@@ -1671,8 +1688,6 @@
       "executionSettingsHint": "本次运行的可选高级设置，默认配置即可直接执行。",
       "autoTrayLabel": "Auto",
       "autoTrayHint": "每步自动挑选最合适的模型，点击可调整执行策略。",
-      "autoApproveNotice": "点击开始将自动批准并执行",
-      "autoInstallNotice": "点击开始将自动安装并执行",
       "aiPlanTitle": "原地规划你的工作流",
       "aiPlanInputPlaceholder": "描述你想要的流程步骤（如：先收集需求输入、再协作设计、前后端并行开发、最后人工审阅）…",
       "aiPlanButton": "生成流程图",
@@ -1689,7 +1704,8 @@
         "input": "输入",
         "collab": "协作",
         "review": "审阅"
-      }
+      },
+      "approveOnPage": "去批准"
     }
   },
   "signIn": {
@@ -1789,6 +1805,7 @@
       "titleCrash": "Kettu 异常退出时已中断",
       "note": "确认进度后再继续执行",
       "noteWaiting": "退出前在等你确认或输入",
+      "noteScheduled": "循环或定时任务已暂停，继续后恢复",
       "continue": "继续执行",
       "continuing": "正在继续…",
       "dismiss": "忽略"
@@ -1860,6 +1877,8 @@
       "working": "处理中"
     },
     "modelWait": {
+      "preparing": "正在准备下一步",
+      "silentFor": "已 <time/>没有新输出",
       "retrying": "正在重试 · 第 {{attempt}} 次",
       "retryingOf": "正在重试 {{attempt}}/{{max}}",
       "waitedPrefix": "已等待 ",
@@ -1937,13 +1956,34 @@
       "labelWith": "跳到最新，{{state}}",
       "tooltipWith": "{{state}} · 跳到最新",
       "failed": "出错停止"
-    }
+    },
+    "openWorkflow": "打开工作流页",
+    "undoWorkflow": "撤销",
+    "workflowRemoved": "已从库里删掉。"
   },
   "routine": {
     "link": "打开定时任务 {{name}}",
     "sent": "由 {{name}} 发送 · 立即运行",
     "due": "由 {{name}} 发送 · {{when}} 到期",
     "catchUp": "由 {{name}} 发送 · 补运行 {{when}}"
+  },
+  "threadRef": {
+    "copyId": "复制 ID",
+    "copied": "已复制 ID",
+    "copiedLink": "已复制链接",
+    "archived": "已归档",
+    "offline": "电脑离线",
+    "gone": "当前列表里没有它，可能已归档或删除。",
+    "state": {
+      "waiting": "等你处理",
+      "queued": "排队中",
+      "running": "运行中",
+      "background": "后台还在运行",
+      "interrupted": "因重启中断",
+      "failed": "失败",
+      "done": "已完成",
+      "idle": "空闲"
+    }
   },
   "link": {
     "title": "打开链接？",
@@ -2004,6 +2044,7 @@
     "copyMarkdown": "复制为 Markdown",
     "downloadCsv": "下载 CSV",
     "expandTable": "放大查看表格",
+    "foldedColumns": "已折叠到每行下方",
     "tableDialogTitle": "表格",
     "filterTable": "筛选行内容…",
     "tableFilteredCount": "{{shown}} / {{total}}",
@@ -2234,6 +2275,7 @@
       "app": "使用应用",
       "projectMcp": "启动 MCP 服务器",
       "projectSettings": "用这个项目自己的设置",
+      "projectInstructions": "加载这个文件夹的指令",
       "projectHooks": "运行这个项目设为自动执行的命令",
       "projectEnv": "使用这个项目设置的环境变量",
       "projectHooksEnv": "运行这个项目设为自动执行的命令，并使用它设置的环境变量"
@@ -2378,7 +2420,7 @@
       "modeAll": "全部已允许模型",
       "modePool": "限定候选模型",
       "modePoolCount": "已限定（{{count}}）",
-      "allHint": "Auto 可从「设置 › 智能体」中已允许的智能体及其任意模型中自动选择。",
+      "allHint": "Auto 可从「设置 › 工作流」中已允许的智能体及其任意模型中自动选择。",
       "removeCandidate": "移除 {{agent}} · {{model}}",
       "emptyWarning": "尚未选择任何候选模型。Auto 步骤将暂停并提示调整，不会静默回退到不限范围。",
       "noneUsableWarning": "当前候选池中没有可用模型。请在设置中启用智能体 / 打开 Auto 许可，或调整本次候选池。",
@@ -2564,6 +2606,7 @@
           "document": "要交的文档是在这一步里写的",
           "deliverables": "交出的文件都在",
           "committed": "改动都已提交",
+          "allowed_paths": "改动都在允许的路径内",
           "merged": "合并已提交",
           "picks": "选择都成立"
         },
@@ -2609,6 +2652,20 @@
     }
   },
   "marketPublish": {
+    "auto": {
+      "note": "完全访问，没有等你确认",
+      "handle": "作者名定为 @{{handle}}（以后不能改）",
+      "item": "打开条目",
+      "page": "打开发布页",
+      "published": "打开「发布」"
+    },
+    "ready": {
+      "title": "填好了，去看一下",
+      "version": "{{name}} {{version}} 填好了，去看一下",
+      "text": "智能体把条目填好了。打开发布页，看看别人会看到什么，想改的就地改，在那里发布。",
+      "old": "这张卡片来自旧版 Kettu，请到「市场 › 发布」里找它。",
+      "look": "去看一下"
+    },
     "kind": {
       "skill": "Skill",
       "plugin": "插件",
@@ -2619,6 +2676,7 @@
       "avatar-pack": "Bot 头像包"
     },
     "visibility": {
+      "link": "有链接的人",
       "public": "所有人",
       "private": "只有我",
       "unlisted": "已下架"
@@ -2834,7 +2892,7 @@
       "keys": "{{send}} 问 · Esc 回到对话",
       "runningQueue": "{{queue}} 排队 · Esc 回到对话",
       "runningSteer": "{{queue}} 排队 · {{steer}} 引导",
-      "close": "{{keys}} 收起"
+      "close": "{{keys}} 聚焦侧聊，已聚焦时收起"
     },
     "queue": {
       "label": "排队中的侧聊问题：{{count}} 条",
@@ -2850,6 +2908,7 @@
     "send": "问",
     "quoted": "引用的段落",
     "removeQuote": "去掉引用",
+    "quoteTooLong": "两段引用合起来超过 {{max}} 个字符，请先去掉草稿里的引用。",
     "images": {
       "add": "添加图片",
       "list": "已添加的图片",
@@ -3286,7 +3345,12 @@
       "settledAbortedCanary": "试跑后已中止全量执行",
       "settledDenied": "已取消 SSH 命令执行",
       "settledTimeout": "SSH 命令审批已超时",
-      "settledCancelled": "SSH 命令执行已中断"
+      "settledCancelled": "SSH 命令执行已中断",
+      "rowOk_other": "{{count}} 台全部成功",
+      "rowPartial": "成功 {{succeeded}} 台，失败 {{failed}} 台",
+      "rowSkipped": "成功 {{succeeded}} 台，失败 {{failed}} 台，跳过 {{skipped}} 台",
+      "ran_other": "在 {{servers}}上执行了 {{count}} 条 SSH 命令",
+      "servers_other": "{{count}} 台服务器"
     },
     "canary": {
       "cardLabel": "SSH 试跑结果确认",

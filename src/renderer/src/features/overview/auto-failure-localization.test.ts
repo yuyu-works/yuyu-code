@@ -81,6 +81,8 @@ vi.mock('@renderer/lib/platform', () => ({
   isMod: () => false,
   hostPlatform: () => 'darwin',
   formatShortcut: (shortcut: string) => shortcut,
+  TITLE_ROW: 44,
+  hasCaptionButtons: false,
 }))
 vi.mock('@renderer/components/refresh', () => ({
   useRefresh: () => ({
@@ -89,7 +91,10 @@ vi.mock('@renderer/components/refresh', () => ({
     setBusy: () => {},
   }),
 }))
-vi.mock('@renderer/features/shell/corner', () => ({ useCornered: () => false }))
+vi.mock('@renderer/features/shell/corner', () => ({
+  useCaptioned: () => false,
+  useCornered: () => false,
+}))
 vi.mock('@renderer/features/session/markdown', () => ({ Markdown: () => null }))
 vi.mock('@renderer/features/session/turn-dots', () => ({ TurnDots: () => null }))
 vi.mock('@renderer/lib/use-now', () => ({ useNow: () => 1_700_000_000_000 }))

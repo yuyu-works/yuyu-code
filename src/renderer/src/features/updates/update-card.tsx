@@ -494,7 +494,7 @@ function AppCard({
         notice.kind === 'ready' && notice.waiting ? (
           <RestartWaitNote>{text.note}</RestartWaitNote>
         ) : (
-          text.note
+          <span title={text.note}>{text.note}</span>
         )
       }
       action={<AppAction notice={notice} />}

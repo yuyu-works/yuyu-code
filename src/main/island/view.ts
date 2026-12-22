@@ -3,12 +3,13 @@
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
 import { basename, isAbsolute, relative } from 'node:path'
-import type {
-  AgentOptions,
-  AgentStatus,
-  PlanProgress,
-  SessionActivity,
-  SessionSummary,
+import {
+  showsFailure,
+  type AgentOptions,
+  type AgentStatus,
+  type PlanProgress,
+  type SessionActivity,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
@@ -27,7 +28,7 @@ import {
   sessionModel,
 } from '@shared/session-groups'
 import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
+import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
@@ -529,7 +530,11 @@ function runningLine(summary: SessionSummary): string {
   if (summary.phase === 'waiting_model') {
     return summary.modelWait?.attempt !== undefined
       ? islandT('line.retryingModel', { attempt: summary.modelWait.attempt })
-      : islandT('line.waitingModel')
+      : islandT(
+          modelWaitKind(summary.modelWait) === 'preparing'
+            ? 'line.preparingNext'
+            : 'line.waitingModel',
+        )
   }
   if (summary.activity) return activityLine(summary.activity, summary.projectPath)
   if (phase === 'think') return islandT('line.thinking')
@@ -590,7 +595,7 @@ function buildRow(
         ? 'starting'
         : summary.status === 'auth_required'
           ? 'sign_in'
-          : summary.attention === 'error' || summary.status === 'failed'
+          : showsFailure(summary)
             ? 'failed'
             : limit
               ? 'limited'

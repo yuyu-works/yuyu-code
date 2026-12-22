@@ -11,6 +11,7 @@ import {
   type DriveMessage,
   type PageBox,
   type PageKey,
+  type PageScrollReport,
   type PageSelection,
   type SelectMessage,
 } from '@shared/artifact-runtime/page-messages'
@@ -33,6 +34,7 @@ export type PickExtra = Pick<
 >
 type PickListener = (selection: PageSelection | null, extra: PickExtra) => void
 type KeyListener = (key: PageKey) => void
+type ScrollListener = (report: PageScrollReport) => void
 type DocListener = (report: DocReport) => void
 type DeckListener = (report: DeckReport) => void
 type BookListener = (report: BookReport) => void
@@ -54,6 +56,7 @@ const channels = new Map<
     origin: string
     listener: PickListener
     key: () => KeyListener | null
+    scroll: () => ScrollListener | null
     doc: () => DocListener | null
     deck: () => DeckListener | null
     book: () => BookListener | null
@@ -65,6 +68,7 @@ function deliver(origin: string, message: SelectMessage): void {
   const entry = channels.get(message.channel)
   if (!entry || entry.origin !== origin) return
   if (message.key) entry.key()?.(message.key)
+  else if (message.scroll) entry.scroll()?.(message.scroll)
   else if (message.doc) entry.doc()?.(message.doc)
   else if (message.deck) entry.deck()?.(message.deck)
   else if (message.book) entry.book()?.(message.book)
@@ -103,6 +107,7 @@ type Sticky =
   | 'select-source'
   | 'select-anchor'
   | 'select-keys'
+  | 'select-scroll-track'
   | 'select-doc'
   | 'select-deck'
   | 'select-book'
@@ -129,6 +134,7 @@ export class FrameLink {
   private anchorSecond = 0
   private anchorUpdates = 0
   private onKey: KeyListener | null = null
+  private onScroll: ScrollListener | null = null
   private onDoc: DocListener | null = null
   private onDeck: DeckListener | null = null
   private onBook: BookListener | null = null
@@ -297,6 +303,7 @@ export class FrameLink {
       origin: this.origin,
       listener: this.listener,
       key: () => this.onKey,
+      scroll: () => this.onScroll,
       doc: () => this.onDoc,
       deck: () => this.onDeck,
       book: () => this.onBook,
@@ -337,6 +344,21 @@ export class FrameLink {
     }
   }
 
+  /** Takes the page's document scroll reports, until null, as `select-scroll-track` asks it to. */
+  scrolls(listener: ScrollListener | null): void {
+    if (listener === this.onScroll) return
+    const was = this.onScroll !== null
+    this.onScroll = listener
+    if (was !== (listener !== null)) {
+      this.post({
+        v: RUNTIME_VERSION,
+        kind: 'select-scroll-track',
+        on: listener !== null,
+        channel: this.channel,
+      })
+    }
+  }
+
   /** Takes what a document viewer reports, until null. */
   docs(listener: DocListener | null): void {
     this.onDoc = listener
@@ -359,6 +381,7 @@ export class FrameLink {
       message.kind === 'select-source' ||
       message.kind === 'select-anchor' ||
       message.kind === 'select-keys' ||
+      message.kind === 'select-scroll-track' ||
       message.kind === 'select-doc' ||
       message.kind === 'select-deck' ||
       message.kind === 'select-book' ||
@@ -422,7 +445,10 @@ export class FrameLink {
       const parsed = parsePageMessage(event.data)
       if (!parsed) return
       if (parsed.kind === 'select') {
-        const allowed = parsed.message.anchor !== undefined ? this.allowAnchor() : this.allowPick()
+        const allowed =
+          parsed.message.anchor !== undefined || parsed.message.scroll !== undefined
+            ? this.allowAnchor()
+            : this.allowPick()
         if (parsed.message.channel !== this.channel || !allowed) return
         deliver(this.origin, parsed.message)
         return

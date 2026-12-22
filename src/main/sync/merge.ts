@@ -4,8 +4,8 @@
 // - a snapshot of this computer is written before incoming changes are applied.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir, readFile, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import {
   SYNC_DELETION_BACKUP_TTL_MS,
   SYNC_MAX_ALL_BACKUPS,
@@ -16,11 +16,12 @@ import {
   type SyncConflictCopy,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
-import { readJsonFile } from '../json-file'
+import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import { writeForSync } from './synced-files'
 
 const BACKUP_FILE_MODE = 0o600
 const BACKUP_INDEX_VERSION = 1
+const SNAPSHOT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 /** 对任意 JSON 可序列化值生成确定性的规范化字符串（键按字典序稳定排序），用于校验和比对。 */
 export function canonicalJson(value: unknown): string {
@@ -39,6 +40,35 @@ export function canonicalJson(value: unknown): string {
 /** 计算任意同步条目载荷的 SHA-256 十六进制内容校验和。 */
 export function computeSyncChecksum(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
+}
+
+/** Fields that earlier versions drop from an item before they send it back. */
+const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  model_provider: ['endpointsModified', 'routeId', 'modelsPicked'],
+  provider_key: ['addresses'],
+}
+
+function splitLaterFields(value: unknown): { rest: unknown; later: Record<string, unknown> } {
+  if (typeof value !== 'object' || value === null) return { rest: value, later: {} }
+  const names = LATER_FIELDS[(value as { kind?: string }).kind ?? '']
+  if (!names?.some((name) => name in value)) return { rest: value, later: {} }
+  const isLater = ([name]: [string, unknown]): boolean => names.includes(name)
+  const fields = Object.entries(value)
+  return {
+    rest: Object.fromEntries(fields.filter((field) => !isLater(field))),
+    later: Object.fromEntries(fields.filter(isLater)),
+  }
+}
+
+/** The item as an earlier version keeps it, so what it only left out is no change of the user's. */
+export function withoutLaterFields(value: unknown): unknown {
+  return splitLaterFields(value).rest
+}
+
+/** Whether two versions of an item say different things in the fields above. */
+export function hasOtherLaterFields(a: unknown, b: unknown): boolean {
+  const [mine, theirs] = [a, b].map((value) => computeSyncChecksum(splitLaterFields(value).later))
+  return mine !== theirs
 }
 
 /** 单个标量偏好字段的 LWW 版本记录。 */
@@ -345,6 +375,20 @@ export function mergeCollectionItem<T = unknown>(
     }
   }
 
+  // They differ only in what an earlier version leaves out: nothing for the user to choose between.
+  if (
+    l.value !== null &&
+    r.value !== null &&
+    computeSyncChecksum(withoutLaterFields(l.value)) ===
+      computeSyncChecksum(withoutLaterFields(r.value))
+  ) {
+    return {
+      winner: 'remote',
+      record: { ...structuredClone(r), baseChecksum: r.checksum },
+      conflict: null,
+    }
+  }
+
   // 双方均并发修改且内容不同：保留本地现状，同时完整产出冲突记录（双副本不丢数据）
   const conflict: SyncConflictCopy = {
     id: `conflict_${randomUUID()}`,
@@ -399,6 +443,44 @@ export interface StoredBackupPayload<TState = unknown> {
   state: TState
 }
 
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+function unreadable(path: string, error: unknown): SyncBackendError {
+  const message = `${basename(path)} could not be read: ${syncErrorKind(error)}`
+  return new SyncBackendError('write_failed', message)
+}
+
+/** A file's content, or null for one that is missing or damaged. */
+async function readStored(path: string): Promise<unknown> {
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (error) {
+    if (isMissing(error)) return null
+    throw unreadable(path, error)
+  }
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return null
+  }
+}
+
+function snapshotOf(value: unknown): SyncBackupSnapshot | null {
+  const item = value as Partial<SyncBackupSnapshot> | null | undefined
+  const isSnapshot =
+    typeof item?.id === 'string' &&
+    SNAPSHOT_ID_RE.test(item.id) &&
+    typeof item.createdAt === 'number' &&
+    typeof item.reason === 'string' &&
+    Array.isArray(item.domains) &&
+    typeof item.itemCount === 'number' &&
+    typeof item.sizeBytes === 'number'
+  return isSnapshot ? (item as SyncBackupSnapshot) : null
+}
+
 /**
  * 本地落盘前增量快照与一键回滚存储：
  * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）。
@@ -414,20 +496,41 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
   }
 
   private snapshotPath(snapshotId: string): string {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(snapshotId)) {
+    if (!SNAPSHOT_ID_RE.test(snapshotId)) {
       throw new Error(`Invalid backup snapshot id: ${snapshotId}`)
     }
     return join(this.backupDir, `${snapshotId}.json`)
   }
 
   private async readIndex(): Promise<SyncBackupSnapshot[]> {
-    const read = await readJsonFile(this.indexPath)
-    if (read.kind !== 'ok') return []
-    const raw = read.value as Partial<BackupIndexFile> | null
-    if (!raw || raw.version !== BACKUP_INDEX_VERSION || !Array.isArray(raw.snapshots)) {
-      return []
+    const raw = (await readStored(this.indexPath)) as Partial<BackupIndexFile> | null
+    const version: unknown = raw?.version
+    if (typeof version === 'number' && version > BACKUP_INDEX_VERSION) {
+      throw unreadable(this.indexPath, { code: 'later_version' })
     }
-    return raw.snapshots
+    if (version !== BACKUP_INDEX_VERSION || !Array.isArray(raw?.snapshots)) {
+      return this.findSnapshots()
+    }
+    const snapshots = raw.snapshots.map(snapshotOf).filter((item) => item !== null)
+    return snapshots.length === raw.snapshots.length ? snapshots : this.findSnapshots()
+  }
+
+  /** The snapshots there are, latest first, when their list is missing or damaged. */
+  private async findSnapshots(): Promise<SyncBackupSnapshot[]> {
+    const entries = await readdir(this.backupDir, { withFileTypes: true }).catch(
+      (error: unknown) => {
+        if (isMissing(error)) return []
+        throw unreadable(this.backupDir, error)
+      },
+    )
+    const found: SyncBackupSnapshot[] = []
+    for (const entry of entries) {
+      const [id = '', ...ending] = entry.name.split('.')
+      if (!entry.isFile() || ending.join('.') !== 'json' || !SNAPSHOT_ID_RE.test(id)) continue
+      const snapshot = snapshotOf((await this.readBackup(id))?.snapshot)
+      if (snapshot) found.push(snapshot)
+    }
+    return found.sort((a, b) => b.createdAt - a.createdAt)
   }
 
   private async writeIndex(snapshots: SyncBackupSnapshot[]): Promise<void> {
@@ -445,6 +548,8 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     now?: number
     hasDeletions?: boolean
   }): Promise<SyncBackupSnapshot> {
+    // Read first: a list that cannot be told must not be replaced by one of this snapshot alone.
+    const existing = await this.readIndex()
     const createdAt = params.now ?? Date.now()
     const id = `snap_${createdAt}_${randomUUID().slice(0, 8)}`
     const bodyWithoutSize: StoredBackupPayload<TState> = {
@@ -471,7 +576,6 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
       BACKUP_FILE_MODE,
     )
 
-    const existing = await this.readIndex()
     const updated = [snapshot, ...existing.filter((item) => item.id !== id)]
     const kept = updated
       .filter(
@@ -482,7 +586,12 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
       .slice(0, SYNC_MAX_ALL_BACKUPS)
     const evicted = updated.filter((item) => !kept.includes(item))
 
-    await this.writeIndex(kept)
+    try {
+      await this.writeIndex(kept)
+    } catch (error) {
+      await rm(this.snapshotPath(id), { force: true }).catch(() => undefined)
+      throw error
+    }
     for (const old of evicted) {
       await rm(this.snapshotPath(old.id), { force: true }).catch(() => undefined)
     }
@@ -496,11 +605,9 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
 
   /** 读取指定快照中保存的完整本地状态。 */
   async readBackup(snapshotId: string): Promise<StoredBackupPayload<TState> | null> {
-    const read = await readJsonFile(this.snapshotPath(snapshotId))
-    if (read.kind !== 'ok') return null
-    const parsed = read.value as StoredBackupPayload<TState> | null
-    if (!parsed || !parsed.snapshot || parsed.snapshot.id !== snapshotId) return null
-    return parsed
+    const stored = await readStored(this.snapshotPath(snapshotId))
+    const parsed = stored as StoredBackupPayload<TState> | null
+    return parsed?.snapshot?.id === snapshotId ? parsed : null
   }
 
   /**
