@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import enYuyu from '@shared/locales/en/yuyu.json'
-import zhYuyu from '@shared/locales/zh-CN/yuyu.json'
+import enYuyu from '../locales/en/yuyu.json'
+import zhYuyu from '../locales/zh-CN/yuyu.json'
 import {
   buildConfirmedGroups,
   isYcrsShareInput,
   recoveryAnswersMatch,
   sasGroupsComplete,
   teamSwitcherStatusKind,
-} from './team-ui-model'
-import type { PreparedRecoveryCode } from '@shared/teams'
+} from './ui-model'
+import type { PreparedRecoveryCode } from './types'
 
 function flattenKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const out: string[] = []

@@ -23,7 +23,7 @@ import {
   receive,
   type State,
 } from '@shared/team-crypto/chain'
-import { parseCommit, type Commit } from '@shared/team-crypto/commit'
+import { parseCommit } from '@shared/team-crypto/commit'
 import { openEnvelope, sealEnvelope } from '@shared/team-crypto/envelope'
 import {
   confirmCode,
@@ -143,7 +143,6 @@ import { canProtectSecrets } from '../secret-storage'
 import {
   TeamHttpClient,
   type TeamHttpError,
-  type WireCommitRecord,
   type WireObjectRecord,
   type WireRekeyTask,
   type WireTeamSummary,
