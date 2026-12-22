@@ -221,7 +221,7 @@ enum LiveActivityPicker {
         if showDetails {
           fields["agentId"] = .string(latest.agentId)
           fields["title"] = .string(latest.shownTitle)
-          if let err = latest.lastTurn?.error, !err.isEmpty {
+          if let err = latest.lastTurn?.shownError, !err.isEmpty {
             fields["body"] = .string(err)
           }
           if let code = latest.lastTurn?.exitCode {

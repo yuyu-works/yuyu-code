@@ -31,7 +31,13 @@ public struct HostMessage: Codable, Hashable, Sendable {
 
   /// The message in the shown language. Nil for one this version does not know, or that lacks
   /// something to fill it in with: the computer's own words are shown then.
-  public var text: String? {
+  public var text: String? { text(depth: 0) }
+
+  /// A message may fill in another. Computers nest them far less deep, so one that goes on has no text.
+  private static let maxDepth = 12
+
+  private func text(depth: Int) -> String? {
+    guard depth <= Self.maxDepth else { return nil }
     var params = params
     if key == "session.busy", let status = params["status"]?.stringValue {
       params["status"] = HostMessage("session.status.\(status)").text.map(JSONValue.string)
@@ -39,14 +45,17 @@ public struct HostMessage: Codable, Hashable, Sendable {
     if key == "permission.setMode", let mode = params["mode"]?.stringValue {
       params["mode"] = HostMessage("claude.mode.\(mode).name").text.map(JSONValue.string)
     }
-    // A pause names its plan window by id, and says when that resets in milliseconds.
-    if key.hasPrefix("routines.paused") {
-      if let window = params["limit"]?.stringValue {
-        params["limit"] = .string(Self.windowName(window, label: params["label"]?.stringValue ?? window))
-      }
-      if let at = params["time"]?.numberValue { params["time"] = .string(Self.resetTime(at)) }
+    // A pause names its plan window by id, and it and a limit notice say when that resets in
+    // milliseconds.
+    let isPause = key.hasPrefix("routines.paused")
+    if isPause, let window = params["limit"]?.stringValue {
+      params["limit"] = .string(Self.windowName(window, label: params["label"]?.stringValue ?? window))
     }
-    return Self.words(key, count: params["count"]?.numberValue).flatMap { Self.fill($0, with: params) }
+    if isPause || key == "planLimitNotice.resetTime", let at = params["time"]?.numberValue {
+      params["time"] = .string(Self.resetTime(at))
+    }
+    return Self.words(key, count: params["count"]?.numberValue)
+      .flatMap { Self.fill($0, with: params, depth: depth) }
   }
 
   /// Written by tools/yuyu/host-messages.mjs from the desktop's text: the words by language, by key.
@@ -64,7 +73,7 @@ public struct HostMessage: Codable, Hashable, Sendable {
       ?? table["\(key)_other"]?[language]
   }
 
-  private static func fill(_ words: String, with params: JSONObject) -> String? {
+  private static func fill(_ words: String, with params: JSONObject, depth: Int) -> String? {
     var text = ""
     var rest = words[...]
     while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
@@ -76,6 +85,9 @@ public struct HostMessage: Codable, Hashable, Sendable {
       case .int(let count) where name == "count": value = count.formatted(.number.locale(ShownLanguage.locale))
       case .int(let number): value = String(number)
       case .double(let number): value = String(number)
+      case .object:
+        guard let given = HostMessage(json: params[name])?.text(depth: depth + 1) else { return nil }
+        value = given
       default: return nil
       }
       text += "\(rest[..<open.lowerBound])\(value)"
@@ -160,10 +172,38 @@ extension NoticeEntry {
   }
 }
 
+extension ConfigOption {
+  /// `valueName` in the shown language where Kettu named the value, such as a permission mode.
+  public var shownValueName: String { activeChoice?.nameTemplate?.text ?? valueName }
+}
+
+extension ConfigOption.Choice {
+  public var shownName: String { nameTemplate?.text ?? name }
+  public var shownDescription: String? { descriptionTemplate?.text ?? description }
+}
+
+extension LastTurn {
+  /// Why the turn failed, in the shown language where Kettu wrote it.
+  public var shownError: String? { errorTemplate?.text ?? error }
+}
+
+extension BotRequest {
+  /// How the work stands. Kettu alone says that it waits for its computer, so that is worded here.
+  public var shownSummary: String? {
+    guard status == .waitingHost, !targetHostName.isEmpty else { return summary }
+    return HostMessage("bot.work.waitsForHost", ["host": .string(targetHostName)]).text ?? summary
+  }
+}
+
+extension BotWorkRequestEntry {
+  public var shownToolTitle: String { toolTitleTemplate?.text ?? YuyuBrand.toolTitle(toolTitle) }
+}
+
 extension PendingPermission.Option {
   /// The option's whole name in the shown language, with what it remembers where the computer says
   /// so: "Always allow `pnpm test` in this project". Else the computer's or the agent's own.
   public var shownName: String {
+    let name = nameTemplate?.text ?? name
     guard var label = HostMessage(json: ruleMeta?["label"]) else {
       // An older computer says what it remembers in its own words alone.
       return id == "allow_always" ? name : PermissionOptionCopy.title(optionId: id, note: note == true) ?? name

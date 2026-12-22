@@ -864,7 +864,7 @@ struct BotWorkRequestCard: View {
           .font(Typography.icon(15))
           .foregroundStyle(entry.waits ? Palette.att : Palette.ink3)
         VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : YuyuBrand.toolTitle(entry.toolTitle))
+          Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
@@ -1118,7 +1118,7 @@ struct BotWorkReadOnlyPermissionCard: View {
               .foregroundStyle(Palette.ink)
           }
           if !tool.title.isEmpty {
-            Text(verbatim: YuyuBrand.toolTitle(tool.title))
+            Text(verbatim: tool.displayTitle)
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
               .lineLimit(2)

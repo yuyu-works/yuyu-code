@@ -1383,7 +1383,7 @@ struct BotChatView: View {
               .layoutPriority(1)
               .disabled(!connected)
               .opacity(connected ? 1 : 0.38)
-              .accessibilityLabel(Text("Mode, \(modeOption.valueName)"))
+              .accessibilityLabel(Text("Mode, \(modeOption.shownValueName)"))
             }
 
             Spacer(minLength: 0)

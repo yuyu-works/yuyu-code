@@ -469,7 +469,7 @@ final class SwarmSessionModel {
       permission.elicitation == nil,
       permission.questions == nil
     {
-      let trimmedTitle = work.toolTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmedTitle = work.shownToolTitle.trimmingCharacters(in: .whitespacesAndNewlines)
       let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
       let rawDetail =
         permission.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty

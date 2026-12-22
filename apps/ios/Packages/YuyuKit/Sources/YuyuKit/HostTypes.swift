@@ -168,6 +168,8 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
+  /// What it says when Kettu wrote it, for `shownError`.
+  public var errorTemplate: HostMessage?
   public var switchAgentNoticeId: String?
   public var limit: Limit?
 }

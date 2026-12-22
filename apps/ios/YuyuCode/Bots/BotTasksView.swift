@@ -959,7 +959,7 @@ struct BotTaskDetailView: View {
               Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
                 .font(Typography.scaled(18, .semibold, relativeTo: .headline))
                 .foregroundStyle(Palette.ink)
-              if let summary = req.summary, !summary.isEmpty {
+              if let summary = req.shownSummary, !summary.isEmpty {
                 Text(verbatim: summary)
                   .font(Typography.scaled(14, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink2)

@@ -203,7 +203,7 @@ public struct InboxRequestRow: Equatable, Sendable {
         return InboxRequestRow(entryId: tool.id, kind: .other, askedAt: at, isBatchEligible: false)
       }
       if permission.questions?.isEmpty == false {
-        let text = permission.questions?.first?.question ?? tool.question ?? tool.title
+        let text = permission.questions?.first?.question ?? tool.question ?? tool.displayTitle
         return InboxRequestRow(
           entryId: tool.id, kind: .question, askedAt: at, isBatchEligible: false, questionText: text)
       }
@@ -215,7 +215,7 @@ public struct InboxRequestRow: Equatable, Sendable {
       let risk = tool.effectivePermissionRisk
       let command =
         tool.toolKind == .execute
-        ? InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.title)
+        ? InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.displayTitle)
         : nil
       return InboxRequestRow(
         entryId: tool.id, kind: .permission(risk), askedAt: at, isBatchEligible: tool.isBatchSafePermission,

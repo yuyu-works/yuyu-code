@@ -400,10 +400,12 @@ public struct ToolEntry: Codable, Hashable, Sendable {
   public var structured: JSONValue?
   /// An MCP server's request, kept once answered: what it asked, without a form's fields.
   public var elicitation: AskedElicitation?
+  /// For a title that Kettu wrote, for `displayTitle` to say.
+  public var titleTemplate: HostMessage? = nil
 }
 
 extension ToolEntry {
-  public var displayTitle: String { YuyuBrand.toolTitle(title) }
+  public var displayTitle: String { titleTemplate?.text ?? YuyuBrand.toolTitle(title) }
 
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
@@ -718,6 +720,9 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var note: Bool?
     /// What an option that is remembered covers, for `shownName` to say.
     public var ruleMeta: JSONValue?
+    /// What Kettu wrote, for `shownName` and `PermissionOptionCopy` to say.
+    public var nameTemplate: HostMessage?
+    public var descriptionTemplate: HostMessage?
 
     public init(
       id: String, name: String, kind: PermissionKind, description: String? = nil, preferred: Bool? = nil,
