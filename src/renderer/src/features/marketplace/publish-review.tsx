@@ -22,13 +22,13 @@ import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
-  HANDLE,
   LISTING_ABOUT_CHARS,
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
   lineLength,
   lineProblem,
+  publisherNameProblem,
   type ListingVisibility,
   type MarketProblem,
   type PublishResult,
@@ -456,7 +456,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 32)
-    return HANDLE.test(clean) ? clean : ''
+    return publisherNameProblem(clean) === null ? clean : ''
   })()
 
   /** Takes a check's answer: the plan, and the text of a first publish that was not changed. */
@@ -532,14 +532,14 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         : lineIssue === 'multiline'
           ? t('marketplace:publishFlow.review.lineMulti')
           : t('marketplace:publishFlow.review.lineHint')
-  const handleIssue = ask?.publisher ? !HANDLE.test(handle.trim()) : false
+  const handleIssue = ask?.publisher ? publisherNameProblem(handle.trim()) : null
   const ready =
     ask !== null &&
     problems.length === 0 &&
     !checking &&
     !nameIssue &&
     lineIssue === null &&
-    !handleIssue
+    handleIssue === null
 
   const agentId = draft ? (draft.manifest.agent ?? draft.agentId?.split('~')[0]) : undefined
   const agentLabel = harnessName(agentId)
@@ -903,12 +903,16 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                     <Field
                       label={t('session:marketPublish.publisherName')}
                       htmlFor={`${id}-handle`}
-                      hint={t('session:marketPublish.publisherHint')}
-                      invalid={handleIssue}
+                      hint={t(
+                        handleIssue === 'handleDigits'
+                          ? 'session:marketPublish.handleDigits'
+                          : 'session:marketPublish.publisherHint',
+                      )}
+                      invalid={handleIssue !== null}
                     >
                       <span
                         className="pf-input pf-input--handle"
-                        data-invalid={handleIssue || undefined}
+                        data-invalid={handleIssue !== null || undefined}
                       >
                         <span aria-hidden="true">@</span>
                         <input
@@ -918,7 +922,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                           spellCheck={false}
                           maxLength={32}
                           value={handle}
-                          aria-invalid={handleIssue}
+                          aria-invalid={handleIssue !== null}
                           onChange={(event) => {
                             const next = event.target.value.toLowerCase()
                             setHandle(next)
