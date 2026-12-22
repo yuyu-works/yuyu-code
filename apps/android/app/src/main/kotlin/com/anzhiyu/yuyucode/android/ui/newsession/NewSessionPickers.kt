@@ -782,11 +782,11 @@ internal fun NewSessionAgentSheet(
                             }
                             isNotInstalled -> {
                                 YuyuButton(
-                                    text = YuyuStrings.t("Install"),
+                                    text = if (status.canReinstall) YuyuStrings.t("Reinstall") else YuyuStrings.t("Install"),
                                     style = YuyuButtonStyle.Subtle,
                                     compact = true,
                                     onClick = {
-                                        if (NewSessionAgentFormat.installKind(status) != NewSessionAgentFormat.InstallKind.PACKAGE) {
+                                        if (!NewSessionAgentFormat.installsInPlace(status)) {
                                             onDismiss()
                                             onOpenAgentDetail(status)
                                         } else {
