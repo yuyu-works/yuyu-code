@@ -2704,7 +2704,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       const targetMap = (snapshotState[domain] ?? {}) as Record<string, unknown>
       const currentMap = (currentExported[domain] ?? {}) as Record<string, unknown>
 
-      // 1. 删除当前本机存在但快照中不存在的同步新增条目
+      // 1. Delete the items here that the snapshot does not have.
       for (const { operation, domain: of, itemId } of retries ?? []) {
         // Nobody can tell whether it is here, so it stays to be deleted.
         if (operation === 'delete' && of === domain && gapsNow.has(domain, itemId)) {
@@ -2731,7 +2731,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
 
-      // 2. 还原快照中与本机不同的条目
+      // 2. Restore the items of the snapshot that differ from those here.
       // What these leave out of a snapshot may differ although the rest is the same.
       const leavesOut = domain === 'mcp' || domain === 'skills' || domain === 'optional'
       for (const [itemId, value] of Object.entries(targetMap)) {

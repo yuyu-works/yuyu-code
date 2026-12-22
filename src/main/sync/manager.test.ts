@@ -4270,6 +4270,17 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
     expect(a.modes()).toEqual({ 'claude-code': 'acceptEdits', grok: 'plan' })
   })
 
+  it('clears a mode set since the backup that is restored', async () => {
+    const { a, b } = await syncedPair()
+    a.set({ codex: 'auto' })
+    await a.sync()
+    await b.sync()
+    const [backup] = await b.manager.listBackups()
+    b.set({ grok: 'full-access' })
+    await b.manager.rollback(backup!.id)
+    expect(b.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+  })
+
   it('clears the mode when the change is first met by an upload', async () => {
     const { a, b, vault } = await syncedPair()
     // A's clear lands after B listed the changes, so B's upload runs into it.

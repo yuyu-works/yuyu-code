@@ -173,6 +173,24 @@ describe('a value of a newer version', () => {
     expect(valuesOf(newA)['appearance.textSize']).toBe(16)
   })
 
+  it('is not cleared by a state from before clears were synced', async () => {
+    const key = 'terminal.fontFamily'
+    const value = ['Fira Code', 'Menlo']
+    const { gateway, a, b, syncA, syncB } = await joined({ [key]: value })
+    await syncA.sync()
+    expect(await syncB.sync()).toMatchObject({ status: 'ok' })
+    const path = join(b.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(path, 'utf8')) as { held: Record<string, unknown> }
+    expect(state.held).toHaveProperty([key])
+    state.held[key] = null
+    await writeFile(path, JSON.stringify(state))
+
+    const uploaded = uploads(gateway)
+    expect(await sync(b, gateway, 'dev-b').sync()).toMatchObject({ status: 'ok' })
+    expect(uploads(gateway)).toEqual(uploaded)
+    expect(await inCloud(gateway, a, key)).toEqual(value)
+  })
+
   it('is taken once this computer has a version that accepts it', async () => {
     const { gateway, b, syncA, syncB } = await joined({ 'appearance.textSize': 'huge' })
     await syncA.sync()
