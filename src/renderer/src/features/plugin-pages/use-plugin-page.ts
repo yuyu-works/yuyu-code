@@ -240,7 +240,7 @@ export function usePluginPage(
 
   useEffect(
     () =>
-      onPluginPageInvalidated(hostId, (plugin, page) => {
+      onPluginPageInvalidated(hostId, (plugin = pluginId, page = pageId) => {
         if (plugin !== pluginId || page !== pageId) return
         if (visible.current) reload()
         else pending.current = true
