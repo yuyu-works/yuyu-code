@@ -1,6 +1,6 @@
 # Yuyu Code push gateway
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.md)
 
 A computer running Yuyu Code (the desktop app or the daemon) notifies a paired iPhone or iPad
 while you are away from it: a request waits for an answer, a turn ended, a run failed. It seals
