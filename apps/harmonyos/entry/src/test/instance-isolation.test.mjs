@@ -884,6 +884,8 @@ function createWiredInstances() {
   const { VaultClass } = createSecureVaultClass();
   const wired = {
     prefs: new Map(),
+    prefsUnreadable: false,
+    hostScope: '',
     pinnedRequests: [],
     hostedRequests: [],
     probeQueue: [],
@@ -958,11 +960,14 @@ function createWiredInstances() {
     ...kit,
     TEAM_INSTANCES: true,
     preferences: {
-      getPreferencesSync: () => ({
-        getSync: (k, def) => (wired.prefs.has(k) ? wired.prefs.get(k) : def),
-        putSync: (k, v) => { wired.prefs.set(k, v); },
-        flush: async () => {},
-      }),
+      getPreferencesSync: () => {
+        if (wired.prefsUnreadable) throw new Error('unreadable');
+        return {
+          getSync: (k, def) => (wired.prefs.has(k) ? wired.prefs.get(k) : def),
+          putSync: (k, v) => { wired.prefs.set(k, v); },
+          flush: async () => {},
+        };
+      },
     },
     fileIo: { accessSync: fs.existsSync },
     pinnedInstanceHttpRequest: async (origin, cert, method, path, headers, body) => {
@@ -988,7 +993,7 @@ function createWiredInstances() {
     purgeInstanceCache: () => {},
     setDeviceCacheScope: () => {},
     LiveHost: { purgeScopeHosts: async () => {} },
-    setHostStorageScope: () => {},
+    setHostStorageScope: (scope) => { wired.hostScope = scope; },
     unmanagedPolicyResult: () => ({ kind: 'unmanaged', policy: null, reason: '' }),
     validManagedPolicyResult: (policy) => ({ kind: 'valid', policy, reason: '' }),
     ownRelayDiscoveryStore: { switchScope() {}, purgeScope: async () => {} },
@@ -1066,12 +1071,13 @@ async function wiredWithCompany(t, prefix) {
   const store = new wired.InstanceStore();
   store.initialize({}, dir, null);
   wired.account.initializeAccount(dir);
-  const company = await addCompany(wired, store, await companyProbe(dir, prefix, COMPANY_A_ORIGIN, COMPANY_A_ID), COMPANY_A_ORIGIN);
+  const probe = await companyProbe(dir, prefix, COMPANY_A_ORIGIN, COMPANY_A_ID);
+  const company = await addCompany(wired, store, probe, COMPANY_A_ORIGIN);
   assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
   await settle();
   wired.pinnedRequests.length = 0;
   wired.hostedRequests.length = 0;
-  return { dir, wired, store, company, session: wired.account.accountSession };
+  return { dir, wired, store, company, probe, session: wired.account.accountSession };
 }
 
 /** Opens the sign-in page and hands back the callback the browser would return with. */
@@ -1204,6 +1210,87 @@ test('a sign-in that returns after a server switch stays with the server it was 
   );
   assert.equal(session.state.status, 'signedIn');
   assert.equal(session.state.reading.account.id, 'user-1');
+});
+
+/** Starts the app again over the same stored data. */
+function restart(wired, dir, managed = null) {
+  const store = new wired.InstanceStore();
+  store.initialize({}, dir, managed);
+  return store;
+}
+
+test('a damaged server list keeps every server closed until the user picks one', async (t) => {
+  const { dir, wired, store, company, probe, session } = await wiredWithCompany(t, 'yuyu-recovery-');
+  wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1));
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  const other = await companyProbe(dir, 'recovery-b', COMPANY_B_ORIGIN, COMPANY_B_ID);
+  const active = await addCompany(wired, store, other, COMPANY_B_ORIGIN);
+  const intact = JSON.parse(wired.prefs.get('registryJson'));
+  assert.equal(intact.activeId, active.id);
+
+  const assertClosed = (current, when) => {
+    assert.equal(current.isRegistryRecoveryPending(), true, when);
+    assert.equal(current.activePolicy().allowOfficialAccount, false, when);
+    assert.equal(wired.gates.officialRelay(), false, `${when}: official relay`);
+    assert.equal(wired.gates.updateCheck(), false, `${when}: update check`);
+    assert.notEqual(wired.hostScope, kit.OFFICIAL_INSTANCE_ID, `${when}: the user's own computers stay closed`);
+    assert.notEqual(session.state.status, 'signedIn', when);
+  };
+
+  const lostRecord = { ...intact, instances: intact.instances.filter((item) => item.id !== active.id) };
+  const noChoice = { ...intact };
+  delete noChoice.activeId;
+  for (const [damage, saved] of [
+    ['record in use lost', JSON.stringify(lostRecord)],
+    ['no server marked as in use', JSON.stringify(noChoice)],
+    ['cut off', JSON.stringify(intact).slice(0, 40)],
+    ['emptied', ''],
+    ['another type', 42],
+  ]) {
+    wired.prefs.set('registryJson', saved);
+    const current = restart(wired, dir);
+    assertClosed(current, `${damage}, at start`);
+    // Reading the computers paired earlier reports a server as chosen; nobody chose one here.
+    current.markServerChosen();
+    assertClosed(current, `${damage}, after reading the paired computers`);
+    assertClosed(restart(wired, dir), `${damage}, after a restart`);
+  }
+
+  // Changes to the list that is left are saved without picking a server.
+  wired.prefs.set('registryJson', JSON.stringify(lostRecord));
+  let current = restart(wired, dir);
+  wired.probeQueue.push(() => probe);
+  const again = await current.probeCompanyServer(COMPANY_A_ORIGIN);
+  assert.equal(current.acknowledgeUnchangedCertificate(again), true);
+  assertClosed(current, 'after checking a certificate');
+  current = restart(wired, dir);
+  assertClosed(current, 'after checking a certificate and a restart');
+  assert.equal(await current.removeCompanyServer(company.id), true);
+  assertClosed(current, 'after removing a server');
+  current = restart(wired, dir);
+  assertClosed(current, 'after removing a server and a restart');
+
+  // The storage itself cannot be read.
+  wired.prefsUnreadable = true;
+  current = restart(wired, dir);
+  current.markServerChosen();
+  assertClosed(current, 'with unreadable storage');
+  wired.prefsUnreadable = false;
+
+  // Picking the official service opens it at once, with the sign-in that was there.
+  current = restart(wired, dir);
+  assert.equal(current.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(current.isRegistryRecoveryPending(), false);
+  assert.equal(wired.gates.officialRelay(), true);
+  assert.equal(wired.gates.updateCheck(), true);
+  assert.equal(wired.hostScope, kit.OFFICIAL_INSTANCE_ID);
+  assert.equal(session.state.status, 'signedIn');
+  await session.signOut();
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  assert.equal(session.state.status, 'signedIn');
+  current = restart(wired, dir);
+  assert.equal(current.isRegistryRecoveryPending(), false);
+  assert.equal(current.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
 });
 
 test('a company server on a port of its own can be checked and saved', async (t) => {

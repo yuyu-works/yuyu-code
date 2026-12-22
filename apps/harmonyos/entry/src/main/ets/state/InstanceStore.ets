@@ -38,6 +38,7 @@ import {
   PinnedCertificateFailureReason,
   pinnedInstanceHttpRequest,
   probeInstanceServer,
+  RECOVERY_INSTANCE_ID,
   SavedInstanceRecord,
   storageScopeKeyForInstance,
   TEAM_INSTANCES,
@@ -210,7 +211,6 @@ export class InstanceStore {
   private onboardingPending: boolean = TEAM_INSTANCES;
   private managedOverride: LocalManagedPolicyOverride | null = null;
   private managedCorrupted: boolean = false;
-  private registryRecoveryPending: boolean = false;
   private managedTargetUnregistered: boolean = false;
   private serverReachability: CompanyServerReachability = 'unknown';
   private certAlert: RuntimeCertificateAlert | null = null;
@@ -258,36 +258,18 @@ export class InstanceStore {
       this.onboardingPending = false;
       this.managedOverride = null;
       this.managedCorrupted = false;
-      this.registryRecoveryPending = false;
       this.managedTargetUnregistered = false;
       this.installStoreGates();
       this.publish();
       return;
     }
 
-    let prefsLoadFailed = false;
     try {
       this.prefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
     } catch {
       this.prefs = undefined;
-      prefsLoadFailed = true;
     }
-
-    let restoreFailed = false;
-    if (prefsLoadFailed) {
-      // Fail-closed: storage error must never silently fall back to Official public egress.
-      this.registryRecoveryPending = true;
-      restoreFailed = true;
-    } else {
-      const rawRegistry = this.readString(KEY_REGISTRY_JSON);
-      if (rawRegistry.length > 0) {
-        const restoreRes = this.registry.restoreFromJsonDetailed(rawRegistry);
-        if (!restoreRes.ok) {
-          this.registryRecoveryPending = true;
-          restoreFailed = true;
-        }
-      }
-    }
+    this.restoreRegistry();
 
     // Managed policy comes ONLY from a caller-provided read-only enterprise config,
     // never from locally writable app preferences or environment overrides.
@@ -355,7 +337,7 @@ export class InstanceStore {
     const chosen = this.readBool(KEY_SERVER_CHOSEN, false);
     const hasCompanyServer = savedInstances.length > 1;
     const hasLegacyOfficialVault = fileExistsSync(`${filesDir}/account-v1.sealed`);
-    if (this.managedCorrupted || this.managedTargetUnregistered || restoreFailed) {
+    if (this.managedCorrupted || this.managedTargetUnregistered || this.registry.isRecoveryPending()) {
       // Never clear onboarding/recovery lock when managed config is corrupted, target is missing,
       // or persisted registry failed to restore.
       this.onboardingPending = true;
@@ -371,6 +353,25 @@ export class InstanceStore {
     this.installStoreGates();
     this.applyActiveScope(false);
     this.publish();
+  }
+
+  /** A list that cannot be read is not an empty one: every server stays closed until the user picks one. */
+  private restoreRegistry(): void {
+    if (this.prefs === undefined) {
+      this.registry.enterRecovery();
+      return;
+    }
+    try {
+      const saved = this.prefs.getSync(KEY_REGISTRY_JSON, false);
+      if (saved === false) {
+        return; // Never saved.
+      }
+      if (typeof saved !== 'string' || !this.registry.restoreFromJson(saved)) {
+        this.registry.enterRecovery();
+      }
+    } catch {
+      this.registry.enterRecovery();
+    }
   }
 
   private normalizedLockedCertSha256(): string | null {
@@ -398,8 +399,11 @@ export class InstanceStore {
     return this.registry.activeInstance();
   }
 
+  /** In recovery neither the official service's nor a company's saved data is opened. */
   activeScopeKey(): string {
-    return storageScopeKeyForInstance(this.registry.activeInstance());
+    return this.registry.isRecoveryPending()
+      ? RECOVERY_INSTANCE_ID
+      : storageScopeKeyForInstance(this.registry.activeInstance());
   }
 
   listInstances(): SavedInstanceRecord[] {
@@ -415,7 +419,7 @@ export class InstanceStore {
   }
 
   isRegistryRecoveryPending(): boolean {
-    return this.registryRecoveryPending;
+    return this.registry.isRecoveryPending();
   }
 
   isOnboardingPending(): boolean {
@@ -467,7 +471,7 @@ export class InstanceStore {
       onboardingPending: this.onboardingPending,
       certificateChanged: hasCertAlert,
       managedPolicyCorrupted: this.managedCorrupted,
-      registryRecoveryPending: this.registryRecoveryPending,
+      registryRecoveryPending: this.registry.isRecoveryPending(),
       managedTargetUnregistered: this.managedTargetUnregistered,
     });
   }
@@ -480,7 +484,7 @@ export class InstanceStore {
       onboardingPending: this.onboardingPending && record.id === OFFICIAL_INSTANCE_ID,
       certificateChanged: hasCertAlert,
       managedPolicyCorrupted: this.managedCorrupted,
-      registryRecoveryPending: this.registryRecoveryPending,
+      registryRecoveryPending: this.registry.isRecoveryPending(),
       managedTargetUnregistered: this.managedTargetUnregistered && record.id === OFFICIAL_INSTANCE_ID,
     });
   }
@@ -489,16 +493,15 @@ export class InstanceStore {
     return isOutboundUrlAllowed(rawUrl, context, this.activePolicy()).allowed;
   }
 
-  /** Marks initial server choice complete (refused when managed-locked or corrupted). */
+  /** Ends the first onboarding on the official service. Picks no server, so it does not end recovery. */
   markServerChosen(): void {
     if (this.managedCorrupted || this.managedTargetUnregistered || this.registry.isManagedLocked()) {
       return;
     }
-    if (!this.onboardingPending && !this.registryRecoveryPending) {
+    if (!this.onboardingPending || this.registry.isRecoveryPending()) {
       return;
     }
     this.onboardingPending = false;
-    this.registryRecoveryPending = false;
     this.writePref(KEY_SERVER_CHOSEN, true);
     this.publish();
     if (this.activePolicy().allowOfficialRelay) {
@@ -759,7 +762,7 @@ export class InstanceStore {
     }
 
     const previousActive = this.registry.activeInstance();
-    const switchingAway = previousActive.id !== okUpsert.record.id;
+    const switchingAway = previousActive.id !== okUpsert.record.id || this.registry.isRecoveryPending();
     if (switchingAway && previousActive.mode === 'self-hosted' && this.registry.canSelect(okUpsert.record.id)) {
       leaveActiveSelfHostedAccount();
     }
@@ -769,7 +772,6 @@ export class InstanceStore {
     }
 
     this.onboardingPending = false;
-    this.registryRecoveryPending = false;
     this.managedTargetUnregistered = false;
     this.serverReachability = 'reachable';
     this.writePref(KEY_SERVER_CHOSEN, true);
@@ -852,7 +854,6 @@ export class InstanceStore {
       return transition;
     }
     this.onboardingPending = false;
-    this.registryRecoveryPending = false;
     this.serverReachability = 'unknown';
     this.writePref(KEY_SERVER_CHOSEN, true);
     this.persistRegistry();
@@ -938,8 +939,7 @@ export class InstanceStore {
     };
   }
 
-  private buildAccountBinding(instance: SavedInstanceRecord): AccountInstanceBinding {
-    const scopeKey = storageScopeKeyForInstance(instance);
+  private buildAccountBinding(instance: SavedInstanceRecord, scopeKey: string): AccountInstanceBinding {
     const config = this.buildAccountConfig(instance);
     const boundRecord = instance;
     const boundCert = instance.certificate;
@@ -1014,7 +1014,7 @@ export class InstanceStore {
 
   private applyActiveScope(isSwitch: boolean): void {
     const active = this.registry.activeInstance();
-    const scopeKey = storageScopeKeyForInstance(active);
+    const scopeKey = this.activeScopeKey();
     setHostStorageScope(scopeKey);
     setDeviceCacheScope(scopeKey);
     if (isSwitch) {
@@ -1025,7 +1025,7 @@ export class InstanceStore {
       appUpdateStore.resetForInstanceSwitch();
     }
     ownRelayDiscoveryStore.switchScope(scopeKey);
-    applyAccountInstanceBinding(this.buildAccountBinding(active));
+    applyAccountInstanceBinding(this.buildAccountBinding(active, scopeKey));
     if (isSwitch) {
       relayRegions.onInstanceSwitched();
       this.onInstanceSwitched?.(scopeKey);
@@ -1034,11 +1034,6 @@ export class InstanceStore {
 
   private persistRegistry(): void {
     this.writePref(KEY_REGISTRY_JSON, this.registry.serialize());
-  }
-
-  private readString(key: string): string {
-    const val = this.prefs?.getSync(key, '');
-    return typeof val === 'string' ? val : '';
   }
 
   private readBool(key: string, fallback: boolean): boolean {
@@ -1070,7 +1065,7 @@ export class InstanceStore {
       policy: this.activePolicy(),
       managedLocked: this.isManagedLocked(),
       managedCorrupted: this.managedCorrupted,
-      registryRecoveryPending: this.registryRecoveryPending,
+      registryRecoveryPending: this.registry.isRecoveryPending(),
       serverReachability: this.serverReachability,
       certAlert: this.certAlert,
       rev: this.rev,

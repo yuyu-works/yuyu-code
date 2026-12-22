@@ -7,6 +7,8 @@ import type { InstanceTrustMode, TrustedCertificateRecord } from './CertificateV
 
 export const OFFICIAL_INSTANCE_ID: string = 'official';
 export const OFFICIAL_INSTANCE_ORIGIN: string = YUYU_SITE;
+/** Saved as the active server, and used as storage scope, while no server may be used until the user picks one. */
+export const RECOVERY_INSTANCE_ID: string = 'recovery-blocked';
 export const MAX_SAVED_COMPANY_INSTANCES: number = 31;
 export const INSTANCE_DISCOVERY_PATH: string = '/api/v1/instance';
 export const DEFAULT_TOKEN_PATH: string = '/api/oauth/token';
@@ -1084,11 +1086,25 @@ export class InstanceRegistry {
   private activeId: string = OFFICIAL_INSTANCE_ID;
   private managedInstanceId: string | null = null;
   private managedOrigin: string | null = null;
+  private recoveryPending: boolean = false;
 
   constructor(initial?: InstanceRegistrySnapshot) {
     if (initial !== undefined) {
       this.restoreSnapshot(initial);
     }
+  }
+
+  /** True while the saved server in use is unknown. Only selecting a server ends it. */
+  isRecoveryPending(): boolean {
+    return this.recoveryPending;
+  }
+
+  enterRecovery(): void {
+    this.recoveryPending = true;
+  }
+
+  private storedActiveId(): string {
+    return this.recoveryPending ? RECOVERY_INSTANCE_ID : this.activeId;
   }
 
   snapshot(): InstanceRegistrySnapshot {
@@ -1097,7 +1113,7 @@ export class InstanceRegistry {
       list.push(cloneInstanceRecord(this.instances[i]));
     }
     return {
-      activeId: this.activeId,
+      activeId: this.storedActiveId(),
       managedInstanceId: this.managedInstanceId,
       managedOrigin: this.managedOrigin,
       instances: list,
@@ -1260,7 +1276,7 @@ export class InstanceRegistry {
         nextScope: storageScopeKeyForInstance(previous),
       };
     }
-    if (target.id === previous.id) {
+    if (target.id === previous.id && !this.recoveryPending) {
       return {
         ok: true,
         error: 'unchanged',
@@ -1271,6 +1287,7 @@ export class InstanceRegistry {
       };
     }
     this.activeId = target.id;
+    this.recoveryPending = false;
     return {
       ok: true,
       error: '',
@@ -1361,7 +1378,9 @@ export class InstanceRegistry {
     this.managedInstanceId = matched !== null ? matched.id : (cleanId.length > 0 ? cleanId : null);
     this.managedOrigin = canonicalOrigin !== null ? canonicalOrigin : (matched !== null ? matched.origin : null);
     if (matched !== null) {
+      // The company already picked the server.
       this.activeId = matched.id;
+      this.recoveryPending = false;
     }
     return true;
   }
@@ -1369,7 +1388,7 @@ export class InstanceRegistry {
   serialize(): string {
     const payload: SerializedInstanceRegistry = {
       version: 1,
-      activeId: this.activeId,
+      activeId: this.storedActiveId(),
       managedInstanceId: this.managedInstanceId,
       managedOrigin: this.managedOrigin,
       instances: this.instances,
@@ -1384,9 +1403,16 @@ export class InstanceRegistry {
   /**
    * Restores persisted instances with strict validation and unified capacity limits.
    * Prioritizes preserving active and managed company records; NEVER silently falls back to
-   * Official Hosted when the previously active company record is missing, dropped, or corrupted.
+   * Official Hosted when the previously active company record is missing, dropped, or corrupted:
+   * a restore that fails leaves the registry in recovery.
    */
   restoreFromJsonDetailed(raw: string): RegistryRestoreResult {
+    const result = this.restoreSaved(raw);
+    this.recoveryPending = !result.ok;
+    return result;
+  }
+
+  private restoreSaved(raw: string): RegistryRestoreResult {
     let parsed: Record<string, Object>;
     try {
       const val = JSON.parse(raw) as Object;
@@ -1454,13 +1480,13 @@ export class InstanceRegistry {
       loaded.push(prioritized[i]);
     }
     this.restoreSnapshot({
-      activeId: rawActive.length > 0 ? rawActive : OFFICIAL_INSTANCE_ID,
+      activeId: rawActive,
       managedInstanceId: rawManaged && rawManaged.length > 0 ? rawManaged : null,
       managedOrigin: rawManagedOrigin && rawManagedOrigin.length > 0 ? rawManagedOrigin : null,
       instances: loaded,
     });
 
-    if (rawActive.length > 0 && rawActive !== OFFICIAL_INSTANCE_ID && this.activeId !== rawActive) {
+    if (this.recoveryPending || (rawActive !== OFFICIAL_INSTANCE_ID && this.activeId !== rawActive)) {
       return { ok: false, error: 'active_instance_lost', lostActiveId: rawActive };
     }
     if (droppedCorrupted > 0 && rawActive !== OFFICIAL_INSTANCE_ID) {
@@ -1502,12 +1528,14 @@ export class InstanceRegistry {
         ? snap.managedInstanceId
         : null);
     this.managedOrigin = restoredOrigin !== null ? restoredOrigin : (managedMatch !== undefined ? managedMatch.origin : null);
+    this.recoveryPending = false;
     if (managedMatch !== undefined) {
       this.activeId = managedMatch.id;
     } else if (this.instances.some((item: SavedInstanceRecord): boolean => item.id === snap.activeId)) {
       this.activeId = snap.activeId;
     } else {
       this.activeId = OFFICIAL_INSTANCE_ID;
+      this.recoveryPending = true;
     }
   }
 }
