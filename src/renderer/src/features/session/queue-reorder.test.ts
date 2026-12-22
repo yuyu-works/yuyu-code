@@ -25,6 +25,7 @@ import {
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
+  reconcileOpenQueueMenuId,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
   resolveDragOverlayIndex,
@@ -672,6 +673,19 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     // Clears when switching sessions or when the moved item leaves the queue.
     expect(reconcileMovedHighlight(highlight, 's2', ['q3', 'q1', 'q2'], true)).toBeNull()
     expect(reconcileMovedHighlight(highlight, 's1', ['q1', 'q2'], true)).toBeNull()
+  })
+
+  it('closes an open row reorder menu when its row is sent/removed or reordering turns off', () => {
+    // Stays open while the owning row remains in a reorderable queue.
+    expect(reconcileOpenQueueMenuId('q2', ['q1', 'q2', 'q3'], true)).toBe('q2')
+    // Survives another sibling leaving as long as >= 2 items remain and the owning row is still present.
+    expect(reconcileOpenQueueMenuId('q2', ['q2', 'q3'], true)).toBe('q2')
+    // Clears immediately when the owning row is sent out or removed.
+    expect(reconcileOpenQueueMenuId('q2', ['q1', 'q3'], true)).toBeNull()
+    // Clears when the queue shrinks to one item or reordering becomes unavailable (e.g. collapsed/disabled).
+    expect(reconcileOpenQueueMenuId('q2', ['q2'], true)).toBeNull()
+    expect(reconcileOpenQueueMenuId('q2', ['q1', 'q2', 'q3'], false)).toBeNull()
+    expect(reconcileOpenQueueMenuId(null, ['q1', 'q2', 'q3'], true)).toBeNull()
   })
 
   it('keeps optimistic order on moved:true, silently reverts without error on moved:false, and surfaces real errors', async () => {

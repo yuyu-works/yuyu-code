@@ -75,6 +75,7 @@ import {
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
+  reconcileOpenQueueMenuId,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
   resolveDragOverlayIndex,
@@ -574,7 +575,7 @@ function QueueList({
   const listRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
-  const pendingFocusId = useRef<string | null>(null)
+  const pendingFocusRef = useRef<{ id: string; scrollIntoView: boolean } | null>(null)
   const hadFocusInListRef = useRef(false)
   const prevIdsRef = useRef<readonly string[] | null>(null)
   const prevTopsRef = useRef<Map<string, number>>(new Map())
@@ -583,6 +584,8 @@ function QueueList({
   const settleCleanupRef = useRef<(() => void) | null>(null)
   const [active, setActive] = useState(0)
   const [hidden, setHidden] = useState({ above: 0, below: 0 })
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const openMenuIdRef = useRef<string | null>(null)
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<QueueDropSlot | null>(null)
   const draggingIdRef = useRef<string | null>(null)
@@ -590,6 +593,8 @@ function QueueList({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
   const queueIds = useMemo(() => queue.map((item) => item.id), [queue])
   const queueIdsRef = useRef<string[]>(queueIds)
+  const activeMenuId = reconcileOpenQueueMenuId(openMenuId, queueIds, canReorder)
+  if (activeMenuId !== openMenuId) setOpenMenuId(activeMenuId)
   const reconciledDrag = canReorder
     ? reconcileActiveDrag(queueIds, draggingId, dropTarget)
     : { draggingId: null, dropTarget: null }
@@ -643,7 +648,13 @@ function QueueList({
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && listRef.current?.contains(target)) return
+      if (
+        target &&
+        (listRef.current?.contains(target) ||
+          (target instanceof Element && target.closest('[data-tray-popover]')))
+      ) {
+        return
+      }
       hadFocusInListRef.current = false
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -700,19 +711,27 @@ function QueueList({
   }, [activeDraggingId, queueIds, resolveDropAt, setDrop])
 
   useLayoutEffect(() => {
-    const focusId = pendingFocusId.current
-    if (focusId) {
-      pendingFocusId.current = null
-      const el = rows().find((node) => node.dataset.queueItemId === focusId)
+    openMenuIdRef.current = activeMenuId
+  }, [activeMenuId])
+
+  useLayoutEffect(() => {
+    const pendingFocus = pendingFocusRef.current
+    if (pendingFocus) {
+      pendingFocusRef.current = null
+      const el = rows().find((node) => node.dataset.queueItemId === pendingFocus.id)
       if (el) {
         el.focus({ preventScroll: true })
-        el.scrollIntoView({ block: 'nearest' })
+        if (pendingFocus.scrollIntoView) {
+          el.scrollIntoView({ block: 'nearest' })
+        }
         return
       }
     }
-    // Keep keyboard focus inside the list when a focused row leaves or reordering turns off (2 -> 1).
+    // Keep keyboard focus inside the list when a focused row leaves, its menu row is removed,
+    // or reordering turns off (2 -> 1).
     if (
       hadFocusInListRef.current &&
+      activeMenuId === null &&
       !listRef.current?.contains(document.activeElement) &&
       (document.activeElement === document.body || document.activeElement === null) &&
       !document.querySelector('[data-tray-popover][data-open]')
@@ -723,7 +742,7 @@ function QueueList({
         fallback.scrollIntoView({ block: 'nearest' })
       }
     }
-  }, [canReorder, focused, queue])
+  }, [activeMenuId, canReorder, focused, queue])
 
   useLayoutEffect(() => {
     const box = scroller.current
@@ -819,6 +838,10 @@ function QueueList({
     (event: DragStartEvent) => {
       const id = String(event.operation.source?.id ?? '')
       if (!id || !queueIdsRef.current.includes(id)) return
+      if (openMenuIdRef.current !== null) {
+        openMenuIdRef.current = null
+        setOpenMenuId(null)
+      }
       const point = pointerOf(event)
       draggingIdRef.current = id
       lastPointerRef.current = point
@@ -862,7 +885,7 @@ function QueueList({
       settleMovedIdRef.current = validated.itemId
       const nextIndex = onMove(validated.itemId, validated.beforeItemId)
       if (nextIndex !== null) {
-        pendingFocusId.current = validated.itemId
+        pendingFocusRef.current = { id: validated.itemId, scrollIntoView: true }
         setActive(nextIndex)
       }
     },
@@ -881,7 +904,7 @@ function QueueList({
     settleMovedIdRef.current = plan.itemId
     const nextIndex = onMove(plan.itemId, plan.beforeItemId)
     if (nextIndex !== null) {
-      if (keepFocus) pendingFocusId.current = plan.itemId
+      if (keepFocus) pendingFocusRef.current = { id: plan.itemId, scrollIntoView: true }
       setActive(nextIndex)
     }
   }
@@ -952,6 +975,16 @@ function QueueList({
   const draggedItem = draggedIndex >= 0 ? queue[draggedIndex]! : null
   const overlayIndex = resolveDragOverlayIndex(draggedIndex, activeDropTarget)
 
+  const handleScroll = () => {
+    measure()
+    const currentMenuId = openMenuIdRef.current
+    if (currentMenuId !== null) {
+      openMenuIdRef.current = null
+      pendingFocusRef.current = { id: currentMenuId, scrollIntoView: false }
+      setOpenMenuId(null)
+    }
+  }
+
   const listBody = (
     <div
       ref={listRef}
@@ -964,7 +997,11 @@ function QueueList({
       }}
       onBlurCapture={(event) => {
         const next = event.relatedTarget as Node | null
-        if (next && !event.currentTarget.contains(next)) {
+        if (
+          next &&
+          !event.currentTarget.contains(next) &&
+          !(next instanceof Element && next.closest('[data-tray-popover]'))
+        ) {
           hadFocusInListRef.current = false
         }
       }}
@@ -975,7 +1012,7 @@ function QueueList({
         role="list"
         data-fade={fade}
         style={limit === undefined ? undefined : { maxHeight: limit }}
-        onScroll={measure}
+        onScroll={handleScroll}
         onKeyDown={onKeyDown}
       >
         {queue.map((item, i) => (
@@ -987,6 +1024,10 @@ function QueueList({
             compact={compact}
             canReorder={canReorder}
             isDragging={activeDraggingId === item.id}
+            menuOpen={activeMenuId === item.id}
+            onMenuOpenChange={(nextOpen) =>
+              setOpenMenuId((prev) => (nextOpen ? item.id : prev === item.id ? null : prev))
+            }
             movedSeq={movedHighlight?.itemId === item.id ? movedHighlight.seq : null}
             dropPosition={
               activeDropTarget?.targetItemId === item.id ? activeDropTarget.position : null
@@ -1064,6 +1105,8 @@ interface QueueItemProps {
   compact: boolean
   canReorder: boolean
   isDragging: boolean
+  menuOpen: boolean
+  onMenuOpenChange: (open: boolean) => void
   movedSeq: number | null
   dropPosition: 'before' | 'after' | null
   tabbable: boolean
@@ -1089,6 +1132,8 @@ function QueueItemView({
   compact,
   canReorder,
   isDragging,
+  menuOpen,
+  onMenuOpenChange,
   movedSeq,
   dropPosition,
   tabbable,
@@ -1102,7 +1147,6 @@ function QueueItemView({
   handleRef?: (element: Element | null) => void
 }) {
   const { t } = useTranslation('session')
-  const [menuOpen, setMenuOpen] = useState(false)
   const rowElRef = useRef<HTMLDivElement | null>(null)
   const setRowRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -1119,7 +1163,7 @@ function QueueItemView({
       index={index}
       total={total}
       open={menuOpen}
-      onOpenChange={setMenuOpen}
+      onOpenChange={onMenuOpenChange}
       returnFocusRef={rowElRef}
       onAction={onMenuAction}
     />
@@ -1219,6 +1263,9 @@ function QueueRowMenu({
   const { t } = useTranslation('yuyu')
   const label = t('queueReorder.moreActions')
   const skipReturnFocusRef = useRef(false)
+  useLayoutEffect(() => {
+    if (open) skipReturnFocusRef.current = false
+  }, [open])
   const handleOpenChange = useCallback(
     (nextOpen: boolean, details?: { reason?: string }) => {
       if (nextOpen) {

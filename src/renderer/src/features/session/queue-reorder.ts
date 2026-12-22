@@ -207,6 +207,22 @@ export function settleOptimisticState<T extends { id: string }>(
 }
 
 /**
+ * Reconciles the open row reorder menu ID against live queue IDs and reorder availability.
+ * Clears the open menu when reordering turns off (e.g. queue shrinks to one item or capability is
+ * lost) or when the row that owned the menu is sent or removed.
+ */
+export function reconcileOpenQueueMenuId(
+  openMenuId: string | null,
+  ids: readonly string[],
+  canReorder: boolean,
+): string | null {
+  if (!openMenuId || !canReorder || ids.length < 2 || !ids.includes(openMenuId)) {
+    return null
+  }
+  return openMenuId
+}
+
+/**
  * Reconciles active drag state (`draggingId`, `dropTarget`) against live queue IDs.
  * Clears drag state immediately if fewer than two items remain or the dragged item was removed,
  * and otherwise re-resolves `dropTarget` against `ids` so sibling removals or reorders keep
