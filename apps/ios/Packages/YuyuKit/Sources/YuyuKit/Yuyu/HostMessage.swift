@@ -131,7 +131,7 @@ public struct HostMessage: Codable, Hashable, Sendable {
     case "seven_day", "weekly": return ("seven_day", [:])
     case "daily", "1_day": return ("daily", [:])
     case "monthly", "annual", "overage", "auto", "other_models", "on_demand", "budget", "tool_calls", "usage",
-      "unlimited":
+      "unlimited", "resource_pack", "org_resource_pack":
       return (id, [:])
     case "quota", "glm": return ("usage", [:])
     default: break

@@ -2,7 +2,7 @@
 // 覆盖 Ed25519 验签/拒签、SHA-256 与体积校验、双线路回退与仅 GitHub 约束、原子落盘与版本回滚。
 
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto'
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Writable } from 'node:stream'
@@ -21,6 +21,7 @@ import {
   fetchSignedChannelManifest,
   fetchSignedReleaseManifest,
   installNativePluginBinary,
+  mirrorSourcesFromSignedList,
   NativePluginError,
   pluginBinaryPath,
   pluginRootDir,
@@ -769,6 +770,310 @@ describe('downloadToTempFile stream error handling and backpressure cleanup', ()
     expect(createdStream!.listenerCount('error')).toBe(0)
     expect(createdStream!.listenerCount('drain')).toBe(0)
     expect(createdStream!.listenerCount('close')).toBe(0)
+  })
+
+  it('aborts downloadToTempFile mid-stream, destroys write stream, and cancels reader', async () => {
+    const dir = await makeTempDir()
+    const tempPath = join(dir, 'abort-mid-stream.tmp')
+    const chunk = Buffer.from('first-chunk-bytes', 'utf8')
+    const controller = new AbortController()
+
+    let pullCount = 0
+    let readerCancelled = false
+    let firstChunkSent!: () => void
+    const firstChunkDelivered = new Promise<void>((resolve) => {
+      firstChunkSent = resolve
+    })
+
+    const body = new ReadableStream<Uint8Array>({
+      pull(streamController) {
+        pullCount += 1
+        if (pullCount === 1) {
+          streamController.enqueue(chunk)
+          return
+        }
+        firstChunkSent()
+        return new Promise<void>(() => {})
+      },
+      cancel() {
+        readerCancelled = true
+      },
+    })
+
+    let createdStream: Writable | null = null
+    const downloadPromise = downloadToTempFile(
+      {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => new ArrayBuffer(0),
+        text: async () => '',
+        body,
+      },
+      tempPath,
+      chunk.byteLength * 4,
+      'com.test.abort-stream',
+      undefined,
+      {
+        signal: controller.signal,
+        createWriteStream: () => {
+          const stream = new Writable({
+            write(_data, _encoding, callback) {
+              callback()
+            },
+          })
+          createdStream = stream
+          return stream
+        },
+      },
+    )
+
+    await firstChunkDelivered
+    controller.abort(Object.assign(new Error('cancelled by uninstall'), { name: 'AbortError' }))
+
+    await expect(downloadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(createdStream).not.toBeNull()
+    expect(createdStream!.destroyed).toBe(true)
+    expect(readerCancelled).toBe(true)
+  })
+
+  it('installNativePluginBinary cleans up staging dir and never commits when aborted mid-fetch or before commit', async () => {
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho aborted\n', 'utf8')
+    const entry = makeEntry(bytes)
+
+    // Case 1: fetcher ignores signal and resolves after abort -> rejects immediately & cancels late body.
+    const c1 = new AbortController()
+    let resolveLateFetch!: (res: NativePluginFetchResponse) => void
+    const lateFetch = new Promise<NativePluginFetchResponse>((resolve) => {
+      resolveLateFetch = resolve
+    })
+    let lateBodyCancelled = false
+
+    const p1 = installNativePluginBinary(entry, {
+      baseDir,
+      route: { downloadSource: 'github', cloudEnabled: true },
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      signal: c1.signal,
+      fetcher: () => lateFetch,
+    })
+
+    c1.abort(Object.assign(new Error('plugin uninstalled'), { name: 'AbortError' }))
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' })
+
+    resolveLateFetch({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => Uint8Array.from(bytes).buffer,
+      text: async () => bytes.toString('utf8'),
+      body: new ReadableStream<Uint8Array>({
+        cancel() {
+          lateBodyCancelled = true
+        },
+      }),
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(lateBodyCancelled).toBe(true)
+    await expect(stat(pluginRootDir(baseDir, entry.id))).rejects.toThrow()
+    expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
+
+    // Case 2: signal aborts inside withCommitLock before atomic rename -> staging cleaned, no target created.
+    const c2 = new AbortController()
+    const p2 = installNativePluginBinary(entry, {
+      baseDir,
+      route: { downloadSource: 'github', cloudEnabled: true },
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      signal: c2.signal,
+      fetcher: async () => makeBinaryResponse(bytes, 200),
+      withCommitLock: async (commit) => {
+        c2.abort(Object.assign(new Error('uninstalled before commit'), { name: 'AbortError' }))
+        return commit()
+      },
+    })
+
+    await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(stat(pluginRootDir(baseDir, entry.id))).rejects.toThrow()
+    expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
+  })
+
+  it('expands regional mirrors for release-bundled binaries without rewriting independent plugin channels', () => {
+    const mirrorSources = [
+      { id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' },
+      { id: 'cnb', url: 'https://cnb.cool/KettuAI/kettu/-/releases' },
+    ]
+    const route = {
+      downloadSource: 'auto' as const,
+      cloudEnabled: true,
+      mirrorSources,
+    }
+
+    const bridgeEntry = makeEntry(Buffer.from('bridge'), {
+      id: 'sh.kettu.protocol-bridge',
+      urls: {
+        mirror:
+          'https://yuyu-code-download.anzhiyu.com/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+        github:
+          'https://github.com/yuyu-works/yuyu-code/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+    })
+    expect(resolveBinaryUrls(bridgeEntry, route)).toEqual([
+      {
+        source: 'mirror',
+        url: 'https://yuyu-code-download.anzhiyu.com/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+      {
+        source: 'mirror',
+        url: 'https://cnb.cool/KettuAI/kettu/-/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/yuyu-works/yuyu-code/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+    ])
+
+    // Independent plugin channels are mirrored on yuyu-code-download.anzhiyu.com only, never on CNB app releases.
+    const channelEntry = makeEntry(Buffer.from('rd'), {
+      id: 'sh.kettu.remote-desktop',
+      urls: {
+        mirror:
+          'https://yuyu-code-download.anzhiyu.com/native-plugins/sh.kettu.remote-desktop/v1.1.1/yuyu-remote-desktop',
+        github:
+          'https://github.com/yuyu-works/native-plugins/releases/download/remote-desktop-v1.1.1/yuyu-remote-desktop',
+      },
+    })
+    expect(resolveBinaryUrls(channelEntry, route)).toEqual([
+      {
+        source: 'mirror',
+        url: 'https://yuyu-code-download.anzhiyu.com/native-plugins/sh.kettu.remote-desktop/v1.1.1/yuyu-remote-desktop',
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/yuyu-works/native-plugins/releases/download/remote-desktop-v1.1.1/yuyu-remote-desktop',
+      },
+    ])
+    expect(resolveChannelManifestUrls('sh.kettu.remote-desktop', route)).toEqual([
+      {
+        source: 'mirror',
+        url: 'https://yuyu-code-download.anzhiyu.com/native-plugins/sh.kettu.remote-desktop/latest/manifest.json',
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/yuyu-works/native-plugins/releases/download/remote-desktop-latest/manifest.json',
+      },
+    ])
+
+    // Unsigned or missing cached source lists fall back safely to built-in mirrors and clamped timeouts.
+    expect(mirrorSourcesFromSignedList(null)).toEqual({
+      mirrorSources: [{ id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' }],
+      connectTimeoutMs: 10_000,
+      stallTimeoutMs: 15_000,
+    })
+    expect(
+      mirrorSourcesFromSignedList({
+        payload: Buffer.from('{"serial":999,"sources":[]}').toString('base64url'),
+        signature: 'invalid',
+      }).mirrorSources,
+    ).toEqual([{ id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' }])
+  })
+
+  it('fails over to the next candidate when manifest fetch or binary download times out or stalls', async () => {
+    const baseDir = await makeTempDir()
+    const keys = makeEd25519Keys()
+    const bytes = Buffer.from('#!/bin/sh\necho recovered-after-timeout\n', 'utf8')
+    const entry = makeEntry(bytes, {
+      id: 'sh.kettu.protocol-bridge',
+      binaryName: 'kettu-protocol-bridge',
+      urls: {
+        mirror:
+          'https://yuyu-code-download.anzhiyu.com/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+        github:
+          'https://github.com/yuyu-works/yuyu-code/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+    })
+    const manifest = signReleaseManifest(
+      {
+        kettuVersion: '0.1.88',
+        releasedAt: '2026-12-20T22:10:00Z',
+        plugins: [entry],
+      },
+      keys.privateKey,
+    )
+
+    // 1. Manifest fetch hangs on primary mirror -> times out and succeeds on GitHub fallback.
+    const manifestUrlsTried: string[] = []
+    const manifestResult = await fetchSignedReleaseManifest({
+      kettuVersion: '0.1.88',
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        connectTimeoutMs: 25,
+      },
+      keys: [keys.rawPublicKey],
+      fetcher: (url, init) => {
+        manifestUrlsTried.push(url)
+        if (url.startsWith('https://yuyu-code-download.anzhiyu.com/')) {
+          return new Promise<NativePluginFetchResponse>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            })
+          })
+        }
+        return Promise.resolve(makeJsonResponse(manifest, 200))
+      },
+    })
+    expect(manifestResult.source).toBe('github')
+    expect(manifestUrlsTried).toHaveLength(2)
+
+    // 2. Binary download stalls mid-stream on primary mirror -> times out and succeeds on CNB fallback.
+    const binaryUrlsTried: string[] = []
+    let stalledStreamCancelled = false
+    const installed = await installNativePluginBinary(entry, {
+      baseDir,
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        mirrorSources: [
+          { id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' },
+          { id: 'cnb', url: 'https://cnb.cool/KettuAI/kettu/-/releases' },
+        ],
+        connectTimeoutMs: 50,
+        stallTimeoutMs: 25,
+      },
+      appVersion: '0.1.88',
+      platform: 'darwin',
+      fetcher: async (url) => {
+        binaryUrlsTried.push(url)
+        if (url.startsWith('https://yuyu-code-download.anzhiyu.com/')) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => new ArrayBuffer(0),
+            text: async () => '',
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes.subarray(0, 4))
+                // Intentionally never enqueue remaining chunks or close to simulate mid-stream stall.
+              },
+              cancel() {
+                stalledStreamCancelled = true
+              },
+            }),
+          }
+        }
+        return makeBinaryResponse(bytes, 200)
+      },
+    })
+
+    expect(stalledStreamCancelled).toBe(true)
+    expect(binaryUrlsTried).toEqual([
+      'https://yuyu-code-download.anzhiyu.com/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      'https://cnb.cool/KettuAI/kettu/-/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+    ])
+    expect(installed.source).toBe('mirror')
+    expect(await readFile(installed.binaryPath)).toEqual(bytes)
   })
 })
 

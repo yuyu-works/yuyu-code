@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -23,6 +31,13 @@ import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
 import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
+import {
+  exitCompareMode,
+  resolveArtifactCompareView,
+  returnToLatestVersion,
+  shouldClearStaleCompare,
+  toggleCompareMode,
+} from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
@@ -78,6 +93,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
+import { getUnsavedGuardSnapshot } from '@renderer/stores/unsaved-guard'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
   artifactPageShown,
@@ -118,7 +134,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
-import { mayLeave } from './unsaved'
+import { guardArtifactLeave, useArtifactTitle } from './unsaved'
 import { HeldCard } from './edit-panel'
 import { handOffPageErrors, handOffRepair } from './page-error-handoff'
 import { Waiting } from './page-frame'
@@ -217,7 +233,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   const opened = useRef(place.where === 'main' && place.history === true)
   useEffect(() => {
-    if (opened.current) setViewerState(id, { right: 'history' })
+    if (opened.current) setViewerState(id, { right: 'history', ...exitCompareMode() })
     opened.current = false
   }, [id])
 
@@ -260,6 +276,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const hostName = proxy ? (proxyViaHost?.name ?? null) : directHostName
   const earlier = picked !== null && head !== null && picked < head ? picked : null
   const title = summary?.title ?? shown?.title ?? ''
+  useArtifactTitle(id, title)
   const effectiveType = summary?.type ?? shown?.type ?? null
   const kind = summary
     ? artifactKind(summary)
@@ -306,18 +323,30 @@ export default function ArtifactViewer(place: ViewerPlace) {
         (isDeck &&
           pageChanges.kind === 'slides' &&
           pageChanges.slides.some((s) => s.number === deckSlide))
-        ? compareRange
+        ? { before: compareRange.before, after: compareRange.after }
         : null
       : null
-  const comparing = pageCompare !== null && earlier === pageCompare.before
-  // The slide "before" was asked on: turning to another goes back to the latest, as leaving a
-  // compared frame does.
-  const comparedSlide = useRef<number | null>(null)
+  const compareView = resolveArtifactCompareView({
+    compare: state.compare,
+    pageCompare,
+    earlier,
+    head,
+    hasShown: !!shown,
+    isDeck,
+    deckSlide,
+  })
+  const comparing = compareView.comparing
+  // Turning to another slide leaves slide comparison and returns to latest; stale compare state
+  // (for example after a newer version arrives) clears without discarding the viewed version.
   useEffect(() => {
-    if (comparedSlide.current === null || comparedSlide.current === deckSlide) return
-    comparedSlide.current = null
-    setViewerState(id, { version: null })
-  }, [id, deckSlide])
+    if (compareView.resettingComparedSlide) {
+      setViewerState(id, returnToLatestVersion())
+      return
+    }
+    if (shouldClearStaleCompare(state.compare, head, picked)) {
+      setViewerState(id, exitCompareMode())
+    }
+  }, [id, compareView.resettingComparedSlide, state.compare, head, picked])
   // Publishing takes the account the host keeps, which the daemon has none of.
   const shares = useArtifactShares(id)
   // Only a desktop host renders a page apart from the window.
@@ -851,17 +880,36 @@ export default function ArtifactViewer(place: ViewerPlace) {
     },
     [id, tools],
   )
-  // Read when called, from a key or the Outline opening in its place.
+  // Read when called, from a key, a card close button, or the Outline opening in its place.
   const rightNow = useRef(right)
-  useEffect(() => {
+  useLayoutEffect(() => {
     rightNow.current = right
   })
-  const closeRight = useCallback(() => {
-    if (mayLeave(id)) rightNow.current?.onClose()
-  }, [id])
+  const closeRight = useCallback(
+    (after?: () => void) => {
+      const key = rightNow.current?.key ?? null
+      if (key === null) {
+        after?.()
+        return
+      }
+      const finish = () => {
+        if (rightNow.current?.key === key) rightNow.current.onClose()
+        after?.()
+      }
+      if (key === 'tweaks' || key.startsWith('props:')) {
+        guardArtifactLeave(id, finish)
+      } else {
+        finish()
+      }
+    },
+    [id],
+  )
+  const shellRight: RightContent | null = right ? { ...right, onClose: () => closeRight() } : null
   const toggleHistory = () =>
     setViewerState(id, (s) =>
-      s.right === 'history' ? { right: null, version: null } : { right: 'history' },
+      s.right === 'history'
+        ? { right: null, ...returnToLatestVersion() }
+        : { right: 'history', ...exitCompareMode() },
     )
 
   const maximized = panel?.maximized ?? false
@@ -872,6 +920,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isEditable(event.target)) return
+      if (getUnsavedGuardSnapshot().pending !== null) return
       const root = frame.current
       const active = document.activeElement
       const mine =
@@ -952,7 +1001,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         walk={{
           ...walk,
           dismiss: () => {
-            if (comparing) setViewerState(id, { version: null })
+            if (comparing) setViewerState(id, returnToLatestVersion())
             walk.dismiss()
           },
         }}
@@ -962,7 +1011,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
             : undefined
         }
         onStep={(direction) => changeWalk.step(direction, state.opened !== null)}
-        onSeeThen={earlier === walk.range.to ? null : (version) => setViewerState(id, { version })}
+        onSeeThen={
+          earlier === walk.range.to
+            ? null
+            : (version) => setViewerState(id, { version, ...exitCompareMode() })
+        }
       />
     ) : null
   const remoteHost = artifactHost(id)
@@ -1012,7 +1065,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         ]}
       />
     )
-  } else if (shown && earlier !== null && head !== null && !comparing) {
+  } else if (compareView.showEarlierBanner && shown && earlier !== null && head !== null) {
     const record = versions?.find((v) => v.version === earlier)
     pill = (
       <Pill
@@ -1031,7 +1084,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                   version: earlier,
                   baseVersion: head,
                 })
-                setViewerState(id, { version: null })
+                setViewerState(id, returnToLatestVersion())
                 toast(
                   t('history.restored', { version: earlier, made }),
                   {
@@ -1045,7 +1098,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 )
               }),
           },
-          { label: t('viewer.backToLatest'), run: () => setViewerState(id, { version: null }) },
+          {
+            label: t('viewer.backToLatest'),
+            run: () => setViewerState(id, returnToLatestVersion()),
+          },
         ]}
       />
     )
@@ -1371,7 +1427,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setViewerState(id, { right: 'history' })}
+              onClick={() => setViewerState(id, { right: 'history', ...exitCompareMode() })}
             >
               {t('menu.versionHistory')}
             </Button>
@@ -1392,7 +1448,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             size="sm"
             onClick={() => {
               retryViewer()
-              setViewerState(id, { version: previous })
+              setViewerState(id, { version: previous, ...exitCompareMode() })
             }}
           >
             {t('viewer.openVersion', { version: previous })}
@@ -1527,15 +1583,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
             follow={agentFollow}
             compare={
-              pageCompare && (earlier === null || comparing)
+              pageCompare && compareView.showCompareSwitch
                 ? {
                     from: pageCompare.before,
                     to: pageCompare.after,
                     showingBefore: comparing,
-                    onChange: (before) => {
-                      comparedSlide.current = before ? deckSlide : null
-                      setViewerState(id, { version: before ? pageCompare.before : null })
-                    },
+                    onChange: (before) =>
+                      setViewerState(id, toggleCompareMode(before, pageCompare, deckSlide)),
                   }
                 : null
             }
@@ -1644,13 +1698,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
                       .catch((error: unknown) => console.error(`Could not open ${id}`, error))
             }
             compare={
-              pageCompare && (earlier === null || comparing)
+              pageCompare && compareView.showCompareSwitch
                 ? {
                     from: pageCompare.before,
                     to: pageCompare.after,
                     showingBefore: comparing,
                     onChange: (before) =>
-                      setViewerState(id, { version: before ? pageCompare.before : null }),
+                      setViewerState(id, toggleCompareMode(before, pageCompare)),
                   }
                 : null
             }
@@ -1798,7 +1852,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
               open: rightKey !== null ? false : state.left,
               onOpenChange: (open: boolean) => {
                 // The Outline comes back in place of a right card at every width.
-                if (open && rightKey !== null) closeRight()
+                if (open && rightKey !== null) {
+                  closeRight(() => setViewerState(id, { left: true }))
+                  return
+                }
                 setViewerState(id, { left: open })
               },
             }
@@ -1959,7 +2016,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     if (botId === null) return true
     if (botId in s.byId) return true
     const home = hostOfBotKey(botId)
-    return home === null ? !s.loaded : !(home in s.syncedAt)
+    return home === null ? !s.loaded : !(home in s.loadedHosts)
   })
   const backRoutineOk = useRoutinesStore(
     (s) =>
@@ -2144,7 +2201,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       layout={layout}
       ground={ground}
       left={leftCard}
-      right={right}
+      right={shellRight}
       expanded={maximized}
       corner={<ViewerCorner {...barProps} />}
       start={panel ? null : (chip ?? (page ? <PageCrumb page={page} /> : null))}

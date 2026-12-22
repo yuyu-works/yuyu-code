@@ -10,7 +10,10 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { HostStatus, SshAddress } from '@shared/remote/hosts'
+import { isWindows } from '@renderer/lib/platform'
+import { WslListBody } from './host-add-wsl'
+import { useWslAdding } from './wsl-adding'
+import type { HostPairingState, HostStatus, SshAddress } from '@shared/remote/hosts'
 import { pairInput } from '@shared/yuyu/pair-link'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { openSettingsItem } from '@renderer/stores/view'
@@ -37,7 +40,7 @@ import { useSshAdding } from './ssh-adding'
 export type { AddHostFailure } from './ssh-adding'
 
 /** How the machine is reached: a pairing link pasted, or over SSH. */
-export type AddHostTab = 'link' | 'ssh'
+export type AddHostTab = 'link' | 'ssh' | 'wsl'
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
   event.nativeEvent.isComposing || event.keyCode === 229
@@ -51,12 +54,14 @@ export function AddHostDialog({
   open,
   onOpenChange,
   ssh,
+  initialTab,
   onAdded,
   finalFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Opens on the SSH tab's form with this address, for a machine added over SSH before. */
+  initialTab?: AddHostTab
   ssh?: SshAddress
   /** The host added, as the dialog closes on it. */
   onAdded?: (host: HostStatus) => void
@@ -85,6 +90,7 @@ export function AddHostDialog({
         key={round}
         open={open}
         ssh={ssh}
+        initialTab={initialTab}
         finalFocus={finalFocus}
         guardRef={guard}
         onDone={(host) => {
@@ -99,20 +105,39 @@ export function AddHostDialog({
 function AddHostFlow({
   open,
   ssh: sshTarget,
+  initialTab,
   finalFocus,
   guardRef,
   onDone,
 }: {
   open: boolean
+  initialTab?: AddHostTab
   ssh?: SshAddress
   finalFocus?: RefObject<HTMLElement | null>
   guardRef: RefObject<PairGuard>
   onDone: (added: HostStatus | null) => void
 }) {
-  const [tab, setTab] = useState<AddHostTab>(sshTarget ? 'ssh' : 'link')
+  const [tab, setTab] = useState<AddHostTab>(
+    sshTarget || initialTab === 'ssh' ? 'ssh' : initialTab === 'wsl' && isWindows ? 'wsl' : 'link',
+  )
   // Each way has pairings of its own, so switching tabs leaves the other one going.
   const link = useLinkAdding(open)
   const ssh = useSshAdding({ open, active: open && tab === 'ssh', prefill: sshTarget })
+  const early = useRef(new Map<number, HostPairingState[]>())
+  const wsl = useWslAdding({ active: open && tab === 'wsl' && isWindows, early })
+  const { take, abandon } = wsl
+  useEffect(() => {
+    if (!open || !isWindows) return
+    const off = window.kettu.hosts.onPairing(({ pairId, pairing }) => {
+      if (!take(pairId, pairing))
+        early.current.set(pairId, [...(early.current.get(pairId) ?? []), pairing])
+    })
+    return () => {
+      off()
+      abandon()
+      early.current.clear()
+    }
+  }, [open, take, abandon])
   const { step } = link
   // Both may ask at once; the question asked first goes first.
   const linkAsks = step.kind === 'asking' ? step.asked : null
@@ -123,7 +148,7 @@ function AddHostFlow({
 
   useEffect(() => {
     guardRef.current = {
-      active: ssh.busy,
+      active: ssh.busy || wsl.busy,
       decline: sshAsks ? sshAsks.adding.decline : linkAsks ? link.decline : null,
     }
   })
@@ -150,6 +175,15 @@ function AddHostFlow({
         <Added
           host={ssh.manual.host}
           onDone={() => onDone(ssh.manual.kind === 'added' ? ssh.manual.host : null)}
+        />
+      ) : tab === 'wsl' && isWindows ? (
+        <WslListBody
+          adding={wsl}
+          tabs={tabs}
+          onOpenHost={(id) => {
+            onDone(null)
+            openSettingsItem('hosts', id)
+          }}
         />
       ) : tab === 'ssh' && ssh.view === 'manual' ? (
         <SshManualBody adding={ssh} tabs={tabs} />
@@ -190,6 +224,7 @@ function AddHostTabs({ tab, onTab }: { tab: AddHostTab; onTab: (tab: AddHostTab)
         options={[
           { value: 'link', label: t('hosts.add.tabs.link') },
           { value: 'ssh', label: t('hosts.add.tabs.ssh') },
+          ...(isWindows ? [{ value: 'wsl' as const, label: t('hosts.add.tabs.wsl') }] : []),
         ]}
       />
     </div>

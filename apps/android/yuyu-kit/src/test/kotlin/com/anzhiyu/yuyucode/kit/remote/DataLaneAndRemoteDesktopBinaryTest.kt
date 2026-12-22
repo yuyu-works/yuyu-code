@@ -427,6 +427,43 @@ class DataLaneAndRemoteDesktopBinaryTest {
     }
 
     @Test
+    fun `a P2P reply that comes while the offer is still being made reaches it`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val pipe = InMemoryTransportPair()
+        // Both ends run inline, so the host's reply is handled before the call that sends the offer returns.
+        val scope = CoroutineScope(SupervisorJob() + InlineDispatcher)
+        launchFakeControlHost(
+            scope, pipe.right, hostKey,
+            features = setOf(P2PConstants.DATA_FEATURE),
+            p2pReply = { signal ->
+                if (signal is P2pMessage.Offer) P2pMessage.Close(signal.id, P2pFailureReason.UNSUPPORTED) else null
+            },
+        )
+        val channel = RemoteChannel(
+            host = KnownHost(
+                name = "Workstation",
+                publicKey = hostKey.publicKey,
+                addresses = listOf(DirectAddress("192.168.1.60", 42420)),
+            ),
+            client = ClientInfo(version = "0.0.31"),
+            deviceKey = { deviceKey },
+            peers = LoopbackPeerBus().clientSystem,
+            dispatcher = InlineDispatcher,
+            connect = { pipe.left },
+        )
+        try {
+            channel.start()
+            assertEquals(ConnectionState.Online, channel.connectionState.value)
+            val failure = runCatching { withTimeout(5_000L) { channel.openP2pDataTransport() } }.exceptionOrNull()
+            assertEquals(P2pFailureReason.UNSUPPORTED, (failure as? P2pPunchException)?.reason, "$failure")
+        } finally {
+            channel.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `NO_OFFICIAL policy never dials official relay and fails closed with NAT diagnostics`() = runBlocking {
         val hostKey = NoiseKeyPair.generate()
         val deviceKey = NoiseKeyPair.generate()
@@ -1239,6 +1276,7 @@ private fun launchFakeControlHost(
     features: Set<String>,
     peerSystem: P2PPeerSystem? = null,
     onDataChannelAccepted: ((DataChannelTransport) -> Unit)? = null,
+    p2pReply: (P2pMessage) -> P2pMessage? = { null },
 ) = scope.launch {
     val hs = NoiseHandshake(
         pattern = NoisePattern.IK,
@@ -1293,7 +1331,10 @@ private fun launchFakeControlHost(
                 "ping" -> sendJson(pongMessage())
                 else -> {
                     if (P2pMessage.isP2pMessage(value)) {
-                        P2pMessage.fromJson(value)?.let { answers?.signal(it) }
+                        P2pMessage.fromJson(value)?.let { signal ->
+                            answers?.signal(signal)
+                            p2pReply(signal)?.let { sendJson(it.toJson()) }
+                        }
                     }
                 }
             }

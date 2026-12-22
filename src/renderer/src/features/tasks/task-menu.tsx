@@ -22,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -133,42 +134,69 @@ export function CancelTaskDialog({
   archive,
   open,
   onOpenChange,
+  onCancelStart,
+  onCancelled,
+  onCancelSettled,
 }: {
   task: TaskSummary
   archive?: HostParams<'tasks.cancel'>['archive']
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCancelStart?: (task: TaskSummary) => boolean | void
+  onCancelled?: (task: TaskSummary) => void
+  onCancelSettled?: (task: TaskSummary) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const mayArchive =
     archive === 'if-no-output' &&
     !task.steps.some((step) => step.state === 'done') &&
     !task.needKinds?.includes('review')
+  const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
+    const target = task
+    if (inFlightIdsRef.current.has(target.id)) return
+    if (onCancelStart?.(target) === false) {
+      onOpenChange(false)
+      return
+    }
+    inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      const view = await host('tasks.cancel', { taskId: task.id, ...(archive ? { archive } : {}) })
-      useTasksStore.getState().receive(view, useTasksStore.getState().hosts[task.id] ?? null)
+      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
+      const view = await host('tasks.cancel', {
+        taskId: target.id,
+        ...(archive ? { archive } : {}),
+      })
+      if (view) {
+        const currentHosts = useTasksStore.getState().hosts
+        if (originHostId === null || target.id in currentHosts) {
+          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
+        }
+      }
+      onCancelled?.(target)
     } catch (error) {
       toast(errorMessage(error))
+    } finally {
+      inFlightIdsRef.current.delete(target.id)
+      onCancelSettled?.(target)
     }
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('menu.cancelTitle', { title: task.title })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {mayArchive
+              ? task.branch
+                ? t('menu.cancelArchiveBodyBranch')
+                : t('menu.cancelArchiveBody')
+              : task.branch
+                ? t('menu.cancelBodyBranch')
+                : t('menu.cancelBody')}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {mayArchive
-            ? task.branch
-              ? t('menu.cancelArchiveBodyBranch')
-              : t('menu.cancelArchiveBody')
-            : task.branch
-              ? t('menu.cancelBodyBranch')
-              : t('menu.cancelBody')}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
             {t('menu.cancelConfirm')}
@@ -204,14 +232,30 @@ export function DeleteTaskDialog({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('sidebar:row.deleteTitle', { title: task.title })}</AlertDialogTitle>
+          <AlertDialogTitle>{t('menu.deleteTitle', { title: task.title })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {task.branch
+              ? t('menu.deleteBodyBranch', { branch: task.branch })
+              : t('menu.deleteBody')}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {task.branch ? t('menu.deleteBodyBranch', { branch: task.branch }) : t('menu.deleteBody')}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
+          {task.archivedAt === null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              className="sm:mr-auto"
+              onClick={() => {
+                onOpenChange(false)
+                archiveTask(task)
+              }}
+            >
+              {t('sidebar:row.archiveInstead')}
+            </Button>
+          )}
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('sidebar:row.delete')}

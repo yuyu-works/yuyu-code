@@ -336,13 +336,13 @@ describe('the accounts panel of a custom API', () => {
 
   beforeEach(() => setAgents(agent('codex'), agent('claude-code', { limits: [FIVE_HOUR] })))
 
-  it('leads with the provider marked current, then every account and Open Usage', () => {
+  it('leads with the provider marked current, then every account and Open in Usage', () => {
     const html = panel({ total: 37.5, limit: 50, scope: 'key' })
     expect(html).toContain('role="dialog"')
     expect(html.indexOf('Work relay')).toBeLessThan(html.indexOf('Claude Code'))
     expect(html).toContain('Current')
     expect(html).toContain('$12.50 / $50.00')
-    expect(html).toContain('Open Usage')
+    expect(html).toContain('Open in Usage')
   })
 
   it('opens whatever the balance says', () => {

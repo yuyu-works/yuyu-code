@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // Workflows in the Marketplace's directory: their rows, risk-aware Update button, and adding one
 // from a GitHub file or a .yaml file.
 
@@ -22,6 +23,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
 import {
@@ -60,7 +62,7 @@ export function WorkflowByline({ entry }: { entry: WireWorkflowEntry }) {
   if (kettu) {
     return (
       <>
-        <span className="k-workflow-by">{kettu}</span>
+        <span className="k-workflow-by">{PRODUCT_NAME}</span>
         <YuyuMark />
       </>
     )
@@ -68,9 +70,9 @@ export function WorkflowByline({ entry }: { entry: WireWorkflowEntry }) {
   if (origin?.kind === 'plugin') return <PluginByline origin={origin} />
   const text =
     origin?.kind === 'community'
-      ? t('workflow.by.community', { handle: origin.handle })
+      ? `@${origin.handle}`
       : origin?.kind === 'github'
-        ? t('workflow.by.github', { owner: githubRepo(origin.url)?.split('/')[0] ?? 'GitHub' })
+        ? (githubRepo(origin.url)?.split('/')[0] ?? 'GitHub')
         : entry.source === 'file'
           ? t('workflow.by.file')
           : entry.source === 'agent'
@@ -185,6 +187,7 @@ export function WorkflowUpdateButton({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const listingId = listingOrigin(entry)?.listingId ?? ''
   const busy = useBusy(busyKey('community', listingId))
   const knownRisk = scope.useMarketplaceStore((s) => s.workflowUpdateRisks[entry.id])
@@ -230,6 +233,7 @@ export function WorkflowUpdateButton({
       <Button
         size={size}
         variant={size ? 'secondary' : 'primary'}
+        disabled={offline}
         loading={busy || inspecting}
         aria-label={t('row.action', { action: label, name })}
         onClick={() => void handleClick()}

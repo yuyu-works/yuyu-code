@@ -1,9 +1,11 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // Electron 主进程通用跨机调度桥：将 AgentHost 发起的跨主机发现、新建、追发/插话、
 // 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
 
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
+  resolveRemoteHostTargetProjects,
   resolveToolAgentStatus,
   type HostBridgeAnswer,
   type HostBridgeCall,
@@ -16,6 +18,7 @@ import {
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
+  type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -183,6 +186,7 @@ export async function listBridgeTargets(params: {
           load: null,
         }
       }
+      const startedAt = Date.now()
       const [projRes, agentRes, sessRes] = await settleWithinTimeout(
         [
           () => callHost(host.id, 'projects.list', undefined) as Promise<Project[]>,
@@ -207,12 +211,18 @@ export async function listBridgeTargets(params: {
           load: null,
         }
       }
-      const projects =
+      const rawProjects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value
-              .filter((project) => !project.missing && !project.archivedAt)
-              .map((project) => ({ path: project.path, name: project.name }))
+          ? projRes.value.filter((project) => !project.missing && !project.archivedAt)
           : []
+      const remainingTimeoutMs = Math.max(0, perHostTimeoutMs - (Date.now() - startedAt))
+      const projects = await resolveRemoteHostTargetProjects({
+        hostId: host.id,
+        platform: host.platform,
+        projects: rawProjects,
+        callHost,
+        timeoutMs: remainingTimeoutMs,
+      })
       const agents: HostTargetAgent[] =
         agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
           ? agentRes.value.flatMap((agent) => {
@@ -484,8 +494,13 @@ export async function handleHostBridgeCall(params: {
           )) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
-          // Retry without compatibility fields only when an older peer rejects them as unknown.
-          if (isUnknownLegacyCreateFieldError(error, call.params)) {
+          // Retry without compatibility fields only when an older peer rejects them as unknown,
+          // and never retry without permission restrictions when an allowlist is set.
+          if (
+            call.params.allowedPaths === undefined &&
+            call.params.authorizedRoots === undefined &&
+            isUnknownLegacyCreateFieldError(error, call.params)
+          ) {
             const legacyParams = { ...call.params }
             delete legacyParams.from
             delete legacyParams.remoteStartedBy
@@ -750,6 +765,33 @@ export async function handleHostBridgeCall(params: {
               attention: 'none',
               when: 'now',
             } satisfies RemoteToolMarkReadResult,
+          }
+        }
+      }
+      case 'switch_session_agent': {
+        try {
+          const outcome = (await callHost(call.hostId, 'sessions.toolSwitchAgent', {
+            sessionId: call.sessionId,
+            agentId: call.agentId,
+            ...(call.options !== undefined ? { options: call.options } : {}),
+            ...(call.mode !== undefined ? { mode: call.mode } : {}),
+            ...(call.maxRank !== undefined ? { maxRank: call.maxRank } : {}),
+            ...(call.summarize === true ? { summarize: true } : {}),
+            ...(call.text !== undefined ? { text: call.text } : {}),
+            ...(call.from !== undefined ? { from: call.from } : {}),
+            ...(call.botUserSession === true ? { botUserSession: true } : {}),
+          })) as RemoteToolSwitchAgentResult
+          return { ok: true, data: outcome }
+        } catch (error) {
+          const isSessionNotFound =
+            isPortError(error) &&
+            error.code === 'not_found' &&
+            !/unknown method|method not found|not implemented|no handler/i.test(error.message)
+          if (isSessionNotFound || !isUnsupportedMethodError(error)) throw error
+          return {
+            ok: false,
+            code: 'failed',
+            message: `That computer runs a ${PRODUCT_NAME} too old to switch a session agent in place via session tools; update ${PRODUCT_NAME} there first.`,
           }
         }
       }

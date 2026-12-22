@@ -19,8 +19,46 @@ export const SHARE_ACCESS: readonly ShareAccess[] = ['private', 'code', 'public'
 /** What a new page published to Kettu is, unless the user picks another level. */
 export const DEFAULT_SHARE_ACCESS: ShareAccess = 'private'
 
-/** A page's access code as the service draws it: four characters without 0, o, 1, l or i. */
-export const ACCESS_CODE = /^[2-9a-hjkmnp-z]{4}$/
+/** Minimum and maximum length of a Kettu page access code. */
+export const ACCESS_CODE_MIN = 4
+export const ACCESS_CODE_MAX = 16
+
+/**
+ * A valid Kettu page access code: 4 to 16 lowercase ASCII letters or digits.
+ * System-generated random codes draw 4 characters without 0, o, 1, l or i.
+ */
+export const ACCESS_CODE = /^[a-z0-9]{4,16}$/
+
+const RANDOM_CODE_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
+
+/** Normalizes a typed access code by trimming outer whitespace and lowercasing. */
+export function normalizeAccessCode(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+/** Validates and normalizes an access code; returns null when not 4–16 ASCII alphanumerics. */
+export function parseAccessCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const normalized = normalizeAccessCode(raw)
+  return ACCESS_CODE.test(normalized) ? normalized : null
+}
+
+/** Generates a 4-character random access code without ambiguous characters (0/o/1/l/i). */
+export function generateRandomAccessCode(): string {
+  const alphabet = RANDOM_CODE_ALPHABET
+  const ceiling = 256 - (256 % alphabet.length)
+  let out = ''
+  const buf = new Uint8Array(ACCESS_CODE_MIN * 2)
+  while (out.length < ACCESS_CODE_MIN) {
+    crypto.getRandomValues(buf)
+    for (const byte of buf) {
+      if (byte < ceiling && out.length < ACCESS_CODE_MIN) {
+        out += alphabet[byte % alphabet.length]
+      }
+    }
+  }
+  return out
+}
 
 /** Cloudflare's account IDs: 32 hex characters. */
 export const CLOUDFLARE_ACCOUNT_ID = /^[0-9a-f]{32}$/
@@ -141,6 +179,7 @@ export interface SharingStatus {
  */
 export type SharingFailure =
   | 'invalid_token'
+  | 'invalid_code'
   | 'no_subdomain'
   | 'worker_limit'
   | 'network'

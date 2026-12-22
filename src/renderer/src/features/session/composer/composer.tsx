@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -23,7 +23,13 @@ import {
   type PendingProviderSwitch,
   type ProviderDownNoticeState,
 } from '@shared/agent-providers'
+import {
+  buildBotHandoffRequest,
+  executeBotHandoff,
+  planBotHandoffAttachments,
+} from '@shared/bot-handoff'
 import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
+import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import {
   botChatCeiling,
   botChatOfSession,
@@ -35,6 +41,8 @@ import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/menti
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
+import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
+import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, HostParams, YuyuRole, SessionSummary } from '@shared/agent-host'
@@ -57,11 +65,18 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
-import { fileUrlPath, limitPhrase, relativePath, resetTime } from '@renderer/lib/format'
+import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
-import { errorMessage, host, hostAt, isAnswerLost } from '@renderer/lib/host'
+import {
+  attachmentHost,
+  botHost,
+  errorMessage,
+  host,
+  hostAt,
+  isAnswerLost,
+} from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { hostPlatform, isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
 import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -96,6 +111,7 @@ import {
   canStart,
   menuAgents,
   preparedConfig,
+  sameHarnessSwitchFallback,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
 import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
@@ -125,7 +141,13 @@ import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
 import { TrayStyles } from './affect-styles'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
-import { attachmentContent, attachmentsBlock, type AttachmentsBlock } from './attachments'
+import {
+  attachmentContent,
+  attachmentsBlock,
+  platformForHost,
+  releaseUnusedSavedAttachments,
+  type AttachmentsBlock,
+} from './attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import {
   cancelTurnWithRestore,
@@ -189,7 +211,7 @@ import { WorkflowEditStrip } from './workflow-edit-strip'
 import { SpeedButton } from './speed'
 import { CacheButton, ContextButton } from './usage'
 import { useOutOfCredit } from './use-out-of-credit'
-import type { Select } from './use-pick'
+import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
 import { useSlashCommands } from './use-slash-commands'
 import { useBoxText, usePromptBox, type Taken } from './use-prompt-box'
@@ -201,7 +223,7 @@ import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
-import { useAgentNewestLimits } from './use-agent-plan-limits'
+import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-plan-limits'
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 
@@ -260,6 +282,7 @@ interface ComposerSessionSlice {
   role: SessionView['role']
   suggestion: SessionView['suggestion']
   rewound: SessionView['rewound']
+  hasOptimisticSending: boolean
   turnStartedAt: SessionView['turnStartedAt']
   subagentModel: string | undefined
   subagentCanCancel: boolean | undefined
@@ -688,6 +711,8 @@ const ComposerMeters = memo(function ComposerMeters({
   live,
   estimates,
   limitModel,
+  activeProviderId,
+  providerLimitModel,
   model,
   subagent,
 }: {
@@ -707,6 +732,8 @@ const ComposerMeters = memo(function ComposerMeters({
   live: boolean
   estimates: boolean | undefined
   limitModel: ConfigOption | undefined
+  activeProviderId: string | null
+  providerLimitModel: ConfigOption | undefined
   model: string | null
   subagent: boolean
 }) {
@@ -723,8 +750,19 @@ const ComposerMeters = memo(function ComposerMeters({
       }
     }),
   )
-  const limits = useAgentNewestLimits(hostId, limitAgentId)
-  const modelLimits = useMemo(() => limitsForModel(limits ?? [], limitModel), [limits, limitModel])
+  const nativeLimits = useAgentNewestLimits(hostId, activeProviderId ? null : limitAgentId)
+  const externalMatch = useComposerProviderLimits(hostId, activeProviderId, providerLimitModel)
+  const limits = activeProviderId ? externalMatch?.limits : nativeLimits
+  const effectiveLimitModel = activeProviderId ? providerLimitModel : limitModel
+  const modelLimits = useMemo(
+    () => limitsForModel(limits ?? [], effectiveLimitModel),
+    [limits, effectiveLimitModel],
+  )
+  const effectiveLimitAccount: AgentAccount | null = activeProviderId
+    ? externalMatch
+      ? { kind: 'external', label: externalMatch.sourceTitle, email: null }
+      : null
+    : limitAgentAccount
   const cache = cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
   const timed = cache?.expiresAt != null ? cache : null
 
@@ -742,7 +780,7 @@ const ComposerMeters = memo(function ComposerMeters({
         <ContextButton
           sessionId={sessionId}
           agentId={agentId}
-          limitAgentId={limitAgentId}
+          limitAgentId={activeProviderId ? null : limitAgentId}
           agentName={agentName}
           idle={!activeRunning && !starting}
           closed={closed}
@@ -754,7 +792,7 @@ const ComposerMeters = memo(function ComposerMeters({
           context={meters.context}
           limits={limits ?? []}
           holding={modelLimits}
-          account={limitAgentAccount}
+          account={effectiveLimitAccount}
           model={model}
           subagent={subagent}
         />
@@ -786,6 +824,8 @@ const ComposerFoot = memo(function ComposerFoot({
   live,
   estimates,
   limitModel,
+  activeProviderId,
+  providerLimitModel,
   model,
   subagent,
 }: {
@@ -811,6 +851,8 @@ const ComposerFoot = memo(function ComposerFoot({
   live: boolean
   estimates: boolean | undefined
   limitModel: ConfigOption | undefined
+  activeProviderId: string | null
+  providerLimitModel: ConfigOption | undefined
   model: string | null
   subagent: boolean
 }) {
@@ -873,6 +915,8 @@ const ComposerFoot = memo(function ComposerFoot({
         live={live}
         estimates={estimates}
         limitModel={limitModel}
+        activeProviderId={activeProviderId}
+        providerLimitModel={providerLimitModel}
         model={model}
         subagent={subagent}
       />
@@ -908,8 +952,7 @@ function CrossHostDelegateModal({
   const { t: tSession } = useTranslation('session')
   const accountStatus = useAccountStore((s) => s.status)
   const hostsStatus = useHostsStore((s) => s.status)
-  const selfOptions: { context?: 'mac' } = isMac ? { context: 'mac' } : {}
-  const selfName = t('place.thisComputer', selfOptions)
+  const selfName = isMac ? t('place.thisComputer_mac') : t('place.thisComputer')
   const crossHostTargets = useMemo(
     () =>
       pairedHostTargets({
@@ -967,8 +1010,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const { sessionId } = props
   const session = useThreadsStore(
     useShallow((s): ComposerSessionSlice | null => {
-      const sess = s.replicas[sessionId]?.state?.session
+      const state = s.replicas[sessionId]?.state
+      const sess = state?.session
       if (!sess) return null
+      const lastEntryId = state.order.at(-1)
       return {
         id: sess.id,
         origin: sess.origin,
@@ -988,6 +1033,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         role: sess.role ?? null,
         suggestion: sess.suggestion,
         rewound: sess.rewound,
+        hasOptimisticSending: lastEntryId !== undefined && lastEntryId.startsWith('sending-'),
         turnStartedAt: sess.turnStartedAt,
         subagentModel: sess.subagent?.model,
         subagentCanCancel: sess.subagent?.canCancel,
@@ -1077,8 +1123,25 @@ function ComposerInner({
           )
         : session.config
     }
-    return pendingEntry ? startConfig(pendingEntry, pending.values, { startMode: true }) : []
-  }, [pending, pendingEntry, session.agentId, session.config, mustSwitch])
+    if (!pendingEntry) return []
+    const ceiling =
+      isBotMain && ownBot ? botChatCeiling(ownBot, botChatOfSession(ownBot, sessionId)) : 'full'
+    const fallback = sameHarnessSwitchFallback(session.agentId, pending.agentId, session.config, {
+      ...(ceiling !== 'full'
+        ? { allowMode: (value) => botModeAllowedByCeiling(pending.agentId, value, ceiling) }
+        : {}),
+    })
+    return startConfig(pendingEntry, pending.values, { startMode: true, fallback })
+  }, [
+    pending,
+    pendingEntry,
+    session.agentId,
+    session.config,
+    mustSwitch,
+    isBotMain,
+    ownBot,
+    sessionId,
+  ])
   const root = useRef<HTMLDivElement>(null)
   const railAgents = useAgentsStore(
     useShallow((s) => {
@@ -1280,8 +1343,7 @@ function ComposerInner({
   const signedInAccountId = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : null,
   )
-  const selfOptions: { context?: 'mac' } = isMac ? { context: 'mac' } : {}
-  const selfName = t('place.thisComputer', selfOptions)
+  const selfName = isMac ? t('place.thisComputer_mac') : t('place.thisComputer')
   const crossHostMenu = useHostsStore(
     useShallow((s) => {
       if (!canDelegate || isWeb || signedInAccountId === null) {
@@ -1523,6 +1585,19 @@ function ComposerInner({
       model ?? (pending || mustSwitch ? undefined : modelOptionForValue(undefined, summaryModel)),
     [model, pending, mustSwitch, summaryModel],
   )
+  const activeLimitProviderId = activeEffortProvider?.providerId ?? null
+  const providerLimitModel = useMemo(
+    () =>
+      activeEffortProvider ? modelOptionForValue(undefined, activeEffortProvider.model) : undefined,
+    [activeEffortProvider],
+  )
+  const externalProviderLimits = useComposerProviderLimits(
+    hostId,
+    activeLimitProviderId,
+    providerLimitModel,
+  )
+  const effectiveLimits = activeLimitProviderId ? externalProviderLimits?.limits : limits
+  const effectiveLimitModel = activeLimitProviderId ? providerLimitModel : limitModel
   // 待切换智能体或必须切换时，不沿用旧智能体上次回合留下的限额自动续跑倒计时。
   const continuesAt = useSessionsStore((s) => {
     if (pending || mustSwitch) return undefined
@@ -1532,15 +1607,17 @@ function ComposerInner({
   // Select only the reached limit index and formatted reset time from the 30 s clock so idle
   // composers without a reached limit never re-render on clock ticks.
   const reachedLimitKey = useClock((now) => {
-    if (activeRunning || !limits || limits.length === 0) return ''
-    const held = holdingLimit(limits, limitModel, now)
+    if (activeRunning || !effectiveLimits || effectiveLimits.length === 0) return ''
+    const held = holdingLimit(effectiveLimits, effectiveLimitModel, now)
     if (!held?.reached || (!held.limit.resetsAt && !held.limit.extraUsage)) return ''
     const at = typeof continuesAt === 'number' ? continuesAt : held.limit.resetsAt
-    return `${limits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
+    return `${effectiveLimits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
   })
   const reachedSep = reachedLimitKey.indexOf(':')
   const reached =
-    reachedSep > 0 && limits ? limits[Number(reachedLimitKey.slice(0, reachedSep))] : undefined
+    reachedSep > 0 && effectiveLimits
+      ? effectiveLimits[Number(reachedLimitKey.slice(0, reachedSep))]
+      : undefined
   const reachedResetTime = reachedSep > 0 ? reachedLimitKey.slice(reachedSep + 1) : ''
   const others = config.filter(
     (o): o is SelectOption =>
@@ -1606,7 +1683,7 @@ function ComposerInner({
   }
   const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
   const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
-  // Bot 对话复用原生权限模式选择器；外部群聊按入口上限置灰，并在菜单底部提示资源/入口护栏。
+  // Bot chats reuse the native permission mode picker; external group chats dim modes above their ceiling.
   const botCeiling = ownBot ? botChatCeiling(ownBot, botChat) : 'full'
   const botOutside = isBotOutsideChat(botChat)
   const modeAgentId = pending?.agentId ?? session.agentId
@@ -1647,11 +1724,17 @@ function ComposerInner({
             ),
         }
       : undefined
-  const modeControl = useModeControl(
-    mode,
-    set,
-    handover ? { ...botModeOptions, isDisabled: () => true } : botModeOptions,
-  )
+  const optionScopeKey = pickScopeKey([
+    hostId,
+    sessionId,
+    pending?.agentId ?? (mustSwitch ? null : session.agentId),
+    pending !== null,
+  ])
+  const modeControl = useModeControl(mode, set, {
+    ...(botModeOptions ?? {}),
+    ...(handover ? { isDisabled: () => true } : {}),
+    scopeKey: optionScopeKey,
+  })
 
   // A session shown, started or done with its turn focuses its composer, in the pane in focus
   // only, when the focus is nowhere else, as after New session's composer gave way to it.
@@ -1687,8 +1770,8 @@ function ComposerInner({
   }, [editingNonce, box.editor])
 
   // Hand off messages starting with @handle in a normal session directly to the matching Bot,
-  // carrying any workspace file/folder references, browser annotations, and artifacts attached to
-  // the same message.
+  // carrying workspace file/folder references, images, pasted long text, browser annotations, and
+  // artifacts attached to the same message.
   const handoffToBot = (): boolean => {
     if (isBotMain || isSwarmWorker) return false
     const raw = box.editor.current?.text() ?? box.source.text
@@ -1700,31 +1783,66 @@ function ComposerInner({
       preferredHostId: hostId,
     })
     if (!target) return false
+    if (attachmentsBlock(attachments, raw)) return false
+    const readyAttachments = attachments.filter(
+      (item) => item.status === 'ready' && item.attachment !== null,
+    )
     const hasResources =
-      attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
+      readyAttachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
     if (!parsed.body && !hasResources) return false
     const taken = box.take()
-    const resources = taken.held.flatMap((item) => {
-      const att = item.attachment
-      if (!att || (att.type !== 'file' && att.type !== 'folder')) return []
-      const rawFilePath = att.uri ? fileUrlPath(att.uri, hostPlatform()) : null
-      const displayPath =
-        rawFilePath && folder
-          ? relativePath(rawFilePath, hostPath(folder)).replace(/\\/g, '/')
-          : rawFilePath || item.name
-      return [{ path: displayPath, folder: att.type === 'folder' }]
+    const botHome = botsState.homes[target.id] ?? botHost(target.id)
+    const plan = planBotHandoffAttachments({
+      attachments: taken.held.flatMap((item) => {
+        if (item.status !== 'ready' || !item.attachment) return []
+        const attHostId = attachmentHost(item.attachment.id) ?? hostId
+        return [
+          {
+            name: item.name,
+            attachment: item.attachment,
+            hostId: attHostId,
+            platform: platformForHost(attHostId),
+          },
+        ]
+      }),
+      workspaceFolder: folder ? hostPath(folder) : null,
+      botHostId: botHome,
     })
-    const withResources = formatBotHandoffResources(parsed.body, resources)
+    const withResources = formatBotHandoffResources(parsed.body, plan.resources)
     const withBrowser = formatBrowserAnnotationsPrompt(withResources, taken.browserAnnotations)
     const handoffText = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
-    useBotsStore
-      .getState()
-      .handoff({
-        botId: target.id,
-        sessionId,
-        text: handoffText,
-        ...(session.title ? { contextSummary: session.title } : {}),
-      })
+    const requestOnHost = <M extends 'attachments.read' | 'attachments.add' | 'attachments.remove'>(
+      targetHostId: string | null,
+      method: M,
+      params: Parameters<typeof host<M>>[1],
+    ) => (targetHostId === null ? host(method, params) : hostAt(targetHostId, method, params))
+    void executeBotHandoff({
+      plan,
+      botHostId: botHome,
+      buildRequest: (carriedAttachments) =>
+        buildBotHandoffRequest({
+          botId: target.id,
+          sessionId,
+          text: handoffText,
+          carriedAttachments,
+          ...(session.title ? { contextSummary: session.title } : {}),
+        }),
+      readAttachment: (sourceHostId, id) => requestOnHost(sourceHostId, 'attachments.read', { id }),
+      addAttachment: (targetHostId, params) =>
+        requestOnHost(targetHostId, 'attachments.add', params),
+      removeAttachment: (targetHostId, id) =>
+        requestOnHost(targetHostId, 'attachments.remove', { id }),
+      sendHandoff: (payload) => useBotsStore.getState().handoff(payload),
+      releaseOriginals: (items) =>
+        releaseUnusedSavedAttachments(
+          items.map(({ attachment, sourceHostId }) => ({
+            attachment,
+            pixels: null,
+            scaled: null,
+            ...(sourceHostId !== null ? { hostId: sourceHostId } : {}),
+          })),
+        ),
+    })
       .then(() => {
         toast(tBots('handoff.sent', { name: target.name, handle: target.handle }), undefined, {
           tone: 'success',
@@ -1792,7 +1910,10 @@ function ComposerInner({
   const takeContent = () => {
     const taken = box.take()
     const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
-    const withSessions = serializeSessionMentionsPrompt(expandedPrompt, taken.sessionMentions)
+    const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
+      includeMode: !isBotMain,
+    })
+    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions)
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
     const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)
@@ -1835,6 +1956,27 @@ function ComposerInner({
   const [switchWork, setSwitchWork] = useState<{ items: WorkItem[]; unverified: boolean } | null>(
     null,
   )
+  const [sendingFor, setSendingFor] = useState<{ sessionId: string; count: number }>({
+    sessionId,
+    count: 0,
+  })
+  const submittingSend = sendingFor.sessionId === sessionId && sendingFor.count > 0
+  const trackSendStart = (): (() => void) => {
+    const sid = sessionId
+    setSendingFor((prev) =>
+      prev.sessionId === sid
+        ? { sessionId: sid, count: prev.count + 1 }
+        : { sessionId: sid, count: 1 },
+    )
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      setSendingFor((prev) =>
+        prev.sessionId === sid ? { sessionId: sid, count: Math.max(0, prev.count - 1) } : prev,
+      )
+    }
+  }
   const checkingSwitch = useRef(false)
   const [checkingWork, setCheckingWork] = useState(false)
   const handOver = () => {
@@ -2049,6 +2191,7 @@ function ComposerInner({
         sameProtocol,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (nextView === null && model && selection.modelId) {
             return set(model.id, selection.modelId)
           }
@@ -2075,6 +2218,7 @@ function ComposerInner({
         sameProtocol: false,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (nextView === null && model && selection.modelId) {
             return set(model.id, selection.modelId)
           }
@@ -2105,6 +2249,7 @@ function ComposerInner({
         sameProtocol: true,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (nextView === null && model && selection.modelId) {
             return set(model.id, selection.modelId)
           }
@@ -2144,6 +2289,7 @@ function ComposerInner({
         sameProtocol: false,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (prevView === null && model?.pending) {
             return set(model.id, String(model.value))
           }
@@ -2159,6 +2305,7 @@ function ComposerInner({
     if (!current) return
     setProviderSwitch(null)
     if (current.mode === 'same-protocol') {
+      const reqSeq = ++providerReqSeq.current
       const prevView: SessionProviderView | null =
         current.previousTarget.kind === 'provider'
           ? {
@@ -2167,11 +2314,16 @@ function ComposerInner({
               model: current.previousTarget.model,
             }
           : null
+      setOptimisticProvider(prevView)
       void host('sessions.setProvider', {
         sessionId,
         provider: prevView,
         sameProtocol: true,
-      }).catch((e: unknown) => setConfigError(errorMessage(e)))
+      })
+        .catch((e: unknown) => setConfigError(errorMessage(e)))
+        .finally(() => {
+          if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
+        })
     }
   }
 
@@ -2440,6 +2592,7 @@ function ComposerInner({
       },
     })
     const language = i18n.language || undefined
+    const finishSend = trackSendStart()
     host('sessions.queue', {
       sessionId,
       content,
@@ -2464,6 +2617,7 @@ function ComposerInner({
         untrackComposerSend(sessionId, trackedId)
         putBack(taken, sent, reason)
       })
+      .finally(finishSend)
   }
 
   const cancel = () => {
@@ -2913,12 +3067,17 @@ function ComposerInner({
     ? (editingSuggestion.card.workflow.locales[i18n.language]?.name ??
       editingSuggestion.card.workflow.name)
     : null
+  const rewoundTurns = visibleRewoundTurns({
+    rewound: session.rewound,
+    status,
+    sending: session.hasOptimisticSending || submittingSend,
+  })
   const promptBoxTop = useMemo(
     () => (
       <PromptBoxTop
         sessionId={sessionId}
         historyPosition={box.historyPosition}
-        rewoundTurns={session.rewound?.turns ?? null}
+        rewoundTurns={rewoundTurns}
         editingSuggestion={editingSuggestion}
         workflowName={editingWorkflowName}
         agentName={agentName}
@@ -2947,7 +3106,7 @@ function ComposerInner({
     [
       sessionId,
       box.historyPosition,
-      session.rewound?.turns,
+      rewoundTurns,
       editingSuggestion,
       editingWorkflowName,
       agentName,
@@ -2991,20 +3150,41 @@ function ComposerInner({
       stash.clearAll,
     ],
   )
+  const otherWorktreeRunningCount = useSessionsStore((s) => {
+    const wt = s.byId[sessionId]?.worktree
+    if (!wt || !isUsableExistingWorktree(wt)) return 0
+    return runningSessionsInWorktree(Object.values(s.byId), wt.path, sessionId)
+  })
   const topTray = useMemo(
     () => (
-      <ComposerTopTray
-        sessionId={sessionId}
-        state={trayState}
-        agentId={trayAgentId}
-        hostId={trayHostId}
-        showComputer={trayShowComputer}
-        showBackground={trayShowBackground}
-        swarmWorker={swarmWorker}
-        stash={trayStash}
-      />
+      <>
+        {otherWorktreeRunningCount > 0 && (
+          <div
+            role="status"
+            data-slot="worktree-running-warning"
+            className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+          >
+            <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0">
+              {tSession('worktree.folderRunningWarning', { count: otherWorktreeRunningCount })}
+            </span>
+          </div>
+        )}
+        <ComposerTopTray
+          sessionId={sessionId}
+          state={trayState}
+          agentId={trayAgentId}
+          hostId={trayHostId}
+          showComputer={trayShowComputer}
+          showBackground={trayShowBackground}
+          swarmWorker={swarmWorker}
+          stash={trayStash}
+        />
+      </>
     ),
     [
+      otherWorktreeRunningCount,
+      tSession,
       sessionId,
       trayState,
       trayAgentId,
@@ -3040,6 +3220,8 @@ function ComposerInner({
         live={isSwarmWorker ? false : activeRunning && agentInfo.liveContext}
         estimates={agentInfo.contextEstimates}
         limitModel={limitModel}
+        activeProviderId={activeLimitProviderId}
+        providerLimitModel={providerLimitModel}
         model={isSwarmWorker ? workerModelLabel : modelName}
         subagent={isSwarmWorker}
       />
@@ -3067,6 +3249,8 @@ function ComposerInner({
       agentInfo.liveContext,
       agentInfo.contextEstimates,
       limitModel,
+      activeLimitProviderId,
+      providerLimitModel,
       workerModelLabel,
       modelName,
     ],
@@ -3142,6 +3326,9 @@ function ComposerInner({
             size={COMPOSER_EDITOR_SIZE}
             botId={ownBot?.id ?? null}
             canDelegate={canDelegate}
+            canAssignModel={
+              (canDelegate || isBotMain) && !isSwarmWorker && !mustSwitch && !session.heldOutside
+            }
             showBotDirectHint={!isBotMain && !isSwarmWorker}
             onDelegateSelect={stableDelegateSelect}
             onKeyDown={stableKeyDown}
@@ -3158,7 +3345,12 @@ function ComposerInner({
           controls && (
             <>
               {leftOthers.map((o) => (
-                <OptionMenu key={o.id} option={o} onSelect={stableChangeOption} />
+                <OptionMenu
+                  key={o.id}
+                  option={o}
+                  onSelect={stableChangeOption}
+                  scopeKey={optionScopeKey}
+                />
               ))}
             </>
           )
@@ -3171,7 +3363,13 @@ function ComposerInner({
             />
             {controls &&
               rightOthers.map((o) => (
-                <OptionMenu key={o.id} option={o} onSelect={stableChangeOption} align="end" />
+                <OptionMenu
+                  key={o.id}
+                  option={o}
+                  onSelect={stableChangeOption}
+                  scopeKey={optionScopeKey}
+                  align="end"
+                />
               ))}
           </>
         }
@@ -3187,6 +3385,7 @@ function ComposerInner({
           ) : (
             <AgentModelPicker
               surface="session"
+              sessionId={sessionId}
               hostId={hostId}
               agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
               agents={railAgents}

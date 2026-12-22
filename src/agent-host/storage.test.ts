@@ -1,10 +1,13 @@
 import {
+  chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
   realpath as fsRealpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,6 +21,7 @@ import {
   JsonFile,
   migrate,
   observeStorageWrites,
+  parseAgentProcessesFile,
   parseAgentsFile,
   parseAgentUpdatesFile,
   parseProjectsFile,
@@ -29,6 +33,7 @@ import {
   runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
+  writeFileAtomicExclusive,
   type Migration,
   type SessionRecord,
 } from './storage'
@@ -130,6 +135,50 @@ describe('writeFileAtomic', () => {
     await mkdir(`${file}.tmp`)
     await expect(writeFileAtomic(file, 'new')).rejects.toThrow()
     expect(await readFile(file, 'utf8')).toBe('old')
+  })
+})
+
+describe('writeFileAtomicExclusive', () => {
+  it('creates a new file without leaving temp files and refuses to overwrite an existing file', async () => {
+    const file = path.join(dir, 'state', 'entry.md')
+    await writeFileAtomicExclusive(file, 'old')
+    expect(await readFile(file, 'utf8')).toBe('old')
+    expect(await readdir(path.join(dir, 'state'))).toEqual(['entry.md'])
+
+    await expect(writeFileAtomicExclusive(file, 'new')).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(await readFile(file, 'utf8')).toBe('old')
+    expect(await readdir(path.join(dir, 'state'))).toEqual(['entry.md'])
+  })
+
+  it('refuses to overwrite an unreadable file, an existing directory, or a dangling symlink (#7561)', async () => {
+    const folderTarget = path.join(dir, 'folder.md')
+    await mkdir(folderTarget)
+    await expect(writeFileAtomicExclusive(folderTarget, 'new')).rejects.toMatchObject({
+      code: expect.stringMatching(/^(EEXIST|EISDIR)$/),
+    })
+    expect((await lstat(folderTarget)).isDirectory()).toBe(true)
+
+    const dangling = path.join(dir, 'dangling.md')
+    await symlink(path.join(dir, 'missing-target.md'), dangling)
+    await expect(writeFileAtomicExclusive(dangling, 'new')).rejects.toMatchObject({
+      code: 'EEXIST',
+    })
+    expect((await lstat(dangling)).isSymbolicLink()).toBe(true)
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const locked = path.join(dir, 'locked.md')
+      await writeFile(locked, 'secret-old', 'utf8')
+      await chmod(locked, 0o000)
+      try {
+        await expect(readFile(locked, 'utf8')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(writeFileAtomicExclusive(locked, 'new')).rejects.toMatchObject({
+          code: 'EEXIST',
+        })
+      } finally {
+        await chmod(locked, 0o600)
+      }
+      expect(await readFile(locked, 'utf8')).toBe('secret-old')
+    }
   })
 })
 
@@ -624,6 +673,125 @@ describe('the host files', () => {
       version: 1,
       sessions: [{ ...session, lastTurn }],
     })
+
+    const coldPaused = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 342_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [coldPaused] })).toEqual({
+      version: 1,
+      sessions: [coldPaused],
+    })
+
+    const coldPausedNoTokens = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: -10 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [coldPausedNoTokens] })).toEqual({
+      version: 1,
+      sessions: [
+        {
+          ...session,
+          lastTurn: {
+            ...lastTurn,
+            continuesAt: null,
+            continuePaused: { reason: 'cold_cache' },
+          },
+        },
+      ],
+    })
+
+    const invalidPauseReason = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'unknown_reason', contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [invalidPauseReason] })).toEqual({
+      version: 1,
+      sessions: [cancelled],
+    })
+
+    // A scheduled numeric continuesAt contradicts continuePaused, so continuePaused is dropped.
+    const conflicting = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: 20,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [conflicting] })).toEqual({
+      version: 1,
+      sessions: [planned],
+    })
+
+    // Non-limit turns never keep continuePaused.
+    const nonLimit = {
+      ...session,
+      lastTurn: {
+        reason: 'failed' as const,
+        endedAt: 10,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [nonLimit] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'failed', endedAt: 10 } }],
+    })
+  })
+
+  it('keeps allowlisted lastTurn failureReason and retryAt and drops invalid or non-failed values (#7641)', () => {
+    const failed = {
+      ...session,
+      lastTurn: {
+        reason: 'limit' as const,
+        endedAt: 10_000,
+        failureReason: 'usage_limit' as const,
+        retryAt: 60_000,
+      },
+    }
+    expect(parseSessionsFile({ sessions: [failed] })).toEqual({ version: 1, sessions: [failed] })
+
+    // Invalid failureReason drops both failureReason and retryAt.
+    const invalidReason = {
+      ...session,
+      lastTurn: {
+        reason: 'failed' as const,
+        endedAt: 10_000,
+        failureReason: 'raw prompt injection',
+        retryAt: 60_000,
+      },
+    }
+    expect(parseSessionsFile({ sessions: [invalidReason] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'failed', endedAt: 10_000 } }],
+    })
+
+    // Non-failed turns strip failureReason and retryAt.
+    const completed = {
+      ...session,
+      lastTurn: {
+        reason: 'end_turn' as const,
+        endedAt: 10_000,
+        failureReason: 'usage_limit',
+        retryAt: 60_000,
+      },
+    }
+    expect(parseSessionsFile({ sessions: [completed] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'end_turn', endedAt: 10_000 } }],
+    })
   })
 
   it('保留合法的已取消限额窗口签名，并兼容缺省或畸形数据', () => {
@@ -778,6 +946,29 @@ describe('the host files', () => {
     })
   })
 
+  it('persists valid settledAt timestamps and drops invalid or archived settledAt values (#3439)', () => {
+    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: 1234 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, settledAt: 1234 }],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: -1 }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, settledAt: 'not-a-time' as never }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, archivedAt: 50, settledAt: 100 }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, archivedAt: 50 }],
+    })
+  })
+
   it('heals persisted workflow step sessions whose origin drifted to user (#6237)', () => {
     const taskRef = {
       taskId: 't-step3',
@@ -895,20 +1086,30 @@ describe('the host files', () => {
     const bot = { id: 'b1', name: 'Dev', level: 'write' as const }
     const kept: SessionRecord = {
       ...session,
-      pendingInterSession: [{ ...item, from: { ...from, bot } }],
+      pendingInterSession: [
+        { ...item, from: { ...from, bot }, interSessionKind: 'directive' },
+        { ...item, id: 'q2', from, interSessionKind: 'notification' },
+      ],
       botTurnRestore: { optionId: 'mode', value: 'bypassPermissions', applied: 'default' },
     }
     expect(parseSessionsFile({ sessions: [kept] })).toEqual({ version: 1, sessions: [kept] })
+    // Invalid interSessionKind values are stripped on load while valid entries remain intact.
     expect(
       parseSessionsFile({
         sessions: [
           {
             ...session,
-            pendingInterSession: [{ ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } }],
+            pendingInterSession: [
+              { ...item, from, interSessionKind: 'unknown' },
+              { ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } },
+            ],
           },
         ],
       }),
-    ).toEqual({ version: 1, sessions: [session] })
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, pendingInterSession: [{ ...item, from }] }],
+    })
   })
 
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
@@ -1171,12 +1372,12 @@ describe('the host files', () => {
     }
   })
 
-  it('keeps valid persisted Antigravity suggestion routes and drops invalid values', () => {
-    for (const suggestRoute of ['marker', 'tool', 'off'] as const) {
+  it('keeps valid persisted suggestion routes and drops invalid values', () => {
+    for (const suggestRoute of ['marker', 'tool', 'fork', 'off'] as const) {
       const saved = { ...session, suggestRoute }
       expect(parseSessionsFile({ sessions: [saved] })).toEqual({ version: 1, sessions: [saved] })
     }
-    for (const suggestRoute of ['', 'fork', 42, null]) {
+    for (const suggestRoute of ['', 'unknown', 42, null]) {
       expect(parseSessionsFile({ sessions: [{ ...session, suggestRoute }] })).toEqual({
         version: 1,
         sessions: [session],
@@ -1274,6 +1475,35 @@ describe('the host files', () => {
     })
     for (const config of [null, 'auto', ['auto'], {}, { bad: 1 }]) {
       expect(parseSessionsFile({ sessions: [{ ...session, config }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+
+    // Persisted stepAllowedPaths normalizes valid relative paths, drops invalid ones, and stays omitted when empty.
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            stepAllowedPaths: [
+              './docs/guide.md',
+              'docs\\sub\\',
+              'docs/guide.md',
+              '../escape.ts',
+              '/etc/passwd',
+              '',
+              42,
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, stepAllowedPaths: ['docs/guide.md', 'docs/sub/'] }],
+    })
+    for (const stepAllowedPaths of [null, 'docs/guide.md', [], ['../escape.ts', '/abs']]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, stepAllowedPaths }] })).toEqual({
         version: 1,
         sessions: [session],
       })
@@ -1385,6 +1615,26 @@ describe('the host files', () => {
       'routine 0 is malformed',
     )
     expect(parseRoutinesFile({ routines: [{ ...routine, readRoots: '/not-array' }] })).toBe(
+      'routine 0 is malformed',
+    )
+
+    // Optional reportPolicy persists non-default values, normalizes 'always' to omitted, and rejects invalid values.
+    const withOnError = { ...routine, reportPolicy: 'on_error' as const }
+    store.save({ version: 1, routines: [withOnError] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [withOnError] })
+    const withNever = { ...routine, reportPolicy: 'never' as const }
+    store.save({ version: 1, routines: [withNever] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [withNever] })
+    expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: 'always' }] })).toEqual({
+      version: 1,
+      routines: [routine],
+    })
+    expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: 'silent' }] })).toBe(
+      'routine 0 is malformed',
+    )
+    expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: null }] })).toBe(
       'routine 0 is malformed',
     )
   })
@@ -2440,6 +2690,47 @@ describe('the host files', () => {
     })
   })
 
+  it('persists valid balances (including optional expiresAt) and drops malformed balance entries (#5793)', () => {
+    const expiresAt = Date.UTC(2026, 11, 22, 0, 0, 0)
+    expect(
+      parseAgentsFile({
+        agents: {
+          'qoder-cn': {
+            account: null,
+            limits: [],
+            balances: [
+              { label: 'Add-on credits', amount: 903, currency: 'credits' },
+              { label: 'Qoder Bot Exclusive', amount: 931, currency: 'credits', expiresAt },
+              { label: '', amount: 100, currency: 'credits' },
+              { label: 'Bad expiry', amount: 10, currency: 'credits', expiresAt: 'not-a-time' },
+            ],
+          },
+          qoder: {
+            account: { kind: 'account', label: 'Pro', email: null },
+            limits: [],
+            balances: [],
+          },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        'qoder-cn': {
+          account: null,
+          limits: [],
+          balances: [
+            { label: 'Add-on credits', amount: 903, currency: 'credits' },
+            { label: 'Qoder Bot Exclusive', amount: 931, currency: 'credits', expiresAt },
+          ],
+        },
+        qoder: {
+          account: { kind: 'account', label: 'Pro', email: null },
+          limits: [],
+        },
+      },
+    })
+  })
+
   it('keeps what each update check found and drops what does not parse, entry by entry', () => {
     const latest = { adapterVersion: '2.2.2', cliVersion: '0.160.3' }
     expect(
@@ -2739,6 +3030,59 @@ describe('the host files', () => {
     }
   })
 
+  it('exposes project worktree default repositories on Project as worktreeRepositories (#7726)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-repos-'))
+    const log = () => {}
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    try {
+      const first = makeRegistry()
+      await first.load()
+      await first.add('/work/mono')
+      expect(first.list()[0]?.worktreeRepositories).toBeUndefined()
+
+      first.setWorktreeSettings('/work/mono', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: ['/work/mono/api', '/work/mono/web'],
+      })
+      expect(first.list()[0]?.worktreeRepositories).toEqual(['/work/mono/api', '/work/mono/web'])
+      await first.flush()
+
+      const reloaded = makeRegistry()
+      await reloaded.load()
+      expect(reloaded.list()[0]?.worktreeRepositories).toEqual(['/work/mono/api', '/work/mono/web'])
+
+      reloaded.setWorktreeSettings('/work/mono', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: 'all',
+      })
+      expect(reloaded.list()[0]?.worktreeRepositories).toBe('all')
+
+      reloaded.setWorktreeSettings('/work/mono', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+      })
+      expect(reloaded.list()[0]?.worktreeRepositories).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('persists officialDisabled in agent-providers.json only when true and keeps older configs compatible', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-agent-providers-storage-'))
     const log = () => {}
@@ -2823,6 +3167,98 @@ describe('the host files', () => {
     if (typeof parsed !== 'string') {
       expect(parsed.sessions).toHaveLength(1)
       expect(parsed.sessions[0]?.agentId).toBe('agoragentic')
+    }
+  })
+
+  it('keeps parsing persisted sessions that reference retired harn (#7461)', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-retired-harn-1',
+          agentId: 'harn',
+          acpSessionId: 'acp-harn-1',
+          projectPath: '/tmp/project',
+          title: 'Legacy Harn session',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions).toHaveLength(1)
+      expect(parsed.sessions[0]?.agentId).toBe('harn')
+    }
+  })
+
+  it('parses agent-processes.json with optional POSIX pgid while preserving legacy entries', () => {
+    const parsed = parseAgentProcessesFile({
+      version: 1,
+      processes: [
+        { pid: 100, startedAt: 1_000, seenAt: 2_000 },
+        { pid: 101, startedAt: 1_100, seenAt: 2_000, pgid: 100 },
+        { pid: 102, startedAt: 1_200, pgid: 0 },
+        { pid: 103, startedAt: 1_300, pgid: -5 },
+        { pid: 1, startedAt: 1_400, pgid: 1 },
+      ],
+    })
+    expect(parsed).toEqual({
+      version: 1,
+      processes: [
+        { pid: 100, startedAt: 1_000, seenAt: 2_000 },
+        { pid: 101, startedAt: 1_100, seenAt: 2_000, pgid: 100 },
+        { pid: 102, startedAt: 1_200 },
+        { pid: 103, startedAt: 1_300 },
+      ],
+    })
+  })
+
+  it('preserves codexStuckCompactionModel across sessions.json persistence (#7200)', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-codex-stuck',
+          agentId: 'codex',
+          acpSessionId: 'thread-stuck',
+          projectPath: '/tmp/project',
+          title: 'Stuck compaction',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          codexStuckCompactionModel: '  gpt-6.3-astra  ',
+        },
+        {
+          id: 'sess-codex-blank',
+          agentId: 'codex',
+          acpSessionId: 'thread-blank',
+          projectPath: '/tmp/project',
+          title: 'Blank field dropped',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          codexStuckCompactionModel: '   ',
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions[0]?.codexStuckCompactionModel).toBe('gpt-6.3-astra')
+      expect(parsed.sessions[1]?.codexStuckCompactionModel).toBeUndefined()
     }
   })
 })
