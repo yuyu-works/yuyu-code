@@ -458,7 +458,7 @@ data class Project(
     val order: Double? = null,
     /** True when the project uses a user-defined display name instead of the folder basename. */
     val customName: Boolean? = null,
-    /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
+    /** Custom sidebar icon (built-in icon with optional preset color, emoji, or custom image); null uses the default folder mark. */
     val icon: ProjectIcon? = null,
     /** Every source folder (`path` first) when the project spans multiple folders. */
     val folders: List<String>? = null,
@@ -2709,6 +2709,17 @@ data class FromHandoff(
     val result: String? = null,
     val tookMs: Double = 0.0,
     val files: List<FromHandoffFile>? = null,
+    val replySuggestion: HandoffReply? = null,
+)
+
+/** The words a Bot wrote for the user to send on to someone, apart from the rest of its answer. */
+@Serializable
+data class HandoffReply(
+    /** Whom they are for, in the Bot's words and without the colon. */
+    val label: String = "",
+    val text: String = "",
+    /** The answer without them; empty when it was nothing else. */
+    val rest: String = "",
 )
 
 /** Channel origin metadata attached to a user message received from an external Bot channel. */

@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,7 +78,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconBadge
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.model.BrowserPageSizePreset
 import com.anzhiyu.yuyucode.kit.model.BrowserViewportFit
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
@@ -205,6 +208,88 @@ fun BrowserLiveScreen(
         }
     }
 
+    val activeTabMenu: @Composable () -> Unit = {
+        activeTab?.let { tab ->
+            BrowserTabMenu(
+                expanded = moreMenuOpen,
+                canControl = canControl,
+                tab = tab,
+                agentName = agentName,
+                currentPreset = pageSizePreset,
+                onDismiss = { moreMenuOpen = false },
+                onSelectPreset = { preset ->
+                    pageSizePreset = preset
+                    runBrowserRpc { host.client.browserSetPageSize(sessionRef.sessionId, tab.id, preset) }
+                },
+                onReload = { runBrowserRpc { host.client.browserReload(sessionRef.sessionId, tab.id) } },
+                onReference = {
+                    session.referenceBrowserTab(tab)
+                    app.showToast(YuyuStrings.t("Referenced in conversation"))
+                },
+                onOpenExternal = {
+                    tab.webUrl?.let { url ->
+                        openExternalUrl(context, url)
+                    }
+                },
+                onCopyLink = {
+                    val link = tab.webUrl ?: tab.url
+                    if (link.isNotEmpty()) {
+                        clipboard.setText(AnnotatedString(link))
+                        app.showToast(YuyuStrings.t("Link copied"))
+                    }
+                },
+                onRevoke = {
+                    controlController.revokeAccess(tab.id)
+                },
+                onCloseTab = {
+                    controlController.closeTab(tab.id)
+                },
+            )
+        }
+    }
+
+    val newTabActionState = rememberUpdatedState<() -> Unit>({
+        runBrowserRpc { host.client.browserNewTab(sessionRef.sessionId) }
+    })
+    val activeTabMenuState = rememberUpdatedState(activeTabMenu)
+    val stableActiveTabMenu: @Composable () -> Unit = remember {
+        { if (moreMenuOpen) activeTabMenuState.value() }
+    }
+    val hasActiveTab = activeTab != null
+    val newTabLabel = YuyuStrings.t("New tab")
+    val moreLabel = YuyuStrings.t("More")
+    val embeddedHeaderActions = remember(canControl, hasActiveTab, newTabLabel, moreLabel) {
+        buildList {
+            if (canControl) {
+                add(
+                    TabletWorkbenchHeaderAction(
+                        id = "browser_new_tab",
+                        icon = YuyuIcon.Plus,
+                        contentDescription = newTabLabel,
+                        onClick = { newTabActionState.value() },
+                    ),
+                )
+            }
+            if (hasActiveTab) {
+                add(
+                    TabletWorkbenchHeaderAction(
+                        id = "browser_more",
+                        icon = YuyuIcon.More,
+                        contentDescription = moreLabel,
+                        onClick = { moreMenuOpen = true },
+                        menuContent = stableActiveTabMenu,
+                    ),
+                )
+            }
+        }
+    }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = subtitle,
+        actions = embeddedHeaderActions,
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -263,41 +348,7 @@ fun BrowserLiveScreen(
                                 ) {
                                     YuyuIconView(icon = YuyuIcon.More, size = 17.dp, tint = colors.ink)
                                 }
-                                BrowserTabMenu(
-                                    expanded = moreMenuOpen,
-                                    canControl = canControl,
-                                    tab = activeTab,
-                                    agentName = agentName,
-                                    currentPreset = pageSizePreset,
-                                    onDismiss = { moreMenuOpen = false },
-                                    onSelectPreset = { preset ->
-                                        pageSizePreset = preset
-                                        runBrowserRpc { host.client.browserSetPageSize(sessionRef.sessionId, activeTab.id, preset) }
-                                    },
-                                    onReload = { runBrowserRpc { host.client.browserReload(sessionRef.sessionId, activeTab.id) } },
-                                    onReference = {
-                                        session.referenceBrowserTab(activeTab)
-                                        app.showToast(YuyuStrings.t("Referenced in conversation"))
-                                    },
-                                    onOpenExternal = {
-                                        activeTab.webUrl?.let { url ->
-                                            openExternalUrl(context, url)
-                                        }
-                                    },
-                                    onCopyLink = {
-                                        val link = activeTab.webUrl ?: activeTab.url
-                                        if (link.isNotEmpty()) {
-                                            clipboard.setText(AnnotatedString(link))
-                                            app.showToast(YuyuStrings.t("Link copied"))
-                                        }
-                                    },
-                                    onRevoke = {
-                                        controlController.revokeAccess(activeTab.id)
-                                    },
-                                    onCloseTab = {
-                                        controlController.closeTab(activeTab.id)
-                                    },
-                                )
+                                activeTabMenu()
                             }
                         }
                     }
@@ -365,6 +416,24 @@ fun BrowserLiveScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (embedded) {
+                    Box(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, RoundedCornerShape(9.dp))
+                            .clickable { showAllTabsSheet = true }
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tabs.size.toString(),
+                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                        )
+                    }
+                }
                 tabs.forEach { tab ->
                     val isSel = tab.id == activeTab?.id
                     SurfaceTabPill(

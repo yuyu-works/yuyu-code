@@ -32,7 +32,6 @@ import { AudioClipView } from './MediaViewerSheet';
 import { SiteIconBadge } from './SiteIconBadge';
 import { InlineVideoCard } from './ThreadMediaCards';
 import { showAppToast } from './ToastOverlay';
-import { TurnDots } from './TurnDots';
 
 function daysLeftInTrash(deletedAt: number | undefined): number {
   if (deletedAt === undefined || deletedAt <= 0) return 30;
@@ -298,7 +297,8 @@ export struct ThreadArtifactCard {
 
         if (this.isWritingNow()) {
           Row({ space: 6 }) {
-            TurnDots({ phase: 'write', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+            // The turn's own line under the thread is the one that moves.
+            YuyuIcon({ icon: 'edit', iconSize: 12, tint: this.palette.control });
             Text(sessionStrings(this.language).artifactWriting)
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)

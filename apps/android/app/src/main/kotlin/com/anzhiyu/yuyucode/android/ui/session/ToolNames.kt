@@ -153,6 +153,7 @@ internal object ToolNames {
         "rename_session" to ToolSpec("Rename session", listOf(Target.Arg("title"))),
         "archive_session" to ToolSpec("Archive session", listOf(Target.Session("id"))),
         "start_session" to ToolSpec("Start session", listOf(Target.Arg("title"))),
+        "handoff_to_bot" to ToolSpec("Hand off to Bot", listOf(Target.Arg("title"))),
         "read_session_history" to ToolSpec("Read session history", listOf(Target.Session("id"))),
         "send_message" to ToolSpec("Send message", listOf(Target.Session("id"))),
         "set_plan" to ToolSpec("Update plan"),

@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.system.OemLiveEnvironment
+import com.anzhiyu.yuyucode.android.system.resolveLiveActivePlanStep
+import com.anzhiyu.yuyucode.kit.model.PlanProgress
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -50,6 +52,13 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+
+/** Sample active plan shared by the Settings preview capsule, expanded card, and segmented bar. */
+private val PREVIEW_RUNNING_PLAN = PlanProgress(
+    done = 2,
+    total = 5,
+    current = PlanProgress.Step(index = 2, text = ""),
+)
 
 /** 设置页流体云双态实时预览支持切换的 4 个核心业务阶段。 */
 internal enum class FluidCloudPreviewTab {
@@ -141,13 +150,19 @@ internal fun resolveFluidCloudPreviewSpec(
             showDismissAction = false,
         )
     } else {
+        val previewStep = resolveLiveActivePlanStep(PREVIEW_RUNNING_PLAN)
+        val stepRatio = previewStep?.ratioLabel ?: "3/5"
         FluidCloudPreviewSpec(
             tab = tab,
-            capsuleText = "2/5",
+            capsuleText = stepRatio,
             subText = if (isChinese) "MacBook Pro · 另有 1 个运行中" else "MacBook Pro · +1 running",
             timerText = "01:42",
             title = if (isChinese) "修复 OAuth 回调竞态" else "Fix OAuth callback race",
-            body = if (isChinese) "第 3/5 步 · 补充单元测试与边界校验" else "Step 3/5 · Add unit tests & edge cases",
+            body = if (isChinese) {
+                "第 $stepRatio 步 · 补充单元测试与边界校验"
+            } else {
+                "Step $stepRatio · Add unit tests & edge cases"
+            },
             showAgentIcon = true,
             showSegmentedBar = true,
             showIndeterminateBar = false,
@@ -679,8 +694,8 @@ internal fun FluidCloudInteractivePreviewCard(
             when {
                 spec.showSegmentedBar -> {
                     PreviewSegmentedProgressBar(
-                        doneCount = 2,
-                        total = 5,
+                        doneCount = PREVIEW_RUNNING_PLAN.done,
+                        total = PREVIEW_RUNNING_PLAN.total,
                         activeColor = accentColor,
                         completedColor = colors.ok,
                         trackColor = colors.track,

@@ -2,6 +2,7 @@
 // ported 1:1 from Kettu for iOS RequestStore.swift, NeedItem.swift, and PendingAsks.swift.
 
 import {
+  allBotChats,
   buildHomeGroups,
   rawSessionIdOf,
   routineRowStatus,
@@ -16,7 +17,7 @@ import type {
   SessionSummary,
   TaskSummary,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import { collectWaitingBotWork } from './BotHelpers';
+import { botWorkAskedIn, collectWaitingBotWork } from './BotHelpers';
 import type { WaitingBotWorkItem } from './BotHelpers';
 
 export type NeedItemKind = 'session' | 'task' | 'bot_work' | 'routine_run';
@@ -84,6 +85,23 @@ export function isSessionPending(session: SessionSummary): boolean {
   return session.attention === 'permission' || session.pendingRequestCount > 0 || session.phase === 'needs_you';
 }
 
+/**
+ * Bot work whose question waits in a Bot's chat, too, as `<computer>/<session>`. It is one question, so it is
+ * counted and listed for that chat alone.
+ */
+export function botWorkAskedInChats(bots: BotView[], requests: BotRequest[], botSessions: SessionSummary[]): Set<string> {
+  const chats = new Set<string>();
+  for (const session of botSessions) {
+    if (session.origin === 'bot_main' && isSessionPending(session)) chats.add(session.id);
+  }
+  for (const bot of bots) {
+    for (const chat of allBotChats(bot)) {
+      if (chat.archived) chats.delete(`${bot.hostId}/${chat.sessionId ?? ''}`);
+    }
+  }
+  return botWorkAskedIn(chats, requests);
+}
+
 /** Collects every pending NeedItem across all (or filtered) paired hosts, newest ask first. */
 export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   const allowedHosts: Set<string> | null = input.hostIds !== undefined ? new Set<string>(input.hostIds) : null;
@@ -94,7 +112,8 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   const allowHost = (hostId: string): boolean => allowedHosts === null || allowedHosts.has(hostId);
 
   const items: NeedItem[] = [];
-  const seenSessionIds = new Set<string>();
+  const botRequestsHere = input.botRequests.filter((r: BotRequest): boolean => allowHost(r.hostId));
+  const seenSessionIds = botWorkAskedInChats(input.bots, botRequestsHere, input.botSessions);
   const seenTaskIds = new Set<string>();
 
   const pushExpandedSessionItem = (

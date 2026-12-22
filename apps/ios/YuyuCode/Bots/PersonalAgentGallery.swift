@@ -7,8 +7,9 @@
   /// Debug-only fixture host and standalone stage runner for visually inspecting every
   /// Personal Agent Phase 1 (#408) screen and state on iOS Simulator:
   /// - `-KettuGallery personal-agent` with `-KettuPersonalStage`:
-  ///   `home` | `bots` | `chat-empty` | `chat-cards` | `chat-states` | `chat-results` | `reassign` |
-  ///   `send-back` | `artifact` | `settings` | `legacy`
+  ///   `home` | `home-asks` | `bots` | `bots-asks` | `chat-empty` | `chat-cards` | `chat-states` |
+  ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `reassign` | `send-back` | `artifact` |
+  ///   `settings` | `legacy`
   /// Optional `-KettuPersonalQueue`: shares waiting on this device, `offline` for a computer that is
   /// offline, `failed` for one the computer refused, `several` for a mix.
   enum PersonalAgentGallery {
@@ -56,9 +57,9 @@
       if let queue { app.pendingOfflineBotShares = shares(queue) }
 
       switch stageName {
-      case "home":
+      case "home", "home-asks":
         return
-      case "bots", "legacy":
+      case "bots", "bots-asks", "legacy":
         pushAfterConnect(app) {
           app.open(.bots(hostId: hostId))
         }
@@ -66,9 +67,17 @@
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: emptyChatId)))
         }
-      case "chat-cards", "chat-states", "chat-results":
+      case "chat-cards", "chat-states", "chat-asks", "chat-results":
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: "main")))
+        }
+      case "bot-page":
+        pushAfterConnect(app) {
+          app.open(.bot(BotRef(hostId: hostId, botId: assistantBotId)))
+        }
+      case "bot-tasks":
+        pushAfterConnect(app) {
+          app.open(.botPanel(BotPanelRoute(hostId: hostId, botId: assistantBotId, tab: .tasks)))
         }
       case "artifact":
         pushAfterConnect(app) {
@@ -163,7 +172,8 @@
                   hostId: nil
                 ),
               ],
-              summary: PersonalAgentSampleJob.summary.result
+              summary: PersonalAgentSampleJob.summary.result,
+              reply: PersonalAgentSampleJob.summary.reply
             )
           }
         } else {
@@ -360,6 +370,7 @@
     }
 
     private static func makeState(now: Double, personalBotId: String?, jobs: [PersonalAgentSampleJob]) -> State {
+      let asks = jobs.count(where: \.asksHere)
       let yuyuBot: JSONValue = [
         "id": .string(PersonalAgentGallery.assistantBotId),
         "name": "My Assistant",
@@ -367,7 +378,8 @@
         "description": "Your daily assistant across computers and projects",
         "avatar": ["kind": "preset", "preset": "fox", "palette": "fox"],
         "agentId": "claude-code",
-        "status": "idle",
+        "status": asks > 0 ? "needs_you" : "idle",
+        "needsYouCount": .double(Double(asks)),
         "unread": true,
         "mainSessionId": .string(PersonalAgentGallery.chatSessionId),
         "defaultChatId": "main",
@@ -472,9 +484,9 @@
         "projectPath": "/Users/me/Work/reports",
         "scratch": false,
         "title": "Q4 Client Summary",
-        "status": "ready",
-        "attention": "unread",
-        "permissionCount": 0,
+        "status": asks > 0 ? "awaiting_permission" : "ready",
+        "attention": asks > 0 ? "permission" : "unread",
+        "permissionCount": .double(Double(asks)),
         "createdAt": .double(now - 7200_000),
         "updatedAt": .double(now - 60_000),
         "origin": "bot_main",
@@ -503,7 +515,7 @@
         "projectPath": "/Users/me/Work/reports",
         "scratch": false,
         "title": "Q4 Client Summary",
-        "status": "ready",
+        "status": jobs.contains(where: \.asksHere) ? "awaiting_permission" : "ready",
         "origin": "bot_main",
         "bot": [
           "botId": .string(PersonalAgentGallery.assistantBotId),
@@ -543,12 +555,15 @@
     var reason: String?
     /// The request's status.
     var status: String
-    /// What it waits for the user to allow.
+    /// What it waits for the user to allow, and the chat that asks.
     var asks: String?
+    var asksIn = "s-ops-main"
     var hostId: String?
     var hostName = "Mac Studio"
     var project = "reports"
     var result: String?
+    /// The words to send on, which the result ends with.
+    var reply: String?
     var error: String?
     var files: [JSONValue] = []
 
@@ -571,6 +586,7 @@
         - Three follow-ups for the client are at the end
         - The numbers behind it are in the PDF
         """,
+      reply: "Hi Dana, here is the Q4 summary. Active teams grew 28%, and the numbers are in the PDF.",
       files: [
         [
           "kind": "artifact",
@@ -604,6 +620,10 @@
       id: "ho-prices", to: writer, title: "Write the January price sheet", reason: "Writer has the last one",
       status: "queued", project: "sales")
 
+    static let invoices = PersonalAgentSampleJob(
+      id: "ho-invoices", to: analyst, title: "Check the December invoices", reason: "Analyst keeps the invoices",
+      status: "running", project: "finance")
+
     static let notes = PersonalAgentSampleJob(
       id: "notes", title: "Sort the meeting notes into to-dos", status: "running", project: "notes")
 
@@ -611,6 +631,19 @@
       switch stage {
       case "chat-states":
         return [export, prices, notes]
+      case "chat-asks", "home-asks", "bots-asks":
+        var quoted = prices
+        quoted.status = "waiting_user"
+        quoted.asks = "Quote these 200 units with delivery too?"
+        var checked = export
+        quoted.asksIn = PersonalAgentGallery.chatSessionId
+        checked.asksIn = PersonalAgentGallery.chatSessionId
+        return [quoted, checked]
+      case "bot-page", "bot-tasks":
+        // One for each group of the assistant's Tasks, beside a job it does itself.
+        var asking = export
+        asking.asksIn = PersonalAgentGallery.chatSessionId
+        return [asking, invoices, prices, revenue, summary, notes]
       case "chat-results":
         var priced = prices
         priced.status = "delivered"
@@ -643,18 +676,101 @@
           "at": .double(now - 240_000),
         ]
       ]
+      // The calls that handed them out, whose receipts stand for them, and one that came to nothing.
+      if jobs.contains(where: \.asksHere) {
+        entries += jobs.map { call($0.title, "completed") } + [call("Order new shelf labels", "failed")]
+      }
       // Those still open follow each other, as they went out in one turn.
       for job in jobs where job.result == nil && job.error == nil { entries.append(job.receipt()) }
       for job in jobs where job.result != nil || job.error != nil {
         entries.append(job.receipt())
         entries.append(job.resultMessage(now: now))
       }
+      if jobs.contains(where: \.asksHere) { entries += asked }
       return entries
+    }
+
+    private static func call(_ title: String, _ status: String) -> JSONValue {
+      [
+        "id": .string("e-call-" + title),
+        "kind": "tool",
+        "title": "mcp__kettu__handoff_to_bot",
+        "toolKind": "other",
+        "status": .string(status),
+        "content": [],
+        "locations": [],
+        "rawInput": .string(#"{"title":"\#(title)"}"#),
+        "permission": .null,
+        "permissionResult": .null,
+      ]
+    }
+
+    /// What jobs handed to other Bots ask in this chat: questions settled, one waiting, a command to allow.
+    private static let asked: [JSONValue] = [
+      prices.ask(
+        "asked", by: writer,
+        [
+          "toolTitle": "Which agreement are the prices from?",
+          "permission": .null,
+          "permissionResult": [
+            "optionId": "answer", "kind": "allow_once",
+            "questions": [
+              ["question": "Which agreement are the prices from?", "answered": true, "answer": "The November one"],
+              ["question": "Show the old prices next to the new?", "answered": false, "answer": .null],
+            ],
+          ],
+        ]),
+      prices.ask(
+        "question", by: writer,
+        [
+          "toolTitle": "Quote these 200 units with delivery too?",
+          "permission": [
+            "requestId": "r-question", "options": [],
+            "questions": [
+              [
+                "header": "Delivery",
+                "question": "November's prices included delivery. Quote these 200 units with delivery too?",
+                "multiSelect": false, "allowsText": true, "secret": false,
+                "options": [["label": "With delivery, as last time"], ["label": "Without delivery"]],
+              ]
+            ],
+          ],
+          "permissionResult": .null,
+        ]),
+      export.ask(
+        "command", by: ops,
+        [
+          "toolTitle": "pnpm db:check", "toolKind": "execute", "rawInput": "pnpm db:check",
+          "permission": [
+            "requestId": "r-command",
+            "options": [
+              ["id": "allow", "name": "Allow once", "kind": "allow_once"],
+              ["id": "reject", "name": "Deny", "kind": "reject_once"],
+            ],
+          ],
+          "permissionResult": .null,
+        ]),
+    ]
+
+    private func ask(_ entryId: String, by worker: Worker, _ request: JSONObject) -> JSONValue {
+      let card: JSONObject = [
+        "id": .string("e-" + entryId),
+        "kind": "bot_work_request",
+        "workSessionId": .string("s-" + id),
+        "workSessionTitle": .string(title),
+        "workAgentId": "claude-code",
+        "workHostId": .null,
+        "workHostName": .string(hostName),
+        "locations": [],
+        "askedBy": ["botId": .string(worker.id), "botName": .string(worker.name)],
+      ]
+      return .object(card.merging(request) { _, new in new })
     }
 
     // MARK: What the computer sends
 
     private var ended: Bool { result != nil || error != nil }
+    var asksHere: Bool { asks != nil && asksIn == PersonalAgentGallery.chatSessionId }
 
     var entry: ThreadEntry? { receipt().objectValue.map { ThreadEntry(json: $0) } }
 
@@ -710,6 +826,7 @@
         "status": .string(error != nil ? "failed" : ended ? "completed" : "running"),
         "createdAt": .double(now - 200_000),
       ]
+      if ended { view["endedAt"] = .double(now - 90_000) }
       view["summary"] = (result ?? error).map(JSONValue.string)
       view["routingReason"] = reason.map(JSONValue.string)
       if !files.isEmpty { view["deliverables"] = .array(files) }
@@ -737,7 +854,7 @@
         "updatedAt": .double(now - 60_000),
       ]
       request["waitingTitle"] = asks.map(JSONValue.string)
-      if asks != nil { request["escalatedSessionId"] = "s-ops-main" }
+      if asks != nil { request["escalatedSessionId"] = .string(asksIn) }
       request["error"] = error.map(JSONValue.string)
       place(&request)
       return .object(request)
@@ -745,7 +862,7 @@
 
     /// What came back.
     private func resultMessage(now: Double) -> JSONValue {
-      let text = result ?? error ?? ""
+      let text = [result ?? error, reply.map { "Reply to Dana:\n> " + $0 }].compactMap(\.self).joined(separator: "\n\n")
       var handoff: JSONObject = [
         "id": .string(id),
         "botId": .string(to?.id ?? ""),
@@ -756,6 +873,11 @@
         "tookMs": error != nil ? 3_600_000 : 372_000,
       ]
       if !files.isEmpty { handoff["deliverables"] = .array(files) }
+      if let reply {
+        handoff["replySuggestion"] = [
+          "label": "Reply to Dana", "text": .string(reply), "rest": .string(result ?? ""),
+        ]
+      }
       let sender: JSONObject = [
         "sessionId": .string(to?.id ?? ""), "title": .string(to?.name ?? ""), "handoff": .object(handoff),
       ]

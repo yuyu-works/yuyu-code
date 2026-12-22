@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// A vector preset, monogram or uploaded photo, with status and privacy badges.
+/// A vector preset, monogram, uploaded photo or avatar pack picture, with status and privacy badges.
 struct BotAvatarView: View {
   let avatar: BotAvatar
   var size: CGFloat = 44
@@ -87,8 +87,8 @@ struct BotAvatarView: View {
     .accessibilityHidden(accessibilityHidden)
   }
 
-  private var imageKey: AvatarKey? {
-    guard case .image(let file, _) = avatar, let host, let botId, !file.isEmpty else { return nil }
+  private func assetKey(_ file: String?) -> AvatarKey? {
+    guard let host, let botId, let file, !file.isEmpty else { return nil }
     let version = AvatarKey.botVersion(updatedAt: host.bot(botId)?.updatedAt)
     return .bot(hostId: host.id, botId: botId, file: file, version: version)
   }
@@ -127,7 +127,7 @@ struct BotAvatarView: View {
         displayPoints: size, displayScale: displayScale, cropScale: cropScale)
       let isConnecting = host?.state == .connecting || host?.state == .reconnecting
       AvatarPicture(
-        key: imageKey,
+        key: assetKey(avatar.primaryAssetFile),
         pending: isConnecting,
         canLoad: host?.state.isConnected ?? false,
         maxPixelSize: maxPixelSize,
@@ -145,12 +145,61 @@ struct BotAvatarView: View {
       } fallback: {
         monogramTile(text: fallbackInitials, palette: .slate)
       }
+    case .pack(let pack):
+      packPicture(pack, shape: shape)
     }
   }
 
-  private func botLoader() -> (@Sendable () async -> AvatarFetchResult)? {
+  /// The pack's picture for what the Bot is doing. While that one loads, or when the pack has none,
+  /// its main picture stays, so a change of state never blinks.
+  private func packPicture(_ pack: BotAvatar.Pack, shape: RoundedRectangle) -> some View {
+    let still = offline || quiet
+    let stateFile = pack.assetFile(for: still ? nil : status, unread: still ? false : unread)
+    let stateKey = assetKey(stateFile)
+    let hasState = stateKey.map { AvatarImageStore.shared.hasImage(for: $0) } ?? false
+    let shownFile = hasState ? stateFile : pack.primaryFile
+    let connected = host?.state.isConnected ?? false
+    let maxPixelSize = AvatarImageDecoder.targetPixelSize(
+      displayPoints: size, displayScale: displayScale, cropScale: 1)
+    return ZStack {
+      pack.tilePalette.tileBackground
+      AvatarPicture(
+        key: assetKey(shownFile),
+        pending: host?.state == .connecting || host?.state == .reconnecting,
+        canLoad: connected,
+        maxPixelSize: maxPixelSize,
+        shape: shape,
+        loader: botLoader(packFile: shownFile)
+      ) { uiImage in
+        Image(uiImage: uiImage)
+          .resizable()
+          .interpolation(.high)
+          .scaledToFill()
+      } fallback: {
+        monogramTile(text: fallbackInitials, palette: pack.tilePalette)
+      }
+    }
+    .task(
+      id: PackLoad(
+        key: stateKey, canLoad: connected, maxPixelSize: maxPixelSize,
+        reloadToken: stateKey.map { AvatarImageStore.shared.reloadToken(for: $0) } ?? 0)
+    ) {
+      guard let stateKey, stateFile != pack.primaryFile else { return }
+      await AvatarImageStore.shared.loadCustom(
+        for: stateKey, maxPixelSize: maxPixelSize, canFetch: connected, fetch: botLoader(packFile: stateFile))
+    }
+  }
+
+  private struct PackLoad: Equatable {
+    let key: AvatarKey?
+    let canLoad: Bool
+    let maxPixelSize: Int
+    let reloadToken: Int
+  }
+
+  private func botLoader(packFile: String? = nil) -> (@Sendable () async -> AvatarFetchResult)? {
     guard let host, let botId else { return nil }
-    return { await host.readBotAvatarResult(botId) }
+    return { await host.readBotAvatarResult(botId, packFile: packFile) }
   }
 
   private func monogramTile(text: String, palette: BotAvatarPalette) -> some View {

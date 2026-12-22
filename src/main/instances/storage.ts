@@ -10,10 +10,13 @@ import {
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseClientVersion,
+  parseCompanyRecoveryKey,
   parseInstanceEndpoints,
   parseInstanceIdentityProviders,
   parseManagedDevicePolicy,
   parsePolicyDocument,
+  parseReceiptSigningKey,
+  parseReceiptVerifyKeyList,
   withinServerLimit,
   type CertificateTrustRecord,
   type ManagedDevicePolicy,
@@ -185,6 +188,30 @@ function parseSavedInstance(
     warn(`Dropped saved instance (${raw.id}) with invalid policy document`)
     return null
   }
+  const receiptPk = raw.receiptPk === undefined ? undefined : parseReceiptSigningKey(raw.receiptPk)
+  if (raw.receiptPk !== undefined && !receiptPk) {
+    warn(`Dropped saved instance (${raw.id}) with invalid receiptPk`)
+    return null
+  }
+  const receiptVerifyKeys =
+    raw.receiptVerifyKeys === undefined
+      ? undefined
+      : parseReceiptVerifyKeyList(raw.receiptVerifyKeys)
+  if (raw.receiptVerifyKeys !== undefined && !receiptVerifyKeys) {
+    warn(`Dropped saved instance (${raw.id}) with invalid receiptVerifyKeys`)
+    return null
+  }
+  const companyRecoveryKey =
+    raw.companyRecoveryKey === undefined
+      ? undefined
+      : parseCompanyRecoveryKey(raw.companyRecoveryKey)
+  if (
+    raw.companyRecoveryKey !== undefined &&
+    (!companyRecoveryKey || raw.mode !== 'self-hosted' || raw.recovery !== 'company-optional')
+  ) {
+    warn(`Dropped saved instance (${raw.id}) with invalid companyRecoveryKey`)
+    return null
+  }
   return {
     id: raw.id,
     storageKey: raw.storageKey,
@@ -197,6 +224,9 @@ function parseSavedInstance(
     identityProviders: parsedProviders.providers,
     endpoints: parsedEndpoints.endpoints,
     modules: raw.modules.filter((m): m is string => typeof m === 'string'),
+    ...(receiptPk ? { receiptPk } : {}),
+    ...(receiptVerifyKeys ? { receiptVerifyKeys } : {}),
+    ...(companyRecoveryKey ? { companyRecoveryKey } : {}),
     certificate,
     policy,
     lastPolicyVersion:

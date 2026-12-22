@@ -442,6 +442,59 @@ test('a message with a returned result keeps the job, the words and the files', 
   assert.equal(entries[1].fromHandoff.result, '');
 });
 
+test('a chat shows which Bot asks and what, and the words a result sets apart', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const [watch, open] = wire.openSession('s-main');
+  wire.receive({ type: 'response', id: watch.id, result: null });
+  const askedBy = { botId: 'bot-quotes', botName: 'Quotes' };
+  const asked = (id, overrides) => ({
+    kind: 'bot_work_request', id, at: 5, workSessionId: 's-quotes', workSessionTitle: 'January quote', workAgentId: 'codex',
+    workHostId: null, toolTitle: 'Ask', toolKind: 'other', locations: [], permission: null, permissionResult: null, ...overrides,
+  });
+  const options = [{ id: 'yes', name: 'October', kind: 'allow_once' }];
+  const questions = [{
+    header: 'Prices', question: 'Which prices?', multiSelect: false, allowsText: true, secret: false,
+    options: [{ label: 'October' }, { label: 'January', description: 'Up 3%' }],
+  }];
+  const replySuggestion = { label: 'You could reply', text: 'Here is the quote.', rest: 'The quote is ready.' };
+  const result = (id, words) => ({
+    kind: 'user', id, at: 5, content: [],
+    from: { handoff: { id: 'ho-1', botId: 'bot-quotes', name: 'Quotes', title: 'Quote', status: 'completed', replySuggestion: words } },
+  });
+  const update = wire.receive({
+    type: 'response',
+    id: open.id,
+    result: {
+      session: { id: 's-main', agentId: 'claude-code', status: 'ready', updatedAt: 10 },
+      seq: 1,
+      entries: [
+        asked('e1', { askedBy, permission: { requestId: 'r1', options, questions } }),
+        asked('e2', {
+          askedBy,
+          permissionResult: {
+            optionId: 'answers', kind: 'allow_once', questions: [{ question: 'Which prices?', answered: true, answer: 'January' }],
+          },
+        }),
+        asked('e3', { permission: { requestId: 'r3', options, plan: { markdown: '# Plan', previous: null } } }),
+        result('e4', replySuggestion),
+        result('e5', { ...replySuggestion, rest: undefined }),
+      ],
+    },
+  });
+  const [open1, answered, plan, returned, damaged] = update.thread.entries;
+  assert.deepEqual(open1.botWorkRequest.askedBy, askedBy);
+  const question = open1.botWorkRequest.step.question;
+  assert.equal(question.requestId, 'r1');
+  assert.deepEqual(question.prompts[0].choices.map((choice) => choice.label), ['October', 'January']);
+  assert.deepEqual(answered.botWorkRequest.step.question.answeredQuestions, [
+    { question: 'Which prices?', answered: true, answer: 'January' },
+  ]);
+  assert.equal(plan.botWorkRequest.askedBy, undefined);
+  assert.equal(plan.botWorkRequest.step.permission.plan.markdown, '# Plan');
+  assert.deepEqual(returned.fromHandoff.reply, replySuggestion);
+  assert.equal(damaged.fromHandoff.reply, undefined);
+});
+
 test('routingReason, a hand-off without a workspace and lost instructions are read, and new ones are sent', () => {
   const req = parseBotRequest(
     sampleRequestWire({

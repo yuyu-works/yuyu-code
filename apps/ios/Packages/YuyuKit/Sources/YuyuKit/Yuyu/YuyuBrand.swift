@@ -32,7 +32,9 @@ public enum YuyuBrand {
     var names: [String] = []
     for part in title.components(separatedBy: ",") {
       let name = part.trimmingCharacters(in: .whitespaces)
-      let parsed = SafeTextParsers.parseMcpToolTitle(name) ?? ["mcp_kettu_", "mcp__kettu_"]
+      let parsed =
+        SafeTextParsers.parseMcpToolTitle(name)
+        ?? ["mcp_kettu_", "mcp__kettu_"]
         .first(where: { name.hasPrefix($0) })
         .flatMap { SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst($0.count)) }
       if parsed?.server == "kettu", let tool = parsed?.tool {
@@ -96,6 +98,9 @@ public enum YuyuBrand {
   public static let picksAppIcon = false
   /// Hosted services. Self-hosted alternatives remain available separately.
   public static let CLOUD_SHARING = true
+  /// An access code of the user's own for a shared page. Off until the sharing service takes one:
+  /// it only makes random codes now, so a chosen one would be dropped without a word.
+  public static let CUSTOM_SHARE_CODES = false
   public static let CLOUD_SYNC = false
   /// Company servers, certificate verification, and team entry points (default off).
   public static let TEAM_INSTANCES = false

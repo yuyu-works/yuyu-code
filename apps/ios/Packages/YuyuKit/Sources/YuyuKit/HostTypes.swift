@@ -314,8 +314,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
   public var name: String
   /// True when `name` is a user-defined display name rather than the folder basename.
   public var customName: Bool?
-  /// Custom sidebar icon (built-in icon with optional preset color, or emoji); nil uses the
-  /// default folder icon.
+  /// Custom sidebar icon (built-in icon with optional preset color, emoji, or cached custom image);
+  /// nil uses the default folder icon.
   public var icon: ProjectIcon?
   /// Every source folder, `path` first, when the project has more than one.
   public var folders: [String]?

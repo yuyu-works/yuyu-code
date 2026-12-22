@@ -70,6 +70,7 @@ struct ToolName: Equatable {
     "rename_session": ("Rename session", [.arg("title")]),
     "archive_session": ("Archive session", [.session("id")]),
     "start_session": ("Start session", [.arg("title")]),
+    "handoff_to_bot": ("Hand off to Bot", [.arg("title")]),
     "read_session_history": ("Read session history", [.session("id")]),
     "send_message": ("Send message", [.session("id")]),
     "set_plan": ("Update plan", []),
@@ -198,6 +199,7 @@ struct ToolName: Equatable {
     case "request_decision": .layers
     case "read_kettu_guide": .book
     case "call_kettu_tool": .search
+    case "handoff_to_bot": .bot
     case _ where tool.contains("settings"): .settings
     case _ where tool.hasPrefix("browser_"): .globe
     case _ where tool.hasPrefix("device_"): .phone

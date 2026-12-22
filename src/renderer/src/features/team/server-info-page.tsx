@@ -49,6 +49,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
+  const [copiedId, setCopiedId] = useState(false)
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -100,6 +101,16 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
       await navigator.clipboard.writeText(instance.certificate.sha256)
       setCopiedFp(true)
       window.setTimeout(() => setCopiedFp(false), 1800)
+    } catch {
+      // Ignore clipboard failures.
+    }
+  }
+
+  const handleCopyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id)
+      setCopiedId(true)
+      window.setTimeout(() => setCopiedId(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -205,6 +216,24 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             </span>
           )}
         </TeamLine>
+        {signedIn && session.account?.id && (
+          <TeamLine
+            title={t('teamInstances.info.accountId')}
+            note={t('teamInstances.info.accountIdNote')}
+          >
+            <span className="yy-team-val">
+              <TeamMono>{session.account.id}</TeamMono>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<TeamIcon icon={copiedId ? Tick02Icon : Copy01Icon} size={14} />}
+                onClick={() => void handleCopyId(session.account!.id)}
+              >
+                {copiedId ? t('teamInstances.common.copied') : t('teamInstances.common.copy')}
+              </Button>
+            </span>
+          </TeamLine>
+        )}
       </TeamCard>
 
       <TeamCard className="mt-4">
