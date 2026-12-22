@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -420,11 +421,15 @@ class RelayColdStartAndReconnectFixTest {
                 }
             },
         )
-        val watcher = launch(Dispatchers.Default) {
+        // Changes are not replayed, so this listens before the first one.
+        val watcher = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
             service.changes().collect { changeEvents.incrementAndGet() }
         }
         try {
             service.setActive(true)
+            withTimeout(5_000L) {
+                while (changeEvents.get() < 1) delay(10L)
+            }
             val changesBefore = changeEvents.get()
 
             // Start a caller that gets cancelled mid-way (simulating a channel attempt timeout/interrupt).
@@ -881,8 +886,10 @@ class RelayColdStartAndReconnectFixTest {
                 // RelayRegionService: 2 failures trigger 15-min cooldown + failed /v1 sets suppression.
                 service.setActive(true)
                 service.token(null)
+                // token() does not wait for the /v1 probe it starts. A refresh does, and reads the list only then.
+                service.failed()
                 withTimeout(5_000L) {
-                    while (infoFetchCount.get() < 1) delay(10L)
+                    while (regionsFetchCount.get() < 1) delay(10L)
                 }
                 service.failed(hkOrigin)
                 service.failed(hkOrigin)
@@ -899,6 +906,8 @@ class RelayColdStartAndReconnectFixTest {
                 withTimeout(5_000L) {
                     while (infoFetchCount.get() <= infoBefore || regionsFetchCount.get() <= regionsBefore) {
                         delay(15L)
+                        // The first call does not refresh while the read above is still finishing.
+                        service.onNetworkRecovered()
                     }
                 }
             } finally {
