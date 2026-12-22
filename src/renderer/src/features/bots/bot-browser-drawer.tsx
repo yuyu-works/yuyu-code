@@ -39,6 +39,7 @@ import {
   useBrowserStore,
 } from '@renderer/stores/browser'
 import { useOverlayStore } from '@renderer/stores/overlays'
+import { BotDrawerHead } from './bot-drawer-head'
 
 const BrowserPane = lazy(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
@@ -334,7 +335,7 @@ export function BotBrowserDrawer({
             onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
           />
         )}
-        <header className="kbp-browser__head app-region-no-drag">
+        <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
           {!externalMode && tabs.length > 0 ? (
             <div className="kbp-browser__tabs" role="tablist" aria-label={t('bots:browser.title')}>
               {tabs.map((tab) => {
@@ -438,7 +439,7 @@ export function BotBrowserDrawer({
               <TooltipContent>{t('bots:browser.close')}</TooltipContent>
             </Tooltip>
           </div>
-        </header>
+        </BotDrawerHead>
 
         <div className="kp-pane kbp-browser__pane" data-pane="browser">
           <Suspense fallback={<div className="min-h-0 flex-1" />}>

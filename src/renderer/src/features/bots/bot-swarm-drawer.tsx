@@ -26,6 +26,7 @@ import {
 
 const DEFAULT_BOT_SWARM_WIDTH = 640
 import { useOverlayStore } from '@renderer/stores/overlays'
+import { BotDrawerHead } from './bot-drawer-head'
 
 const SwarmPane = lazy(() =>
   import('@renderer/features/swarm/swarm-pane').then((module) => ({
@@ -239,7 +240,7 @@ export function BotSwarmDrawer({
             onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
           />
         )}
-        <header className="kbp-browser__head app-region-no-drag">
+        <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
           <div className="kbp-browser__title">
             <Glyph icon={SWARM_ICON} size={14} className="shrink-0 text-control-on" />
             <span className="truncate">{t('swarm.title')}</span>
@@ -281,7 +282,7 @@ export function BotSwarmDrawer({
               <TooltipContent>{t('swarm.close')}</TooltipContent>
             </Tooltip>
           </div>
-        </header>
+        </BotDrawerHead>
 
         <div className="kp-pane kbp-browser__pane" data-pane="swarm">
           <Suspense fallback={<div className="min-h-0 flex-1" />}>
