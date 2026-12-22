@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
 /** Live Update lifecycle phases ordered by display priority: WAITING > RUNNING > ERROR > DONE > IDLE. */
 enum class LiveUpdatePhase {
@@ -29,9 +30,12 @@ sealed interface LiveTapTarget {
 data class LivePendingApproval(
     val allowOnce: HostAttention.AllowOnce? = null,
     val summary: String? = null,
+    val summaryTemplate: HostMessage? = null,
     val isDestructive: Boolean = false,
     val denyRequestId: String? = allowOnce?.requestId,
-)
+) {
+    val shownSummary: String? get() = summaryTemplate?.text ?: summary
+}
 
 /** Pure JVM snapshot of a single session used as input to [LiveUpdateReducer]. */
 data class LiveSessionSnapshot(
@@ -686,7 +690,7 @@ class LiveUpdateReducer {
                 null
             }
             val leadApprovalSummary = if (phase == LiveUpdatePhase.WAITING && !leadRedacted) {
-                lead.pendingApproval?.summary?.takeIf { it.isNotBlank() }
+                lead.pendingApproval?.shownSummary?.takeIf { it.isNotBlank() }
             } else {
                 null
             }

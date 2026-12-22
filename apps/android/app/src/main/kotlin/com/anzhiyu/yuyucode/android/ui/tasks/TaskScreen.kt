@@ -2081,9 +2081,10 @@ private fun TaskStepCard(
                             }
                         }
 
-                        if (!round.reason.isNullOrBlank()) {
+                        val reason = round.shownReason
+                        if (!reason.isNullOrBlank()) {
                             Text(
-                                text = YuyuStrings.tf("Why: “%@”", round.reason!!.trim()),
+                                text = YuyuStrings.tf("Why: “%@”", reason.trim()),
                                 style = YuyuType.facts,
                                 color = colors.ink2,
                                 maxLines = 4,
@@ -2465,7 +2466,7 @@ private fun TaskNeedActionBox(
                 }
             }
             is TaskNeed.EndMerge -> {
-                val msg = need.error ?: if (need.conflicts.isNotEmpty()) {
+                val msg = need.shownError ?: if (need.conflicts.isNotEmpty()) {
                     YuyuStrings.tf("Merge conflicts in %lld files", need.conflicts.size)
                 } else {
                     YuyuStrings.t("Final merge needs attention.")

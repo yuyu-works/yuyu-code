@@ -1,0 +1,100 @@
+package com.anzhiyu.yuyucode.kit.yuyu
+
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.kit.core.arr
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.objOrNull
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.core.strList
+import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+
+/**
+ * A message that a computer sends beside its own words for it: the key of a text that both know,
+ * and what fills it in. It is worded when it is shown, so it is in the app's language and follows
+ * a switch of it.
+ */
+@Serializable(with = HostMessageSerializer::class)
+data class HostMessage(val key: String, val params: JsonObject = JsonObject(emptyMap())) {
+
+    /**
+     * The message in the app's language. Null for one this version does not know, or that lacks
+     * something to fill it in with: the computer's own words are shown then.
+     */
+    val text: String? get() = null
+
+    companion object {
+        /** Whether the app shows Chinese now; the app sets it before it shows anything. */
+        @Volatile
+        var showsChinese: () -> Boolean = { false }
+
+        fun fromJson(json: JsonElement?): HostMessage? =
+            json.str("key")?.let { HostMessage(it, json.obj("params") ?: JsonObject(emptyMap())) }
+
+        /**
+         * The text a computer sends with the code of a message beside it, in the app's language
+         * where this version knows the code.
+         */
+        fun worded(text: String?, code: String?, params: JsonObject? = null): String? =
+            code?.let { HostMessage(it, params ?: JsonObject(emptyMap())).text } ?: text
+    }
+}
+
+/** Never fails: a message this version can't read has no text, and costs nothing else around it. */
+internal object HostMessageSerializer : KSerializer<HostMessage> {
+    override val descriptor = buildClassSerialDescriptor("HostMessage")
+
+    override fun deserialize(decoder: Decoder): HostMessage =
+        HostMessage.fromJson((decoder as JsonDecoder).decodeJsonElement()) ?: HostMessage("")
+
+    override fun serialize(encoder: Encoder, value: HostMessage) =
+        (encoder as JsonEncoder).encodeJsonElement(
+            JsonObject(mapOf("key" to JsonPrimitive(value.key), "params" to value.params)),
+        )
+}
+
+val NoticeEntry.shownTitle: String get() = titleTemplate?.text ?: title
+
+/**
+ * What happened and what to do, with a provider's page and its own words below; as the computer
+ * wrote it unless all of it can be worded here.
+ */
+val NoticeEntry.shownDescription: String?
+    get() {
+        val steps = descriptionTemplate?.text ?: return description
+        val route = if (routeTemplate == null) "" else routeTemplate.text ?: return description
+        return listOfNotNull(steps + route, link, detail).filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
+/**
+ * The name of an option that is remembered, with what it covers: "Always allow `pnpm test` in this
+ * project". Null where the computer does not say, or says something this version does not know.
+ */
+val PendingPermission.Option.wordedName: String?
+    get() {
+        val label = HostMessage.fromJson(ruleMeta.obj("label")) ?: return null
+        val changes = ruleMeta.arr("changes") ?: return label.text
+        val parts = changes.map { wordedChange(it.objOrNull()) ?: return null }
+        val separator = HostMessage("permission.changeSeparator").text ?: return null
+        return label.with("changes" to parts.joinToString(separator)).text
+    }
+
+/** One thing the option remembers: rules or folders, and where they count. */
+private fun wordedChange(change: JsonObject?): String? {
+    val label = HostMessage.fromJson(change.obj("label")) ?: return null
+    val place = HostMessage.fromJson(change.obj("place"))?.text ?: return null
+    val items = change.strList("items").joinToString(HostMessage("permission.listSeparator").text ?: return null)
+    return label.with("rules" to items, "directories" to items, "place" to place).text
+}
+
+private fun HostMessage.with(vararg values: Pair<String, String>): HostMessage =
+    copy(params = JsonObject(values.associate { (name, value) -> name to JsonPrimitive(value) } + params))
