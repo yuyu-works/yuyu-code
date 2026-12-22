@@ -1783,6 +1783,9 @@ final class RemoteDesktopStream {
   ///   (~16 ms), while button/key/text edges flush immediately with zero drop.
   /// - On legacy RPC fallback: serialized RPC queue.
   private func enqueueInput(_ event: RemoteDesktopInputEvent) {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn { return RemoteDesktopGallery.log(event) }
+    #endif
     if let session = binarySession {
       switch event {
       case .mouseButton, .key, .text:
