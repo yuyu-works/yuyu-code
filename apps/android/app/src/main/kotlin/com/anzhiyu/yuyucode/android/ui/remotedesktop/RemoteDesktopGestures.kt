@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -24,22 +26,27 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
-import kotlin.math.abs
 import kotlin.math.hypot
 
 /** Touch interaction mode for the mobile remote desktop surface. */
 enum class RemoteDesktopTouchMode {
+    /** "Pointer" on screen: fingers move the computer's pointer from wherever they are. */
     TRACKPAD,
+
+    /** "Touch" on screen: fingers act on what is under them. */
     DIRECT,
 }
 
-/** Letterboxed video rectangle inside the viewer canvas in pixels. */
+/** Where the whole video fits the viewer canvas, in pixels. */
 internal data class VideoCanvasRect(
     val left: Float,
     val top: Float,
     val width: Float,
     val height: Float,
-)
+) {
+    val bounds: Rect
+        get() = Rect(left, top, left + width, top + height)
+}
 
 /** Computes the aspect-fit rectangle for a `[videoWidth x videoHeight]` stream inside `[containerWidth x containerHeight]`. */
 internal fun computeLetterboxRect(
@@ -66,26 +73,40 @@ internal fun computeLetterboxRect(
     }
 }
 
+/** Moves the pointer by a finger's motion one to one, and the picture with it at the edges. */
+internal fun TrackpadViewportState.carried(delta: Offset, picture: VideoCanvasRect): TrackpadViewportState {
+    if (picture.width <= 0f || picture.height <= 0f) return this
+    return withRemoteCursor(
+        x = cursorX + delta.x / (picture.width * zoom),
+        y = cursorY + delta.y / (picture.height * zoom),
+    )
+}
+
+private const val DOUBLE_TAP_WINDOW_MS = 240L
+private const val SINGLE_TAP_COMMIT_MS = 190L
+private const val LONG_PRESS_MS = 420L
+private const val TWO_FINGER_TAP_MS = 260L
+
+/** A picture zoomed by less than this is taken for one that fits the screen. */
+private const val ZOOMED = 1.02f
+
 /**
- * Full-surface pointer gesture processor supporting both Trackpad and Direct Touch modes:
+ * Turns fingers on the picture into input for the computer.
  *
- * - **Trackpad mode**:
- *   - 1-finger drag: nonlinear accelerated `mouseMoveRel` + edge-follow viewport pan when zoomed.
- *   - Single tap: left click (with active sticky modifiers).
- *   - Double tap: double click.
- *   - Double tap & hold drag: left-button press + drag + release.
- *   - 2-finger tap: right click.
- *   - 2-finger drag: smooth wheel scroll (or viewport pan in read-only mode).
- *   - 2-finger pinch: `1.0x..4.0x` focal-point zoom + pan.
- * - **Direct touch mode**:
- *   - Single tap: normalized `[0..1]` left click.
- *   - Double tap: normalized `[0..1]` double click.
- *   - Long press: right click with haptic feedback.
- *   - 1-finger drag: left-button press + drag + release.
- *   - 2-finger pinch & drag: `1.0x..4.0x` zoom & viewport pan.
+ * - **Pointer mode** ([RemoteDesktopTouchMode.TRACKPAD]): one finger moves the pointer from wherever
+ *   it is, a tap clicks at the pointer, and a finger that stays put holds the left button, so that
+ *   sliding on drags. A second tap that slides drags too.
+ * - **Touch mode** ([RemoteDesktopTouchMode.DIRECT]): a tap clicks where the finger is, a slide drags
+ *   from there, and a finger that stays put clicks the right button.
+ * - In both, two fingers scroll when they slide, zoom when they pinch and click the right button when
+ *   they tap.
+ *
+ * The on-screen mouse keys go through the same [input]. While one of them is down, a finger here only
+ * moves the pointer, which drags what the key holds.
  */
 internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     coroutineScope: CoroutineScope,
+    input: RemoteDesktopInput,
     getTouchMode: () -> RemoteDesktopTouchMode,
     getCanControl: () -> Boolean,
     getViewport: () -> TrackpadViewportState,
@@ -94,75 +115,134 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     getDesktopSize: () -> Pair<Int, Int>,
     getActiveModifiers: () -> List<RemoteDesktopModifier>,
     onConsumeOneShotModifiers: () -> Unit,
-    onSendInput: (RemoteDesktopInputEvent) -> Unit,
     onSetLocalDragging: (Boolean) -> Unit,
     onHapticTick: () -> Unit,
     onReadOnlyTouchAttempt: () -> Unit,
 ) {
     val touchSlop = viewConfiguration.touchSlop
-    val doubleTapWindowMs = 240L
-    val singleTapCommitDelayMs = 190L
-    val longPressTimeoutMs = 420L
+    val edgeTolerance = 16.dp.toPx()
 
     var lastTapTimeMs = 0L
     var lastTapPosition = Offset.Zero
     var pendingSingleTapJob: Job? = null
+
+    /** Whether [at] is on the picture, or close enough to one of its edges to mean it. */
+    fun isOnPicture(at: Offset): Boolean =
+        getViewport().drawn(getVideoRect().bounds).inflate(edgeTolerance).contains(at)
+
+    fun desktopPoint(at: Offset): Pair<Float, Float> {
+        val rect = getVideoRect()
+        return getViewport().screenToDesktopNormalized(
+            viewX = at.x,
+            viewY = at.y,
+            videoLeft = rect.left,
+            videoTop = rect.top,
+            videoWidth = rect.width,
+            videoHeight = rect.height,
+        )
+    }
+
+    /** Puts the pointer under the finger, here and on the computer. */
+    fun pointAt(at: Offset): Pair<Double, Double> {
+        val (x, y) = desktopPoint(at)
+        setViewport(getViewport().withRemoteCursor(x, y, edgeFollow = false))
+        input.send(RemoteDesktopInputEvent.MouseMove(x.toDouble(), y.toDouble()))
+        return x.toDouble() to y.toDouble()
+    }
+
+    /** Clicks under the finger, or at the pointer when [at] is null. */
+    fun click(
+        button: RemoteDesktopMouseButton,
+        action: RemoteDesktopMouseAction,
+        at: Offset?,
+        modifiers: List<RemoteDesktopModifier> = getActiveModifiers(),
+    ) {
+        val point = at?.let(::pointAt)
+        input.send(
+            RemoteDesktopInputEvent.MouseButton(
+                button = button,
+                action = action,
+                x = point?.first,
+                y = point?.second,
+                modifiers = modifiers,
+            ),
+        )
+        if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
+    }
 
     awaitEachGesture {
         val firstDown = awaitFirstDown(requireUnconsumed = false)
         val downTimeMs = SystemClock.uptimeMillis()
         val downPosition = firstDown.position
         val mode = getTouchMode()
+        val direct = mode == RemoteDesktopTouchMode.DIRECT
         val canControl = getCanControl()
+        val onPicture = isOnPicture(downPosition)
+        val target = if (direct) downPosition else null
 
         val timeSinceLastTap = downTimeMs - lastTapTimeMs
         val distFromLastTap = (downPosition - lastTapPosition).getDistance()
-        val isSecondTapCandidate = timeSinceLastTap in 1L..doubleTapWindowMs &&
-            (mode == RemoteDesktopTouchMode.TRACKPAD || distFromLastTap < touchSlop * 4f)
+        val secondTap = timeSinceLastTap in 1L..DOUBLE_TAP_WINDOW_MS &&
+            (!direct || distFromLastTap < touchSlop * 4f)
+        // The first tap is a part of whatever this one turns into, so it makes no click of its own.
+        if (secondTap) pendingSingleTapJob?.cancel()
 
-        var movedPastSlop = false
-        var multiTouchEntered = false
-        var pinchActive = false
+        // What this finger does since it left its spot, or null while it stays there.
+        var slide: OneFingerSlide? = null
         var longPressTriggered = false
-        var buttonHeldDown = false
+        var multiTouchEntered = false
         var multiTouchStartTimeMs = 0L
         var multiTouchMaxMove = 0f
+        var twoFingers = TwoFingerIntent.UNDECIDED
 
         var prevSinglePos = downPosition
+        var firstTwoCentroid = Offset.Zero
+        var firstTwoSpan = 0f
         var prevTwoCentroid = Offset.Zero
         var prevTwoSpan = 0f
 
-        // Direct mode long-press -> right click.
-        var longPressJob: Job? = null
-        if (mode == RemoteDesktopTouchMode.DIRECT && canControl && !isSecondTapCandidate) {
-            longPressJob = coroutineScope.launch {
-                delay(longPressTimeoutMs)
-                if (!movedPastSlop && !multiTouchEntered) {
-                    longPressTriggered = true
-                    onHapticTick()
-                    val rect = getVideoRect()
-                    val (nx, ny) = getViewport().screenToDesktopNormalized(
-                        viewX = downPosition.x,
-                        viewY = downPosition.y,
-                        videoLeft = rect.left,
-                        videoTop = rect.top,
-                        videoWidth = rect.width,
-                        videoHeight = rect.height,
-                    )
-                    val mods = getActiveModifiers()
-                    onSendInput(RemoteDesktopInputEvent.MouseMove(nx.toDouble(), ny.toDouble()))
-                    onSendInput(
-                        RemoteDesktopInputEvent.MouseButton(
-                            button = RemoteDesktopMouseButton.RIGHT,
-                            action = RemoteDesktopMouseAction.CLICK,
-                            x = nx.toDouble(),
-                            y = ny.toDouble(),
-                            modifiers = mods,
-                        ),
-                    )
-                    if (mods.isNotEmpty()) onConsumeOneShotModifiers()
+        fun pressLeft(at: Offset?) {
+            val modifiers = getActiveModifiers()
+            val point = at?.let(::pointAt)
+            input.press(
+                button = RemoteDesktopMouseButton.LEFT,
+                source = RemoteDesktopInput.Source.PICTURE,
+                modifiers = modifiers,
+                x = point?.first,
+                y = point?.second,
+            )
+            if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
+        }
+
+        fun releaseLeft() {
+            val cursor = getViewport().takeIf { direct }
+            input.release(
+                button = RemoteDesktopMouseButton.LEFT,
+                source = RemoteDesktopInput.Source.PICTURE,
+                x = cursor?.cursorX?.toDouble(),
+                y = cursor?.cursorY?.toDouble(),
+            )
+        }
+
+        val longPressJob = if (canControl) {
+            coroutineScope.launch {
+                delay(LONG_PRESS_MS)
+                if (slide != null || multiTouchEntered) return@launch
+                when (longPress(mode, getCanControl(), input.keyHeld, secondTap, onPicture)) {
+                    LongPress.NONE -> return@launch
+                    LongPress.HOLD_LEFT -> {
+                        pressLeft(at = null)
+                        onSetLocalDragging(true)
+                    }
+                    LongPress.RIGHT_CLICK ->
+                        click(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.CLICK, target)
                 }
+                longPressTriggered = true
+                lastTapTimeMs = 0L
+                onHapticTick()
             }
+        } else {
+            null
         }
 
         try {
@@ -172,130 +252,41 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
 
                 if (pressed.isEmpty()) {
                     longPressJob?.cancel()
-                    if (buttonHeldDown) {
-                        val vp = getViewport()
-                        if (mode == RemoteDesktopTouchMode.DIRECT) {
-                            onSendInput(
-                                RemoteDesktopInputEvent.MouseButton(
-                                    button = RemoteDesktopMouseButton.LEFT,
-                                    action = RemoteDesktopMouseAction.UP,
-                                    x = vp.cursorX.toDouble(),
-                                    y = vp.cursorY.toDouble(),
-                                ),
-                            )
-                        } else {
-                            onSendInput(
-                                RemoteDesktopInputEvent.MouseButton(
-                                    button = RemoteDesktopMouseButton.LEFT,
-                                    action = RemoteDesktopMouseAction.UP,
-                                ),
-                            )
-                        }
-                        buttonHeldDown = false
-                        onSetLocalDragging(false)
-                        break
-                    }
-                    onSetLocalDragging(false)
+                    // A gesture the system takes over ends with changes that are consumed already.
+                    if (event.changes.any { it.isConsumed }) break
 
                     val upTimeMs = SystemClock.uptimeMillis()
                     if (multiTouchEntered) {
-                        // Two-finger tap -> right click in trackpad mode.
-                        val elapsed = upTimeMs - multiTouchStartTimeMs
-                        if (elapsed <= 260L && multiTouchMaxMove < touchSlop * 1.8f && !pinchActive) {
-                            if (canControl) {
-                                onHapticTick()
-                                val mods = getActiveModifiers()
-                                onSendInput(
-                                    RemoteDesktopInputEvent.MouseButton(
-                                        button = RemoteDesktopMouseButton.RIGHT,
-                                        action = RemoteDesktopMouseAction.CLICK,
-                                        modifiers = mods,
-                                    ),
-                                )
-                                if (mods.isNotEmpty()) onConsumeOneShotModifiers()
-                            } else {
-                                onReadOnlyTouchAttempt()
-                            }
+                        val tapped = upTimeMs - multiTouchStartTimeMs <= TWO_FINGER_TAP_MS &&
+                            multiTouchMaxMove < touchSlop * 1.8f && twoFingers == TwoFingerIntent.UNDECIDED
+                        if (tapped && !canControl) {
+                            onReadOnlyTouchAttempt()
+                        } else if (tapped && !input.keyHeld) {
+                            onHapticTick()
+                            click(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.CLICK, at = null)
                         }
-                    } else if (!movedPastSlop && !longPressTriggered) {
+                    } else if (slide == null && !longPressTriggered) {
                         if (!canControl) {
                             onReadOnlyTouchAttempt()
-                        } else if (isSecondTapCandidate) {
-                            pendingSingleTapJob?.cancel()
-                            pendingSingleTapJob = null
+                        } else if (!tapClicks(mode, getCanControl(), input.keyHeld, onPicture)) {
+                            Unit
+                        } else if (secondTap) {
                             lastTapTimeMs = 0L
-                            val mods = getActiveModifiers()
-                            if (mode == RemoteDesktopTouchMode.DIRECT) {
-                                val rect = getVideoRect()
-                                val (nx, ny) = getViewport().screenToDesktopNormalized(
-                                    viewX = downPosition.x,
-                                    viewY = downPosition.y,
-                                    videoLeft = rect.left,
-                                    videoTop = rect.top,
-                                    videoWidth = rect.width,
-                                    videoHeight = rect.height,
-                                )
-                                setViewport(getViewport().withRemoteCursor(nx, ny, edgeFollow = false))
-                                onSendInput(RemoteDesktopInputEvent.MouseMove(nx.toDouble(), ny.toDouble()))
-                                onSendInput(
-                                    RemoteDesktopInputEvent.MouseButton(
-                                        button = RemoteDesktopMouseButton.LEFT,
-                                        action = RemoteDesktopMouseAction.DOUBLE_CLICK,
-                                        x = nx.toDouble(),
-                                        y = ny.toDouble(),
-                                        modifiers = mods,
-                                    ),
-                                )
-                            } else {
-                                onSendInput(
-                                    RemoteDesktopInputEvent.MouseButton(
-                                        button = RemoteDesktopMouseButton.LEFT,
-                                        action = RemoteDesktopMouseAction.DOUBLE_CLICK,
-                                        modifiers = mods,
-                                    ),
-                                )
-                            }
-                            if (mods.isNotEmpty()) onConsumeOneShotModifiers()
+                            click(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOUBLE_CLICK, target)
                         } else {
                             lastTapTimeMs = upTimeMs
                             lastTapPosition = downPosition
-                            val capturedMods = getActiveModifiers()
-                            val capturedMode = mode
-                            val capturedPos = downPosition
+                            val modifiers = getActiveModifiers()
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = coroutineScope.launch {
-                                delay(singleTapCommitDelayMs)
-                                if (capturedMode == RemoteDesktopTouchMode.DIRECT) {
-                                    val rect = getVideoRect()
-                                    val (nx, ny) = getViewport().screenToDesktopNormalized(
-                                        viewX = capturedPos.x,
-                                        viewY = capturedPos.y,
-                                        videoLeft = rect.left,
-                                        videoTop = rect.top,
-                                        videoWidth = rect.width,
-                                        videoHeight = rect.height,
-                                    )
-                                    setViewport(getViewport().withRemoteCursor(nx, ny, edgeFollow = false))
-                                    onSendInput(RemoteDesktopInputEvent.MouseMove(nx.toDouble(), ny.toDouble()))
-                                    onSendInput(
-                                        RemoteDesktopInputEvent.MouseButton(
-                                            button = RemoteDesktopMouseButton.LEFT,
-                                            action = RemoteDesktopMouseAction.CLICK,
-                                            x = nx.toDouble(),
-                                            y = ny.toDouble(),
-                                            modifiers = capturedMods,
-                                        ),
-                                    )
-                                } else {
-                                    onSendInput(
-                                        RemoteDesktopInputEvent.MouseButton(
-                                            button = RemoteDesktopMouseButton.LEFT,
-                                            action = RemoteDesktopMouseAction.CLICK,
-                                            modifiers = capturedMods,
-                                        ),
-                                    )
-                                }
-                                if (capturedMods.isNotEmpty()) onConsumeOneShotModifiers()
+                                delay(SINGLE_TAP_COMMIT_MS)
+                                if (input.keyHeld) return@launch
+                                click(
+                                    RemoteDesktopMouseButton.LEFT,
+                                    RemoteDesktopMouseAction.CLICK,
+                                    target,
+                                    modifiers,
+                                )
                             }
                         }
                     }
@@ -315,60 +306,60 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                     if (!multiTouchEntered) {
                         multiTouchEntered = true
                         multiTouchStartTimeMs = SystemClock.uptimeMillis()
+                        firstTwoCentroid = centroid
+                        firstTwoSpan = span
                         prevTwoCentroid = centroid
                         prevTwoSpan = span.coerceAtLeast(1f)
-                        if (buttonHeldDown) {
-                            onSendInput(
-                                RemoteDesktopInputEvent.MouseButton(
-                                    button = RemoteDesktopMouseButton.LEFT,
-                                    action = RemoteDesktopMouseAction.UP,
-                                ),
-                            )
-                            buttonHeldDown = false
-                        }
+                        releaseLeft()
                         onSetLocalDragging(false)
                     } else {
                         val panDelta = centroid - prevTwoCentroid
-                        val panDist = panDelta.getDistance()
-                        multiTouchMaxMove += panDist
+                        multiTouchMaxMove += panDelta.getDistance()
                         val zoomChange = if (prevTwoSpan > 8f && span > 8f) span / prevTwoSpan else 1f
                         val rect = getVideoRect()
                         val safeRectW = rect.width.coerceAtLeast(1f)
                         val safeRectH = rect.height.coerceAtLeast(1f)
 
-                        val isZoomIntent = pinchActive ||
-                            abs(zoomChange - 1f) > 0.032f ||
-                            (mode == RemoteDesktopTouchMode.DIRECT && getViewport().zoom > 1.02f)
+                        twoFingers = twoFingerIntent(
+                            current = twoFingers,
+                            travel = (centroid - firstTwoCentroid).getDistance(),
+                            spanChange = span - firstTwoSpan,
+                            stepZoom = zoomChange,
+                            slop = touchSlop,
+                        )
+                        val zoomed = getViewport().zoom > ZOOMED
+                        when {
+                            twoFingers == TwoFingerIntent.UNDECIDED -> Unit
 
-                        if (isZoomIntent) {
-                            pinchActive = true
-                            val focusX = ((centroid.x - rect.left) / safeRectW).coerceIn(0f, 1f)
-                            val focusY = ((centroid.y - rect.top) / safeRectH).coerceIn(0f, 1f)
-                            val nextVp = getViewport().applyPinchZoom(
-                                zoomFactor = zoomChange,
-                                focusViewportX = focusX,
-                                focusViewportY = focusY,
-                                panDeltaViewportX = panDelta.x / safeRectW,
-                                panDeltaViewportY = panDelta.y / safeRectH,
+                            panDelta == Offset.Zero && zoomChange == 1f -> Unit
+
+                            twoFingers == TwoFingerIntent.PINCH -> setViewport(
+                                getViewport().applyPinchZoom(
+                                    zoomFactor = zoomChange,
+                                    focusViewportX = (centroid.x - rect.left) / safeRectW,
+                                    focusViewportY = (centroid.y - rect.top) / safeRectH,
+                                    panDeltaViewportX = panDelta.x / safeRectW,
+                                    panDeltaViewportY = panDelta.y / safeRectH,
+                                ),
                             )
-                            setViewport(nextVp)
-                        } else if (panDist > 1.2f) {
-                            if (mode == RemoteDesktopTouchMode.TRACKPAD && canControl) {
-                                // Smooth natural scroll: convert screen pixel delta to wheel ticks.
-                                onSendInput(
-                                    RemoteDesktopInputEvent.Wheel(
-                                        deltaX = (panDelta.x * 0.75).toDouble(),
-                                        deltaY = (panDelta.y * 0.95).toDouble(),
-                                    ),
-                                )
-                            } else if (getViewport().zoom > 1.02f) {
-                                setViewport(
-                                    getViewport().applyDirectPan(
-                                        deltaViewportX = panDelta.x / safeRectW,
-                                        deltaViewportY = panDelta.y / safeRectH,
-                                    ),
+
+                            twoFingersScroll(mode, canControl, zoomed) -> {
+                                // In touch mode this scrolls what is under the fingers.
+                                val at = firstTwoCentroid.takeIf { direct && isOnPicture(it) }?.let(::desktopPoint)
+                                if (at != null) {
+                                    setViewport(getViewport().withRemoteCursor(at.first, at.second, edgeFollow = false))
+                                }
+                                input.send(
+                                    fingerScroll(panDelta.x, panDelta.y, at?.first?.toDouble(), at?.second?.toDouble()),
                                 )
                             }
+
+                            zoomed -> setViewport(
+                                getViewport().applyDirectPan(
+                                    deltaViewportX = panDelta.x / safeRectW,
+                                    deltaViewportY = panDelta.y / safeRectH,
+                                ),
+                            )
                         }
 
                         prevTwoCentroid = centroid
@@ -390,129 +381,103 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 val delta = currentPos - prevSinglePos
                 prevSinglePos = currentPos
 
-                if (longPressTriggered) {
+                if (direct && longPressTriggered) {
                     change.consume()
                     continue
                 }
 
-                val distFromDown = (currentPos - downPosition).getDistance()
-                if (!movedPastSlop && distFromDown >= touchSlop) {
-                    movedPastSlop = true
+                if (slide == null && (currentPos - downPosition).getDistance() >= touchSlop) {
                     longPressJob?.cancel()
-
-                    if (canControl) {
-                        if (mode == RemoteDesktopTouchMode.TRACKPAD && isSecondTapCandidate) {
-                            // Double-tap & hold drag -> left button down.
-                            pendingSingleTapJob?.cancel()
-                            pendingSingleTapJob = null
+                    val started = oneFingerSlide(mode, canControl, input.keyHeld, secondTap, onPicture)
+                    slide = started
+                    when (started) {
+                        OneFingerSlide.PRESS_AND_MOVE -> {
                             lastTapTimeMs = 0L
-                            val mods = getActiveModifiers()
-                            onSendInput(
-                                RemoteDesktopInputEvent.MouseButton(
-                                    button = RemoteDesktopMouseButton.LEFT,
-                                    action = RemoteDesktopMouseAction.DOWN,
-                                    modifiers = mods,
-                                ),
-                            )
-                            if (mods.isNotEmpty()) onConsumeOneShotModifiers()
-                            buttonHeldDown = true
-                            onHapticTick()
-                        } else if (mode == RemoteDesktopTouchMode.DIRECT) {
+                            if (!longPressTriggered) {
+                                pressLeft(at = null)
+                                onHapticTick()
+                            }
+                        }
+                        OneFingerSlide.DRAG_UNDER_FINGER -> {
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = null
-                            val rect = getVideoRect()
-                            val (nx, ny) = getViewport().screenToDesktopNormalized(
-                                viewX = downPosition.x,
-                                viewY = downPosition.y,
-                                videoLeft = rect.left,
-                                videoTop = rect.top,
-                                videoWidth = rect.width,
-                                videoHeight = rect.height,
-                            )
-                            setViewport(getViewport().withRemoteCursor(nx, ny, edgeFollow = false))
-                            val mods = getActiveModifiers()
-                            onSendInput(RemoteDesktopInputEvent.MouseMove(nx.toDouble(), ny.toDouble()))
-                            onSendInput(
-                                RemoteDesktopInputEvent.MouseButton(
-                                    button = RemoteDesktopMouseButton.LEFT,
-                                    action = RemoteDesktopMouseAction.DOWN,
-                                    x = nx.toDouble(),
-                                    y = ny.toDouble(),
-                                    modifiers = mods,
-                                ),
-                            )
-                            if (mods.isNotEmpty()) onConsumeOneShotModifiers()
-                            buttonHeldDown = true
+                            pressLeft(at = downPosition)
                         }
-                        onSetLocalDragging(true)
+                        else -> Unit
                     }
+                    if (started != OneFingerSlide.NONE && started != OneFingerSlide.PAN) onSetLocalDragging(true)
                 }
 
-                if (movedPastSlop && (delta.x != 0f || delta.y != 0f)) {
+                val active = slide
+                if (active != null && active != OneFingerSlide.NONE && (delta.x != 0f || delta.y != 0f)) {
                     val rect = getVideoRect()
-                    if (!canControl) {
-                        // In read-only mode, single-finger drag pans when zoomed in.
-                        if (getViewport().zoom > 1.02f && rect.width > 1f && rect.height > 1f) {
-                            setViewport(
-                                getViewport().applyDirectPan(
-                                    deltaViewportX = delta.x / rect.width,
-                                    deltaViewportY = delta.y / rect.height,
-                                ),
+                    when (active) {
+                        OneFingerSlide.NONE -> Unit
+
+                        OneFingerSlide.PAN ->
+                            if (getViewport().zoom > ZOOMED && rect.width > 1f && rect.height > 1f) {
+                                setViewport(
+                                    getViewport().applyDirectPan(
+                                        deltaViewportX = delta.x / rect.width,
+                                        deltaViewportY = delta.y / rect.height,
+                                    ),
+                                )
+                            }
+
+                        OneFingerSlide.MOVE, OneFingerSlide.PRESS_AND_MOVE -> {
+                            val (desktopW, desktopH) = getDesktopSize()
+                            val moveResult = getViewport().applyTrackpadDelta(
+                                rawDxPx = delta.x,
+                                rawDyPx = delta.y,
+                                surfaceWidthPx = rect.width.coerceAtLeast(size.width.toFloat()),
+                                surfaceHeightPx = rect.height.coerceAtLeast(size.height.toFloat()),
+                                desktopWidth = desktopW,
+                                desktopHeight = desktopH,
+                            )
+                            setViewport(moveResult.state)
+                            if (moveResult.remoteDx != 0.0 || moveResult.remoteDy != 0.0) {
+                                input.send(
+                                    RemoteDesktopInputEvent.MouseMoveRel(
+                                        dx = moveResult.remoteDx,
+                                        dy = moveResult.remoteDy,
+                                    ),
+                                )
+                            }
+                        }
+
+                        OneFingerSlide.CARRY -> {
+                            val moved = getViewport().carried(delta, rect)
+                            setViewport(moved)
+                            input.send(
+                                RemoteDesktopInputEvent.MouseMove(moved.cursorX.toDouble(), moved.cursorY.toDouble()),
                             )
                         }
-                    } else if (mode == RemoteDesktopTouchMode.TRACKPAD) {
-                        val (desktopW, desktopH) = getDesktopSize()
-                        val moveResult = getViewport().applyTrackpadDelta(
-                            rawDxPx = delta.x,
-                            rawDyPx = delta.y,
-                            surfaceWidthPx = rect.width.coerceAtLeast(size.width.toFloat()),
-                            surfaceHeightPx = rect.height.coerceAtLeast(size.height.toFloat()),
-                            desktopWidth = desktopW,
-                            desktopHeight = desktopH,
-                        )
-                        setViewport(moveResult.state)
-                        if (moveResult.remoteDx != 0.0 || moveResult.remoteDy != 0.0) {
-                            onSendInput(
-                                RemoteDesktopInputEvent.MouseMoveRel(
-                                    dx = moveResult.remoteDx,
-                                    dy = moveResult.remoteDy,
-                                ),
-                            )
-                        }
-                    } else {
-                        val (nx, ny) = getViewport().screenToDesktopNormalized(
-                            viewX = currentPos.x,
-                            viewY = currentPos.y,
-                            videoLeft = rect.left,
-                            videoTop = rect.top,
-                            videoWidth = rect.width,
-                            videoHeight = rect.height,
-                        )
-                        setViewport(getViewport().withRemoteCursor(nx, ny, edgeFollow = false))
-                        onSendInput(RemoteDesktopInputEvent.MouseMove(nx.toDouble(), ny.toDouble()))
+
+                        OneFingerSlide.DRAG_UNDER_FINGER -> pointAt(currentPos)
                     }
                     change.consume()
                 }
             }
         } finally {
             longPressJob?.cancel()
+            releaseLeft()
+            onSetLocalDragging(false)
         }
     }
 }
 
 /**
- * High-contrast local cursor overlay rendered in Trackpad mode so the user always has instant
- * 1:1 visual pointer feedback over both light and dark host windows.
+ * High-contrast local cursor overlay, so the user always has instant 1:1 visual pointer feedback
+ * over both light and dark host windows.
  */
 @Composable
 internal fun RemoteDesktopCursorOverlay(
     viewport: TrackpadViewportState,
     videoRect: VideoCanvasRect,
     shape: String,
-    visible: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (!visible || videoRect.width <= 0f || videoRect.height <= 0f) return
+    if (videoRect.width <= 0f || videoRect.height <= 0f) return
     val (vx, vy) = viewport.desktopToViewportNormalized(viewport.cursorX, viewport.cursorY)
     val px = videoRect.left + vx * videoRect.width
     val py = videoRect.top + vy * videoRect.height

@@ -817,6 +817,35 @@ function brandTable(source) {
       "Couldn't save this to the draft. Check the free space on this phone.",
       '没能存进草稿，看看手机空间还够不够',
     ],
+    // Remote Desktop's toolbar, mouse keys and Controls panel, named as on iPhone and HarmonyOS.
+    ['All windows', '展开所有窗口'],
+    ['Desktop (remote desktop)', '显示桌面'],
+    ['Controls (remote desktop)', '操作'],
+    ['Touch (remote desktop)', '屏幕触控'],
+    ['Pointer (remote desktop)', '鼠标指针'],
+    ['Hide keyboard (remote desktop)', '收起'],
+    ['View only', '仅观看'],
+    ['Voice input', '语音输入'],
+    ['Switch display', '换显示器'],
+    ['Fit screen', '适合屏幕'],
+    ['Show mouse buttons', '显示鼠标按键'],
+    ['Crisp', '清晰'],
+    ['Left mouse button', '鼠标左键'],
+    ['Right mouse button', '鼠标右键'],
+    ['Middle mouse button', '鼠标中键'],
+    ['Scroll wheel', '滚轮'],
+    ['Scroll up', '向上滚动'],
+    ['Scroll down', '向下滚动'],
+    ['Wait until the computer is connected.', '连上电脑后才能用。'],
+    ['View only is on. Turn it off in Controls.', '仅观看已打开，可以在「操作」里关掉。'],
+    [
+      '%@ is controlling this computer. You can take over in Controls.',
+      '%@ 正在控制这台电脑，可以在「操作」里接管。',
+    ],
+    [
+      'You are only viewing this computer. You can take control in Controls.',
+      '现在只能观看这台电脑，可以在「操作」里开始控制。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -841,6 +870,11 @@ function brandTable(source) {
       "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
     ],
     ['Try again (pairing)', 'Try again'],
+    ['Desktop (remote desktop)', 'Desktop'],
+    ['Controls (remote desktop)', 'Controls'],
+    ['Touch (remote desktop)', 'Touch'],
+    ['Pointer (remote desktop)', 'Pointer'],
+    ['Hide keyboard (remote desktop)', 'Hide keyboard'],
     ['Allow (pairing)', 'Allow'],
     // A third of a phone's width has no room for the full name.
     ['Personal Assistant (tab)', 'Assistant'],
