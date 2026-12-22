@@ -17,6 +17,8 @@ import {
 import { useTeamText } from './team-i18n'
 import {
   fingerprintsMatch,
+  markPageFingerprint,
+  MAX_COMPANY_SERVERS,
   normalizeFingerprintInput,
   OFFICIAL_INSTANCE_ID,
   type ServerProbeResult,
@@ -43,6 +45,7 @@ import {
   CertChangedPanel,
   FingerprintHex,
   Head,
+  ItFingerprintField,
   Pill,
   ServerAsideCards,
   TeamCard,
@@ -94,7 +97,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   )
 
   const addressInputRef = useRef<HTMLInputElement | null>(null)
-  const fpInputRef = useRef<HTMLTextAreaElement | null>(null)
   const probeSeqRef = useRef(0)
   const autoProbedRef = useRef(false)
 
@@ -144,7 +146,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   }, [])
 
   const runProbe = useCallback(
-    async (raw?: string) => {
+    async (raw?: string, keepFingerprint = false) => {
       const target = (raw ?? address).trim()
       if (!target) return
       const api = window.kettu?.instances
@@ -161,7 +163,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         // replacement must always be verified out-of-band by a human.
         if (result.comparison !== 'changed-mismatch' && result.importedFingerprint) {
           setExpectedFp(result.importedFingerprint)
-        } else {
+        } else if (!keepFingerprint) {
           setExpectedFp('')
         }
         const badCert =
@@ -169,11 +171,10 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
           result.comparison === 'invalid-expired' ||
           result.comparison === 'invalid-not-yet-valid' ||
           result.comparison === 'changed-mismatch'
-        if (result.ok || badCert) {
-          setStep('verify')
-        }
+        setStep(result.ok || badCert ? 'verify' : 'address')
       } catch (error) {
         if (probeSeqRef.current !== seq) return
+        setStep('address')
         setProbe({
           ok: false,
           normalizedOrigin: null,
@@ -263,13 +264,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     !saving,
   )
 
-  // Focus IT fingerprint field on self-signed verify step.
-  useEffect(() => {
-    if (step === 'verify' && needsManualPin && !isCertChanged && !isCertInvalid) {
-      fpInputRef.current?.focus()
-    }
-  }, [isCertChanged, isCertInvalid, needsManualPin, step])
-
   const handleTrustAndProceed = useCallback(async () => {
     if (!canTrust || !probe?.normalizedOrigin || !discovery) return
     const api = window.kettu?.instances
@@ -285,6 +279,8 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         activate: true,
       })
       if (!result.ok) {
+        // A check holds for ten minutes. Do it again, so that trying again can work.
+        if (result.code === 'not-probed') await runProbe(probe.normalizedOrigin, true)
         setSaveError(t('teamInstances.addServer.errTrustFailed'))
         return
       }
@@ -319,6 +315,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     normalizedExpectedFp,
     probe,
     returnToInvite,
+    runProbe,
     t,
   ])
 
@@ -358,7 +355,9 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   const handleCopyFingerprint = async () => {
     if (!cert?.sha256) return
     try {
-      await navigator.clipboard.writeText(cert.sha256)
+      await navigator.clipboard.writeText(
+        needsManualPin ? markPageFingerprint(cert.sha256) : cert.sha256,
+      )
       setCopiedFp(true)
       window.setTimeout(() => setCopiedFp(false), 1800)
     } catch {
@@ -368,7 +367,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
 
   const handleCopyCertDetails = async () => {
     const lines = [
-      `Server: ${discovery?.name ?? extractHost(probe?.normalizedOrigin ?? address)}`,
+      `Server: ${serverTitle}`,
       `Address: ${probe?.normalizedOrigin ?? address}`,
       ...(probe?.previousCertificate?.sha256
         ? [`Previously trusted SHA-256: ${probe.previousCertificate.sha256}`]
@@ -379,7 +378,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
       ...(cert?.validTo ? [`Valid until: ${cert.validTo}`] : []),
     ]
     try {
-      await navigator.clipboard.writeText(lines.join('\n'))
+      await navigator.clipboard.writeText(markPageFingerprint(lines.join('\n')))
       setCopiedDetails(true)
       window.setTimeout(() => setCopiedDetails(false), 1800)
     } catch {
@@ -392,12 +391,20 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     ? (URL.parse(oidcProvider.issuer)?.host ?? oidcProvider.issuer)
     : extractHost(discovery?.endpoints.account ?? probe?.normalizedOrigin)
   const targetHost = extractHost(probe?.normalizedOrigin ?? address)
-  const serverTitle = discovery?.name ?? existingSaved?.name ?? targetHost
+  // The name a server reports is its own word until the user trusts it: only the Company row shows it.
+  const serverTitle = existingSaved?.name ?? targetHost
 
+  const notReached = probe?.errorCode === 'unreachable' || probe?.errorCode === 'timeout'
   const probeInlineError = (() => {
     if (!probe || probe.ok) return null
-    if (offline) return t('teamInstances.addServer.errOffline')
+    if (offline && notReached) return t('teamInstances.addServer.errOffline')
     switch (probe.errorCode) {
+      case 'server-limit':
+        return t('teamInstances.addServer.errServerLimit', { limit: MAX_COMPANY_SERVERS })
+      case 'official-service':
+        return t('teamInstances.addServer.errOfficialService')
+      case 'has-path':
+        return t('teamInstances.addServer.errHasPath')
       case 'http-not-allowed':
         return t('teamInstances.addServer.errHttp')
       case 'invalid-config':
@@ -485,11 +492,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
           </>
         )
       }
-      const isRetry = Boolean(
-        probe &&
-        !probe.ok &&
-        (probe.errorCode === 'unreachable' || probe.errorCode === 'timeout' || offline),
-      )
       return (
         <>
           <span className="yy-team-dock-note">{t('teamInstances.addServer.step1DockNote')}</span>
@@ -500,7 +502,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
             <Button size="md" disabled={probing || !address.trim()} onClick={() => void runProbe()}>
               {probing
                 ? t('teamInstances.addServer.stateConnecting')
-                : isRetry
+                : notReached
                   ? t('teamInstances.common.retry')
                   : t('teamInstances.common.next')}
             </Button>
@@ -535,7 +537,21 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
 
     return (
       <>
-        <span className="yy-team-dock-note">{t('teamInstances.addServer.step2DockNote')}</span>
+        <span className="yy-team-dock-note">
+          {saveError ? (
+            <span className="yy-team-dock-error" role="alert">
+              {saveError}
+            </span>
+          ) : (
+            t('teamInstances.addServer.step2DockNote')
+          )}
+          {needsManualPin && (
+            <>
+              <br />
+              {t('teamInstances.browserSignIn.notPrivateNote')}
+            </>
+          )}
+        </span>
         <span className="yy-team-dock-actions">
           <Button size="md" variant="secondary" onClick={leave}>
             {t('teamInstances.common.cancel')}
@@ -764,7 +780,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
               </div>
               <p className="yy-team-status-hero__body">
                 {t('teamInstances.home.upgradeBody', {
-                  server: discovery.name,
+                  server: serverTitle,
                   minimum: policyEval?.minimumClientVersion ?? discovery.minimumClientVersion,
                   current: probe?.clientVersion ?? '',
                 })}
@@ -808,7 +824,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                 <h1>
                   {policyEval.blockedReason === 'policy-unsupported-capability'
                     ? t('teamInstances.home.policyCapabilityTitle')
-                    : t('teamInstances.home.policyUpdateTitle', { server: discovery.name })}
+                    : t('teamInstances.home.policyUpdateTitle', { server: serverTitle })}
                 </h1>
               </div>
               <p className="yy-team-status-hero__body">
@@ -847,7 +863,14 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                 )}
               </span>
             </TeamLine>
-            <TeamLine title={t('teamInstances.addServer.companyLabel')}>
+            <TeamLine
+              title={t('teamInstances.addServer.companyLabel')}
+              note={
+                needsManualPin
+                  ? t('teamInstances.addServer.companyNoteFingerprint')
+                  : t('teamInstances.addServer.companyNoteTrusted')
+              }
+            >
               <span className="yy-team-val">{discovery.name}</span>
             </TeamLine>
             <TeamLine
@@ -911,29 +934,15 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                           </span>
                         </span>
                       </div>
-                      <textarea
-                        ref={fpInputRef}
-                        className="k-prompt__textarea yy-team-paste"
-                        spellCheck={false}
-                        autoComplete="off"
-                        aria-label={t('teamInstances.addServer.itFpLabel')}
-                        placeholder={t('teamInstances.addServer.itFpPlaceholder')}
+                      <ItFingerprintField
+                        label={t('teamInstances.addServer.itFpLabel')}
                         value={expectedFp}
-                        onChange={(e) => setExpectedFp(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault()
-                            if (canTrust) void handleTrustAndProceed()
-                          }
+                        mismatched={fpMismatch}
+                        onChange={setExpectedFp}
+                        onEnter={() => {
+                          if (canTrust) void handleTrustAndProceed()
                         }}
                       />
-                      {fpMismatch && (
-                        <div className="yy-team-inline-error">
-                          {t('teamInstances.addServer.fpMismatchHint')}
-                        </div>
-                      )}
-                      {saveError && <div className="yy-team-inline-error">{saveError}</div>}
                     </div>
                     <div className="k-row">
                       <details className="yy-team-details">
@@ -1092,6 +1101,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
           ) : (
             <BrowserSignInCard
               loginHost={loginHost}
+              certificate={signingInInstance.certificate}
               signInUrl={signingInSession?.signInUrl}
               startedAt={signingInSession?.signInStartedAt}
               openFailed={signingInSession?.failure === 'local'}

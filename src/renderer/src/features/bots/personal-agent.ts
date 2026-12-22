@@ -23,6 +23,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { botErrorOneLine } from './bot-tasks'
 import { resolveHandoffEffectiveState } from './personal-deliverables'
 
 /** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
@@ -226,6 +227,24 @@ export function formatPersonalActionError(
     })
   }
   return raw
+}
+
+/** Says why a job expired in the user's language, or null when its request does not tell. */
+export function expiredJobReason(
+  request: BotRequest | null | undefined,
+  hostName: string | null | undefined,
+): string | null {
+  if (request?.status !== 'expired') return null
+  switch (request.errorCode) {
+    case 'bot_offline':
+      return hostName ? i18n.t('yuyu:personalAgent.ticket.expiredNote', { host: hostName }) : null
+    case 'bot_no_answer':
+      return i18n.t('yuyu:personalAgent.ticket.expiredNoAnswer', {
+        hours: request.errorParams?.hours ?? 24,
+      })
+    default:
+      return botErrorOneLine(request)
+  }
 }
 
 /**

@@ -1,3 +1,4 @@
+import { display, window } from '@kit.ArkUI';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
@@ -8,9 +9,11 @@ import { RemoteDesktopToolbar } from '../components/RemoteDesktopToolbar';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
-  APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, WINDOW_WIDTH_KEY,
+  APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
+  WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import { RemoteDesktopOrientation } from '../state/RemoteDesktopOrientation';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -21,6 +24,34 @@ import {
   rdApprovalTimeoutText,
 } from '../yuyu/YuyuDesktopText';
 
+// Measures the screen, because a tablet's split window can be as small as a phone.
+function hasPhoneScreen(): boolean {
+  try {
+    const screen = display.getDefaultDisplaySync();
+    return Math.min(screen.width, screen.height) / screen.densityPixels < 600;
+  } catch {
+    return false;
+  }
+}
+
+function readOrientation(): window.Orientation | undefined {
+  try {
+    return AppStorage.get<window.Window>(MAIN_WINDOW_KEY)?.getPreferredOrientation();
+  } catch {
+    return undefined;
+  }
+}
+
+function writeOrientation(orientation: window.Orientation): void {
+  const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
+  if (win === undefined) return;
+  try {
+    void win.setPreferredOrientation(orientation).catch((): void => {});
+  } catch {
+    // The window is already gone.
+  }
+}
+
 @Component
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
@@ -29,16 +60,44 @@ export struct RemoteDesktopPage {
   @Prop palette: ThemePalette;
   @Prop isDark: boolean;
   onBack: () => void = () => {};
+  @StorageProp(WINDOW_WIDTH_KEY) @Watch('syncOrientation') windowWidth: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) @Watch('syncOrientation') windowHeight: number = 840;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('syncOrientation') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private attempt: number = 0;
+  @State private phone: boolean = false;
   private quality: RemoteDesktopQuality = 'auto';
   private jpeg: boolean = false;
+  // Kept outside the stage, which every retry replaces.
+  private orientation: RemoteDesktopOrientation<window.Orientation> = new RemoteDesktopOrientation<window.Orientation>({
+    follow: window.Orientation.AUTO_ROTATION_UNSPECIFIED,
+    portrait: window.Orientation.USER_ROTATION_PORTRAIT,
+    landscape: window.Orientation.USER_ROTATION_LANDSCAPE,
+    read: readOrientation,
+    write: writeOrientation,
+  });
+
+  aboutToAppear(): void {
+    this.syncOrientation();
+  }
+
+  aboutToDisappear(): void {
+    this.orientation.leave();
+  }
+
+  // Tablets and unfolded screens already turn on their own.
+  private syncOrientation(): void {
+    this.phone = hasPhoneScreen();
+    if (this.phone && !this.security.locked) this.orientation.enter();
+    else this.orientation.leave();
+  }
 
   build() {
     Stack() {
       ForEach([this.attempt], (attempt: number) => {
         DesktopStage({
           store: this.store, hostId: this.hostId, language: this.language, palette: this.palette, isDark: this.isDark,
-          retry: attempt > 0, initialQuality: this.quality, jpeg: this.jpeg, onBack: this.onBack,
+          phone: this.phone, retry: attempt > 0, initialQuality: this.quality, jpeg: this.jpeg, onBack: this.onBack,
+          onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
           onRetry: (quality: RemoteDesktopQuality, jpeg: boolean): void => {
             this.quality = quality;
             this.jpeg = jpeg;
@@ -71,12 +130,15 @@ struct DesktopStage {
   @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean;
+  @Prop phone: boolean;
   retry: boolean = false;
   initialQuality: RemoteDesktopQuality = 'auto';
   jpeg: boolean = false;
   onBack: () => void = () => {};
+  onRotate: () => void = () => {};
   onRetry: (quality: RemoteDesktopQuality, jpeg: boolean) => void = () => {};
   @StorageProp(BOTTOM_INSET_KEY) bottom: number = 0;
+  @StorageProp(SIDE_INSET_KEY) side: number = 0;
   @StorageProp(WINDOW_WIDTH_KEY) windowWidth: number = 390;
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('checkVisibility') foreground: boolean = true;
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('checkVisibility') inactive: boolean = false;
@@ -110,7 +172,7 @@ struct DesktopStage {
 
   aboutToAppear(): void {
     this.visible = true;
-    this.trackpad = this.windowWidth < 600;
+    this.trackpad = this.phone || this.windowWidth < 600;
     const output: DesktopOutput = {
       language: this.language,
       update: (state: DesktopViewState): void => {
@@ -441,7 +503,7 @@ struct DesktopStage {
       if (this.details && this.info.phase === 'live') {
         this.Metrics();
       }
-    }.width('100%').padding({ left: 12, right: 12, top: 10 });
+    }.width('100%').padding({ left: this.side + 12, right: this.side + 12, top: 10 });
   }
 
   @Builder
@@ -450,7 +512,7 @@ struct DesktopStage {
       RemoteDesktopToolbar({
         palette: this.palette, isDark: this.isDark, language: this.language,
         platform: this.store.hostById(this.hostId)?.platform ?? '',
-        canControl: this.canSendInput(), trackpad: this.trackpad, quality: this.info.quality,
+        canControl: this.canSendInput(), trackpad: this.trackpad, canRotate: this.phone, quality: this.info.quality,
         displayIndex: this.info.screens.indexOf(this.info.screen), displayCount: this.info.screens.length,
         imeOpen: this.ime, sticky: this.sticky, stickyRevision: $stickyRevision,
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
@@ -462,9 +524,10 @@ struct DesktopStage {
           this.viewer?.selectDisplay(this.info.screens[index]);
         },
         onMode: (): void => this.viewer?.setMode(this.info.control ? 'view' : 'control'),
+        onRotate: (): void => this.onRotate(),
         onRelease: (): void => this.release(),
       });
-    }.width('100%').padding({ bottom: this.bottom + 10 });
+    }.width('100%').padding({ left: this.side, right: this.side, bottom: this.bottom + 10 });
   }
 
   build() {

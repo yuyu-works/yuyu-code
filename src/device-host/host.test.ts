@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { DeviceEvent, DeviceInput } from '@shared/device-host'
 import type { DeviceHostToMain, MainToDeviceHost } from '@shared/host-control'
+import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import { DriverError, type DriverEvents } from './driver'
@@ -16,7 +17,12 @@ import { ValidationError, validators } from './validate'
 const fake = vi.hoisted(() => {
   const fake = {
     devices: [] as FoundDevice[],
-    drivers: [] as Array<{ events: DriverEvents | null; sent: DeviceInput[]; stopped: boolean }>,
+    drivers: [] as Array<{
+      target?: string
+      events: DriverEvents | null
+      sent: DeviceInput[]
+      stopped: boolean
+    }>,
     /** While set, a stream does not finish starting. */
     starting: null as Promise<void> | null,
     boots: [] as string[],
@@ -213,10 +219,40 @@ vi.mock('./android', () => ({
     return 'emulator-5556'
   },
   AndroidDriver: class {
+    target: string
     events: DriverEvents | null = null
     sent: DeviceInput[] = []
     stopped = false
-    constructor() {
+    constructor(target: string) {
+      this.target = target
+      fake.drivers.push(this)
+    }
+    async start(events: DriverEvents): Promise<void> {
+      this.events = events
+      await fake.starting
+    }
+    stop(): Promise<void> {
+      this.stopped = true
+      return Promise.resolve()
+    }
+    send(input: DeviceInput): void {
+      this.sent.push(input)
+    }
+    requestKeyframe(): void {}
+    screenshot(): Promise<Uint8Array> {
+      return Promise.resolve(new Uint8Array([1]))
+    }
+  },
+}))
+
+vi.mock('./ios-device', () => ({
+  IosDeviceDriver: class {
+    target: string
+    events: DriverEvents | null = null
+    sent: DeviceInput[] = []
+    stopped = false
+    constructor(target: string) {
+      this.target = target
       fake.drivers.push(this)
     }
     async start(events: DriverEvents): Promise<void> {
@@ -1715,6 +1751,257 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
   })
 })
 
+describe('DeviceManager provider failure state preservation (#7609)', () => {
+  const IPHONE: FoundDevice = {
+    id: 'ios:00008150-000125C03AE2401C',
+    platform: 'ios',
+    kind: 'physical',
+    name: 'My iPhone',
+    osVersion: '26.3.1',
+    model: 'iPhone Air',
+    state: 'connected',
+    connection: 'usb',
+    problems: [],
+    target: '00008150-000125C03AE2401C',
+  }
+
+  const advancePollTicks = async (ticks = 1): Promise<void> => {
+    for (let i = 0; i < ticks; i++) {
+      await vi.advanceTimersByTimeAsync(5_000)
+      for (let j = 0; j < 16; j++) await Promise.resolve()
+    }
+  }
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  it('preserves cached devices, active streams, host-booted state and verified iOS runner across transient failures and backoff windows', async () => {
+    vi.useFakeTimers()
+    fake.devices.push({ ...IPHONE })
+    let findTeamCalls = 0
+    let probeCalls = 0
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir: null,
+      env: async () => ({}),
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      findIosSigningTeam: async () => {
+        findTeamCalls += 1
+        return 'TEAM123456'
+      },
+      probeIosRunner: async () => {
+        probeCalls += 1
+        return { ok: true }
+      },
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    // Discover devices, boot a simulator, open & stream both physical iOS and Android devices.
+    await devices.open(SIMULATOR.id, 's1')
+    await devices.open(IPHONE.id, 's1')
+    await devices.open(EMULATOR.id, 's1')
+    await devices.watch('p1', IPHONE.id, 's1')
+    await devices.watch('p1', EMULATOR.id, 's1')
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+
+    const iphoneDriver = fake.drivers.find((driver) => driver.target === IPHONE.target)!
+    const androidDriver = fake.drivers.find((driver) => driver.target === EMULATOR.target)!
+    expect(iphoneDriver.stopped).toBe(false)
+    expect(androidDriver.stopped).toBe(false)
+    expect(probeCalls).toBe(1)
+    expect(devices.info(IPHONE.id)?.problems).toEqual([])
+    expect(devices.info(SIMULATOR.id)?.bootedByHost).toBe(true)
+
+    const baselineListCalls = fake.listCalls
+    const baselinePhysicalCalls = fake.physicalIosCalls
+    const baselineAndroidCalls = fake.androidCalls
+    const baselineTeamCalls = findTeamCalls
+    const baselineEvents = events.length
+
+    fake.simulatorsError = new Error('simctl timed out')
+    fake.physicalIosError = new Error('devicectl timed out')
+    fake.androidError = new Error('adb timed out')
+    devices.setPolling(true)
+
+    // Tick 1 (t=5s): transient failure enters 10s backoff without clearing devices, streams, or runner state.
+    await advancePollTicks(1)
+    expect(fake.listCalls).toBe(baselineListCalls + 1)
+    expect(fake.physicalIosCalls).toBe(baselinePhysicalCalls + 1)
+    expect(fake.androidCalls).toBe(baselineAndroidCalls + 1)
+    expect(findTeamCalls).toBe(baselineTeamCalls)
+    expect(devices.info(SIMULATOR.id)).toMatchObject({ state: 'booted', bootedByHost: true })
+    expect(devices.info(USERS_SIMULATOR.id)).not.toBeNull()
+    expect(devices.info(IPHONE.id)).toMatchObject({ state: 'connected', problems: [] })
+    expect(devices.info(EMULATOR.id)).toMatchObject({ state: 'booted' })
+    expect(devices.info(AVD.id)).not.toBeNull()
+    expect(iphoneDriver.stopped).toBe(false)
+    expect(androidDriver.stopped).toBe(false)
+    expect(events.slice(baselineEvents)).toEqual([])
+
+    // Tick 2 (t=10s): active backoff skips providers while continuing to preserve cached state.
+    await advancePollTicks(1)
+    expect(fake.listCalls).toBe(baselineListCalls + 1)
+    expect(fake.physicalIosCalls).toBe(baselinePhysicalCalls + 1)
+    expect(fake.androidCalls).toBe(baselineAndroidCalls + 1)
+    expect(findTeamCalls).toBe(baselineTeamCalls)
+    expect(devices.info(SIMULATOR.id)).toMatchObject({ state: 'booted', bootedByHost: true })
+    expect(devices.info(IPHONE.id)).toMatchObject({ state: 'connected', problems: [] })
+    expect(devices.info(EMULATOR.id)).toMatchObject({ state: 'booted' })
+    expect(iphoneDriver.stopped).toBe(false)
+    expect(androidDriver.stopped).toBe(false)
+    expect(events.slice(baselineEvents)).toEqual([])
+
+    // Explicit list() during outage still preserves cached devices, streams and runner state on failure.
+    const explicitDuringOutage = await devices.list()
+    expect(fake.listCalls).toBe(baselineListCalls + 2)
+    expect(fake.physicalIosCalls).toBe(baselinePhysicalCalls + 2)
+    expect(fake.androidCalls).toBe(baselineAndroidCalls + 2)
+    expect(explicitDuringOutage.map((device) => device.id)).toEqual(
+      expect.arrayContaining([SIMULATOR.id, USERS_SIMULATOR.id, IPHONE.id, EMULATOR.id, AVD.id]),
+    )
+    expect(iphoneDriver.stopped).toBe(false)
+    expect(androidDriver.stopped).toBe(false)
+    expect(devices.info(IPHONE.id)?.problems).toEqual([])
+
+    // Recovery: providers succeed again without interrupting streams or re-probing verified runner.
+    fake.simulatorsError = null
+    fake.physicalIosError = null
+    fake.androidError = null
+    await devices.list()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    expect(iphoneDriver.stopped).toBe(false)
+    expect(androidDriver.stopped).toBe(false)
+    expect(devices.info(IPHONE.id)?.problems).toEqual([])
+    expect(probeCalls).toBe(1)
+  })
+
+  it('does not abort an in-flight physical iOS runner probe during devicectl failure or backoff', async () => {
+    vi.useFakeTimers()
+    fake.devices.push({ ...IPHONE })
+    let probeSignal: AbortSignal | null = null
+    let resolveProbe!: (result: { ok: true }) => void
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir: null,
+      env: async () => ({}),
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      findIosSigningTeam: async () => 'TEAM123456',
+      probeIosRunner: (_device, signal) => {
+        probeSignal = signal
+        return new Promise((resolve) => {
+          resolveProbe = resolve
+        })
+      },
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    await devices.open(IPHONE.id, 's1')
+    expect(probeSignal).not.toBeNull()
+    expect(probeSignal!.aborted).toBe(false)
+
+    fake.physicalIosError = new Error('devicectl busy')
+    devices.setPolling(true)
+
+    // Failure tick + backoff tick must leave the in-flight probe untouched.
+    await advancePollTicks(2)
+    expect(probeSignal!.aborted).toBe(false)
+    expect(devices.info(IPHONE.id)).not.toBeNull()
+
+    resolveProbe({ ok: true })
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    expect(devices.info(IPHONE.id)?.problems).toEqual([])
+
+    // Subsequent retry failure and backoff ticks preserve the newly verified runner state.
+    await advancePollTicks(2)
+    expect(devices.info(IPHONE.id)?.problems).toEqual([])
+  })
+
+  it('distinguishes genuine empty provider results from transient failure and isolates partial failures', async () => {
+    vi.useFakeTimers()
+    fake.devices.push({ ...IPHONE })
+    let probeCalls = 0
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir: null,
+      env: async () => ({}),
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      findIosSigningTeam: async () => 'TEAM123456',
+      probeIosRunner: async () => {
+        probeCalls += 1
+        return { ok: true }
+      },
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    await devices.open(IPHONE.id, 's1')
+    await devices.open(EMULATOR.id, 's1')
+    await devices.watch('p1', IPHONE.id, 's1')
+    await devices.watch('p1', EMULATOR.id, 's1')
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+
+    const iphoneDriver = fake.drivers.find((driver) => driver.target === IPHONE.target)!
+    const androidDriver = fake.drivers.find((driver) => driver.target === EMULATOR.target)!
+    expect(probeCalls).toBe(1)
+
+    // Partial failure: physicalIos fails while simulators & android genuinely return empty lists.
+    fake.physicalIosError = new Error('devicectl timed out')
+    fake.devices = fake.devices.filter((device) => device.id === IPHONE.id)
+    devices.setPolling(true)
+
+    await advancePollTicks(1)
+    // Healthy providers' genuine empty results remove devices and stop Android's live stream.
+    expect(devices.info(SIMULATOR.id)).toBeNull()
+    expect(devices.info(USERS_SIMULATOR.id)).toBeNull()
+    expect(devices.info(EMULATOR.id)).toBeNull()
+    expect(devices.info(AVD.id)).toBeNull()
+    expect(androidDriver.stopped).toBe(true)
+    expect(
+      events.some(
+        (sent) =>
+          sent.port === 'p1' &&
+          sent.event.type === 'device.stream' &&
+          sent.event.deviceId === EMULATOR.id &&
+          sent.event.state === 'stopped',
+      ),
+    ).toBe(true)
+    // Failing physicalIos provider preserves iPhone, its stream, and its verified runner state.
+    expect(devices.info(IPHONE.id)).toMatchObject({ state: 'connected', problems: [] })
+    expect(iphoneDriver.stopped).toBe(false)
+
+    // Genuine empty result after physicalIos recovers unplugs iPhone, stops stream, and resets runner state.
+    fake.physicalIosError = null
+    fake.devices = []
+    await devices.list()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    expect(devices.info(IPHONE.id)).toBeNull()
+    expect(iphoneDriver.stopped).toBe(true)
+    expect(
+      events.some(
+        (sent) =>
+          sent.port === 'p1' &&
+          sent.event.type === 'device.stream' &&
+          sent.event.deviceId === IPHONE.id &&
+          sent.event.state === 'stopped',
+      ),
+    ).toBe(true)
+
+    // Reconnecting iPhone triggers a fresh runner verification probe since runner state was legitimately cleared.
+    fake.devices.push({ ...IPHONE })
+    await devices.list()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    expect(devices.info(IPHONE.id)?.problems).toEqual([])
+    expect(probeCalls).toBe(2)
+  })
+})
+
 describe('DeviceManager concurrent tool discovery coalescing (#6566)', () => {
   it('coalesces parallel cold-start loadTools() calls into a single findTools() probe and retries after failure', async () => {
     const envCalls: number[] = []
@@ -1775,5 +2062,319 @@ describe('DeviceManager concurrent tool discovery coalescing (#6566)', () => {
     const recovered = await retryManager.toolPaths()
     expect(fake.findToolsCalls).toBe(2)
     expect(recovered.xcrun).toBe('/usr/bin/xcrun')
+  })
+})
+
+describe('DeviceManager orphan lease recovery and atomic reclaim (#6621)', () => {
+  it('reclaims initialEndedSessionIds on startup, persists cleaned leases, and shuts down host-booted simulators', async () => {
+    const first = manager()
+    await first.open(SIMULATOR.id, 's-ended')
+    await first.open(EMULATOR.id, 's-active')
+    expect(fake.boots).toEqual([SIMULATOR.target])
+    await first.dispose()
+
+    const endedAgentSessions: string[][] = []
+    const restarted = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => fake.env,
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      initialEndedSessionIds: ['s-ended'],
+      endAgentSessions: async (sessionIds) => {
+        endedAgentSessions.push([...sessionIds])
+      },
+      log: () => {},
+    })
+    managers.push(restarted)
+
+    const listed = await restarted.list()
+    expect(listed.find((d) => d.id === SIMULATOR.id)?.sessionId).toBeNull()
+    expect(listed.find((d) => d.id === EMULATOR.id)?.sessionId).toBe('s-active')
+    await vi.waitFor(() => expect(fake.shutdowns).toEqual([SIMULATOR.target]))
+    expect(endedAgentSessions).toEqual([['s-ended']])
+
+    await restarted.dispose()
+    const saved = JSON.parse(
+      await readFile(path.join(dataDir, 'state', 'device-leases.json'), 'utf8'),
+    ) as { leases: Record<string, string> }
+    expect(saved.leases).toEqual({ [EMULATOR.id]: 's-active' })
+  })
+
+  it('reconciles persisted orphan leases via device-host:reconcile-leases on startup and on late answers', async () => {
+    await mkdir(path.join(dataDir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dataDir, 'state', 'device-leases.json'),
+      JSON.stringify({
+        leases: {
+          [EMULATOR.id]: 's-archived',
+          [USERS_SIMULATOR.id]: 's-active',
+        },
+        booted: {},
+      }),
+    )
+
+    const answers = new Map<number, (answer: DeviceCallAnswer) => void>()
+    const told: DeviceHostToMain[] = []
+    let control: ((message: MainToDeviceHost) => void) | null = null
+    startDeviceHost({
+      send: (message) => {
+        if (message.type === 'device-host:answer') answers.get(message.callId)?.(message.answer)
+        else told.push(message)
+      },
+      onMessage: (listener) => (control = listener),
+    })
+    control!({
+      type: 'device-host:init',
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      locale: 'en',
+      nodeRuntime: { command: 'node', env: {} },
+      dataDir,
+      resourcesPath: null,
+      allowDevices: true,
+      reconcileLeases: true,
+    })
+
+    const reconcileReq = await vi.waitFor(() => {
+      const req = told.find(
+        (m): m is Extract<DeviceHostToMain, { type: 'device-host:reconcile-leases' }> =>
+          m.type === 'device-host:reconcile-leases',
+      )
+      expect(req).toBeDefined()
+      return req!
+    })
+    expect(reconcileReq.sessionIds.sort()).toEqual(['s-active', 's-archived'])
+
+    control!({
+      type: 'device-host:reconcile-leases-result',
+      requestId: reconcileReq.requestId,
+      endedSessionIds: ['s-archived'],
+    })
+
+    const listAnswer = await new Promise<DeviceCallAnswer>((resolve) => {
+      answers.set(1, resolve)
+      control!({
+        type: 'device-host:call',
+        callId: 1,
+        call: { kind: 'list', sessionId: 's-other' },
+      })
+    })
+    expect('result' in listAnswer).toBe(true)
+    if ('result' in listAnswer) {
+      const value = listAnswer.result.value as {
+        devices: Array<{ id: string; sessionId: string | null }>
+      }
+      expect(value.devices.find((d) => d.id === EMULATOR.id)?.sessionId).toBeNull()
+      expect(value.devices.find((d) => d.id === USERS_SIMULATOR.id)?.sessionId).toBe('s-active')
+      expect(listAnswer.result.text).toContain(`(id: s-active)`)
+    }
+
+    // A late reconcile result for an unmatched requestId still releases newly reported ended sessions.
+    control!({
+      type: 'device-host:reconcile-leases-result',
+      requestId: 999,
+      endedSessionIds: ['s-active'],
+    })
+    await vi.waitFor(async () => {
+      const saved = JSON.parse(
+        await readFile(path.join(dataDir, 'state', 'device-leases.json'), 'utf8'),
+      ) as { leases: Record<string, string> }
+      expect(saved.leases).toEqual({})
+    })
+  })
+
+  it('atomically reclaims idle unwatched simulators/emulators while protecting watched, active, CAS-mismatched, and physical devices', async () => {
+    const closedAgent: Array<[string, string]> = []
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => fake.env,
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      closeAgentDevice: async (sessionId, deviceId) => {
+        closedAgent.push([sessionId, deviceId])
+      },
+      log: () => {},
+    })
+    managers.push(devices)
+
+    // 1. Idle unwatched emulator can be reclaimed atomically with matching expected holder.
+    await devices.open(EMULATOR.id, 's-old')
+    const reclaimed = await devices.openForAgent(EMULATOR.id, 's-new', {
+      reclaimFrom: { sessionId: 's-old', reason: 'idle_virtual' },
+    })
+    expect(reclaimed.device.sessionId).toBe('s-new')
+    expect(reclaimed.reclaimedFrom).toBe('s-old')
+    expect(reclaimed.reclaimReason).toBe('idle_virtual')
+    expect(closedAgent).toContainEqual(['s-old', EMULATOR.id])
+
+    // 2. CAS mismatch rejects when another session now holds the device.
+    await expect(
+      devices.openForAgent(EMULATOR.id, 's-third', {
+        reclaimFrom: { sessionId: 's-old', reason: 'idle_virtual' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'busy',
+      data: { sessionId: 's-new', watched: false, activeTurn: false, kind: 'emulator' },
+    })
+
+    // 3. Watched device refuses idle_virtual reclaim and reports watched: true.
+    await devices.watch('port-1', EMULATOR.id, 's-new')
+    expect(devices.isWatched(EMULATOR.id)).toBe(true)
+    await expect(
+      devices.openForAgent(EMULATOR.id, 's-third', {
+        reclaimFrom: { sessionId: 's-new', reason: 'idle_virtual' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'busy',
+      data: { sessionId: 's-new', watched: true, kind: 'emulator' },
+    })
+    devices.unwatch('port-1', EMULATOR.id, 's-new')
+
+    // 4. Active turn refuses idle_virtual reclaim and reports activeTurn: true.
+    const endTurn = await devices.begin(
+      EMULATOR.id,
+      { sessionId: 's-new', agentName: 'Agent' },
+      { deadline: Date.now() + 1_000 },
+    )
+    await expect(
+      devices.openForAgent(EMULATOR.id, 's-third', {
+        reclaimFrom: { sessionId: 's-new', reason: 'idle_virtual' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'busy',
+      data: { sessionId: 's-new', activeTurn: true, kind: 'emulator' },
+    })
+    endTurn()
+    devices.turnEnded('s-new')
+
+    // 5. Physical device refuses idle_virtual reclaim, but allows ended (orphan) reclaim.
+    const physicalPhone: FoundDevice = {
+      id: 'ios:PHONE-6621',
+      platform: 'ios',
+      kind: 'physical',
+      name: 'QA iPhone',
+      osVersion: '18.2',
+      model: 'iPhone 16 Pro',
+      state: 'connected',
+      connection: 'usb',
+      target: 'PHONE-6621',
+      problems: [],
+    }
+    fake.devices.push(physicalPhone)
+    await devices.list()
+    await devices.open(physicalPhone.id, 's-phone-old')
+    await expect(
+      devices.openForAgent(physicalPhone.id, 's-new', {
+        reclaimFrom: { sessionId: 's-phone-old', reason: 'idle_virtual' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'busy',
+      data: { sessionId: 's-phone-old', kind: 'physical' },
+    })
+    const orphanPhone = await devices.openForAgent(physicalPhone.id, 's-new', {
+      reclaimFrom: { sessionId: 's-phone-old', reason: 'ended' },
+    })
+    expect(orphanPhone.device.sessionId).toBe('s-new')
+    expect(orphanPhone.reclaimedFrom).toBe('s-phone-old')
+    expect(orphanPhone.reclaimReason).toBe('ended')
+
+    // 6. Shut-down simulator held by an idle unwatched session is reclaimed and booted in one open.
+    await devices.open(SIMULATOR.id, 's-sim-old')
+    await devices.shutdown(SIMULATOR.id, 's-sim-old')
+    expect(devices.info(SIMULATOR.id)).toMatchObject({ sessionId: 's-sim-old', state: 'shutdown' })
+    const booted = await devices.openForAgent(SIMULATOR.id, 's-sim-new', {
+      reclaimFrom: { sessionId: 's-sim-old', reason: 'idle_virtual' },
+    })
+    expect(booted.device).toMatchObject({ sessionId: 's-sim-new', state: 'booted' })
+    expect(booted.reclaimedFrom).toBe('s-sim-old')
+  })
+
+  it('includes watchedIds in device_list call value and handles reclaim_ended calls', async () => {
+    const host = startHost()
+    const port = host.port()
+    await host.call({ kind: 'open', sessionId: 's1', agentName: 'Agent', deviceId: EMULATOR.id })
+    await port.request('devices.watch', { deviceId: EMULATOR.id, sessionId: 's1' })
+
+    const listed = await host.call({ kind: 'list', sessionId: 's2' })
+    expect('result' in listed).toBe(true)
+    if ('result' in listed) {
+      const value = listed.result.value as { watchedIds?: string[] }
+      expect(value.watchedIds).toEqual([EMULATOR.id])
+    }
+
+    const reclaimed = await host.call({ kind: 'reclaim_ended', sessionIds: ['s1'] })
+    expect('result' in reclaimed).toBe(true)
+    const after = await host.call({ kind: 'list', sessionId: 's2' })
+    expect('result' in after).toBe(true)
+    if ('result' in after) {
+      const value = after.result.value as {
+        devices: Array<{ id: string; sessionId: string | null }>
+        watchedIds?: string[]
+      }
+      expect(value.devices.find((d) => d.id === EMULATOR.id)?.sessionId).toBeNull()
+      expect(value.watchedIds).toEqual([])
+    }
+  })
+
+  it('notifies main with device-host:device-port-closed when tracked remote device ports close (#8317)', () => {
+    const told: DeviceHostToMain[] = []
+    let control: ((message: MainToDeviceHost) => void) | null = null
+    const host = startDeviceHost({
+      send: (message) => told.push(message),
+      onMessage: (listener) => {
+        control = listener
+      },
+    })
+
+    const makeChannel = () => {
+      let onClose: (() => void) | null = null
+      let closed = false
+      const channel: PortChannel<FromPort<DeviceEvent>> = {
+        send: () => {},
+        onMessage: () => {},
+        onClose: (listener) => {
+          onClose = listener
+        },
+        close: () => {
+          if (closed) return
+          closed = true
+          onClose?.()
+        },
+      }
+      return { channel, isClosed: () => closed }
+    }
+
+    // Pre-init rejection still releases the tracked devicePortId immediately.
+    const early = makeChannel()
+    host.connect(early.channel, -1, { id: 'dev-early', name: 'Early' }, 10)
+    expect(early.isClosed()).toBe(true)
+    expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 10 })
+
+    control!({
+      type: 'device-host:init',
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      locale: 'en',
+      nodeRuntime: { command: 'node', env: {} },
+      dataDir: '',
+      resourcesPath: null,
+      allowDevices: true,
+    })
+
+    const p1 = makeChannel()
+    const p2 = makeChannel()
+    host.connect(p1.channel, -1, { id: 'dev-1', name: 'Phone 1' }, 11)
+    host.connect(p2.channel, -1, { id: 'dev-2', name: 'Phone 2' }, 12)
+
+    // Peer-initiated close emits device-port-closed for port 11.
+    p1.channel.close()
+    expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 11 })
+
+    // Disabling allowDevices closes remaining device port 12 and emits device-port-closed.
+    control!({ type: 'device-host:allow-devices', allowed: false })
+    expect(p2.isClosed()).toBe(true)
+    expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 12 })
   })
 })

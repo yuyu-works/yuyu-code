@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
 // ============================================================================
 // Workflow 流程图、任务、轮次、建议卡片与交付物（1:1 对照 WorkflowTypes.swift / WorkflowSuggestion.swift）
@@ -264,7 +265,11 @@ data class WorkflowFlowchart(
 data class WorkflowProblem(
     val at: String,
     val message: String,
-)
+    val code: String? = null,
+    val params: JsonObject? = null,
+) {
+    val shownMessage: String get() = HostMessage.worded(message, code, params) ?: message
+}
 
 /** Workflow 来源分类。 */
 @Serializable(with = WorkflowSourceSerializer::class)
@@ -609,7 +614,10 @@ data class RoundView(
     val state: RoundState = RoundState.UNKNOWN,
     val by: StepPick? = null,
     val pickedBy: PickedBy = PickedBy.Unknown,
+    /** Why the picking agent chose it; the computer's own reason has a kind too. */
     val reason: String? = null,
+    val reasonKind: String? = null,
+    val reasonParams: JsonObject? = null,
     val sessionId: String? = null,
     val branch: String? = null,
     val queuedAt: Double = 0.0,
@@ -623,6 +631,8 @@ data class RoundView(
     val asking: Boolean = false,
     val merge: Merge? = null,
 ) {
+    val shownReason: String? get() = HostMessage.worded(reason, reasonKind, reasonParams)
+
     @Serializable
     data class Stuck(
         val reason: StuckReason,
@@ -706,7 +716,14 @@ sealed class TaskNeed {
     data class Asking(val stepId: String, val roundId: String, val sessionId: String) : TaskNeed()
     data class Blocked(val stepId: String, val reason: BlockedReason) : TaskNeed()
     data class Stuck(val stepId: String, val roundId: String, val reason: StuckReason, val detail: String? = null) : TaskNeed()
-    data class EndMerge(val stepId: String, val conflicts: List<String> = emptyList(), val error: String? = null) : TaskNeed()
+    data class EndMerge(
+        val stepId: String,
+        val conflicts: List<String> = emptyList(),
+        val error: String? = null,
+        val errorCode: String? = null,
+    ) : TaskNeed() {
+        val shownError: String? get() = HostMessage.worded(error, errorCode)
+    }
     data object Unknown : TaskNeed()
 
     val stepIdOrNull: String?
@@ -749,6 +766,7 @@ private object TaskNeedSerializer : KSerializer<TaskNeed> {
                 conflicts = (obj["conflicts"] as? JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                     ?: emptyList(),
                 error = obj.str("error"),
+                errorCode = obj.str("errorCode"),
             )
             else -> TaskNeed.Unknown
         }

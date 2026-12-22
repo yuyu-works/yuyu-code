@@ -3,7 +3,7 @@
 // Main holds the accounts and makes every request.
 
 import { CONTACT_EMAIL } from '@shared/yuyu/brand'
-import { canShare, CLOUD_SHARING } from '@shared/yuyu/features'
+import { canShare, CLOUD_SHARING, CUSTOM_SHARE_CODES } from '@shared/yuyu/features'
 import { useEffect, useRef, useState } from 'react'
 import {
   Alert02Icon,
@@ -18,8 +18,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  ACCESS_CODE_MAX,
   CLOUDFLARE_FREE_WORKERS,
   DEFAULT_SHARE_ACCESS,
+  generateRandomAccessCode,
+  normalizeAccessCode,
+  parseAccessCode,
   SHARE_ACCESS,
   type ShareAccess,
   type SharingResult,
@@ -181,6 +185,8 @@ function ShareButtonBody({
   // to the own Cloudflare account.
   const target: SharingTarget = !hosted ? 'cloudflare' : account ? chosen : 'kettu'
   const [access, setAccess] = useState<ShareAccess>(DEFAULT_SHARE_ACCESS)
+  const [publishDraft, setPublishDraft] = useState<{ id: string; value: string } | null>(null)
+  const [editDraft, setEditDraft] = useState<{ base: string; value: string } | null>(null)
   const [codeCopied, setCodeCopied] = useState(false)
   // The address field shows the address without its scheme, and the whole URL while focused.
   const [urlFocused, setUrlFocused] = useState(false)
@@ -188,14 +194,19 @@ function ShareButtonBody({
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
   const [confirming, setConfirming] = useState(false)
-  const [unpublishing, setUnpublishing] = useState(false)
   const [askingPublic, setAskingPublic] = useState(false)
-  const [unpublishFailure, setUnpublishFailure] = useState<Failure | null>(null)
   const [copied, setCopied] = useState(false)
   const [noticeSeen, setNoticeSeen] = useState(() => readJson<boolean>(NOTICE_KEY, false) === true)
   const retry = useRef<(() => void) | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const signedIn = kettu !== null
+
+  const publishCode = publishDraft?.id === id ? publishDraft.value : ''
+  const setPublishCode = (value: string): void => setPublishDraft({ id, value })
+  const activeCode = published?.code ?? ''
+  const editBase = `${published?.id ?? ''}:${activeCode}`
+  const editCode = editDraft?.base === editBase ? editDraft.value : activeCode
+  const setEditCode = (value: string): void => setEditDraft({ base: editBase, value })
 
   // Selected once the whole URL is in the field, so a copy by hand takes all of it.
   useEffect(() => {
@@ -217,13 +228,37 @@ function ShareButtonBody({
     })
   }
 
+  const trimmedPublishCode = publishCode.trim()
+  const parsedPublishCode = trimmedPublishCode === '' ? null : parseAccessCode(trimmedPublishCode)
+  const publishCodeInvalid =
+    target === 'kettu' &&
+    access === 'code' &&
+    trimmedPublishCode !== '' &&
+    parsedPublishCode === null
+
+  const normalizedEditCode = normalizeAccessCode(editCode)
+  const parsedEditCode = parseAccessCode(editCode)
+  const editCodeDirty =
+    CUSTOM_SHARE_CODES && published?.code != null && normalizedEditCode !== published.code
+  const editCodeInvalid = editCodeDirty && parsedEditCode === null
+
   const publish = (): void => {
+    if (publishCodeInvalid) return
     if (!noticeSeen) {
       writeJson(NOTICE_KEY, true)
       setNoticeSeen(true)
     }
+    const customCode =
+      CUSTOM_SHARE_CODES && target === 'kettu' && access === 'code' ? parsedPublishCode : null
     // Cloudflare has no levels: whoever has a Worker's address opens it.
-    run(() => sharing.publish(id, shown, target, target === 'kettu' ? access : 'public'))
+    run(() =>
+      sharing.publish(id, shown, target, target === 'kettu' ? access : 'public', customCode),
+    )
+  }
+
+  const saveCode = (): void => {
+    if (!published || !editCodeDirty || parsedEditCode === null || busy) return
+    run(() => sharing.setCode(id, parsedEditCode))
   }
 
   const copy = (): void => {
@@ -267,7 +302,6 @@ function ShareButtonBody({
   const askUnpublish = (): void => {
     setOpen(false)
     setFailure(null)
-    setUnpublishFailure(null)
     setConfirming(true)
   }
 
@@ -288,16 +322,20 @@ function ShareButtonBody({
   }
 
   const unpublish = (): void => {
-    setUnpublishing(true)
-    setUnpublishFailure(null)
+    setConfirming(false)
+    retry.current = unpublish
+    setBusy(true)
+    setFailure(null)
     void sharing.unpublish(id).then((result) => {
-      setUnpublishing(false)
-      if ('failed' in result) setUnpublishFailure(result)
-      else setConfirming(false)
+      setBusy(false)
+      if ('failed' in result) {
+        setFailure(result)
+        setOpen(true)
+      }
     })
   }
 
-  // Self-hosted, a page on Kettu can only be unpublished on kettu.sh.
+  // A hosted page can only be unpublished on the service that published it.
   const canManage =
     status !== null &&
     published !== null &&
@@ -310,6 +348,7 @@ function ShareButtonBody({
   const close = (): void => {
     setOpen(false)
     setFailure(null)
+    setEditDraft(null)
   }
 
   let body: React.ReactNode
@@ -377,7 +416,99 @@ function ShareButtonBody({
         {published.target === 'kettu' && !canManage && !cloudOff && (
           <p className="k-share__meta">{t(`share.accessHint.${published.access}`)}</p>
         )}
-        {published.code && (
+        {published.code && canManage && (
+          <div className="k-share__choose">
+            <div className="k-share__code-head">
+              <span>{t('share.codeLabel')}</span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="k-share__code-new"
+                      disabled={busy}
+                      onClick={() => run(() => sharing.newCode(id))}
+                    />
+                  }
+                >
+                  {t('share.regenerateCode')}
+                </TooltipTrigger>
+                <TooltipContent>{t('share.newCodeHint')}</TooltipContent>
+              </Tooltip>
+            </div>
+            <div className="k-share__code-row">
+              <input
+                dir="ltr"
+                value={editCode}
+                readOnly={!CUSTOM_SHARE_CODES}
+                maxLength={ACCESS_CODE_MAX}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t('share.codeLabel')}
+                aria-invalid={editCodeInvalid || undefined}
+                placeholder={t('share.codePlaceholder')}
+                onChange={(event) => {
+                  setEditCode(event.target.value)
+                  setFailure(null)
+                }}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    !event.nativeEvent.isComposing &&
+                    event.keyCode !== 229
+                  ) {
+                    event.preventDefault()
+                    saveCode()
+                  } else if (event.key === 'Escape' && editCodeDirty) {
+                    event.stopPropagation()
+                    setEditCode(published.code ?? '')
+                    setFailure(null)
+                  }
+                }}
+                className="ui-sg-input k-av-input k-share__code-input"
+              />
+              {editCodeDirty ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy || parsedEditCode === null}
+                  loading={busy}
+                  onClick={saveCode}
+                >
+                  {t('share.saveCode')}
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        aria-label={codeCopied ? t('share.copied') : t('share.copyCode')}
+                        icon={<Icon icon={codeCopied ? Tick02Icon : Copy01Icon} size={14} />}
+                        onClick={copyCode}
+                      />
+                    }
+                  >
+                    {t('share.copyButton')}
+                  </TooltipTrigger>
+                  <TooltipContent>{t('share.copyCode')}</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+            {CUSTOM_SHARE_CODES &&
+              (editCodeInvalid ? (
+                <p role="alert" className="k-av-error">
+                  {t('share.codeInvalid')}
+                </p>
+              ) : (
+                <p className="k-share__meta">{t('share.codeHint')}</p>
+              ))}
+          </div>
+        )}
+        {published.code && !canManage && (
           <div className="k-share__code">
             <span className="k-share__code-label">{t('share.codeLabel')}</span>
             <span className="k-share__code-value" dir="ltr">
@@ -398,24 +529,6 @@ function ShareButtonBody({
               </TooltipTrigger>
               <TooltipContent>{t('share.copyCode')}</TooltipContent>
             </Tooltip>
-            {canManage && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="k-share__code-new"
-                      disabled={busy}
-                      onClick={() => run(() => sharing.newCode(id))}
-                    />
-                  }
-                >
-                  {t('share.newCode')}
-                </TooltipTrigger>
-                <TooltipContent>{t('share.newCodeHint')}</TooltipContent>
-              </Tooltip>
-            )}
           </div>
         )}
         {published.codeLocked && canManage && (
@@ -534,9 +647,66 @@ function ShareButtonBody({
             disabled={busy}
             onChange={(next) => {
               setAccess(next)
+              if (next !== 'code') setPublishCode('')
               setFailure(null)
             }}
           />
+        )}
+        {CUSTOM_SHARE_CODES && target === 'kettu' && signedIn && access === 'code' && (
+          <div className="k-share__choose">
+            <div className="k-share__code-head">
+              <span>{t('share.codeLabel')}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="k-share__code-new"
+                disabled={busy}
+                onClick={() => {
+                  setPublishCode(generateRandomAccessCode())
+                  setFailure(null)
+                }}
+              >
+                {t('share.randomCode')}
+              </Button>
+            </div>
+            <input
+              dir="ltr"
+              value={publishCode}
+              maxLength={ACCESS_CODE_MAX}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label={t('share.codeLabel')}
+              aria-invalid={publishCodeInvalid || undefined}
+              placeholder={t('share.codePublishPlaceholder')}
+              onChange={(event) => {
+                setPublishCode(event.target.value)
+                setFailure(null)
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229 &&
+                  !busy &&
+                  !publishCodeInvalid
+                ) {
+                  event.preventDefault()
+                  publish()
+                }
+              }}
+              className="ui-sg-input k-av-input k-share__code-input"
+            />
+            {publishCodeInvalid ? (
+              <p role="alert" className="k-av-error">
+                {t('share.codeInvalid')}
+              </p>
+            ) : (
+              <p className="k-share__meta">
+                {trimmedPublishCode === '' ? t('share.codePublishHint') : t('share.codeHint')}
+              </p>
+            )}
+          </div>
         )}
         {target === 'kettu' && signedIn && <StorageLine />}
         {target === 'kettu' && signedIn && skipped && (
@@ -554,7 +724,12 @@ function ShareButtonBody({
         )}
         {ready && !noticeSeen && <p className="k-share__meta">{t('share.disclosure')}</p>}
         {ready && (
-          <Button loading={busy} className="k-share__wide" onClick={publish}>
+          <Button
+            loading={busy}
+            disabled={busy || publishCodeInvalid}
+            className="k-share__wide"
+            onClick={publish}
+          >
             {busy ? t('share.publishing') : t('share.publish')}
           </Button>
         )}
@@ -636,15 +811,9 @@ function ShareButtonBody({
             <AlertDialogTitle>{t('share.unpublishTitle', { title })}</AlertDialogTitle>
             <AlertDialogDescription>{t('share.unpublishDescription')}</AlertDialogDescription>
           </AlertDialogHeader>
-          {unpublishFailure && (
-            <p role="alert" className="text-xs text-danger">
-              {t(`share.failures.${unpublishFailure.failed}`, { count: CLOUDFLARE_FREE_WORKERS })}
-            </p>
-          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('share.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={unpublishing} onClick={unpublish}>
-              {unpublishing && <Spinner data-icon="inline-start" />}
+            <AlertDialogAction variant="destructive" onClick={unpublish}>
               {t('share.unpublish')}
             </AlertDialogAction>
           </AlertDialogFooter>

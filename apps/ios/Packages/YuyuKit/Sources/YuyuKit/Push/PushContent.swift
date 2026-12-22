@@ -96,7 +96,12 @@ public struct LiveQuickOptions: Codable, Hashable, Sendable {
     else { return nil }
     let rawItems: [JSONValue] =
       if case .array(let list) = obj["items"] { list } else { [] }
-    let items = Array(rawItems.prefix(Self.maxItems).compactMap { LiveQuickOption(json: $0) })
+    var items = Array(rawItems.prefix(Self.maxItems).compactMap { LiveQuickOption(json: $0) })
+    if target == .permission {
+      for (index, item) in items.enumerated() {
+        items[index].label = PendingPermission.Option(id: item.id, name: item.label, kind: .allowOnce).shownName
+      }
+    }
     let total = max(obj["total"]?.intValue ?? items.count, items.count)
     let questionCount = max(1, obj["questionCount"]?.intValue ?? 1)
     let multiSelect: Bool =
@@ -147,7 +152,7 @@ public struct PushContent: Hashable, Sendable {
   public var at: Date
   /// The notification it replaces or withdraws, which is its APNs collapse id.
   public var tag: String
-  /// Present only while the device wants details.
+  /// Present only while the device wants details, and in its language where the host's templates say how.
   public var title: String?
   public var body: String?
   public var kind: Kind
@@ -179,8 +184,8 @@ public struct PushContent: Hashable, Sendable {
     self.hostName = hostName
     self.at = Date(timeIntervalSince1970: at / 1000)
     self.tag = tag
-    title = json["title"]?.stringValue
-    body = json["body"]?.stringValue
+    title = json["title"]?.stringValue.map { HostMessage(json: json["titleTemplate"])?.text ?? $0 }
+    body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.text ?? $0 }
     self.kind = kind
     facts = ActivityFacts(json: json)
   }

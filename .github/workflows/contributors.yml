@@ -1,7 +1,7 @@
 name: Update contributors
 
 # Counts the commits since the fork, merged pull requests and accepted issues of Yuyu Code's own
-# public repositories, and refreshes the contributors wall in README.md and README.zh-CN.md.
+# public repositories, and refreshes the contributors wall in README.md and README.en.md.
 # The upstream project's authors are thanked in the README's acknowledgments, not counted here.
 # It branches from dev and opens a pull request into dev, never into main.
 on:
@@ -58,10 +58,10 @@ jobs:
         if: inputs.dry_run != true
         id: diff
         run: |
-          if git diff --quiet -- README.md README.zh-CN.md; then
+          if git diff --quiet -- README.md README.en.md; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            git diff --stat -- README.md README.zh-CN.md
+            git diff --stat -- README.md README.en.md
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Push branch and open or update pull request
@@ -73,7 +73,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
-          git add README.md README.zh-CN.md
+          git add README.md README.en.md
           git commit -m "docs(readme): refresh contributors wall"
           # The branch holds only this commit, so each run replaces the last one.
           git push --force origin "HEAD:refs/heads/$branch"
@@ -86,7 +86,7 @@ jobs:
           set +e
           output="$(gh pr create --base dev --head "$branch" \
             --title "docs(readme): refresh contributors wall" \
-            --body "Refreshes the contributors wall in README.md and README.zh-CN.md from Yuyu Code's public repositories." 2>&1)"
+            --body "Refreshes the contributors wall in README.md and README.en.md from Yuyu Code's public repositories." 2>&1)"
           status=$?
           set -e
           if [ "$status" -eq 0 ]; then

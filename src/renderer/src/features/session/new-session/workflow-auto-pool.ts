@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { resolveAgentProviderState } from '@shared/agent-availability'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
-  supportsModelProviders,
+  isKettuManagedModelChoice,
 } from '@shared/agent-providers'
 import type { AgentId } from '@shared/thread'
 import {
@@ -37,6 +38,7 @@ export interface AgentPoolCatalog {
   allowed: boolean
   byDefault: boolean
   disabled: boolean
+  officialDisabled: boolean
   removed: boolean
   reading: boolean
   models: CandidateModelEntry[]
@@ -61,7 +63,8 @@ export function useAutoPoolCatalog(hostId: string | null): {
   const { order, byId } = useAgentsStore(useShallow((s) => agentsOn(s, hostId)))
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
-  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const hostProviderState = useHostModelProviders(hostId)
+  const { providers: hostProviders, configs: hostProviderConfigs } = hostProviderState
   const customModels = scope.useSettingsStore(
     (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
   )
@@ -81,13 +84,12 @@ export function useAutoPoolCatalog(hostId: string | null): {
       const perm = allowedMap.get(agent.id) ?? { allowed: !apiKey, byDefault: !apiKey }
       const entry = options[agent.id]
       const providerConfig = hostProviderConfigs[agent.id]
-      const officialDisabled =
-        supportsModelProviders(agent.harnessId) && providerConfig?.officialDisabled === true
+      const { officialDisabled } = resolveAgentProviderState(agent, hostProviderState)
       const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
       const discovered: CandidateModelEntry[] = officialDisabled
         ? []
         : (modelOpt?.choices ?? [])
-            .filter((choice) => !choice.value.startsWith('kettu_'))
+            .filter((choice) => !isKettuManagedModelChoice(choice))
             .map((choice) => ({
               value: choice.value,
               name: choice.name || choice.value,
@@ -135,6 +137,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
         allowed: perm.allowed,
         byDefault: perm.byDefault,
         disabled: agent.disabled === true,
+        officialDisabled,
         removed: false,
         reading: !officialDisabled && firstReads[agentKey(hostId, agent.id)]?.reading === true,
         models: [...customEntries, ...discovered, ...providerEntries],
@@ -150,6 +153,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
     customModels,
     hostProviders,
     hostProviderConfigs,
+    hostProviderState,
   ])
 
   const statusOf = useMemo(() => {

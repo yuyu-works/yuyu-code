@@ -202,6 +202,10 @@ public struct WorktreeFailure: Codable, Hashable, Sendable {
   /// Nil when the command did not exit on its own.
   public var exitCode: Int?
   public var message: String
+  /// Names what the message says, where the computer wrote it.
+  public var reason: String?
+
+  public var shownMessage: String { HostMessage.worded(message, code: reason) ?? message }
 }
 
 /// How far a session's latest plan got, as its summary carries it.
@@ -469,6 +473,8 @@ public struct PlanLimit: Codable, Hashable, Sendable {
   /// The models a group window counts, by the names the agent reports; nil for whole-plan windows
   /// or older hosts that do not send it.
   public var models: [String]?
+  /// The account goes on with extra usage once the window is used up, so it holds nothing back.
+  public var extraUsage: Bool?
 
   public init(
     window: String,
@@ -477,7 +483,8 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     resetsAt: Double?,
     state: State,
     observedAt: Double,
-    models: [String]? = nil
+    models: [String]? = nil,
+    extraUsage: Bool? = nil
   ) {
     self.window = window
     self.label = label
@@ -486,6 +493,7 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     self.state = state
     self.observedAt = observedAt
     self.models = models
+    self.extraUsage = extraUsage
   }
 }
 
@@ -717,6 +725,8 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var updateSkipped: Bool?
   /// An install hint or an error message.
   public var detail: String?
+  public var detailTemplate: HostMessage?
+  public var shownDetail: String? { detailTemplate?.text ?? detail }
   /// The latest output lines while it is `installing` or `starting`, outside a task.
   public var progress: [String]?
   /// The providers a harness that signs in to each one itself has models from, with how many

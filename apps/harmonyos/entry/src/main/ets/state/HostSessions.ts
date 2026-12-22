@@ -1,4 +1,5 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import { SlowLineMonitor, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
@@ -11,14 +12,27 @@ interface PendingCall {
   onSettled?: () => void;
 }
 
+/** A refused request, in the app's language where this version knows its reason or the Marketplace's code. */
 export class HostCallError extends Error {
   readonly code: string;
   readonly reason: string | undefined;
+  /** What the host wrote, for code that looks for something in it. */
+  readonly hostText: string;
+  /** The message its reason names, for an error that is kept and told later. */
+  readonly words: HostMessage | undefined;
 
-  constructor(code: string, message: string, reason?: string) {
-    super(reason ?? message);
+  constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string) {
+    const words = hostMessage(reason, params) ??
+      (marketCode === undefined ? undefined : hostMessage(`market.code.${marketCode}`));
+    super(wordedText(words, message, shownLanguage()));
     this.code = code;
     this.reason = reason;
+    this.hostText = message;
+    this.words = words;
+  }
+
+  textIn(language: string): string {
+    return wordedText(this.words, this.hostText, language);
   }
 }
 
@@ -123,7 +137,8 @@ export class HostSessions {
             update.error.message,
           ));
         } else {
-          call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
+          const error = update.error;
+          call.reject(new HostCallError(error.code, error.message, error.reason, error.params, error.marketCode));
         }
       } else call.resolve(update);
       if (id === this.probeId) {
@@ -150,7 +165,7 @@ export class HostSessions {
       update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
       update.agentSignInLink !== undefined ||
       update.hostEnvironment !== undefined || update.memoryChanged === true ||
-      update.pairingEvent !== undefined || update.sharingStatus !== undefined ||
+      update.sharingStatus !== undefined ||
       update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {
       this.flush();
       this.publish(update);

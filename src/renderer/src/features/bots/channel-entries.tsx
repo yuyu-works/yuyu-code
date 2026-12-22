@@ -58,7 +58,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { openPluginPage as openMarketplacePluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
-  CONFIRM,
   DangerButton,
   IconAction,
   Pill,
@@ -86,6 +85,7 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { countdown, mediumAgo, monthDay } from '@renderer/lib/format'
 import { botHost, errorMessage } from '@renderer/lib/host'
+import { hostWords } from '@renderer/lib/host-words'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
@@ -670,7 +670,8 @@ export function ChannelEntryPage({
       } else if (res.conflict) {
         toast(t('channel.conflict'), undefined, { tone: 'warning' })
       } else {
-        toast(res.error ?? t('channel.testFailed'), undefined, { tone: 'warning' })
+        const why = hostWords(res.error, res.errorCode, res.errorParams)
+        toast(why ?? t('channel.testFailed'), undefined, { tone: 'warning' })
       }
     } catch (error) {
       warn(error)
@@ -845,7 +846,7 @@ export function ChannelEntryPage({
       </Dialog>
 
       <AlertDialog open={leaving} onOpenChange={setLeaving}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('channel.leave', { name: bot.name, channel: name })}

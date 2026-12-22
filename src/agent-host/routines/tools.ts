@@ -4,6 +4,7 @@
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
+import type { BotGrantLevel } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { modelHasNoLevels } from '@shared/effort'
 import {
@@ -14,8 +15,11 @@ import {
 import {
   allowsBotFullAccess,
   DEFAULT_KEPT_RUN_SESSIONS,
+  DEFAULT_ROUTINE_REPORT_POLICY,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
+  effectiveRoutineReportPolicy,
+  isRoutineReportPolicy,
   isTimeLimit,
   PROMPT_CHARS,
   ROUTINE_HARNESSES as SHARED_ROUTINE_HARNESSES,
@@ -24,6 +28,7 @@ import {
   ROUTINE_NAME_FROM_PROMPT,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
+  ROUTINE_REPORT_POLICIES,
   TIME_LIMITS,
   WORKING_RUNS,
   type PermissionScope,
@@ -31,6 +36,7 @@ import {
   type RoutineChanges,
   type RoutineDraft,
   type RoutineOption,
+  type RoutineReportPolicy,
   type RoutineRun,
   type RoutineView,
   type Schedule,
@@ -182,13 +188,23 @@ const SETTINGS: Record<string, object> = {
     enum: [...WORKFLOW_PERMISSION_MODES, null],
     description:
       'Optional session permission preset for runs: ask, accept-edits, auto, or full-access; ' +
-      'null (default) keeps the scope-gated sandbox.',
+      'null (default) keeps the scope-gated sandbox. For Bot-bound Routines, capped by the ' +
+      "Bot's grant for the target project/folder (full-access is allowed in the Bot's own " +
+      'workspace or on targets with a full grant).',
   },
   allowSubsessions: {
     type: 'boolean',
     description:
       'Whether runs of this Routine may call start_session to spawn sub-sessions (false by default). ' +
       'When true, sub-sessions are capped to this Routine permission ceiling.',
+  },
+  reportPolicy: {
+    type: 'string',
+    enum: [...ROUTINE_REPORT_POLICIES],
+    description:
+      'When a Bot-bound Routine wakes the owning Bot main chat upon completion: always (default), ' +
+      'on_error (only on failure/expiry), or never (silent completion; run history, results, and ' +
+      'interactive permission prompts are always preserved).',
   },
   timeLimitMinutes: {
     type: 'integer',
@@ -334,8 +350,14 @@ export interface RoutineToolsDeps {
   runNow(routineId: string): Promise<RoutineRun>
   /** The agents of this host. */
   agents(): readonly AgentStatus[]
-  /** The agent's cached options, which list its models and efforts; null before a read. */
+  /** The agent's effective options (including bound Model API providers); null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /**
+   * Whether native cached options exist for `agentId`, independent of custom provider models
+   * merged into `agentOptions`. Used to avoid skipping official option probes when custom
+   * provider models are already merged into `agentOptions`.
+   */
+  hasRawOptions?(agentId: AgentId): boolean
   /** Whether the agent's cached options are stale due to an external config change. */
   optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
@@ -347,6 +369,14 @@ export interface RoutineToolsDeps {
   sessionBot?(sessionId: string): string | null
   /** Lists Bots on this Home Host for `bot` lookup, inheritance, and display. */
   listBots?(): Promise<readonly RoutineBotInfo[]> | readonly RoutineBotInfo[]
+  /**
+   * Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace
+   * `projectPath === null`, target project/folder grant level, or `null` when ungranted).
+   */
+  botRoutineGrantLevel?(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null> | BotGrantLevel | null
   /** Whether `sessionId` may see or reference `botId` (hides private Bots from other Bots). */
   canSeeBot?(sessionId: string, botId: string): boolean
   /** The canonical path of one of Kettu's projects on this host; null when it is none. */
@@ -611,6 +641,12 @@ function allowSubsessionsOf(value: unknown): boolean | undefined {
   return value
 }
 
+function reportPolicyOf(value: unknown): RoutineReportPolicy | undefined {
+  if (value === undefined || value === null) return undefined
+  if (isRoutineReportPolicy(value)) return value
+  throw new Refusal(`reportPolicy must be ${ROUTINE_REPORT_POLICIES.join(', ')}.`)
+}
+
 function timeLimitOf(value: unknown): Routine['timeLimitMinutes'] {
   if (!isTimeLimit(value)) {
     throw new Refusal(`timeLimitMinutes must be one of ${TIME_LIMITS.join(', ')}.`)
@@ -776,12 +812,14 @@ export class RoutineTools {
         (run.startedAt !== null ? ` at ${localTime(run.startedAt)}` : '') +
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
+    const reportPolicy = effectiveRoutineReportPolicy(view.reportPolicy)
     const permissionExtra =
       (view.readRoots && view.readRoots.length > 0
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
       (card.permissionMode ? `, mode ${card.permissionMode}` : '') +
-      (view.allowSubsessions ? ', sub-sessions allowed' : '')
+      (view.allowSubsessions ? ', sub-sessions allowed' : '') +
+      (reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY ? `, report ${reportPolicy}` : '')
     const botPrefix = view.botId
       ? bot
         ? `bot ${bot.name} (@${bot.handle}, id=${bot.id}); `
@@ -822,6 +860,7 @@ export class RoutineTools {
         web: view.scope.web,
         permissionMode: card.permissionMode ?? null,
         allowSubsessions: view.allowSubsessions === true,
+        reportPolicy,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
         lastRun: view.lastRun ? runData(view.lastRun) : null,
@@ -885,16 +924,24 @@ export class RoutineTools {
   private async optionsOf(agentId: AgentId, pick: StartPick): Promise<AgentOptions | null> {
     const cached = this.deps.agentOptions(agentId)
     if (pick.model === undefined && pick.effort === undefined) return cached
-    if (cached && !((await this.deps.optionsStale?.(agentId)) ?? false)) return cached
-    const name = this.agentName(agentId)
-    try {
-      await this.deps.readOptions(agentId)
-    } catch (error) {
-      if (!cached) {
-        throw new Refusal(
-          `${PRODUCT_NAME} could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
-            'Leave model and effort out, or try again.',
-        )
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions ? this.deps.hasRawOptions(agentId) : cached !== null
+    if (
+      !skipOfficialProbe &&
+      (!hasCached || ((await this.deps.optionsStale?.(agentId)) ?? false))
+    ) {
+      try {
+        await this.deps.readOptions(agentId)
+      } catch (error) {
+        if (!this.deps.agentOptions(agentId)) {
+          throw new Refusal(
+            `${PRODUCT_NAME} could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+              'Leave model and effort out, or try again.',
+          )
+        }
       }
     }
     const options = this.deps.agentOptions(agentId)
@@ -931,7 +978,9 @@ export class RoutineTools {
     const options = this.deps.agentOptions(agentId)
     if (!options) return {}
     const kept = new Set(
-      options.config.filter((o) => KEPT_CATEGORIES.has(o.category)).map((o) => o.id),
+      [...options.config, ...Object.values(options.levels)]
+        .filter((o) => KEPT_CATEGORIES.has(o.category))
+        .map((o) => o.id),
     )
     return Object.fromEntries(Object.entries(options.remembered).filter(([id]) => kept.has(id)))
   }
@@ -1016,6 +1065,7 @@ export class RoutineTools {
       ...(routine.allowSubsessions !== undefined
         ? { allowSubsessions: routine.allowSubsessions }
         : {}),
+      ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
       timeLimitMinutes: routine.timeLimitMinutes,
       enabled: routine.enabled,
     }
@@ -1144,6 +1194,7 @@ export class RoutineTools {
     }
     const permissionMode = permissionModeOf(o.permissionMode)
     const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
+    const reportPolicy = reportPolicyOf(o.reportPolicy)
     const draft: RoutineDraft = {
       name,
       prompt,
@@ -1157,6 +1208,7 @@ export class RoutineTools {
       scope,
       ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(allowSubsessions !== undefined ? { allowSubsessions } : {}),
+      ...(reportPolicy !== undefined ? { reportPolicy } : {}),
       timeLimitMinutes:
         o.timeLimitMinutes === undefined || o.timeLimitMinutes === null
           ? DEFAULT_TIME_LIMIT
@@ -1183,6 +1235,7 @@ export class RoutineTools {
             bot: targetBot
               ? { id: targetBot.id, handle: targetBot.handle, name: targetBot.name }
               : null,
+            reportPolicy: effectiveRoutineReportPolicy(view.reportPolicy),
             nextRun: view.nextRunAt === null ? null : localTime(view.nextRunAt),
           },
         }
@@ -1291,6 +1344,15 @@ export class RoutineTools {
         changes.allowSubsessions = nextAllow
       }
     }
+    if (o.reportPolicy !== undefined && o.reportPolicy !== null) {
+      const nextReportPolicy = reportPolicyOf(o.reportPolicy)
+      if (
+        nextReportPolicy !== undefined &&
+        nextReportPolicy !== effectiveRoutineReportPolicy(view.reportPolicy)
+      ) {
+        changes.reportPolicy = nextReportPolicy
+      }
+    }
     if (o.timeLimitMinutes !== undefined && o.timeLimitMinutes !== null) {
       const limit = timeLimitOf(o.timeLimitMinutes)
       if (limit !== view.timeLimitMinutes) changes.timeLimitMinutes = limit
@@ -1362,7 +1424,12 @@ export class RoutineTools {
         return {
           routineId: next.id,
           text: `The user pressed Change. Routine ${next.id} "${next.name}" is changed: ${changed.join(', ')}.${when}`,
-          data: { routine: next.id, changed, botId: next.botId ?? null },
+          data: {
+            routine: next.id,
+            changed,
+            botId: next.botId ?? null,
+            reportPolicy: effectiveRoutineReportPolicy(next.reportPolicy),
+          },
         }
       },
     }

@@ -23,6 +23,7 @@ import { replayedBlock } from '../acp/mapper'
 import { currentLocale, hasMessage, t } from '../i18n'
 import { isSleepMcpTool, isSleepToolName } from '../interruptible-wait'
 import { imageType } from '../media'
+import { stripSuggestionMarker } from '../next-message-marker'
 import { planMarkdown, planRevision } from '../plan-revision'
 import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
 import { ANSWERS_OPTION } from '../question-answers'
@@ -236,9 +237,20 @@ export function fileChangeContent(changes: readonly FileUpdateChange[]): ToolCon
 }
 
 function changedPaths(changes: readonly FileUpdateChange[]): ToolEntry['locations'] {
-  return changes.map((change) => ({
-    path: change.kind.type === 'update' ? (change.kind.move_path ?? change.path) : change.path,
-  }))
+  const locations: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  const push = (file: string | null | undefined): void => {
+    if (!file || seen.has(file)) return
+    seen.add(file)
+    locations.push({ path: file })
+  }
+  for (const change of changes) {
+    push(change.path)
+    if (change.kind.type === 'update' && change.kind.move_path) {
+      push(change.kind.move_path)
+    }
+  }
+  return locations
 }
 
 function webSearchFacts(item: Item<'webSearch'>): Pick<ToolEntry, 'title' | 'toolKind'> {
@@ -335,7 +347,7 @@ function collabAgentContent(item: Item<'collabAgentToolCall'>, done: boolean): T
 export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
 
 const DATA_IMAGE_HEADER = /^data:image\/[a-z0-9][a-z0-9.+-]*(?:;[^;,]*)*;base64$/i
-const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/
+const INVALID_BASE64_CHAR = /[^A-Za-z0-9+/]/
 
 export type ParsedGeneratedImage =
   | { ok: true; mimeType: Exclude<MediaImageType, 'image/svg+xml'>; data: string }
@@ -375,7 +387,10 @@ export function parseImageGenerationResult(
   }
 
   const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload
-  if (compact.length === 0 || !BASE64_BODY.test(compact)) return { ok: false, reason: 'invalid' }
+  const bodyLength = compact.length - (compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0)
+  if (!bodyLength || INVALID_BASE64_CHAR.test(compact.slice(0, bodyLength))) {
+    return { ok: false, reason: 'invalid' }
+  }
 
   const hasPadding = compact.endsWith('=')
   const remainder = compact.length % 4
@@ -708,7 +723,10 @@ export class ThreadMapper {
         break
       case 'agentMessage':
         if (isAsyncQuestion(item)) this.askedQuestion(ctx, out, item)
-        else this.message(ctx, out, item.id, item.text, done)
+        else {
+          const text = ctx.replaying ? stripSuggestionMarker(item.text).text : item.text
+          this.message(ctx, out, item.id, text, done)
+        }
         break
       case 'plan':
         this.proposedPlan(ctx, out, item.id, item.text, done)
@@ -1448,6 +1466,7 @@ export function childTurnEffect(
   childId: string,
   turn: { status: string; error: { message: string } | null } | null,
   tokens: TokenTotals | null,
+  model?: string | null,
 ): MapperEffect {
   if (!turn) return { kind: 'subagent', sessionId: childId, state: { kind: 'running' } }
   const stopReason =
@@ -1463,6 +1482,7 @@ export function childTurnEffect(
           ? { message: turn.error?.message ?? t('session.subagent.failed') }
           : null,
       tokens,
+      ...(tokens && model ? { model } : {}),
     },
   }
 }

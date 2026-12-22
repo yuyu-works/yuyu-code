@@ -1,10 +1,12 @@
 import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
 import {
-  AlertCircleIcon,
+  Add01Icon,
   Archive01Icon,
   ArrowMoveDownRightIcon,
+  ArrowMoveUpLeftIcon,
   Cancel01Icon,
   CancelCircleIcon,
+  CheckmarkCircle02Icon,
   FolderRemoveIcon,
   ComputerTerminal01Icon,
   Copy01Icon,
@@ -12,7 +14,6 @@ import {
   Download04Icon,
   FolderOpenIcon,
   FolderPinIcon,
-  GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
   PencilEdit02Icon,
@@ -32,7 +33,13 @@ import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { isActiveBotRequest } from '@shared/bots'
+import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
+import {
+  isSessionSettled,
+  isSessionTreeWaitingForApproval,
+  supportsSessionSettle,
+} from '@shared/session-settle'
 import type { SessionView } from '@shared/thread'
 import {
   deleteSession,
@@ -40,10 +47,12 @@ import {
   forkSession,
   leaveSession,
   markSessionUnread,
+  openNewSessionInWorktree,
   pinSession,
   regenerateSessionTitle,
   renameSession,
   retrySession,
+  settleSession,
   treeIds,
 } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -58,6 +67,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import {
@@ -71,8 +81,10 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import { exportConversation } from '@renderer/features/session/export-conversation'
@@ -83,6 +95,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -97,7 +110,13 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import { useTerminalAllowed } from '@renderer/stores/hosts'
+import {
+  hostSupportsSessionSettle,
+  useHostSupportsExistingWorktree,
+  useHostSupportsSessionSettle,
+  useTerminalAllowed,
+} from '@renderer/stores/hosts'
+import { hostSupportsTopLevel, useHostSupportsTopLevel } from '@renderer/stores/host-top-level'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
@@ -150,6 +169,8 @@ import {
   useArchivePending,
 } from './archive-confirm-model'
 import { archiveWithUndo } from './archive-with-undo'
+import { settleWithUndo } from './settle-with-undo'
+import { canMoveToTopLevel, movableSubSessions, moveToTopLevelWithUndo } from './move-to-top-level'
 import { workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
@@ -201,14 +222,6 @@ function useListedSubSessions(ids: readonly string[]): number {
   })
 }
 
-/** Copies the text and says so in a toast. */
-function copyWithToast(text: string, done: string): void {
-  void navigator.clipboard.writeText(text).then(
-    () => toast(done),
-    (error: unknown) => toast(errorMessage(error)),
-  )
-}
-
 /**
  * A session's actions. A context menu is a Base UI menu, so the same items serve the row's context
  * menu and the top bar's More menu (`place`); each passes `runSessionMenuAccelerator` as its
@@ -235,7 +248,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots'])
+  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'yuyu'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -256,6 +269,8 @@ export function SessionMenuItems({
   // A session a pane shows already, in view or folded, has no Open in split view.
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
+  const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
+  const hostSupportsSettle = useHostSupportsSessionSettle(hostId)
   const unread = summary.attention === 'unread'
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
@@ -274,15 +289,28 @@ export function SessionMenuItems({
   const archiveDisabled =
     summary.origin === 'bot_work' &&
     !canArchiveSession(botWorkActive ? { ...summary, activeBotRequest: true } : summary)
-  // Only this computer's folders open in its file manager and its editors.
-  const local = isLocalProject(summary.projectPath)
-  const resume = resumeCommand(summary, hostPath(sessionFolder(summary)))
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager and editors.
+  const sessionDir = sessionFolder(summary)
+  const wslDistro = useLocalWslDistroForPath(sessionDir)
+  const localSessionDir = isLocalProject(sessionDir)
+    ? sessionDir
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(sessionDir), wslDistro)
+      : null
+  const local = localSessionDir !== null
+  const resume = resumeCommand(summary, hostPath(sessionDir))
   const { id } = summary
+  const waitingForApproval = useSessionsStore((s) => isSessionTreeWaitingForApproval(s.byId, id))
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const archiveChecking = useArchiveChecking(id)
   const archivePending = useArchivePending(id)
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
+  const hostMoves = useHostSupportsTopLevel(hostId)
+  const canMove = useSessionsStore((s) => hostMoves && canMoveToTopLevel(s.byId, summary))
+  const movable = useSessionsStore(
+    useShallow((s) => (hostMoves ? movableSubSessions(s.byId, id) : [])),
+  )
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = subagents ? listedSubagents(subagents, showFinished) : []
 
@@ -319,7 +347,9 @@ export function SessionMenuItems({
                 event?.preventBaseUIHandler?.()
                 return
               }
-              void host('sessions.cancel', { sessionId: id })
+              void host('sessions.cancel', { sessionId: id }).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
             }}
           >
             <Glyph icon={StopCircleIcon} size={15} />
@@ -483,6 +513,23 @@ export function SessionMenuItems({
             {t('worktree.forkSame')}
           </DropdownMenuItem>
         )
+      case 'newInWorktree':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() => {
+              if (!summary.worktree) return
+              openNewSessionInWorktree(summary.projectPath, {
+                path: summary.worktree.path,
+                branch: summary.worktree.branch,
+              })
+            }}
+          >
+            <MenuGlyph icon={Add01Icon} />
+            {t('worktree.newSession')}
+          </DropdownMenuItem>
+        )
       case 'removeWorktree':
         return (
           <DropdownMenuItem key={name} {...props} onClick={() => void askRemoveWorktree(summary)}>
@@ -531,6 +578,20 @@ export function SessionMenuItems({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )
+      case 'moveToTopLevel':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo([summary])}>
+            <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+            {t('yuyu:topLevel.move')}
+          </DropdownMenuItem>
+        )
+      case 'moveSubSessionsToTopLevel':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo(movable)}>
+            <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+            {t('yuyu:topLevel.moveSubSessions')}
+          </DropdownMenuItem>
+        )
       case 'subagents':
         return (
           <SubagentsMenu key={name} parent={summary} listed={listed} showFinished={showFinished} />
@@ -576,13 +637,15 @@ export function SessionMenuItems({
         )
       }
       case 'openInEditor':
-        return <OpenInEditorMenu key={name} path={sessionFolder(summary)} />
+        return localSessionDir ? <OpenInEditorMenu key={name} path={localSessionDir} /> : null
       case 'showInFolder':
         return (
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() => void window.kettu.shell.showItem(sessionFolder(summary))}
+            onClick={() => {
+              if (localSessionDir) void window.kettu.shell.showItem(localSessionDir)
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('row.showIn', { name: fileManagerName() })}
@@ -685,6 +748,29 @@ export function SessionMenuItems({
             {!isWeb && <DropdownMenuShortcut>{formatShortcut('Mod+W')}</DropdownMenuShortcut>}
           </DropdownMenuItem>
         )
+      case 'settle': {
+        const settled = isSessionSettled(summary)
+        const disabled = !settled && waitingForApproval
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={disabled}
+            title={disabled ? t('row.settleWaitingTooltip') : undefined}
+            onClick={() => {
+              if (settled) {
+                void settleSession(id, false).catch((error: unknown) => toast(errorMessage(error)))
+              } else {
+                settleWithUndo([summary])
+              }
+            }}
+          >
+            <MenuGlyph icon={CheckmarkCircle02Icon} />
+            {settled ? t('row.unsettle') : t('row.settle')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      }
       case 'archive': {
         if (archiveDisabled) {
           return (
@@ -815,6 +901,10 @@ export function SessionMenuItems({
     resume: resume !== null,
     rename: onRename !== undefined,
     worktree: hasLiveWorktree(summary),
+    newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
+    canSettle: hostSupportsSettle && supportsSessionSettle(summary),
+    canMoveToTopLevel: canMove,
+    canMoveSubSessions: movable.length > 0,
     removeWorktree: canRemoveWorktree(summary),
     subagents: listed.length > 0,
     leave: canLeave,
@@ -886,7 +976,7 @@ export function MultiSessionMenuItems({
   ids: readonly string[]
   onDelete: () => void
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'yuyu'])
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
@@ -929,10 +1019,23 @@ export function MultiSessionMenuItems({
   const subSessions = useListedSubSessions(listed)
   const archiveChecking = useAnyArchiveChecking(listed)
   const archivePending = useAnyArchivePending(listed)
+  const anyWaitingForApproval = useSessionsStore((s) =>
+    summaries.some((summary) => isSessionTreeWaitingForApproval(s.byId, summary.id)),
+  )
+  const movable = useSessionsStore(
+    useShallow((s) =>
+      summaries.map(
+        (summary) =>
+          hostSupportsTopLevel(hostOfSession(summary)) && canMoveToTopLevel(s.byId, summary),
+      ),
+    ),
+  )
   const groups = multiSessionMenuGroups(
     summaries,
     (index) => front[index] ?? false,
     (index) => activeBotWork[index] ?? false,
+    (index) => hostSupportsSessionSettle(hostOfSession(summaries[index]!)),
+    (index) => movable[index] ?? false,
   )
   const shortcut = (accelerator: string | undefined) =>
     accelerator && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
@@ -1017,6 +1120,49 @@ export function MultiSessionMenuItems({
                         : name === 'pin'
                           ? t('row.pin')
                           : t('row.unpin')}
+                  </DropdownMenuItem>
+                )
+              case 'moveToTopLevel':
+                return (
+                  <DropdownMenuItem
+                    key={name}
+                    {...props}
+                    onClick={() => {
+                      clearSelection()
+                      moveToTopLevelWithUndo(summaries)
+                    }}
+                  >
+                    <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+                    {t('yuyu:topLevel.move')}
+                  </DropdownMenuItem>
+                )
+              case 'settle':
+                return (
+                  <DropdownMenuItem
+                    key={name}
+                    {...props}
+                    disabled={anyWaitingForApproval}
+                    title={anyWaitingForApproval ? t('row.settleWaitingTooltip') : undefined}
+                    onClick={() => {
+                      clearSelection()
+                      settleWithUndo(summaries)
+                    }}
+                  >
+                    <MenuGlyph icon={CheckmarkCircle02Icon} />
+                    {t('row.settle')}
+                    {shortcut(accelerator)}
+                  </DropdownMenuItem>
+                )
+              case 'unsettle':
+                return (
+                  <DropdownMenuItem
+                    key={name}
+                    {...props}
+                    onClick={each((s) => settleSession(s.id, false))}
+                  >
+                    <MenuGlyph icon={CheckmarkCircle02Icon} />
+                    {t('row.unsettle')}
+                    {shortcut(accelerator)}
                   </DropdownMenuItem>
                 )
               case 'archive': {
@@ -1433,85 +1579,66 @@ function DeleteSessionDialogInner({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('row.deleteCountTitle', { count: targets.length })
               : t('row.deleteTitle', { title })}
           </AlertDialogTitle>
+          <AlertDialogDescription>
+            {count > 0
+              ? t('row.deleteBodyWithSub', { count })
+              : several
+                ? t('row.deleteBodyCount')
+                : t('row.deleteBody')}
+            {sharedWith && ` ${t('row.deleteKeepsAppCopy', { agent: sharedWith })}`}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {stake &&
           [...stake.entries()]
             .filter(([path, { files }]) => files !== 0 || branches.has(path))
             .map(([path, { files, worktree }]) => (
-              <div
-                key={path}
-                className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary"
-              >
-                <Glyph
-                  icon={GitBranchIcon}
-                  size={15}
-                  className="mt-0.5 size-3.75 shrink-0 text-icon"
+              <DialogNote key={path} tone="warn">
+                {/* A folder the host could not read says so, as the reason this asks. */}
+                <Trans
+                  t={t}
+                  i18nKey={
+                    files === null
+                      ? 'row.atStakeUnknown'
+                      : branches.has(path)
+                        ? files === 0
+                          ? 'row.inWorktree'
+                          : 'row.atStakeWorktreeBranch'
+                        : worktree
+                          ? 'row.atStakeWorktree'
+                          : 'row.atStakeFolder'
+                  }
+                  count={files ?? undefined}
+                  values={{ name: basename(hostPath(path)), branch: branches.get(path) ?? '' }}
+                  components={{
+                    name: <span className="font-mono text-xs text-primary" />,
+                    files: <b className="font-semibold text-primary" />,
+                  }}
                 />
-                <span>
-                  {/* A folder the host could not read says so, as the reason this asks. */}
-                  <Trans
-                    t={t}
-                    i18nKey={
-                      files === null
-                        ? 'row.atStakeUnknown'
-                        : branches.has(path)
-                          ? files === 0
-                            ? 'row.inWorktree'
-                            : 'row.atStakeWorktreeBranch'
-                          : worktree
-                            ? 'row.atStakeWorktree'
-                            : 'row.atStakeFolder'
-                    }
-                    count={files ?? undefined}
-                    values={{ name: basename(hostPath(path)), branch: branches.get(path) ?? '' }}
-                    components={{
-                      name: <span className="font-mono text-xs text-primary" />,
-                      files: <b className="font-semibold text-primary" />,
-                    }}
-                  />
-                </span>
-              </div>
+              </DialogNote>
             ))}
         {work && work.items.length > 0 && (
-          <div className="text-control leading-normal text-secondary">
-            {t('row.deleteStops')}
-            <RunningWorkList items={work.items} className="mt-1.5" />
+          <div className="flex flex-col gap-1.5 text-control leading-normal text-secondary">
+            <span>{t('row.deleteStops')}</span>
+            <RunningWorkList items={work.items} />
           </div>
         )}
         {work?.unverified && (
-          <div className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary">
-            <Glyph
-              icon={AlertCircleIcon}
-              size={15}
-              className="mt-0.5 size-3.75 shrink-0 text-warning"
-            />
-            <span>
-              {work.items.length > 0
-                ? t('row.deleteWorkPartialUnknown')
-                : t('row.deleteWorkUnknown')}
-            </span>
-          </div>
+          <DialogNote tone="warn">
+            {work.items.length > 0 ? t('row.deleteWorkPartialUnknown') : t('row.deleteWorkUnknown')}
+          </DialogNote>
         )}
-        <AlertDialogDescription className="text-small text-tertiary">
-          {count > 0
-            ? t('row.deleteBodyWithSub', { count })
-            : several
-              ? t('row.deleteBodyCount')
-              : t('row.deleteBody')}
-          {sharedWith && ` ${t('row.deleteKeepsAppCopy', { agent: sharedWith })}`}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           {canArchive && (
             <Button
               variant="outline"
-              size="dialog"
+              size="md"
               className="sm:mr-auto"
               disabled={archiveChecking}
               onClick={() => {

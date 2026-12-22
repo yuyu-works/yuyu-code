@@ -47,6 +47,7 @@ import type {
   HostSummary,
   NoProject,
   Project,
+  QueuedBotShare,
   RunningWork,
   SessionSort,
   SessionSummary,
@@ -69,6 +70,7 @@ import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
+import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { ComputerDot, hostNeedsKettuUpdate, pickerConnectionText } from '../components/ComputerPicker';
 import { EditProjectSheet } from '../components/EditProjectSheet';
 import { HomeBotsStrip } from '../components/HomeBotsStrip';
@@ -341,6 +343,11 @@ export struct HomeSessionsTab {
   private scopedHost(): HostSummary | undefined {
     if (this.store.selectedHostId === null) return undefined;
     return this.store.hostById(this.store.selectedHostId);
+  }
+
+  private waitingShares(): QueuedBotShare[] {
+    return this.store.offlineBotShares.filter((share: QueuedBotShare): boolean =>
+      this.store.selectedHostId === null || share.hostId === this.store.selectedHostId);
   }
 
   private isSeveral(): boolean {
@@ -2283,6 +2290,18 @@ export struct HomeSessionsTab {
             .width('100%')
             .padding({ left: 16, right: 16, bottom: this.isTreeMode() ? 8 : 0 });
           }
+        }
+
+        if (this.waitingShares().length > 0) {
+          ListItem() {
+            BotShareQueueCard({
+              store: this.store,
+              shares: this.waitingShares(),
+              palette: this.palette,
+              lang: this.lang(),
+            });
+          }
+          .padding({ left: 16, right: 16, top: 4, bottom: this.isTreeMode() ? 8 : 0 });
         }
 
         if (this.store.hosts.length === 0) {

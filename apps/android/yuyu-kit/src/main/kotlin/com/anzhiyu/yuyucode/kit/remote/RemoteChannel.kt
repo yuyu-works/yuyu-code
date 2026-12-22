@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.JsonArray
@@ -533,6 +535,7 @@ class RemoteChannel private constructor(
     private var joinTimerJob: Job? = null
     private var sentPrefer: JsonObject? = null
     private var sentPreferSponsor: JsonObject? = null
+    private val preferenceTurn = Mutex()
 
     // WebRTC P2P signaling & connection state (guarded by `lock`; teardown always happens outside `lock`).
     private val p2pOffers = HashMap<String, PeerOffer>()
@@ -4094,24 +4097,28 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun sendPreference() {
-        val (regions, currentConn) = synchronized(lock) {
-            val svc = relay?.regions ?: return
-            val active = session ?: return
-            if (RelayRegions.CHANNEL_FEATURE !in active.features) return
-            svc to connectionId
-        }
-        val prefer = regions.preferMessage()
-        val sponsors = regions.preferSponsorMessage()
-        synchronized(lock) {
-            val active = session
-            if (connectionId != currentConn || active == null) return
-            if (prefer != null && prefer != sentPrefer) {
-                sentPrefer = prefer
-                sendJsonLocked(prefer)
+        // One at a time: side by side, a message worked out before a change could go out after the newer one.
+        // A call that had to wait starts from the connection there is by then.
+        preferenceTurn.withLock {
+            val (regions, currentConn) = synchronized(lock) {
+                val svc = relay?.regions ?: return
+                val active = session ?: return
+                if (RelayRegions.CHANNEL_FEATURE !in active.features) return
+                svc to connectionId
             }
-            if (sponsors != null && sponsors != sentPreferSponsor && RelayRegions.SPONSORS_FEATURE in active.features) {
-                sentPreferSponsor = sponsors
-                sendJsonLocked(sponsors)
+            val prefer = regions.preferMessage()
+            val sponsors = regions.preferSponsorMessage()
+            synchronized(lock) {
+                val active = session
+                if (connectionId != currentConn || active == null) return
+                if (prefer != null && prefer != sentPrefer) {
+                    sentPrefer = prefer
+                    sendJsonLocked(prefer)
+                }
+                if (sponsors != null && sponsors != sentPreferSponsor && RelayRegions.SPONSORS_FEATURE in active.features) {
+                    sentPreferSponsor = sponsors
+                    sendJsonLocked(sponsors)
+                }
             }
         }
     }

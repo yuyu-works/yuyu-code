@@ -197,10 +197,11 @@ test('extended browser tab decoding, viewport fit, and browser/control/computer 
   assert.equal(wireEv?.tabs.length, 1);
   assert.equal(parseBrowserTabsRpcResult({ tabs: [{ id: 't1', url: 'https://a.com', title: 'A', active: true }] }).length, 1);
 
-  const comp = parseSessionComputerUseState({ app: 'Safari', windowTitle: 'Docs', heldByYou: false, action: 'reading' });
+  const comp = parseSessionComputerUseState({ app: 'Safari', window: { id: 4, title: 'Docs' }, control: 'agent', action: 'read' });
   assert.equal(comp?.app, 'Safari');
+  assert.equal(comp?.windowTitle, 'Docs');
   assert.equal(comp?.heldByYou, false);
-  assert.equal(comp?.action, 'reading');
+  assert.equal(comp?.action, 'read');
   assert.deepEqual(buildComputerSessionParams('s1'), { sessionId: 's1' });
   assert.deepEqual(buildComputerTypeParams('s1', 'hello'), { sessionId: 's1', text: 'hello' });
   assert.deepEqual(buildComputerUseTogglePatch(true), { patch: { computerUse: { enabled: true } } });

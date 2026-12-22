@@ -349,7 +349,11 @@ export struct ArtifactVersionsSheet {
   private async loadVersions(): Promise<void> {
     this.loading = true;
     try {
-      this.versions = await this.store.listArtifactVersions(this.art.hostId, this.art.id);
+      this.versions = await this.store.listArtifactVersions(
+        this.art.hostId,
+        this.art.id,
+        this.store.proxyScopeForArtifact(this.art),
+      );
     } catch {
       this.versions = [];
     } finally {
@@ -357,8 +361,15 @@ export struct ArtifactVersionsSheet {
     }
   }
 
+  private isRemoteProxiedDeliverable(): boolean {
+    return this.art.deliverableSourceHostId !== undefined &&
+      this.art.deliverableSourceHostId !== null &&
+      this.art.deliverableSourceHostId.length > 0 &&
+      this.art.deliverableSourceHostId !== this.art.hostId;
+  }
+
   private async handleRestore(): Promise<void> {
-    if (this.restoring || this.shownVersion >= this.headVersion) return;
+    if (this.restoring || this.shownVersion >= this.headVersion || this.isRemoteProxiedDeliverable()) return;
     this.restoring = true;
     try {
       const next = await this.store.restoreArtifactVersion(this.art.hostId, this.art.id, this.shownVersion, this.headVersion);
@@ -441,7 +452,7 @@ export struct ArtifactVersionsSheet {
 
         Divider().color(this.palette.lineSubtle);
         Column({ space: 8 }) {
-          if (this.shownVersion < this.headVersion && !this.inTrash) {
+          if (this.shownVersion < this.headVersion && !this.inTrash && !this.isRemoteProxiedDeliverable()) {
             Text(this.copy().restoreVersionNote).fontSize(12).fontColor(this.palette.ink3).width('100%');
             Button(this.copy().restoreVersion)
               .height(42).width('100%').fontSize(14.5).fontWeight(600)

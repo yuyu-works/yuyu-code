@@ -13,8 +13,10 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
+  applyModelPickerFill,
   nextModelPickerFillState,
   type ModelPickerFillState,
 } from "@shared/model-picker-fill";
@@ -23,6 +25,16 @@ import {
   shouldRecordTriggerWidth,
 } from "@shared/model-picker-morph";
 import { computeFlyoutVerticalLayout } from "@shared/model-picker-flyout";
+import {
+  isModelPickerReducedMotion,
+  MODEL_PICKER_SWAP_CSS,
+  MODEL_PICKER_SWAP_OUT_MS,
+  MODEL_PICKER_SWAP_REDUCED_MOTION_CSS,
+  nextModelPickerSwapState,
+  resolveVisibleOutgoingSwap,
+  type SwapLine,
+  type SwapState,
+} from "@shared/model-picker-swap";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -264,6 +276,28 @@ export type ModelPickerProps = {
   focusListToken?: number;
   /** Kettu: move keyboard focus back to the rail on ArrowLeft from the list */
   onFocusRail?: () => void;
+  /** Kettu: hide the built-in trigger button when anchored to an external element (e.g. @ popover or inline chip) */
+  hideTrigger?: boolean;
+  /** Kettu: external anchor element when `hideTrigger` is true */
+  anchorRef?: RefObject<HTMLElement | null> | (() => HTMLElement | null);
+  /** Kettu: whether clicking a model row closes the menu immediately (default true; false for two-step confirm) */
+  closeOnSelect?: boolean;
+  /** Kettu: double-clicking a model row selects and commits immediately */
+  onDoublePick?: (id: string) => void;
+  /** Kettu: pressing Enter in the model list when `closeOnSelect` is false commits the highlighted/selected model */
+  onEnterConfirm?: (id: string) => void;
+  /** Kettu: additional setting row(s) rendered directly beneath the effort control */
+  extraSettings?: ReactNode | ((side: "left" | "right") => ReactNode);
+  /** Kettu: custom action rendered at the right side of the footer (e.g. Insert / Update button) */
+  footerAction?: ReactNode;
+  /** Kettu: external side panel docked beside the popover card (mutually exclusive with More models) */
+  sidePanel?: ReactNode | ((side: "left" | "right") => ReactNode);
+  /** Kettu: notified whenever the More models flyout opens or closes */
+  onFlyOpenChange?: (open: boolean) => void;
+  /** Kettu: increment to imperatively close the More models flyout (e.g. when another side panel opens) */
+  closeFlyToken?: number;
+  /** Kettu: optional Escape interceptor; returning true keeps the picker open */
+  onEscape?: () => boolean;
   labels?: Partial<PickerLabels>;
 };
 
@@ -285,8 +319,13 @@ const STRENGTHS = [
 const ease = (t: number) => 1 - Math.pow(1 - t, 4);
 const reduced = () =>
   typeof window !== "undefined" &&
-  (document.documentElement.dataset.reduceMotion === "always" ||
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  isModelPickerReducedMotion({
+    reduceMotionAttr: document.documentElement.dataset.reduceMotion,
+    motionNoneAttr: document.documentElement.hasAttribute("data-motion-none"),
+    prefersReducedMotion:
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  });
 const clamp = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(5, Math.round(n))) : 0);
 const pad = (n: number) => String(n).padStart(2, "0");
 /** 2.1s under a minute, then 2m 05s and 1h 04m – a long think never reads 125.0s */
@@ -343,26 +382,46 @@ function useRolling(target: Record<string, number>, duration: number) {
  * Text that changes without a jump: the old line stays for a moment and fades out underneath while the new one fades in.
  * Quick changes just retarget – nothing piles up.
  */
-export function Swap({ id, children }: { id: string; children: ReactNode }) {
-  type Line = { id: string; node: ReactNode };
-  const last = useRef<Line>({ id, node: children });
-  const [shownId, setShownId] = useState(id);
-  const [out, setOut] = useState<Line | null>(null);
-  if (shownId !== id) {
-    setShownId(id);
-    setOut(last.current);
+export function Swap({
+  id,
+  children,
+  allowOutgoing = true,
+}: {
+  id: string;
+  children: ReactNode;
+  allowOutgoing?: boolean;
+}) {
+  const last = useRef<SwapLine<ReactNode>>({ id, node: children });
+  const [swap, setSwap] = useState<SwapState<ReactNode>>({ shownId: id, outgoing: null });
+  const isReduced = reduced();
+  const nextSwap = nextModelPickerSwapState({
+    state: swap,
+    nextId: id,
+    previous: last.current,
+    reducedMotion: isReduced,
+    allowOutgoing,
+  });
+  if (nextSwap !== swap) {
+    setSwap(nextSwap);
+  } else {
+    last.current = { id, node: children };
   }
-  last.current = { id, node: children };
+  const visibleOut = resolveVisibleOutgoingSwap(nextSwap.outgoing, {
+    reducedMotion: isReduced,
+    allowOutgoing,
+  });
   useEffect(() => {
-    if (!out) return;
-    const timer = window.setTimeout(() => setOut(null), 260);
+    if (!visibleOut) return;
+    const timer = window.setTimeout(() => {
+      setSwap((cur) => (cur.outgoing ? { shownId: cur.shownId, outgoing: null } : cur));
+    }, MODEL_PICKER_SWAP_OUT_MS);
     return () => window.clearTimeout(timer);
-  }, [out]);
+  }, [visibleOut]);
   return (
     <span className="ui-mdpc__swap">
-      {out && (
-        <span key={`out-${out.id}`} className="ui-mdpc__swap-item" data-out="" aria-hidden="true">
-          {out.node}
+      {visibleOut && (
+        <span key={`out-${visibleOut.id}`} className="ui-mdpc__swap-item" data-out="" aria-hidden="true">
+          {visibleOut.node}
         </span>
       )}
       <span key={id} className="ui-mdpc__swap-item" dir="auto">
@@ -560,10 +619,11 @@ type OptionProps = {
   labels: PickerLabels;
   onPoint: (index: number) => void;
   onPick: (index: number) => void;
+  onDoublePick?: (index: number) => void;
 };
 
 /** One model row – memoized, so pointing at a row in a long list stays quick */
-const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick }: OptionProps) {
+const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick, onDoublePick }: OptionProps) {
   const rated = m.speed !== undefined || m.quality !== undefined || m.cost !== undefined;
   return (
     <div
@@ -583,6 +643,9 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       }}
       onClick={() => {
         if (!m.disabled) onPick(i);
+      }}
+      onDoubleClick={() => {
+        if (!m.disabled) onDoublePick?.(i);
       }}
     >
       <Glyph model={m} />
@@ -817,6 +880,17 @@ export function ModelPicker({
   allowReselect = false,
   focusListToken,
   onFocusRail,
+  hideTrigger = false,
+  anchorRef,
+  closeOnSelect = true,
+  onDoublePick,
+  onEnterConfirm,
+  extraSettings,
+  footerAction,
+  sidePanel,
+  onFlyOpenChange,
+  closeFlyToken,
+  onEscape,
   labels: ownLabels,
   listFooter,
   more = [],
@@ -873,19 +947,19 @@ export function ModelPicker({
     count: 0,
     phase: "done",
   });
-  const promoted =
-    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
-      ? Math.min(fillState.count, more.length)
-      : 0;
+  const rawPromoted =
+    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig ? fillState.count : 0;
   const adaptiveHeight =
     fillList && isOpen && !busy && !cardBody && more.length > 0 && fillState.sig === fillSig
       ? (fillState.targetHeight ?? null)
       : null;
-  const place = order ? new Map(order.map((id, i) => [id, i])) : null;
-  const inOrder = (list: PickerModel[]) =>
-    place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
-  const visibleModels = inOrder(promoted > 0 ? models.concat(more.slice(0, promoted)) : models);
-  const remainingMore = inOrder(promoted > 0 ? more.slice(promoted) : more);
+  const { promoted, visibleModels, remainingMore } = applyModelPickerFill({
+    models,
+    more,
+    fillList,
+    promotedCount: rawPromoted,
+    order,
+  });
   const shownMore = remainingMore.filter((m) =>
     moreFilter
       ? moreFilter(m, q)
@@ -1047,8 +1121,13 @@ export function ModelPicker({
 
   useLayoutEffect(() => {
     if (!isOpen) return;
+    const resolveAnchorEl = (): HTMLElement | null => {
+      if (typeof anchorRef === "function") return anchorRef();
+      if (anchorRef) return anchorRef.current;
+      return triggerRef.current;
+    };
     const measure = () => {
-      const trigger = triggerRef.current?.getBoundingClientRect();
+      const trigger = resolveAnchorEl()?.getBoundingClientRect();
       const width = popRef.current?.offsetWidth ?? 0;
       if (!trigger || !width) return;
       const { left: start, right: end, top: ceiling, bottom: floor } = shownBounds(rootRef.current);
@@ -1121,7 +1200,7 @@ export function ModelPicker({
     const onScroll = (event: Event) => {
       const target = event.target;
       if (target !== window && target !== document) {
-        const trigger = triggerRef.current;
+        const trigger = resolveAnchorEl();
         if (!(target instanceof Node) || !trigger || !target.contains(trigger)) return;
       }
       scheduleMeasure();
@@ -1248,6 +1327,7 @@ export function ModelPicker({
     effortSlot ||
       ownEffort ||
       effortUnavailable ||
+      extraSettings ||
       (selects?.length ?? 0) > 0 ||
       (toggles?.length ?? 0) > 0 ||
       (actions?.length ?? 0) > 0,
@@ -1427,13 +1507,20 @@ export function ModelPicker({
 
   /* ---------- Changing things ---------- */
 
-  const pickModel = (m: PickerModel | undefined) => {
+  const pickModel = (m: PickerModel | undefined, commit = false) => {
     if (!m || m.disabled) return;
     setInnerValue(m.id);
     if (allowReselect || m.id !== chosenId) onChange?.(m.id);
-    setOpen(false, focusInside() ? "trigger" : undefined);
+    if (commit) {
+      onDoublePick?.(m.id);
+      return;
+    }
+    if (closeOnSelect) {
+      setOpen(false, focusInside() ? "trigger" : undefined);
+    }
   };
-  const pick = (index: number) => pickModel(visibleModels[index]);
+  const pick = (index: number) => pickModel(visibleModels[index], false);
+  const doublePick = (index: number) => pickModel(visibleModels[index], true);
 
   /* ---------- Kettu: the More models card ---------- */
 
@@ -1453,17 +1540,28 @@ export function ModelPicker({
       setFlyRoom(null);
     }
     setFlyOpen(true);
+    onFlyOpenChange?.(true);
     if (focus) requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
   };
   const closeFly = (focusRow?: boolean) => {
     window.clearTimeout(flyTimer.current);
     setFlyOpen(false);
+    onFlyOpenChange?.(false);
     setFlyPointing(false);
     setFlyRoom(null);
     flyFillShownRef.current = false;
     setQuery("");
     if (focusRow) moreBtnRef.current?.focus({ preventScroll: true });
   };
+  const lastCloseFlyToken = useRef(closeFlyToken);
+  useEffect(() => {
+    if (closeFlyToken === undefined || closeFlyToken === lastCloseFlyToken.current) {
+      lastCloseFlyToken.current = closeFlyToken;
+      return;
+    }
+    lastCloseFlyToken.current = closeFlyToken;
+    if (flyOpen) closeFly();
+  });
   // Pointing opens it after a beat and leaving closes it after a longer one, so the pointer can cross the gap
   const openFlySoon = () => {
     window.clearTimeout(flyTimer.current);
@@ -1568,7 +1666,13 @@ export function ModelPicker({
       });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      pickModel(shownMore[safeFlyActive]);
+      const target = shownMore[safeFlyActive];
+      if (!closeOnSelect && target && !target.disabled) {
+        pickModel(target, false);
+        onEnterConfirm?.(target.id);
+      } else {
+        pickModel(target);
+      }
     }
   };
   const toggleThinking = () => {
@@ -1585,14 +1689,16 @@ export function ModelPicker({
   };
 
   // The rows get stable handlers, so pointing at one row re-renders only the rows that change
-  const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {} });
+  const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {}, doublePick: (_i: number) => {} });
   latest.current.point = (i: number) => {
     setActive(i);
     setPointing(true);
   };
   latest.current.pick = (i: number) => pick(i);
+  latest.current.doublePick = (i: number) => doublePick(i);
   const onPoint = useCallback((i: number) => latest.current.point(i), []);
   const onPick = useCallback((i: number) => latest.current.pick(i), []);
+  const onOptionDoublePick = useCallback((i: number) => latest.current.doublePick(i), []);
 
   // A long list scrolls – the row the arrows are on stays in view
   useEffect(() => {
@@ -1644,7 +1750,14 @@ export function ModelPicker({
     else if (e.key === "End") move(n - 1);
     else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      pick(pointing ? safeActive : chosenIndex >= 0 ? chosenIndex : 0);
+      const idx = pointing ? safeActive : chosenIndex >= 0 ? chosenIndex : 0;
+      const target = visibleModels[idx];
+      if (!closeOnSelect && e.key === "Enter" && target && !target.disabled) {
+        pickModel(target, false);
+        onEnterConfirm?.(target.id);
+      } else {
+        pick(idx);
+      }
     }
   };
   // The fill sits under the chosen level – the levels are as wide as their words, so it is measured
@@ -1699,7 +1812,8 @@ export function ModelPicker({
   const onRootKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !isOpen) return;
     e.stopPropagation();
-    setOpen(false, "trigger");
+    if (onEscape?.()) return;
+    setOpen(false, hideTrigger ? undefined : "trigger");
   };
 
   /* ---------- What the last row says ---------- */
@@ -1830,6 +1944,7 @@ export function ModelPicker({
         {css}
       </style>
 
+      {!hideTrigger && (
       <button
         ref={triggerRef}
         type="button"
@@ -1920,6 +2035,7 @@ export function ModelPicker({
         )}
         <ChevronIcon />
       </button>
+      )}
 
       <div
         id={`${uid}-menu`}
@@ -2021,6 +2137,7 @@ export function ModelPicker({
                       labels={labels}
                       onPoint={onPoint}
                       onPick={onPick}
+                      onDoublePick={onDoublePick ? onOptionDoublePick : undefined}
                     />
                   </Fragment>
                 ))}
@@ -2054,7 +2171,7 @@ export function ModelPicker({
               )}
               {(rail || fillList) && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
 
-              {toggles || selects || effortSlot || efforts || effortUnavailable ? (
+              {toggles || selects || effortSlot || efforts || effortUnavailable || extraSettings ? (
                 hasCustomSettings ? (
                   // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
                   <div ref={settingsRef} className="ui-mdpc__settings">
@@ -2131,6 +2248,7 @@ export function ModelPicker({
                         </div>
                       )
                     )}
+                    {typeof extraSettings === "function" ? extraSettings(flySide) : extraSettings}
                     {selects?.map((s) => (
                       <PickerSelectRow
                         key={s.id}
@@ -2259,12 +2377,14 @@ export function ModelPicker({
             aria-hidden="true"
             title={typeof caption === "string" ? caption : undefined}
           >
-            <Swap id={captionKey}>{caption}</Swap>
+            <Swap id={captionKey} allowOutgoing={false}>{caption}</Swap>
           </span>
-          <span className="ui-mdpc__keys" aria-hidden="true">
-            <kbd>↑↓</kbd>
-            <kbd>↵</kbd>
-          </span>
+          {footerAction ?? (
+            <span className="ui-mdpc__keys" aria-hidden="true">
+              <kbd>↑↓</kbd>
+              <kbd>↵</kbd>
+            </span>
+          )}
           <span className="ui-mdpc__sr" aria-live="polite">
             {isOpen ? spoken : ""}
           </span>
@@ -2348,6 +2468,7 @@ export function ModelPicker({
                         setFlyPointing(true);
                       }}
                       onClick={() => pickModel(m)}
+                      onDoubleClick={onDoublePick ? () => pickModel(m, true) : undefined}
                     >
                       <Glyph model={m} />
                       <span className="ui-mdpc__title-name" dir="auto">
@@ -2367,6 +2488,7 @@ export function ModelPicker({
             {moreNote && <div className="ui-mdpc__fly-note">{moreNote}</div>}
           </div>
         )}
+        {typeof sidePanel === "function" ? sidePanel(flySide) : sidePanel}
       </div>
     </div>
   );
@@ -2512,19 +2634,7 @@ const css = /* css */ `
 .ui-mdpc__seg-btn[aria-checked="false"]:hover { background: var(--ui-mdpc-wash); color: var(--ui-mdpc-ink); }
 
 /* ----- Last row: what the model you point at costs you ----- */
-.ui-mdpc__foot { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px 6px 12px; border-top: 0.5px solid var(--ui-mdpc-line); }
-.ui-mdpc__caption { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ui-mdpc__dot { color: var(--ui-mdpc-faint); }
-.ui-mdpc__swap { display: grid; min-width: 0; }
-.ui-mdpc__swap-item { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: ui-mdpc-swap-in 320ms ease both; }
-.ui-mdpc__swap-item[data-out] { animation: ui-mdpc-swap-out 220ms ease both; }
-/* The caption may take two lines – a price or a long description is never cut off on one */
-.ui-mdpc__caption .ui-mdpc__swap-item { display: -webkit-box; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.ui-mdpc__keys { display: flex; flex: none; gap: 2px; }
-.ui-mdpc__keys kbd { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: var(--aui-radius-sm, 5px); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); font-family: inherit; font-size: 11px; font-weight: 500; line-height: 16px; color: var(--ui-mdpc-muted); }
-
-@keyframes ui-mdpc-swap-in { from { opacity: 0; filter: blur(2px); } }
-@keyframes ui-mdpc-swap-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
+${MODEL_PICKER_SWAP_CSS}
 @keyframes ui-mdpc-pop { from { opacity: 0; transform: scale(0.6); } }
 @keyframes ui-mdpc-fill { 0% { transform: scaleY(1); } 45% { transform: scaleY(1.6); } 100% { transform: scaleY(1); } }
 
@@ -2551,6 +2661,7 @@ const css = /* css */ `
 :root[data-reduce-motion="always"] .ui-mdpc *::before,
 :root[data-reduce-motion="always"] .ui-mdpc *::after { animation: none !important; transition: none !important; }
 :root[data-reduce-motion="always"] .ui-mdpc__fill { transition: opacity 120ms ease-out !important; }
+${MODEL_PICKER_SWAP_REDUCED_MOTION_CSS}
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .ui-mdpc {

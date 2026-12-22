@@ -30,6 +30,15 @@ export interface InjectedSecret {
 export type PlatformSecret =
   InjectedSecret | (Omit<InjectedSecret, 'access' | 'sync'> & { access?: 'read'; sync?: boolean })
 
+export interface PlatformOperationPoll {
+  method: 'GET'
+  path: string
+  idField: string
+  statusField?: string
+  doneValues?: string[]
+  failedValues?: string[]
+}
+
 export interface PlatformOperation {
   id: string
   method: 'POST'
@@ -41,8 +50,10 @@ export interface PlatformOperation {
     | {
         kind: 'json'
         each: string
+        skipIf?: string
         firstOf: { field: string; as: 'base64' | 'dataUrl' | 'url' | 'auto' }[]
       }
+  poll?: PlatformOperationPoll
 }
 
 export type PlatformProfile = {
@@ -492,3 +503,99 @@ export interface PluginPagesInvalidateResult {
 }
 
 export type YuyuPagesCapability = PluginPageData
+
+export type PluginJobFailureCode =
+  | 'address_restricted'
+  | 'download_domain_blocked'
+  | 'connection_failed'
+  | 'timeout'
+  | 'too_large'
+  | 'service_error'
+  | 'parse_failed'
+  | 'quota_exceeded'
+  | 'cancelled'
+  | 'declined'
+  | 'expired'
+  | 'revoked'
+  | 'unavailable'
+
+export type PluginJobOutcome = 'accepted' | 'declined' | 'expired' | 'cancelled'
+
+export interface PluginJobSubmitInput {
+  profile: string
+  revision: number
+  operation: string
+  request: Record<string, unknown>
+  refs?: string[]
+  collection?: string
+}
+
+export interface PluginJobSubmitResult {
+  job: string
+  state: PageJobState
+}
+
+export interface PluginJobGetInput {
+  job: string
+}
+
+export interface PluginJobListInput {
+  cursor?: string
+  limit?: number
+}
+
+export interface PluginJobCancelInput {
+  job: string
+}
+
+export interface PluginJobCancelResult {
+  job: string
+  state: PageJobState
+  mayHaveBeenCharged?: boolean
+}
+
+export interface PluginJobRetryDownloadInput {
+  job: string
+  index: number
+}
+
+export interface PluginJobItem {
+  index: number
+  state: 'pending' | 'downloading' | 'ready' | 'failed' | 'blocked' | 'missing'
+  ref?: string
+  width?: number
+  height?: number
+  mime?: string
+  bytes?: number
+  errorCode?: PluginJobFailureCode
+}
+
+export interface PluginJobErrorEntry {
+  index?: number
+  code: PluginJobFailureCode
+  retryableDownload?: boolean
+}
+
+export interface PluginJobSnapshot {
+  job: string
+  sequence: number
+  state: PageJobState
+  progress?: number
+  items: PluginJobItem[]
+  errors: PluginJobErrorEntry[]
+  outcome?: PluginJobOutcome
+  failureCode?: PluginJobFailureCode
+  sent?: boolean
+  pollable?: boolean
+}
+
+export interface PluginJobListResult {
+  jobs: PluginJobSnapshot[]
+  next?: string
+}
+
+export interface PluginJobChangedEvent {
+  job: string
+  state: PageJobState
+  sequence: number
+}

@@ -5,6 +5,11 @@
 // session creation parameters that never carry over origin permissions.
 
 import type { AccountStatus } from '@shared/account'
+import {
+  resolveTargetAgentState,
+  type AgentProviderOverlay,
+  type TargetAgentAvailabilityState,
+} from '@shared/agent-availability'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { buildTargetSessionCreateParams, promptPreviewOf } from '@shared/cross-host-delegation'
 import type { Platform } from '@shared/platform'
@@ -36,6 +41,11 @@ export type PairedHostAvailability =
 export interface PairedHostTarget {
   /** Remote host id, or null when targeting the local computer from a remote origin session. */
   hostId: string | null
+  /**
+   * This computer's host id (`hostsStatus.self.hostId`) as paired remote hosts know it, set when
+   * `hostId === null` so a remote origin host can address this computer by id.
+   */
+  remoteHostId?: string | null
   name: string
   platform: Platform
   availability: PairedHostAvailability
@@ -80,17 +90,20 @@ export function pairedHostTargets(input: PairedHostFilterInput): PairedHostTarge
 
   const targets: PairedHostTarget[] = []
 
-  // When viewing a session on a paired remote computer, this computer itself is a valid online
-  // target under the same signed-in Kettu account.
+  // When viewing a session on a paired remote computer, this computer itself is selectable only
+  // while its own host id is available (Remote access enabled) so the remote origin host can
+  // address it by paired host id rather than falling back to local execution on the origin host.
   if (input.originHostId !== null) {
     const selfName = input.hostsStatus?.self.name?.trim() || input.selfName
     const selfPlatform = input.hostsStatus?.self.platform ?? input.selfPlatform
+    const selfHostId = input.hostsStatus?.self.hostId?.trim() || null
     targets.push({
       hostId: null,
+      ...(selfHostId ? { remoteHostId: selfHostId } : {}),
       name: selfName,
       platform: selfPlatform,
-      availability: 'online',
-      selectable: true,
+      availability: selfHostId ? 'online' : 'offline',
+      selectable: selfHostId !== null,
     })
   }
 
@@ -160,7 +173,7 @@ export function targetHostProjects(
   )
 }
 
-export type RemoteTargetAgentState = 'ready' | 'needs_sign_in' | 'installing' | 'failed'
+export type RemoteTargetAgentState = TargetAgentAvailabilityState
 
 export interface RemoteTargetAgent {
   id: AgentId
@@ -171,28 +184,26 @@ export interface RemoteTargetAgent {
   selectable: boolean
 }
 
-function remoteAgentState(status: AgentStatus): RemoteTargetAgentState {
-  if (
-    status.state === 'installing' ||
-    (status.task?.kind === 'install' && status.task.state === 'running')
-  ) {
-    return 'installing'
-  }
-  if (status.state === 'failed') return 'failed'
-  if (status.signIn === 'required') return 'needs_sign_in'
-  return 'ready'
+function remoteAgentState(
+  status: AgentStatus,
+  providerOverlay?: AgentProviderOverlay,
+): RemoteTargetAgentState {
+  return resolveTargetAgentState(status, providerOverlay)
 }
 
 /**
  * Lists installed, enabled, visible agents on a target computer in menu order, marking actively
- * installing or errored agents as non-selectable.
+ * installing, errored, or source-less agents as non-selectable.
  */
-export function selectDelegatableHostAgents(agents: HostAgents): RemoteTargetAgent[] {
+export function selectDelegatableHostAgents(
+  agents: HostAgents,
+  providerOverlay?: AgentProviderOverlay,
+): RemoteTargetAgent[] {
   const result: RemoteTargetAgent[] = []
   for (const id of agents.order) {
     const status = agents.byId[id]
     if (!status || !isDelegatableAgentStatus(status)) continue
-    const state = remoteAgentState(status)
+    const state = remoteAgentState(status, providerOverlay)
     result.push({
       id: status.id,
       name: status.name,

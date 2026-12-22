@@ -85,6 +85,37 @@ describe('createRedactor', () => {
     )
   })
 
+  const PASSWORDS = ['hunter2hunter2', 'one two, three', 'a&b;c{d}e[f]', "it's", 'a"b"c', 'a\\b\\']
+
+  it.each(PASSWORDS)('masks the whole of %j under its name in JSON, however deep', (password) => {
+    let text = JSON.stringify({ user: 'ann', password, port: 22 })
+    for (let depth = 0; depth < 4; depth++) {
+      const parts = redact(text).split(REDACTED)
+      expect(parts).toHaveLength(2)
+      let masked: unknown = redact(text)
+      while (typeof masked === 'string') masked = Object.values(JSON.parse(masked)).at(-1)
+      expect(masked).toBe(22)
+      expect(parts[0]).toMatch(/password\\*":\\*"$/)
+      expect(parts[1]).toMatch(/^\\*",\\*"port/)
+      text = JSON.stringify({ level: 'info', message: text })
+    }
+  })
+
+  it.each([
+    ['token=abc\\def failed', `token=${REDACTED} failed`],
+    ['token="abc def" failed', `token="${REDACTED}" failed`],
+    ["--token='abc' --next", `--token='${REDACTED}' --next`],
+    ['sent "token=abc" to it', `sent "token=${REDACTED}" to it`],
+    ['token="abc def', `token="${REDACTED}`],
+    ["token='abc def", `token='${REDACTED}`],
+    ['token="abc... password="def" failed', `token="${REDACTED}"${REDACTED}" failed`],
+    ['{"token":"","name":"ann"}', '{"token":"","name":"ann"}'],
+    ['there is no token:', 'there is no token:'],
+  ])('keeps a record JSON when its message is %s', (message, masked) => {
+    const record = { message, data: { name: 'x' } }
+    expect(JSON.parse(redact(JSON.stringify(record)))).toEqual({ ...record, message: masked })
+  })
+
   it.each([
     ['api_key=abc123', `api_key=${REDACTED}`],
     ['"accessToken": "xyz"', `"accessToken": "${REDACTED}"`],
@@ -92,6 +123,7 @@ describe('createRedactor', () => {
     ['x-goog-api-key: k', `x-goog-api-key: ${REDACTED}`],
     ['password = p', `password = ${REDACTED}`],
     ['inputTokens: 12', 'inputTokens: 12'],
+    [`${'x'.repeat(100)}_token: abcdef123456`, `${'x'.repeat(100)}_token: ${REDACTED}`],
   ])('reads the name in %s', (text, masked) => {
     expect(redact(text)).toBe(masked)
   })
@@ -108,9 +140,22 @@ describe('createRedactor', () => {
     ['a-', 128 * 1024],
     ['token-', 8 * 1024],
     ['eyJ-', 128 * 1024],
+    ['pwd-', 2 * 1024 * 1024],
   ])('is quick on a long run of %s', (part, length) => {
     const text = part.repeat(length / part.length)
     expect(quickly(text)).toBe(text)
+  })
+
+  it.each([
+    ['pwd="', ''],
+    ["pwd='", '"'],
+    ['pwd:\\"', ''],
+    ['pwd=\\\\', '"'],
+    ['\\', '"'],
+    ['"\\', '"'],
+  ])('is quick on a long value of %s', (part, end) => {
+    const text = `token="x${part.repeat((512 * 1024) / part.length)}${end}`
+    expect(quickly(text)).toMatch(/^token="<redacted>/)
   })
 
   it('masks a header value cut off inside a string to the end, and is quick', () => {
@@ -161,6 +206,28 @@ describe('createRedactor', () => {
   it('masks known secrets by value', () => {
     const own = createRedactor({ secrets: () => ['pairing-code-42', 'short'] })
     expect(own('code pairing-code-42 and short')).toBe(`code ${REDACTED} and short`)
+  })
+
+  it('masks a known secret as JSON and a URL write it', () => {
+    const secret = 'p"q\\r s/t+u='
+    const own = createRedactor({ secrets: () => [secret] })
+    const url = `https://example.com/?q=${encodeURIComponent(secret)}&page=2`
+    const message = `sent ${secret} as ${JSON.stringify({ q: secret })} to ${url}`
+    expect(JSON.parse(own(JSON.stringify({ message })))).toEqual({
+      message: `sent ${REDACTED} as {"q":"${REDACTED}"} to https://example.com/?q=${REDACTED}&page=2`,
+    })
+  })
+
+  it('leaves nothing of a known secret that holds another', () => {
+    const own = createRedactor({ secrets: () => ['password', 'password-2026'] })
+    expect(own('with password-2026 or password')).toBe(`with ${REDACTED} or ${REDACTED}`)
+  })
+
+  it('masks a known secret without the space around it, and never a blank one', () => {
+    const own = createRedactor({ secrets: () => ['pairing-code-42\n', ' '.repeat(12), ' short  '] })
+    expect(own(`pairing-code-42${' '.repeat(20)}and short`)).toBe(
+      `${REDACTED}${' '.repeat(20)}and short`,
+    )
   })
 
   it('writes the home folder as ~ only as a whole segment', () => {

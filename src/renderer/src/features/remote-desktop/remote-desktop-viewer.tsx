@@ -54,7 +54,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { CONFIRM, LoadingDots, Segmented } from '@renderer/features/settings/controls'
+import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
 import { mainRelayOrigin, routeText } from '@renderer/features/settings/host-text'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
@@ -1130,7 +1130,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
 
         {consent && (
           <AlertDialog open onOpenChange={(open) => !open && consent.answer(false)}>
-            <AlertDialogContent className={CONFIRM}>
+            <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>
                   {t('viewer.relay.ask', { node: consent.nodeName })}
