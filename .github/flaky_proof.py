@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Checks the tests of #709 on CI: the order that made them fail, code broken on purpose, repeats.
+
+Only for the experiment's branch, never merged.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+BASE = 'b23d811ba871d58b5d7a7c69d2f0d8a947f836b1'  # the tests before the change
+ROOT = Path(__file__).resolve().parents[1]
+ANDROID = ROOT / 'apps/android'
+KIT_TEST = 'apps/android/yuyu-kit/src/test/kotlin/com/anzhiyu/yuyucode/kit/remote/'
+KIT_MAIN = 'apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/remote/'
+COLD = KIT_TEST + 'RelayColdStartAndReconnectFixTest.kt'
+STABLE = KIT_TEST + 'RelayStabilityAndKeepaliveTest.kt'
+ALIVE = 'apps/android/app/src/test/kotlin/com/anzhiyu/yuyucode/android/system/YuyuKeepAliveServiceTest.kt'
+SERVICE = KIT_MAIN + 'RelayRegionService.kt'
+CHANNEL = KIT_MAIN + 'RemoteChannel.kt'
+MODEL = 'apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/HostModel.kt'
+TESTS = (COLD, STABLE, ALIVE)
+
+SEED = 'healOfflineRelay does not interrupt active Connecting dial'
+WAKE = 'regionWatchJob wakes backing-off channel'
+PENALTY = 'RemoteChannel avoids just-dropped low-RTT relay'
+BRIDGE = 'HostModel bridges background keepalive'
+
+SUITES = {
+    'kit': dict(
+        task=':yuyu-kit:test',
+        classes={
+            'com.anzhiyu.yuyucode.kit.remote.RelayColdStartAndReconnectFixTest': 10,
+            'com.anzhiyu.yuyucode.kit.remote.RelayStabilityAndKeepaliveTest': 12,
+        },
+        results=ANDROID / 'yuyu-kit/build/test-results/test',
+    ),
+    'app': dict(
+        task=':app:testDebugUnitTest',
+        classes={'com.anzhiyu.yuyucode.android.system.YuyuKeepAliveServiceTest': 6},
+        results=ANDROID / 'app/build/test-results/testDebugUnitTest',
+    ),
+}
+
+REFUSED = '''                            else -> AccountHttpResponse(503, ByteArray(0))
+'''
+
+
+def refused(first, wait):
+    return f'''                            else -> {{
+                                if (req.url.endsWith(Relay.REGIONS_PATH)) {{
+                                    {first}
+                                    delay({wait}L)
+                                }}
+                                AccountHttpResponse(503, ByteArray(0))
+                            }}
+'''
+
+
+SERVED = '''AccountHttpResponse(200, Json.encodeToString(JsonObject.serializer(), signed.toJson()).toByteArray())
+'''
+SEEDED = '''                    assertFalse(service.seedHostRegions(hostId, listOf(newBareIp)))
+'''
+
+# The first read is refused, and its answer is still on the way when the test asks again.
+HOLD_SEED_OLD = [
+    (COLD, '''                val allowList = AtomicBoolean(false)
+''', '''                val allowList = AtomicBoolean(false)
+                val readBegan = CompletableDeferred<Unit>()
+'''),
+    (COLD, '''REGIONS_PATH) && allowList.get() ->
+                                ''' + SERVED + REFUSED, '''REGIONS_PATH) && allowList.get() ->
+                                ''' + SERVED + refused('readBegan.complete(Unit)', 200)),
+    (COLD, SEEDED, SEEDED + '''                    readBegan.await()
+'''),
+]
+HOLD_SEED_NEW = [
+    (COLD, '''                                listRefused.complete(Unit)
+''', '''                                listRefused.complete(Unit)
+                                delay(200L)
+'''),
+]
+# The read the failed dial starts outlasts the test's 150 ms.
+HOLD_WAKE = [
+    (COLD, '''REGIONS_PATH) && serveRegions.get() ->
+                                ''' + SERVED + REFUSED, '''REGIONS_PATH) && serveRegions.get() ->
+                                ''' + SERVED + refused('Unit', 1000)),
+]
+# A read of the list before is under way when the test asks for the next one.
+HOLD_PENALTY = [
+    (STABLE, '''                val servedList = AtomicReference(list10)
+''', '''                val servedList = AtomicReference(list10)
+                val holdRead = AtomicBoolean(false)
+                val readBegan = CompletableDeferred<Unit>()
+'''),
+    (STABLE, '''                            req.url.endsWith(Relay.REGIONS_PATH) ->
+                                AccountHttpResponse(
+                                    200,
+                                    Json.encodeToString(JsonObject.serializer(), servedList.get().toJson()).toByteArray(),
+                                )
+''', '''                            req.url.endsWith(Relay.REGIONS_PATH) -> {
+                                val served = servedList.get()
+                                if (holdRead.get()) {
+                                    readBegan.complete(Unit)
+                                    delay(300L)
+                                }
+                                AccountHttpResponse(
+                                    200,
+                                    Json.encodeToString(JsonObject.serializer(), served.toJson()).toByteArray(),
+                                )
+                            }
+'''),
+    (STABLE, '''                        servedList.set(list11)
+''', '''                        holdRead.set(true)
+                        service.failed()
+                        readBegan.await()
+                        holdRead.set(false)
+                        servedList.set(list11)
+'''),
+]
+# The channel's thread pauses between its own state and the message the model follows.
+LATE_MESSAGE = [
+    (CHANNEL, '''        _connectionState.value = next
+''', '''        _connectionState.value = next
+        Thread.sleep(50)
+'''),
+]
+
+TIMED_OUT = r'Timed out waiting for 5000 ms'
+# name, tests before the change?, patches, {test: what its failure says}, may other tests fail?
+CASES = {
+    'kit': [
+        ('changed tests, code as it is', False, [], {}, False),
+        ('old tests, unlucky order', True, HOLD_SEED_OLD + HOLD_WAKE + HOLD_PENALTY,
+         {SEED: TIMED_OUT, WAKE: TIMED_OUT, PENALTY: TIMED_OUT}, False),
+        ('changed tests, unlucky order', False, HOLD_SEED_NEW + HOLD_WAKE + HOLD_PENALTY, {}, False),
+        ('changed tests, a seeded address is not kept', False,
+         [(SERVICE, '''                        bucket.add(origin)
+''', '')], {SEED: TIMED_OUT}, True),
+        ('old tests, seeding does not ask for the list', True,
+         [(SERVICE, 'if (hasPendingUnknown) failed()', 'if (hasPendingUnknown) Unit')], {}, False),
+        ('changed tests, seeding does not ask for the list', False,
+         [(SERVICE, 'if (hasPendingUnknown) failed()', 'if (hasPendingUnknown) Unit')], {SEED: TIMED_OUT}, True),
+        ('changed tests, healing an unchanged route redials', False,
+         [(CHANNEL, 'else -> 0 // no-op while Connecting/Reconnecting with identical route', 'else -> 2')],
+         {SEED: r'expected: <false> but was: <true>'}, True),
+        ('changed tests, a new list does not wake the channel', False,
+         [(CHANNEL, 'if (positiveReadinessChange) {', 'if (false && positiveReadinessChange) {')],
+         {WAKE: TIMED_OUT}, True),
+        ('changed tests, every change wakes the channel', False,
+         [(CHANNEL, 'if (positiveReadinessChange) {', 'if (true || positiveReadinessChange) {')],
+         {WAKE: r'must not wake backoff loop|Timed out'}, True),
+        ("changed tests, a node's penalty is not weighed", False,
+         [(CHANNEL, 'val penalties = snap.svc?.regionPenalties() ?: emptyMap()', 'val penalties = emptyMap<String, Int>()')],
+         {PENALTY: TIMED_OUT}, True),
+    ],
+    'app': [
+        ('changed test, code as it is', False, [], {}, False),
+        ('old test, unlucky order', True, LATE_MESSAGE, {BRIDGE: r'expected: <Online> but was: <Connecting>'}, False),
+        ('changed test, unlucky order', False, LATE_MESSAGE, {}, False),
+        ('changed test, keep-alive does not reach the channel', False,
+         [(MODEL, '        remote?.setBackgroundKeepAlive(enabled)\n', '')],
+         {BRIDGE: r'Timed out waiting for 10000 ms'}, False),
+        ("changed test, the model does not follow the channel's state", False,
+         [(MODEL, 'applyConnectionState(msg.state, shouldRefreshIfOnline = shouldRefresh)', 'Unit')],
+         {BRIDGE: r'Timed out waiting for 10000 ms'}, False),
+        ('changed test, the foreground drops the connection', False,
+         [(CHANNEL, '''                p2pBackoff.reset()
+                val current = session
+                if (current != null) {
+''', '''                p2pBackoff.reset()
+                val current = session
+                if (current != null) {
+                    current.transport.close()
+''')], {BRIDGE: r'expected: <2> but was: <3>'}, False),
+    ],
+}
+
+
+def git(*args):
+    return subprocess.run(['git', *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def contents(old, patches):
+    """The files of a case by path, with every patch found exactly once."""
+    paths = dict.fromkeys([*TESTS, *(p for p, _, _ in patches)])
+    files = {p: git('show', f'{BASE if old and p in TESTS else "HEAD"}:{p}') for p in paths}
+    for path, before, after in patches:
+        found = files[path].count(before)
+        if found != 1:
+            raise SystemExit(f'{path}: found {found} times:\n{before}')
+        files[path] = files[path].replace(before, after)
+    return files
+
+
+def say(line):
+    print(line, flush=True)
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        with open(summary, 'a', encoding='utf8') as out:
+            out.write(line + '\n')
+
+
+def run(suite):
+    """Runs a suite's classes in a JVM of their own. Returns the tests run and the failures by test."""
+    s = SUITES[suite]
+    shutil.rmtree(s['results'], ignore_errors=True)
+    began = time.time()
+    args = ['./gradlew', '--no-parallel', '--continue', s['task'], '--rerun']
+    for name in s['classes']:
+        args += ['--tests', name]
+    out = subprocess.run(args, cwd=ANDROID, capture_output=True, text=True)
+    failures, count = {}, 0
+    for name, expected in s['classes'].items():
+        report = s['results'] / f'TEST-{name}.xml'
+        if not report.exists() or report.stat().st_mtime < began:
+            print(out.stdout[-6000:], out.stderr[-6000:])
+            raise SystemExit(f'{name} did not run')
+        cases = ET.parse(report).getroot().findall('testcase')
+        if len(cases) != expected:
+            raise SystemExit(f'{name}: {len(cases)} tests instead of {expected}')
+        count += len(cases)
+        for case in cases:
+            failure = case.find('failure')
+            if failure is not None:
+                failures[case.get('name')] = failure.text or failure.get('message') or ''
+    return count, failures, time.time() - began
+
+
+def where(text):
+    first = text.strip().splitlines()[0][:220]
+    lines = re.findall(r'\((\w+Test\.kt:\d+)\)', text)
+    return f'{first} [{", ".join(dict.fromkeys(lines[:4]))}]'
+
+
+def proof(suite):
+    wrong = 0
+    say(f'### {suite}: the order that failed, and code broken on purpose\n')
+    for name, old, patches, expected, others in CASES[suite]:
+        for path, text in contents(old, patches).items():
+            (ROOT / path).write_text(text, encoding='utf8')
+        count, failures, took = run(suite)
+        problems = []
+        for test, pattern in expected.items():
+            text = next((t for n, t in failures.items() if test in n), None)
+            if text is None:
+                problems.append(f'did not fail: {test}')
+            elif not re.search(pattern, text):
+                problems.append(f'failed for another reason: {test}')
+        extra = [n for n in failures if not any(test in n for test in expected)]
+        if extra and not others:
+            problems.append(f'failed too: {extra}')
+        wrong += bool(problems)
+        verdict = 'WRONG' if problems else 'as expected'
+        say(f'- **{name}**: {len(failures)} of {count} failed, {verdict} ({took:.0f} s)')
+        for test, text in failures.items():
+            say(f'  - `{test[:110]}`: {where(text)}')
+        for problem in problems:
+            say(f'  - PROBLEM {problem}')
+        for path in {*TESTS, *(p for p, _, _ in patches)}:
+            (ROOT / path).write_text(git('show', f'HEAD:{path}'), encoding='utf8')
+    return wrong
+
+
+def repeat(suite, calm, busy):
+    failed = 0
+    say(f'### {suite}: the changed tests again and again, a new JVM each time\n')
+    for label, times, load in (('nothing beside them', calm, 0), ('every core busy', busy, os.cpu_count() or 4)):
+        burners = [subprocess.Popen(['sh', '-c', 'while :; do :; done']) for _ in range(load)]
+        green, tests, spent = 0, 0, 0.0
+        try:
+            for i in range(times):
+                count, failures, took = run(suite)
+                tests += count
+                spent += took
+                green += not failures
+                print(f'{label} {i + 1}/{times}: {count} tests, {len(failures)} failed, {took:.1f} s', flush=True)
+                for test, text in failures.items():
+                    say(f'  - run {i + 1}, `{test[:110]}`: {where(text)}')
+                    print(text[:3000], flush=True)
+        finally:
+            for burner in burners:
+                burner.kill()
+        failed += times - green
+        say(f'- **{label}**: {green} of {times} runs passed, {tests} tests, {spent / max(times, 1):.1f} s each')
+    return failed
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == 'patches':
+        for suite, cases in CASES.items():
+            for name, old, patches, _, _ in cases:
+                contents(old, patches)
+                print(f'{suite}: {name}: {len(patches)} patches fit')
+        return 0
+    kind, suite = mode.split('-')
+    if kind == 'proof':
+        return 1 if proof(suite) else 0
+    return 1 if repeat(suite, int(sys.argv[2]), int(sys.argv[3])) else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

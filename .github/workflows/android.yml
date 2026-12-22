@@ -1,17 +1,10 @@
 name: Android
 
-# Tests and builds the Android app when a pull request changes it. The debug build needs no keys,
-# so this has no secrets and can run on any pull request's code. Releases are built and signed in
-# sign-release.yml.
+# An experiment for #709, not for merging: the changed tests in the order that made them fail, with
+# the code broken on purpose, and again and again.
 on:
   pull_request:
     branches: [dev, main]
-    paths:
-      - apps/android/**
-      - .github/workflows/android.yml
-  # Only the same PR can reuse its own cache. Seed a shared one on dev when it is missing.
-  push:
-    branches: [dev]
     paths:
       - apps/android/**
       - .github/workflows/android.yml
@@ -24,23 +17,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Android
+  proof:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Proof kit, run: proof-kit }
+          - { name: Proof app, run: proof-app }
+          - { name: Repeat kit, run: repeat-kit 30 15 }
+          - { name: Repeat app, run: repeat-app 30 30 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
-        working-directory: apps/android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Fetch the tests before the change
+        run: git fetch --quiet --depth=1 origin b23d811ba871d58b5d7a7c69d2f0d8a947f836b1
       - name: Use Java 17
         run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-      - name: Cache Gradle dependencies
-        id: gradle
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore Gradle dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.gradle/caches/modules-2/files-*
@@ -48,17 +49,5 @@ jobs:
           key: android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', 'apps/android/gradle/libs.versions.toml') }}
           restore-keys: |
             android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-
-      # On their own, since the protocol tests time out when Kotlin compiles beside them.
-      - name: Test the protocol
-        id: protocol
-        if: github.event_name == 'pull_request' || steps.gradle.outputs.cache-hit != 'true'
-        run: ./gradlew --no-parallel --continue :yuyu-kit:test
-      - name: Test, build and lint the app
-        if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}
-        run: ./gradlew --continue :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
-        with:
-          name: android-reports
-          path: apps/android/*/build/reports
-          retention-days: 1
+      - name: Run it
+        run: python3 .github/flaky_proof.py ${{ matrix.run }}
