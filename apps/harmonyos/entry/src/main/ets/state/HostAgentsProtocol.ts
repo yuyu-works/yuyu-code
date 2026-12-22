@@ -12,15 +12,13 @@ import type {
   AgentProviderInfo,
   AgentProviderMethod,
   AgentTaskInfo,
-  AutoCompactRow,
-  AutoCompactSettings,
-  ClaudeCompactRow,
   ClaudeSettings,
   HarnessUninstallPlan,
   HostEnvironmentInfo,
   LightAgentChoice,
   RichAgentStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 
 type WireObject = Record<string, unknown>;
 
@@ -219,24 +217,25 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     ? o.available
     : (!missing && o.registered !== false && (pkg?.installed !== false || cli?.found === true));
 
+  // The host adds agents beside a harness's default one, as `<harness>~<name>`.
+  const custom = o.isDefault === false;
+  const harnessId = optStr(o.harnessId) ?? id.split('~')[0];
+
   const latestVersion = optStr(o.latestVersion) ?? pkg?.latest;
   const updateAvailable = bool(o.updateAvailable, pkg?.updateAvailable === true);
 
   return {
     id,
     name: str(o.name) || id,
-    harnessId: optStr(o.harnessId),
+    harnessId,
     harnessName: optStr(o.harnessName),
-    kind: str(o.kind) || (o.custom === true ? 'custom' : 'builtin'),
+    kind: str(o.kind) || (custom ? 'custom' : 'builtin'),
     available,
     enabled: o.disabled !== true && o.enabled !== false,
-    custom: bool(o.custom, false),
-    color: optStr(o.color),
-    command: optStr(o.command),
-    binary: optStr(o.binary) ?? cli?.path,
-    defaultMode: optStr(o.defaultMode),
-    defaultModel: optStr(o.defaultModel),
-    defaultEffort: optStr(o.defaultEffort),
+    custom,
+    color: AGENT_DOT_COLORS.find((dot) => dot.id === o.color)?.hex,
+    binary: optStr(o.binaryOverride),
+    takesBinary: o.program !== null,
     cli,
     pkg,
     apiKey: parseApiKey(o.apiKey),
@@ -251,11 +250,10 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     updateAvailable,
     latestVersion,
     skippedVersion: optStr(o.skippedVersion) ?? pkg?.skippedVersion,
-    supportsUninstall: bool(o.supportsUninstall, pkg?.installed === true || o.custom === true),
+    supportsUninstall: bool(o.supportsUninstall, pkg?.installed === true),
     supportsApiKey: bool(o.supportsApiKey, o.apiKey !== undefined),
     supportsLogout: bool(o.supportsLogout, typeof o.canLogout === 'boolean' ? o.canLogout : o.account !== undefined),
-    supportsClaudeSettings: typeof o.supportsClaudeSettings === 'boolean' ? o.supportsClaudeSettings : id === 'claude',
-    supportsAutoCompact: typeof o.supportsAutoCompact === 'boolean' ? o.supportsAutoCompact : undefined,
+    supportsClaudeSettings: harnessId === 'claude-code',
     error: optStr(o.error) ?? task?.message,
   };
 }
@@ -313,49 +311,5 @@ export function parseLightAgents(raw: unknown): LightAgentChoice[] {
 }
 
 export function parseClaudeSettings(raw: unknown): ClaudeSettings {
-  const o = obj(raw) ?? {};
-  const overrides: ClaudeCompactRow[] = [];
-  if (Array.isArray(o.modelOverrides)) {
-    for (let i = 0; i < o.modelOverrides.length; i++) {
-      const r = obj(o.modelOverrides[i]);
-      if (r === undefined) continue;
-      const model = optStr(r.model);
-      if (model === undefined) continue;
-      overrides.push({
-        model,
-        tokens: optNum(r.tokens),
-        percent: optNum(r.percent),
-      });
-    }
-  }
-  return {
-    alwaysThinkingEnabled: typeof o.alwaysThinkingEnabled === 'boolean' ? o.alwaysThinkingEnabled : undefined,
-    autoCompactPercent: optNum(o.autoCompactPercent),
-    modelOverrides: overrides,
-    rawKnown: o !== undefined && Object.keys(o).length > 0,
-  };
-}
-
-export function parseAutoCompactSettings(raw: unknown): AutoCompactSettings {
-  const o = obj(raw) ?? {};
-  const rows: AutoCompactRow[] = [];
-  if (Array.isArray(o.rows)) {
-    for (let i = 0; i < o.rows.length; i++) {
-      const r = obj(o.rows[i]);
-      if (r === undefined) continue;
-      const agentId = optStr(r.agentId) ?? optStr(r.id);
-      if (agentId === undefined) continue;
-      rows.push({
-        agentId,
-        agentName: str(r.agentName) || str(r.name) || agentId,
-        enabled: bool(r.enabled, false),
-        thresholdPercent: optNum(r.thresholdPercent) ?? optNum(r.percent),
-        thresholdTokens: optNum(r.thresholdTokens) ?? optNum(r.tokens),
-      });
-    }
-  }
-  return {
-    enabled: bool(o.enabled, false),
-    rows,
-  };
+  return { promptCacheTtl: optStr(obj(raw)?.promptCacheTtl) };
 }

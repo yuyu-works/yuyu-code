@@ -314,9 +314,12 @@ export class DemoHostResponder {
       case 'agents.lightAgents':
         return [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }];
       case 'agents.claudeSettings':
-        return { effort: 'high', autoCompact: true };
+        return { defaultWindow: 200000, compact: [], promptCacheTtl: '1h' };
       case 'agents.autoCompact':
-        return { enabled: true, thresholdPercent: 85 };
+        return {
+          unit: 'window', min: 100000, max: 1000000, all: 200000, allOther: null,
+          models: [{ model: 'claude-opus-5-6', name: 'Opus 5.6', value: 400000, other: null }], file: null,
+        };
       case 'agents.refreshAccount':
         return { ok: true };
       case 'projects.list':

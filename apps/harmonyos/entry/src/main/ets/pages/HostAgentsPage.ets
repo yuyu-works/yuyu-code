@@ -1,6 +1,6 @@
 // Agents & Providers hub page (1:1 port of Kettu/Hosts/AgentsPages.swift):
-// - Lists all builtin & custom agents with status, account email, update badges, and quick enable toggle
-// - Add custom agent modal (AddCustomAgentSheet)
+// - Lists all default & added agents with status, account email, update badges, and quick enable toggle
+// - Add agent sheet (AddAgentSheet)
 // - Check agents & check updates actions
 // - Navigates into HostAgentDetailPage & HostHarnessesPage
 
@@ -10,11 +10,12 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { scaledFont } from '../theme/Typography';
-import { AddCustomAgentSheet } from '../components/AgentKeySheet';
+import { AddAgentSheet, AgentSwitch } from '../components/AgentSettingsControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 
 @Component
 export struct HostAgentsPage {
@@ -54,13 +55,14 @@ export struct HostAgentsPage {
   }
 
   @Builder
-  private AddCustomModal() {
-    AddCustomAgentSheet({
+  private AddAgentModal() {
+    AddAgentSheet({
+      agents: this.agents(),
       palette: this.palette,
       language: this.strings.language,
       textSizeIndex: this.store.textSizeIndex,
-      onAdd: async (name: string, command: string, args: string[], color: string): Promise<void> => {
-        await this.store.addHostCustomAgent(this.hostId, name, command, args, color);
+      onAdd: async (harnessId: string, name: string, folder?: string): Promise<void> => {
+        await this.store.addHostAgent(this.hostId, harnessId, name, folder);
       },
       onClose: (): void => { this.showAddSheet = false; },
     });
@@ -88,7 +90,7 @@ export struct HostAgentsPage {
               .enabled(!this.checking)
               .onClick((): void => { void this.runCheckUpdates(); });
 
-            Button(`+ ${hostAdminStrings(this.strings.language).agentAddCustom}`)
+            Button(`+ ${yuyuAgentText(this.strings.language).addAgent}`)
               .height(38).padding({ left: 14, right: 14 }).borderRadius(12)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
               .fontColor('#FFFFFF').backgroundColor(this.palette.control)
@@ -155,13 +157,10 @@ export struct HostAgentsPage {
                     if (agent.task?.status === 'running') {
                       TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15 });
                     } else {
-                      Toggle({ type: ToggleType.Switch, isOn: agent.enabled })
-                        .selectedColor(this.palette.switchOn)
-                        .onChange((isOn: boolean): void => {
-                          if (isOn !== agent.enabled) {
-                            void this.store.setHostAgentEnabled(this.hostId, agent.id, isOn);
-                          }
-                        });
+                      AgentSwitch({
+                        store: this.store, hostId: this.hostId, agentId: agent.id, agentName: agent.name,
+                        on: agent.enabled, palette: this.palette, language: this.strings.language,
+                      });
                     }
                     YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 })
                       .onClick((): void => this.onOpenAgent(agent.id));
@@ -186,7 +185,7 @@ export struct HostAgentsPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk)
-    .bindSheet($$this.showAddSheet, this.AddCustomModal, {
+    .bindSheet($$this.showAddSheet, this.AddAgentModal, {
       height: SheetSize.FIT_CONTENT,
       dragBar: true,
       backgroundColor: this.palette.desk,
