@@ -25,7 +25,7 @@ Every screen draws with the same parts, which take the desktop's values; a scree
 - `YuyuCode/Common/ListParts.swift` and `FormParts.swift`: rows, section titles, the white card with its hairline and the form pages; `Compat.swift` iOS 26 / iOS 18 compatibility wrappers for Liquid Glass, navigation subtitles, toolbar spacers and safe-area bars; `MenuCard.swift` the menus on glass; `SheetParts.swift` sheet headers, footers and the answer dock; `ToastView.swift` the toast.
 - `YuyuCode/Main/TabTopBar.swift`: the four tabs' top bar, with the account, the computer scope and the tab's actions; `ComputerPicker.swift` is the scope's sheet, opened by a tap, and its system menu, opened by a long press.
 
-A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build.
+A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build. `-KettuGallery you -KettuGalleryPage <name>` opens one page of You (`YuyuCode/Settings/YouGallery.swift`) or of a made-up company server (`YuyuCode/CompanyServer/CompanyGallery.swift`), such as `add-check` or `company-down`; the company ones need `YuyuBrand.TEAM_INSTANCES` on, which stays off in commits.
 
 ## Icons
 

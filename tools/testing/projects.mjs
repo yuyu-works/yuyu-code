@@ -40,6 +40,8 @@ export const INTEGRATION_TESTS = [
   // on error while an attached WriteStream may still flush a buffered chunk; isolate its OS FD
   // table in a forked worker so recycled FDs cannot corrupt concurrent unit-thread filesystem tests.
   'src/main/update-http.test.ts',
+  // Spins up local TLS servers to verify direct public HTTPS, proxy blocking, and streaming jobs.
+  'src/main/plugin-jobs-network.test.ts',
   // Packages and signs small apps with the system's tools, and stops the script while it runs.
   'src/main/yuyu/mac-sign.test.ts',
   // Rehearses a whole release, which signs and packages small apps too.
@@ -123,6 +125,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/notifications.test.ts',
   'src/main/open-file.test.ts',
   'src/main/own-relay.test.ts',
+  'src/main/plugin-job-runner.test.ts',
   'src/main/plugin-media.test.ts',
   'src/main/page-recovery.test.ts',
   'src/main/remote-host.test.ts',

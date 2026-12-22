@@ -4,7 +4,7 @@
 
 import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_STORAGE_LIMITS, type PluginSettingValue } from '@shared/plugins'
-import type { PluginApiCall } from './call'
+import { SecretAnswer, type PluginApiCall } from './call'
 import type { PluginStorage } from './storage'
 
 export interface PluginOwnDeps {
@@ -43,7 +43,11 @@ export function ownCalls(deps: PluginOwnDeps): Record<string, PluginApiCall> {
     },
     'settings.secret': {
       permission: null,
-      run: ({ pluginId }, args) => deps.secret(pluginId, key(args, 'The secret')),
+      run: ({ pluginId }, args) => {
+        const name = key(args, 'The secret')
+        const value = deps.secret(pluginId, name)
+        return new SecretAnswer(name, value, [value])
+      },
     },
     'storage.get': {
       permission: null,

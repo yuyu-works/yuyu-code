@@ -102,16 +102,62 @@ struct ComputerMenuItems: View {
       }
       .pickerStyle(.inline)
     }
+    if app.teamInstancesEnabled {
+      if !app.ownComputers.isEmpty {
+        Section {
+          ForEach(app.ownComputers) { computer in
+            Button {
+              app.useServer(ServerInstance.officialId, computer: computer.id)
+            } label: {
+              Label {
+                Text(verbatim: computer.name)
+                Text(verbatim: app.ownComputersNote)
+              } icon: {
+                Image(host: computer.info, tint: ink)
+              }
+            }
+            .disabled(!app.canUseOwnComputers)
+          }
+        }
+      }
+      Section {
+        ForEach(app.companyServers) { server in
+          Toggle(isOn: Binding(get: { server.id == app.activeInstance.id }, set: { _ in app.useServer(server.id) })) {
+            Label {
+              Text(verbatim: server.name)
+              Text(verbatim: app.serverStatus(server))
+            } icon: {
+              Image(icon: .serverStack, tint: ink)
+            }
+          }
+        }
+        Button {
+          AddServerFlow.open(in: app)
+        } label: {
+          Label {
+            Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
+            if let reason = app.addServerNote { Text(verbatim: reason) }
+          } icon: {
+            Image(icon: .plus, tint: ink)
+          }
+        }
+        .disabled(app.addServerNote != nil)
+      } header: {
+        Text("Teams", tableName: "Yuyu")
+      }
+    }
     Section {
       Button {
         app.open(.addComputer)
       } label: {
         Label {
           Text("Add a computer…")
+          if let reason = app.addComputerNote { Text(verbatim: reason) }
         } icon: {
           Image(icon: .plus, tint: ink)
         }
       }
+      .disabled(app.addComputerNote != nil)
       Button {
         app.open(.hosts)
       } label: {
@@ -193,6 +239,10 @@ struct ComputerPickerSheet: View {
             }
           }
         }
+        if app.teamInstancesEnabled {
+          if app.activeInstance.isPrivate { ownComputers }
+          teams
+        }
         Section {
           if hosts.count < 2 {
             Button {
@@ -201,6 +251,7 @@ struct ComputerPickerSheet: View {
               Label("Add a computer", image: .plus).fontWeight(.medium)
             }
             .labelStyle(TintedLabelStyle())
+            .disabled(app.addComputerNote != nil)
           }
           Button {
             close(then: .hosts)
@@ -226,11 +277,91 @@ struct ComputerPickerSheet: View {
             Image(icon: .plus)
           }
           .accessibilityLabel("Add a computer")
+          .disabled(app.addComputerNote != nil)
         }
       }
     }
     .presentationDetents([.medium, .large])
     .yuyuSheet(desk: true)
+  }
+
+  /// The user's own computers while a company server is in use: a tap goes back to one.
+  private var ownComputers: some View {
+    Section {
+      ForEach(app.ownComputers) { computer in
+        Button {
+          dismiss()
+          app.useServer(ServerInstance.officialId, computer: computer.id)
+        } label: {
+          Label {
+            PickerLines(title: computer.name, note: app.ownComputersNote)
+          } icon: {
+            HostIcon(computer.info, size: 20, relativeTo: .callout).foregroundStyle(Palette.ink)
+          }
+        }
+      }
+      if app.ownComputers.isEmpty {
+        Button {
+          dismiss()
+          app.useOwnComputers()
+        } label: {
+          Label {
+            PickerLines(
+              title: CompanyAction.personal.title, note: app.canUseOwnComputers ? nil : app.ownComputersNote)
+          } icon: {
+            Image(icon: .computer).foregroundStyle(Palette.ink)
+          }
+        }
+      }
+    }
+    .disabled(!app.canUseOwnComputers)
+  }
+
+  /// The company servers, each a tap away, one with a trouble too: Home says what it is.
+  private var teams: some View {
+    Section {
+      ForEach(app.companyServers) { server in
+        let current = server.id == app.activeInstance.id
+        Button {
+          dismiss()
+          app.useServer(server.id)
+        } label: {
+          HStack(spacing: 10) {
+            Label {
+              PickerLines(title: server.name, note: app.serverStatus(server))
+            } icon: {
+              Image(icon: .serverStack).foregroundStyle(Palette.ink)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(icon: .check)
+              .font(Typography.icon(17, .semibold))
+              .foregroundStyle(Palette.control)
+              .opacity(current ? 1 : 0)
+          }
+          .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(current ? .isSelected : [])
+      }
+      Button {
+        dismiss()
+        AddServerFlow.open(in: app)
+      } label: {
+        Label {
+          Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
+        } icon: {
+          Image(icon: .plus)
+        }
+        .fontWeight(.medium)
+      }
+      .labelStyle(TintedLabelStyle())
+      .disabled(app.addServerNote != nil)
+    } header: {
+      Text("Teams", tableName: "Yuyu")
+    } footer: {
+      if let note = app.addServerNote ?? app.addComputerNote {
+        FormFootnoteMark { Text(verbatim: note) }
+      }
+    }
   }
 
   /// A choice: its label, the requests waiting there in fox orange, and the check on the chosen one.
@@ -259,6 +390,19 @@ struct ComputerPickerSheet: View {
   private func close(then route: AppRoute) {
     dismiss()
     app.open(route)
+  }
+}
+
+/// A choice's name with the small line under it.
+private struct PickerLines: View {
+  let title: String
+  var note: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(verbatim: title).foregroundStyle(Palette.ink).lineLimit(1)
+      if let note { Text(verbatim: note).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(2) }
+    }
   }
 }
 

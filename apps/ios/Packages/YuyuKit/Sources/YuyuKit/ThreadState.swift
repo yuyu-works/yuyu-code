@@ -172,6 +172,21 @@ public struct ThreadState: Sendable {
     return startup ? .startup : nil
   }
 
+  /// Whether the thread ends on a failed turn the host can run again. As there, a dismissed notice,
+  /// one that ends no turn and a Git update after the failure do not count; other work does.
+  public var endsOnRetryableFailure: Bool {
+    for id in order.reversed() {
+      switch byId[id] {
+      case .git: continue
+      case .notice(let notice):
+        if raw[id]?["dismissed"]?.boolValue == true { continue }
+        if ["turn_failed", "out_of_credit", "protocol_conversion_failed"].contains(notice.cause) { return true }
+      default: return false
+      }
+    }
+    return false
+  }
+
   /// Builds the thread off the caller's actor, since decoding a long one takes a while.
   @concurrent
   public static func reading(_ snapshot: SessionSnapshot) async throws -> ThreadState {

@@ -1,0 +1,118 @@
+// Opens an ArkUI page without ArkUI. Its state and methods run as they are; its layout becomes plain calls
+// that note what is on screen, so a test can press what a user could. Sizes and colors mean nothing here.
+
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { blankComments, closing } from './host-contract.mjs';
+
+const ets = new URL('../../../entry/src/main/ets/', import.meta.url);
+
+// What is being filled, and the page it is on.
+let holder = { children: [] };
+let shown;
+
+/** Puts a component on screen. Its attributes are noted by name, and `$` adds what it holds. */
+function add(name, args) {
+  const node = { name, args, set: {}, children: [] };
+  holder.children.push(node);
+  const chain = new Proxy({}, {
+    get: (_, key) => (...values) => {
+      if (key === '$') fill(node, values[0]);
+      else if (key !== 'bindSheet') node.set[key] = values;
+      else if (values[0]) fill(node, () => values[1].call(shown));
+      return chain;
+    },
+  });
+  return chain;
+}
+
+function fill(node, content) {
+  const outer = holder;
+  holder = node;
+  try {
+    content();
+  } finally {
+    holder = outer;
+  }
+  return node;
+}
+
+/** A name ArkUI brings: a component when called, a set of constants when read. */
+const builtIn = (name) => name === 'ForEach' ? (list, item) => list.forEach(item) : new Proxy(function () {}, {
+  apply: (_, __, args) => add(name, args),
+  construct: () => ({}),
+  get: (_, key) => `${name}.${String(key)}`,
+});
+
+const component = (name, struct) => Object.assign((props) =>
+  add(name, [props]).$(() => Object.assign(new struct(), props).build()), { struct });
+
+/** ArkTS as TypeScript: `Row(args) { ... }` becomes `Row(args).$(() => { ... })`, and a struct a class. */
+function plain(source) {
+  const code = blankComments(source);
+  const edits = [];
+  // A builder's own declaration has the same shape, so it is left out.
+  for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+)?)\b[A-Z]\w*\(/g)) {
+    const end = closing(code, found.index + found[0].length - 1);
+    const open = end + 1 + /^\s*/.exec(code.slice(end + 1))[0].length;
+    if (code[open] === '{') edits.push([open, open, '.$(() => '], [closing(code, open) + 1, closing(code, open) + 1, ')']);
+  }
+  for (const found of code.matchAll(/^(?:export )?struct (\w+) \{/gm)) {
+    const open = found.index + found[0].length - 1;
+    edits.push([found.index, open, `const ${found[1]} = component('${found[1]}', class `]);
+    edits.push([closing(code, open) + 1, closing(code, open) + 1, ');']);
+  }
+  let out = '';
+  let from = 0;
+  for (const [start, end, text] of edits.sort((a, b) => a[0] - b[0])) {
+    out += source.slice(from, start) + text;
+    from = end;
+  }
+  return (out + source.slice(from))
+    .replace(/^import\b[\s\S]*?;$/gm, '')
+    .replace(/^export /gm, '')
+    .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
+    .replaceAll('$$this', 'this');
+}
+
+/** What an `.ets` file declares, by name. What it imports from the app is given in `parts`. */
+export function load(path, parts = {}) {
+  const code = stripTypeScriptTypes(plain(readFileSync(new URL(path, ets), 'utf8')));
+  const declared = [...code.matchAll(/^(?:const|let|function|class) (\w+)/gm)].map(([, name]) => name);
+  const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
+    .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
+  const scope = { ...parts, component, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  for (const name of declared) delete scope[name];
+  return new Function(...Object.keys(scope), `${code}\nreturn { ${declared.join(', ')} };`)(...Object.values(scope));
+}
+
+export function open({ struct }, props) {
+  const page = Object.assign(new struct(), props);
+  page.aboutToAppear?.();
+  return page;
+}
+
+/** What a user can press on the page as it is now, each by the words or icons on it. */
+export function controls(page) {
+  shown = page;
+  const found = [];
+  const visit = (node) => {
+    const { enabled, onClick, onChange, onSubmit, bindMenu } = node.set ?? {};
+    if (enabled?.[0] === false) return;
+    if (onClick) found.push({ label: words(node), press: onClick[0] });
+    if (onSubmit) {
+      found.push({ label: node.name, press: () => {
+        onChange[0]('example.com');
+        onSubmit[0]();
+      } });
+    }
+    for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
+    node.children.forEach(visit);
+  };
+  visit(fill({ children: [] }, () => page.build()));
+  return found;
+}
+
+const words = ({ name, args, children }) =>
+  [name === 'YuyuIcon' ? args[0].icon : typeof args[0] === 'string' ? args[0] : '', ...children.map(words)]
+    .filter(Boolean).join(' ');

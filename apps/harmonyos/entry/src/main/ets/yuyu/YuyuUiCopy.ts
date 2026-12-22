@@ -62,6 +62,8 @@ export interface YuyuUiCopy {
   agentFallback: string;
   genUiFallbackTitle: string;
   pluginSubmit: string;
+  thirdPartyNotices: string;
+  noticeLoadFailed: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -118,6 +120,8 @@ const EN: YuyuUiCopy = {
   agentFallback: 'Agent',
   genUiFallbackTitle: 'Interactive card',
   pluginSubmit: 'Submit',
+  thirdPartyNotices: 'Third-party notices',
+  noticeLoadFailed: 'Couldn’t load {name}',
 };
 
 const ZH: YuyuUiCopy = {
@@ -174,6 +178,8 @@ const ZH: YuyuUiCopy = {
   agentFallback: '智能体',
   genUiFallbackTitle: '交互卡片',
   pluginSubmit: '提交',
+  thirdPartyNotices: '第三方许可声明',
+  noticeLoadFailed: '无法加载 {name}',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */

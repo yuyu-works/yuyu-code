@@ -3,7 +3,8 @@ import { createRequire } from 'node:module'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { LOG_LIMITS } from '@shared/log/process-log'
+import { LOG_LIMITS, redactLogText } from '@shared/log/process-log'
+import { REDACTED } from '@shared/log/redact'
 import type { AgentToPluginHost, PluginHostToAgent, PluginScript } from '@shared/plugin-host'
 import type { PortChannel } from '@shared/port-channel'
 import { loadEngine, type Engine } from './engine'
@@ -34,6 +35,10 @@ class TestPort implements PortChannel<PluginHostToAgent> {
 
   close(): void {
     this.closeListener?.()
+  }
+
+  receive(message: unknown): void {
+    this.listener?.(message)
   }
 
   request(message: Extract<AgentToPluginHost, { requestId: number }>): Promise<PluginHostToAgent> {
@@ -68,6 +73,56 @@ function serviceFor(source: string, limits: Partial<EnvironmentLimits> = {}) {
 function plugin(): PluginScript {
   return { id: 'test-plugin', scriptPath: '/plugin.js', activation: ['event:test'] }
 }
+
+describe('the secrets the agent host names', () => {
+  const secret = 'fixture-value-12345'
+  const name = (values: unknown, pluginId = 'test-plugin'): unknown => ({
+    type: 'log-secrets',
+    pluginId,
+    values,
+  })
+
+  it('masks what each plugin holds now, in place of what it held before', () => {
+    const service = serviceFor('')
+    const port = new TestPort()
+    service.connect(port)
+    port.receive(name([secret, 7, 'second-value-6789']))
+    port.receive(name(['other-value-12345'], 'other-plugin'))
+    port.receive(name(['refused-value-123'], '../plugin'))
+    port.receive(name('refused-value-123'))
+    expect(redactLogText(`${secret} second-value-6789 other-value-12345`)).toBe(
+      `${REDACTED} ${REDACTED} ${REDACTED}`,
+    )
+    expect(redactLogText('refused-value-123')).toBe('refused-value-123')
+    port.receive(name(['second-value-6789']))
+    expect(redactLogText(`${secret} second-value-6789`)).toBe(`${secret} ${REDACTED}`)
+    port.receive(name([]))
+    expect(redactLogText('second-value-6789 other-value-12345')).toBe(
+      `second-value-6789 ${REDACTED}`,
+    )
+    service.stop()
+  })
+
+  it.each(['closes', 'is replaced', 'stops with the service'])(
+    'masks none of them once the port %s',
+    (how) => {
+      const service = serviceFor('')
+      const port = new TestPort()
+      service.connect(port)
+      port.receive(name([secret]))
+      expect(redactLogText(secret)).toBe(REDACTED)
+      if (how === 'closes') port.close()
+      else {
+        // The end that closes a port may never be told.
+        port.close = () => {}
+        if (how === 'is replaced') service.connect(new TestPort())
+        else service.stop()
+      }
+      expect(redactLogText(secret)).toBe(secret)
+      service.stop()
+    },
+  )
+})
 
 describe('plugin host port failures', () => {
   it('clears a forwarded call when sending it to the agent host fails', async () => {

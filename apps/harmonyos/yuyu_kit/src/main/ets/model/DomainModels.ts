@@ -43,6 +43,7 @@ import type {
   SurfaceAccessEntry,
   SwarmReceiptEntry,
 } from './ThreadRequestModels';
+import type { FromHandoff } from './PersonalAgentModels';
 import type { PullRequestRef, SessionTaskRef, TaskDeliveryEntry } from './WorkflowModels';
 import type { RoutineChangeEntry, RoutineRef } from './RoutineModels';
 import type { SshAccessEntry, SshAlertEntry, SshExecEntry } from './SshSessionModels';
@@ -77,6 +78,7 @@ export interface HostSummary {
   terminalAllowed?: boolean;
   pushSupported?: boolean;
   loadSupported?: boolean;
+  personalAgentSupported?: boolean;
   queueReorderSupported?: boolean;
   cloudEnabled?: boolean;
   pairedAt: number;
@@ -730,6 +732,7 @@ export interface ThreadEntry {
   fromSessionReport?: boolean;
   fromSessionEnded?: FromSessionEnd;
   fromBot?: FromBotInfo;
+  fromHandoff?: FromHandoff;
   singleTextPart?: boolean;
   approval?: boolean;
   kettu?: boolean;
@@ -1073,4 +1076,11 @@ export interface ArtifactSummary {
   canvas?: boolean;
   typeName?: string;
   updatedAt: number;
+  /**
+   * Present only for Bot deliverable artifacts read via the Bot's home host proxy (#607):
+   * `null` = local to home host (`hostId`), non-empty string = remote source computer ID.
+   */
+  deliverableSourceHostId?: string | null;
+  /** Optional raw parent Bot chat session ID forwarded on proxied artifact calls. */
+  deliverableSessionId?: string;
 }

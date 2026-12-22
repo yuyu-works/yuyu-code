@@ -97,6 +97,8 @@ public enum YuyuBrand {
   /// Hosted services. Self-hosted alternatives remain available separately.
   public static let CLOUD_SHARING = true
   public static let CLOUD_SYNC = false
+  /// Company servers, certificate verification, and team entry points (default off).
+  public static let TEAM_INSTANCES = false
   public static let PRO_RELAY = false
   /// Relay nodes other people run and share. Off hides them whole, and only official ones are used.
   public static let SPONSOR_NODES = true

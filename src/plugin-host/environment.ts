@@ -5,7 +5,8 @@
 // runs against a deadline.
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
-import { redactLogText, type LogLevel } from '@shared/log/process-log'
+import { redactLogStart, redactLogText, type LogLevel } from '@shared/log/process-log'
+import { CUT_SECRET_CHARS, cutMasked } from '@shared/log/redact'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -64,7 +65,7 @@ export interface EnvironmentOptions {
   /** Shared by every plugin of the process. */
   turns?: Turns
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
-  callHost(name: string, args: unknown[]): unknown
+  callHost(name: string, args: unknown[], invocation?: string): unknown
   log(level: LogLevel, text: string, source?: PluginLogSource, context?: string): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
@@ -277,7 +278,7 @@ const BOOTSTRAP = `(function (native) {
       const errors = []
       const failed = (error) => {
         const text = describe(error)
-        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(text.slice(0, ${HOOK_ERROR_CHARS}))
+        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(slice(text, 0, ${HOOK_ERROR_CHARS + CUT_SECRET_CHARS + 1}))
         native.log('error', brief('A listener of "' + b + '" failed: ' + text))
       }
       const runs = []
@@ -374,10 +375,17 @@ function logContext(text: string): string {
 
 function logLine(text: string): string {
   const context = logContext(text)
-  const masked = redactLogText(context)
-  return masked.length > PLUGIN_LOG_LINE_CHARS || context.length > PLUGIN_LOG_LINE_CHARS
-    ? `${masked.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
-    : masked
+  const cut = context.length > LOG_CONTEXT_CHARS
+  return cutMasked(redactLogText(context), PLUGIN_LOG_LINE_CHARS, cut)
+}
+
+/** The messages of the listeners that threw, which leave the process masked, as other errors do. */
+function hookErrors(errors: unknown): string[] {
+  if (!Array.isArray(errors)) return []
+  return errors
+    .slice(0, HOOK_ERRORS_KEPT)
+    .filter((text) => typeof text === 'string')
+    .map((text) => redactLogStart(text, HOOK_ERROR_CHARS))
 }
 
 /** A host call's arguments, parsed only as it starts: they can take far more than their text. */
@@ -439,6 +447,8 @@ export class PluginEnvironment {
   private interrupted = false
   private outOfMemory = false
   private disposed = false
+  /** Host-side opaque invocation id active only for the current synchronous/microtask turn. */
+  private activeInvocation: string | undefined = undefined
 
   private constructor(
     private readonly options: EnvironmentOptions,
@@ -542,12 +552,16 @@ export class PluginEnvironment {
    * `deadline` is `call` or `action`: what each returned or resolved to, in the order they were
    * added. A listener that throws is left out of the answers and its message is kept beside them.
    */
-  hook(
+  async hook(
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    return this.request('hook', name, payload ?? null, deadline) as Promise<PluginHookReply>
+    const reply = await this.request('hook', name, payload ?? null, deadline, invocation)
+    // The script may have replaced what the engine makes the answer with.
+    const { answers, errors } = Object(reply) as Partial<Record<keyof PluginHookReply, unknown>>
+    return { answers: Array.isArray(answers) ? answers : [], errors: hookErrors(errors) }
   }
 
   private request(
@@ -555,6 +569,7 @@ export class PluginEnvironment {
     name: string,
     value: unknown,
     deadline: PluginDeadline,
+    invocation?: string,
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
     // `sync.*` 同步后端钩子需支持传输最大 2 MiB 的密文 Base64 载荷，其他调用保持默认 1 MiB 限制。
@@ -585,12 +600,11 @@ export class PluginEnvironment {
       this.turns.enter(this, () => {
         // It was given up on, or the plugin was stopped, before its turn came.
         if (!this.calls.has(id)) return
-        const failed = this.dispatch(quick ? this.limits.beforeSendMs : this.limits.callMs, [
-          kind,
-          id,
-          name,
-          text,
-        ])
+        const failed = this.dispatch(
+          quick ? this.limits.beforeSendMs : this.limits.callMs,
+          [kind, id, name, text],
+          invocation,
+        )
         if (failed !== null) this.finish(id)?.reject(failure('failed', logLine(failed)))
       })
     })
@@ -661,19 +675,23 @@ export class PluginEnvironment {
     })
   }
 
-  private dispatch(limitMs: number, args: (string | number)[]): string | null {
+  private dispatch(limitMs: number, args: (string | number)[], invocation?: string): string | null {
     const { vm, entry } = this
     if (!vm || !entry) return 'The plugin has stopped'
-    return this.enter(limitMs, () => {
-      const handles = args.map((arg) =>
-        typeof arg === 'string' ? vm.newString(arg) : vm.newNumber(arg),
-      )
-      try {
-        return vm.callFunction(entry, vm.undefined, ...handles)
-      } finally {
-        for (const handle of handles) handle.dispose()
-      }
-    })
+    return this.enter(
+      limitMs,
+      () => {
+        const handles = args.map((arg) =>
+          typeof arg === 'string' ? vm.newString(arg) : vm.newNumber(arg),
+        )
+        try {
+          return vm.callFunction(entry, vm.undefined, ...handles)
+        } finally {
+          for (const handle of handles) handle.dispose()
+        }
+      },
+      invocation,
+    )
   }
 
   /**
@@ -683,6 +701,7 @@ export class PluginEnvironment {
   private enter(
     limitMs: number,
     run: () => ReturnType<QuickJSContext['callFunction']>,
+    invocation?: string,
   ): string | null {
     const { runtime, vm } = this
     if (!runtime || !vm) return 'The plugin has stopped'
@@ -690,6 +709,8 @@ export class PluginEnvironment {
     this.interrupted = false
     this.lateLines = 0
     this.deadline = performance.now() + limitMs
+    const prevInvocation = this.activeInvocation
+    this.activeInvocation = invocation
     try {
       const result = run()
       if (result.error) failed = this.thrown(vm, result.error)
@@ -706,6 +727,7 @@ export class PluginEnvironment {
       this.outOfMemory = true
       failed = errorText(error)
     } finally {
+      this.activeInvocation = prevInvocation
       this.deadline = Infinity
     }
     if (this.overCallLimit) {
@@ -806,6 +828,7 @@ export class PluginEnvironment {
       return refusal(new PluginCallError('busy', 'Too many arguments wait for an answer'))
     }
     const json = args.read()
+    const invocation = this.activeInvocation
     this.hostCalls.count++
     this.hostCalls.chars += chars
     const answer = (ok: boolean, text: string): void => {
@@ -818,7 +841,11 @@ export class PluginEnvironment {
         this.hostCalls.count--
         this.hostCalls.chars -= chars
         if (this.disposed) return
-        const failed = this.dispatch(this.limits.callMs, ['result', id, ok && fits ? 1 : 0, passed])
+        const failed = this.dispatch(
+          this.limits.callMs,
+          ['result', id, ok && fits ? 1 : 0, passed],
+          invocation,
+        )
         if (failed !== null) {
           const context = logContext(failed)
           this.options.log('error', logLine(context), 'host', context)
@@ -826,7 +853,9 @@ export class PluginEnvironment {
       })
     }
     Promise.resolve()
-      .then(() => (this.disposed ? null : this.options.callHost(called, argumentsOf(json))))
+      .then(() =>
+        this.disposed ? null : this.options.callHost(called, argumentsOf(json), invocation),
+      )
       .then((value) => this.encode(value ?? null, maxChars))
       .then(
         (text) => answer(true, text),
