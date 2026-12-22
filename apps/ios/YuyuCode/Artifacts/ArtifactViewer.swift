@@ -54,9 +54,10 @@ final class ArtifactViewerModel {
   private var hostPublishes = false
   private(set) var sharing: SharingStatus?
 
-  /// Older hosts update an existing page in place, even when asked to publish to Cloudflare.
+  /// Older hosts update an existing page in place, even when asked to publish to Cloudflare. A company
+  /// server may keep pages from going public.
   var publishes: Bool {
-    guard hostPublishes else { return false }
+    guard hostPublishes, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
     guard !YuyuBrand.CLOUD_SHARING, let page = sharing?.page(id) else { return true }
     return page.target == .cloudflare
   }

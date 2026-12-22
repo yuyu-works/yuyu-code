@@ -6563,6 +6563,17 @@
           }
         }
       }
+    },
+    "That’s the fingerprint from this page. Use the one IT gave you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是这个页面上的指纹，要用 IT 给你的那串。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

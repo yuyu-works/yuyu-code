@@ -225,6 +225,8 @@ final class AppModel {
   @ObservationIgnored private(set) var deviceCache: DeviceCache
   @ObservationIgnored private(set) var draftStore: DraftStore
   @ObservationIgnored private var followAccountTask: Task<Void, Never>?
+  /// Waits for the server's or device management's rules to run out.
+  @ObservationIgnored private var policyExpiry: Task<Void, Never>?
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
   @ObservationIgnored private var lastNetwork: [String]?
@@ -281,7 +283,6 @@ final class AppModel {
   init(sample: Bool = false) {
     isSample = sample
     let services = CloudServices.current
-    let appVersion = AboutView.version.isEmpty ? "1.0.0" : AboutView.version
     let store =
       sample
       ? InstanceStore(
@@ -295,8 +296,7 @@ final class AppModel {
       ? store.activeInstance
       : ServerInstance.official(origin: services.account.absoluteString)
     let visibleInstances = teamEnabled ? store.instances : [active]
-    let managed = teamEnabled ? store.managedConfig : nil
-    let policy = InstancePolicy.evaluate(instance: active, appVersion: appVersion, managed: managed)
+    let policy = Self.policy(of: active, in: store)
     let scope = active.storageScope
     if !sample, active.isPrivate {
       try? scope.ensurePrivateDirectories()
@@ -306,7 +306,7 @@ final class AppModel {
     self.teamInstancesEnabled = teamEnabled
     self.activeInstance = active
     self.instances = visibleInstances
-    self.instancePolicy = policy
+    self.instancePolicy = policy()
     self.knownHosts = KnownHostStore(file: scope.knownHostsFile())
     self.ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     self.deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
@@ -317,7 +317,7 @@ final class AppModel {
       services: services,
       instance: active,
       policy: policy,
-      managedLockedSHA256: managed?.lockedCertificateSHA256,
+      managedLockedSHA256: teamEnabled ? store.managedConfig?.lockedCertificateSHA256 : nil,
       sample: sample)
     self.account = accountModel
     self.pairingLinks = PairingLinks(
@@ -341,6 +341,7 @@ final class AppModel {
     Task { await syncAppGroup() }
     NotificationsModel.shared.attach(self)
     applyInstancePolicy()
+    followPolicyExpiry()
     CrashReports.shared.start()
     MetricReports.shared.start()
     NotificationCenter.default.addObserver(
@@ -359,6 +360,49 @@ final class AppModel {
     }
   }
 
+  /// Reads the rules for a server as they are at each call, since one can run out and device management can
+  /// change them while the app runs. Device management has a say only where company servers are offered.
+  static func policy(of instance: ServerInstance, in store: InstanceStore) -> @Sendable () -> InstancePolicy {
+    let version = AboutView.version.isEmpty ? "1.0.0" : AboutView.version
+    return {
+      InstancePolicy.evaluate(
+        instance: instance, appVersion: version, managed: YuyuBrand.TEAM_INSTANCES ? store.managedConfig : nil)
+    }
+  }
+
+  /// Reads the rules of the server in use again: back in front, or once one of them has run out.
+  private func refreshInstancePolicy() {
+    guard teamInstancesEnabled, !isSample else { return }
+    if instanceStore.reloadManagedConfig() {
+      // Device management may have closed the server in use, or changed what its account runs with.
+      activateInstance(instanceStore.activeInstance)
+      return
+    }
+    followPolicyExpiry()
+    let before = instancePolicy
+    let now = Self.policy(of: activeInstance, in: instanceStore)()
+    guard now != before else { return }
+    instancePolicy = now
+    applyInstancePolicy()
+    if now.allowsOfficialRelay != before.allowsOfficialRelay {
+      allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
+    }
+  }
+
+  /// Applies the end of a policy the moment it comes, while the app stays open.
+  private func followPolicyExpiry() {
+    policyExpiry?.cancel()
+    policyExpiry = nil
+    guard teamInstancesEnabled, !isSample else { return }
+    let ends = [activeInstance.policyExpiresAt, instanceStore.managedConfig?.expiresAt].compactMap(\.self)
+    guard let next = ends.filter({ $0 > .now }).min() else { return }
+    policyExpiry = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 1))
+      guard !Task.isCancelled else { return }
+      self?.refreshInstancePolicy()
+    }
+  }
+
   /// Returns STUN servers only when the active instance policy allows official relay egress.
   private func currentStunServers() async -> [String] {
     guard instancePolicy.allowsOfficialRelay else { return [] }
@@ -373,6 +417,7 @@ final class AppModel {
     let policy = instancePolicy
     let activeInMain = phase == .main
     InstanceAvatarGate.shared.update(instance: activeInstance, policy: policy)
+    LinkConfirmation.shared.update(instance: activeInstance, policy: policy)
     SiteIcons.shared.paused = !activeInMain || !policy.allowsPublicSiteIcons
     MarketRemoteIconStore.shared.remoteFetchAllowed = activeInMain && policy.allowsPublicMarketplace
     NotificationsModel.shared.updatePolicy(allowsVendorPush: activeInMain && !localMode && policy.allowsVendorPush)
@@ -505,9 +550,7 @@ final class AppModel {
     MarketRemoteIconStore.shared.clearMemory()
     Task { await SiteIcons.shared.clear() }
 
-    let appVersion = AboutView.version.isEmpty ? "1.0.0" : AboutView.version
-    let nextPolicy = InstancePolicy.evaluate(
-      instance: next, appVersion: appVersion, managed: instanceStore.managedConfig)
+    let nextPolicy = Self.policy(of: next, in: instanceStore)
     let scope = next.storageScope
     if next.isPrivate {
       try? scope.ensurePrivateDirectories()
@@ -516,7 +559,8 @@ final class AppModel {
 
     activeInstance = next
     instances = instanceStore.instances
-    instancePolicy = nextPolicy
+    instancePolicy = nextPolicy()
+    followPolicyExpiry()
     knownHosts = KnownHostStore(file: scope.knownHostsFile())
     ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
@@ -981,7 +1025,11 @@ final class AppModel {
     guard !saved.isEmpty else { return MultiOwnRelayHosts() }
     let paired: Set<Data> =
       includePaired ? [] : Set(knownHosts.hosts.filter { !$0.wasRemoved }.map(\.publicKey))
-    return await Discovery.ownRelayHosts(links: saved.map(\.link), paired: paired)
+    let checkRelay = account.checkRelay
+    return await Discovery.ownRelayHosts(links: saved.map(\.link), paired: paired) { relay, url, key in
+      try checkRelay(url)
+      return try await Discovery.fetchEndpoint(relay, url, key)
+    }
   }
 
   /// Queries saved self-hosted discovery relays and returns the aggregated `OwnRelayHosts` summary.
@@ -1144,6 +1192,7 @@ final class AppModel {
   func setForeground(_ foreground: Bool) {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
+    if foreground { refreshInstancePolicy() }
     // While iOS still runs the app after it leaves, the hosts hear the background pace and their
     // pings are answered, so a quick switch keeps the connections.
     if foreground { endBackgroundTask() } else { holdBackgroundTask() }

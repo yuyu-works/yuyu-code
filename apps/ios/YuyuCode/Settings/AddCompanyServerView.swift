@@ -758,7 +758,9 @@ struct AddCompanyServerView: View {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
           switch result {
           case .verified(let cert, let discovery, let systemTrusted):
-            let keptPin = systemTrusted ? nil : previousPin
+            let keptPin = CertificateVerifier.certificateToKeep(
+              presented: cert, origin: origin, host: host, systemTrusted: systemTrusted, previousPin: previousPin,
+              managedLockedSHA256: app.instanceStore.managedConfig?.lockedCertificateSHA256)
             stage = .reviewServer(
               origin: origin,
               certificate: cert,

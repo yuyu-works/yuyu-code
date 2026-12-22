@@ -139,6 +139,15 @@ struct CertificateVerifyView: View {
       pastedFingerprintComparison: fingerprintComparison)
   }
 
+  /// Whether the fingerprint shown was compared with one from IT, now or when the server was added.
+  private var isChecked: Bool {
+    switch mode {
+    case .firstTrust, .changedPin: fingerprintComparison == .matched
+    case .rejected: false
+    case .inspect: true
+    }
+  }
+
   private var isInteractiveTrustFlow: Bool {
     switch mode {
     case .firstTrust, .changedPin: true
@@ -539,6 +548,14 @@ struct CertificateVerifyView: View {
           .font(Typography.facts)
           .foregroundStyle(Palette.danger)
           .fixedSize(horizontal: false, vertical: true)
+        } else if fingerprintComparison == .copiedFromPage {
+          Text(
+            "That’s the fingerprint from this page. Use the one IT gave you.",
+            tableName: "Yuyu"
+          )
+          .font(Typography.facts)
+          .foregroundStyle(Palette.warning)
+          .fixedSize(horizontal: false, vertical: true)
         } else if fingerprintComparison == .invalidFormat {
           Text(
             "Paste the full fingerprint from IT.",
@@ -647,10 +664,11 @@ struct CertificateVerifyView: View {
           Text("Full fingerprint (SHA-256)", tableName: "Yuyu")
             .font(Typography.facts)
             .foregroundStyle(Palette.ink3)
-          Text(verbatim: CertificateVerifier.formatFingerprintPhoneLines(hex).joined(separator: "\n"))
+          let fingerprint = Text(verbatim: CertificateVerifier.formatFingerprintPhoneLines(hex).joined(separator: "\n"))
             .font(Typography.mono(12.5, relativeTo: .caption))
             .foregroundStyle(Palette.ink2)
-            .textSelection(.enabled)
+          // Copied before it was checked, it could be pasted back as the one from IT.
+          if isChecked { fingerprint.textSelection(.enabled) } else { fingerprint }
         }
         .padding(.vertical, 2)
 
@@ -907,19 +925,8 @@ struct CertificateVerifyView: View {
   }
 
   private func copyDetails(issuer: String, notBefore: Date?, notAfter: Date?, hex: String) {
-    let validRange: String
-    if let notBefore, let notAfter {
-      validRange = "\(notBefore.ISO8601Format()) - \(notAfter.ISO8601Format())"
-    } else {
-      validRange = "unknown"
-    }
-    let text = """
-      Server: \(originString)
-      Issuer: \(issuer)
-      Valid: \(validRange)
-      SHA-256: \(CertificateVerifier.formatFingerprintLines(hex).joined(separator: " "))
-      """
-    UIPasteboard.general.string = text
+    UIPasteboard.general.string = CertificateVerifier.details(
+      origin: originString, issuer: issuer, notBefore: notBefore, notAfter: notAfter, sha256: hex, checked: isChecked)
     copiedDetails = true
     Task {
       try? await Task.sleep(for: .seconds(2))

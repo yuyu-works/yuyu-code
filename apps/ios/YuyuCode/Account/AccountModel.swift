@@ -27,8 +27,6 @@ final class AccountModel {
 
   /// The server instance this account belongs to (official hosted or self-hosted company server).
   let instance: ServerInstance
-  /// Effective client-side policy enforced for `instance`.
-  let policy: InstancePolicy
   /// Storage namespace isolating Keychain credentials and defaults to `instance`.
   let scope: InstanceStorageScope
 
@@ -82,8 +80,11 @@ final class AccountModel {
   /// The website's list of releases.
   var changelogURL: URL { core.page("/changelog/") }
 
-  /// How hosts are reached through the Kettu relay with this account's relay token.
+  /// How hosts are reached through the Kettu relay with this account's relay token, and through relays of
+  /// the user's or the company's own.
   let relayAccess: RemoteChannel.RelayAccess
+  /// Throws for a relay the server in use keeps this device from.
+  @ObservationIgnored let checkRelay: @Sendable (URL) throws -> Void
   nonisolated static let relayKey = "relayOn"
   nonisolated static let preferredRelayKey = "preferredRelay"
   /// Whether this iPhone uses the Kettu relay, kept on it; off, only its own network, VPN, or
@@ -123,29 +124,21 @@ final class AccountModel {
   @ObservationIgnored private var signing: Task<AccountStatus, Never>?
   @ObservationIgnored private var watching: Task<Void, Never>?
 
-  /// - Parameter sample: the example's account: signed out, and it reads, keeps and sends nothing.
+  /// - Parameters:
+  ///   - policy: the rules for `instance`, read whenever they matter, since they can change while the app runs.
+  ///   - sample: the example's account: signed out, and it reads, keeps and sends nothing.
   init(
-    services: CloudServices = .current,
-    instance: ServerInstance? = nil,
-    policy: InstancePolicy? = nil,
-    managedLockedSHA256: String? = nil,
-    sample: Bool = false
+    services: CloudServices, instance: ServerInstance, policy: @escaping @Sendable () -> InstancePolicy,
+    managedLockedSHA256: String?, sample: Bool = false
   ) {
     self.services = services
-    let resolvedInstance = instance ?? ServerInstance.official(origin: services.account.absoluteString)
-    let resolvedPolicy =
-      policy
-      ?? InstancePolicy.evaluate(
-        instance: resolvedInstance,
-        appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
-    let resolvedScope = resolvedInstance.storageScope
-    self.instance = resolvedInstance
-    self.policy = resolvedPolicy
-    self.scope = resolvedScope
+    self.instance = instance
+    let scope = instance.storageScope
+    self.scope = scope
 
     let allowLoopbackHTTP: Bool
     #if DEBUG
-      allowLoopbackHTTP = resolvedInstance.isOfficial && services.account.scheme?.lowercased() == "http"
+      allowLoopbackHTTP = instance.isOfficial && services.account.scheme?.lowercased() == "http"
     #else
       allowLoopbackHTTP = false
     #endif
@@ -153,49 +146,63 @@ final class AccountModel {
       sample
       ? SampleAccount.fetch
       : InstanceTransport.makeFetch(
-        for: resolvedInstance,
-        policy: { resolvedPolicy },
+        for: instance,
+        policy: policy,
         managedLockedSHA256: managedLockedSHA256,
         allowLoopbackHTTP: allowLoopbackHTTP)
     let accountService = AccountService(
-      base: resolvedInstance.originURL,
-      instance: resolvedInstance,
+      base: instance.originURL,
+      instance: instance,
       fetch: fetch)
-    let accountStore = sample ? SampleAccount.store() : AccountStore(scope: resolvedScope)
+    let accountStore = sample ? SampleAccount.store() : AccountStore(scope: scope)
     let core = YuyuAccount(
       service: accountService,
       store: accountStore,
-      client: Self.client(for: resolvedScope),
-      policy: { resolvedPolicy },
+      client: Self.client(for: scope),
+      policy: policy,
       language: { Self.language })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
-    if !sample, resolvedPolicy.allowsOfficialDomains, let profile = core.launchStatus.account?.profile,
+    let launchPolicy = policy()
+    if !sample, launchPolicy.allowsOfficialDomains, let profile = core.launchStatus.account?.profile,
       let url = profile.avatarURL, InstanceAvatarGate.shared.allows(url)
     {
       AvatarImageStore.shared.prefetch(accountId: profile.id, url: url)
     }
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let useOfficialRegions = !sample && resolvedPolicy.allowsOfficialRelay
+    let checkRelay: @Sendable (URL) throws -> Void = { url in
+      if case .blocked(let reason) = InstanceEgressGuard.evaluateAuxiliaryRequest(
+        url: url, kind: .ownRelay, instance: instance, policy: policy())
+      {
+        throw InstanceEgressBlockedError(reason: reason, url: url)
+      }
+    }
+    self.checkRelay = checkRelay
+    let useOfficialRegions = !sample && launchPolicy.allowsOfficialRelay
     let regions =
       useOfficialRegions
       ? RelayRegionService(
         main: services.relay, keys: services.regionKeys,
-        file: resolvedScope.relayRegionsFile(base: AppGroup.container ?? URL.applicationSupportDirectory),
+        file: scope.relayRegionsFile(base: AppGroup.container ?? URL.applicationSupportDirectory),
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
+        reachable: { relay in URL(string: relay.origin).map { (try? checkRelay($0)) != nil } ?? false },
         preference: initialPreference,
         officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core)
       : SampleAccount.regions(main: services.relay)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
-    let allowsOfficialRelay = resolvedPolicy.allowsOfficialRelay
     relayAccess = RemoteChannel.RelayAccess(
       main: services.relay, token: { await regions.token(refused: $0) }, regions: regions,
       allowed: {
-        allowsOfficialRelay && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
+        policy().allowsOfficialRelay
+          && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
+      },
+      open: { url, pin in
+        try checkRelay(url)
+        return URLSessionRelaySocket(url: url, pin: pin)
       })
     watching = Task { [weak self] in
       if let initialExpiry = await core.accessExpiresAt {
@@ -206,7 +213,7 @@ final class AccountModel {
           if self?.gallery != nil { continue }
         #endif
         guard let self else { return }
-        if self.policy.allowsOfficialDomains {
+        if policy().allowsOfficialDomains {
           Self.syncAvatarCache(from: self.status, to: status, sample: sample)
         }
         self.signedInId.set(status.account?.profile.id)
