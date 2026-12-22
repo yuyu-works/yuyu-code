@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Twelve built-in characters in a set (geometric monsters, which can wear an outfit, or plush
-/// blobs), monograms and uploaded photos.
+/// Twelve built-in characters in a set (geometric monsters or plush blobs), monograms and uploaded
+/// photos.
 struct BotAvatarPickerSheet: View {
   enum Mode: String, CaseIterable {
     case animal
@@ -126,7 +126,6 @@ struct BotAvatarPickerSheet: View {
           case .animal:
             setPicker
             animalGrid
-            outfitPicker
           case .monogram:
             monogramEditor
           case .photo:
@@ -192,8 +191,8 @@ struct BotAvatarPickerSheet: View {
   /// What Done saves draws in; an id only a newer app draws shows as a geometric monster.
   private var shown: BotAvatar { .preset(preset: preset, palette: palette, set: set, outfit: outfit) }
 
-  /// Plush blobs wear nothing, so trying them puts the outfit away, and back with the monsters it
-  /// goes on again.
+  /// No outfit is drawn any more, but Done keeps the stored one: plush blobs store none, so trying
+  /// them puts it away, and back with the monsters it is stored again.
   private func choose(_ next: BotAvatarSet) {
     if next == .blob {
       worn = outfit
@@ -230,46 +229,6 @@ struct BotAvatarPickerSheet: View {
       .pickerStyle(.segmented)
       .padding(.horizontal, 16)
     }
-  }
-
-  private var outfitPicker: some View {
-    VStack(spacing: 8) {
-      sectionTitle(BotAvatarOutfit.groupLabelKey)
-      if shown.drawnSet == .geo {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(BotAvatarOutfit.allCases, id: \.self) { item in
-              outfitChip(item, selected: item == shown.drawnOutfit)
-            }
-          }
-          .padding(.horizontal, 16)
-        }
-      } else {
-        Text(verbatim: lookLabel("bot.avatar.noOutfit"))
-          .font(Typography.scaled(12.5, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 20)
-      }
-    }
-  }
-
-  private func outfitChip(_ item: BotAvatarOutfit, selected: Bool) -> some View {
-    Button {
-      outfit = item.rawValue
-    } label: {
-      Text(verbatim: lookLabel(item.labelKey))
-        .font(Typography.scaled(13, selected ? .semibold : .regular, relativeTo: .footnote))
-        .foregroundStyle(selected ? Palette.primaryInk : Palette.ink2)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(selected ? Palette.controlTint : Palette.card, in: Capsule())
-        .overlay {
-          Capsule().strokeBorder(selected ? Palette.control : Palette.line, lineWidth: selected ? 1.5 : 0.5)
-        }
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private var animalGrid: some View {
