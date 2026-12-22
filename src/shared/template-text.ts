@@ -52,9 +52,11 @@ import {
 import type { Locale } from './locale'
 import extra from './message-templates.json'
 import {
+  marketFailureTemplates,
   templateRoots,
   type NoticeTemplateFields,
   type NotificationTemplates,
+  type TemplateKey,
 } from './message-templates'
 import { resetTimeText, windowParts } from './plan-limits'
 import type { PermissionOption } from './thread'
@@ -66,6 +68,7 @@ const ID_ROOTS = ['planWindow', 'planWindowInText', 'session.status', 'claude.mo
 
 // These leave out why, which the host's own words say, so a viewer keeps to those.
 const LOSSY = new Set(['bot_start_failed', 'git_status_failed'])
+const LOSSY_MARKET_CODES = new Set(['unexpected', 'invalid', 'failed'])
 
 /** A catalog's groups that hold these roots, so a root in a group of its own asks for it here. */
 type Groups<Root extends string> = Record<
@@ -233,6 +236,15 @@ export function codedText<T extends string | null | undefined>(
   locale: Locale,
 ): string | T {
   return templateText({ key: code, params }, locale) ?? text
+}
+
+/** The reason that stands for a Marketplace refusal, which names the service's code and no reason. */
+export function marketReason(code: unknown): TemplateKey | null {
+  return typeof code === 'string' &&
+    Object.hasOwn(marketFailureTemplates, code) &&
+    !LOSSY_MARKET_CODES.has(code)
+    ? marketFailureTemplates[code as keyof typeof marketFailureTemplates]
+    : null
 }
 
 /**
