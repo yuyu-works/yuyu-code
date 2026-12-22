@@ -533,7 +533,7 @@ export class DemoHostResponder {
         return this.providerPresets();
       case 'providers.discover':
         return [
-          { id: 'disc-deepseek', name: 'DeepSeek (from ~/.env)', category: 'builtin', baseUrl: 'https://api.deepseek.com', alreadyImported: false },
+          { id: 'disc-deepseek', agentId: 'claude-code', harnessId: 'claude-code', sourceFile: '~/.claude/settings.json', sourceFileName: 'settings.json', protocol: 'anthropic', baseUrl: 'https://api.deepseek.com/anthropic', hostLabel: 'api.deepseek.com', keyFound: true, keyLast4: '5D0E', model: 'deepseek-chat', matchedPresetId: 'deepseek', matchedPresetName: 'DeepSeek', matchedProviderId: null, matchedProviderName: null },
         ];
       case 'agentProviders.listAll':
         return this.agentProvidersMap();
@@ -569,9 +569,9 @@ export class DemoHostResponder {
           pending: false,
         };
       case 'providers.test':
-        return { ok: true, latencyMs: 142, modelCount: 4 };
+        return { outcome: 'ok', latencyMs: 142, message: null, httpStatus: 200, models: [] };
       case 'providers.refreshBalance':
-        return { amount: 42.8, remaining: 42.8, total: 100.0, used: 57.2, currency: 'USD', updatedAt: this.baseNow };
+        return { total: 42.8, limit: 100, currency: 'USD', fetchedAt: this.baseNow, error: null };
       case 'sshVault.get':
         return this.sshVaultSnapshot();
       case 'ssh.listLeases':
@@ -2690,56 +2690,53 @@ export class DemoHostResponder {
         id: 'prov-anthropic',
         name: 'Anthropic Direct',
         presetId: 'anthropic',
-        category: 'builtin',
-        enabled: true,
-        hasKey: true,
-        keyHint: 'sk-ant-•••94A2',
+        kind: 'preset',
+        isLocal: false,
+        key: { set: true, last4: '94A2' },
         endpoints: { anthropic: 'https://api.anthropic.com' },
-        balance: { amount: 42.8, remaining: 42.8, total: 100.0, used: 57.2, currency: 'USD', updatedAt: this.baseNow - 300000 },
+        balance: { total: 42.8, limit: 100, currency: 'USD', fetchedAt: this.baseNow - 300000, error: null },
         models: [
-          { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', enabled: true, contextWindow: 200000, maxOutput: 32000, pricing: { input: 15, output: 75, currency: 'USD' }, capabilities: { vision: true, reasoning: true, tools: true, caching: true } },
-          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', enabled: true, contextWindow: 200000, maxOutput: 16000, pricing: { input: 3, output: 15, currency: 'USD' }, capabilities: { vision: true, reasoning: true, tools: true, caching: true } },
+          { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', enabled: true, contextWindow: 200000, maxOutputTokens: 32000, price: { currency: 'USD', input: 15, output: 75 }, source: 'preset' },
+          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', enabled: true, contextWindow: 200000, maxOutputTokens: 16000, price: { currency: 'USD', input: 3, output: 15 }, source: 'preset' },
         ],
       },
       {
         id: 'prov-openai',
         name: 'OpenAI',
         presetId: 'openai',
-        category: 'builtin',
-        enabled: true,
-        hasKey: true,
-        keyHint: 'sk-proj-•••3C1F',
-        endpoints: { openaiChat: 'https://api.openai.com/v1', openaiResponses: 'https://api.openai.com/v1/responses' },
-        balance: { amount: 28.4, remaining: 28.4, total: 50.0, used: 21.6, currency: 'USD', updatedAt: this.baseNow - 600000 },
+        kind: 'preset',
+        isLocal: false,
+        key: { set: true, last4: '3C1F' },
+        endpoints: { chat: 'https://api.openai.com/v1', responses: 'https://api.openai.com/v1/responses' },
+        balance: { total: 28.4, limit: 50, currency: 'USD', fetchedAt: this.baseNow - 600000, error: null },
         models: [
-          { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', enabled: true, contextWindow: 256000, maxOutput: 32000, pricing: { input: 2.5, output: 10, currency: 'USD' }, capabilities: { vision: true, reasoning: true, tools: true, caching: true } },
+          { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', enabled: true, contextWindow: 256000, maxOutputTokens: 32000, price: { currency: 'USD', input: 2.5, output: 10 }, source: 'preset' },
         ],
       },
       {
         id: 'prov-openrouter',
         name: 'OpenRouter Gateway',
         presetId: 'openrouter',
-        category: 'aggregator',
-        enabled: true,
-        hasKey: true,
-        keyHint: 'sk-or-•••7E8B',
-        endpoints: { openaiChat: 'https://openrouter.ai/api/v1' },
-        balance: { amount: 18.9, remaining: 18.9, currency: 'USD', updatedAt: this.baseNow - 900000 },
+        kind: 'preset',
+        isLocal: false,
+        key: { set: true, last4: '7E8B' },
+        endpoints: { chat: 'https://openrouter.ai/api/v1' },
+        balance: { total: 18.9, currency: 'USD', fetchedAt: this.baseNow - 900000, error: null },
         models: [
-          { id: 'google/gemini-3-pro', name: 'Gemini 3 Pro', enabled: true, contextWindow: 1000000, pricing: { input: 1.25, output: 5, currency: 'USD' }, capabilities: { vision: true, reasoning: true, tools: true } },
-          { id: 'deepseek/deepseek-r2', name: 'DeepSeek R2', enabled: true, contextWindow: 128000, pricing: { input: 0.55, output: 2.19, currency: 'USD' }, capabilities: { reasoning: true, tools: true } },
+          { id: 'google/gemini-3-pro', name: 'Gemini 3 Pro', enabled: true, contextWindow: 1000000, price: { currency: 'USD', input: 1.25, output: 5 }, source: 'preset' },
+          { id: 'deepseek/deepseek-r2', name: 'DeepSeek R2', enabled: true, contextWindow: 128000, price: { currency: 'USD', input: 0.55, output: 2.19 }, source: 'preset' },
         ],
       },
       {
         id: 'prov-ollama',
         name: 'Local Ollama (M4 Max)',
         presetId: 'ollama',
-        category: 'local',
-        enabled: true,
-        hasKey: false,
-        endpoints: { openaiChat: 'http://127.0.0.1:11434/v1' },
+        kind: 'local',
+        isLocal: true,
+        key: { set: false, last4: null },
+        endpoints: { chat: 'http://127.0.0.1:11434/v1' },
         models: [
-          { id: 'qwen3-coder:32b', name: 'Qwen3 Coder 32B', enabled: true, contextWindow: 128000, capabilities: { tools: true } },
+          { id: 'qwen3-coder:32b', name: 'Qwen3 Coder 32B', enabled: true, contextWindow: 128000, price: null, source: 'synced' },
         ],
       },
     ];
@@ -2747,10 +2744,10 @@ export class DemoHostResponder {
 
   private providerPresets(): JsonObj[] {
     return [
-      { id: 'anthropic', name: 'Anthropic', category: 'builtin', endpoints: { anthropic: 'https://api.anthropic.com' } },
-      { id: 'openai', name: 'OpenAI', category: 'builtin', endpoints: { openaiChat: 'https://api.openai.com/v1' } },
-      { id: 'openrouter', name: 'OpenRouter', category: 'aggregator', endpoints: { openaiChat: 'https://openrouter.ai/api/v1' } },
-      { id: 'ollama', name: 'Ollama', category: 'local', endpoints: { openaiChat: 'http://127.0.0.1:11434/v1' } },
+      { id: 'anthropic', name: 'Anthropic', category: 'official', endpoints: { anthropic: 'https://api.anthropic.com' }, models: [] },
+      { id: 'openai', name: 'OpenAI', category: 'official', endpoints: { chat: 'https://api.openai.com/v1' }, models: [] },
+      { id: 'openrouter', name: 'OpenRouter', category: 'aggregator', endpoints: { chat: 'https://openrouter.ai/api/v1' }, models: [] },
+      { id: 'ollama', name: 'Ollama', category: 'local', endpoints: { chat: 'http://127.0.0.1:11434/v1' }, models: [] },
     ];
   }
 
