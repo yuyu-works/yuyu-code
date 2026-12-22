@@ -472,6 +472,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:artifact-list-request':
         withHost((h) => h.artifactList(message.requestId))
         break
+      case 'host:bot-file-request':
+        withHost((h) => void h.botFile(message.requestId, message.botId, message.path))
+        break
       case 'host:artifact-import-request':
         withHost((h) => h.artifactImport(message.requestId, message.path, message.project))
         break

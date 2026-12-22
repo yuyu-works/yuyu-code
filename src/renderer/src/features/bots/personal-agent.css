@@ -435,6 +435,15 @@
   background: var(--bg-hover);
 }
 
+/* A file that can be dragged into another app. */
+.kpa-deliv-row[draggable='true'] {
+  cursor: grab;
+}
+
+.kpa-deliv-row[draggable='true']:active {
+  cursor: grabbing;
+}
+
 .kpa-deliv-row__ic {
   display: grid;
   flex: none;

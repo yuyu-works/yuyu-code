@@ -184,6 +184,7 @@ import { configurePageRecovery } from './page-recovery'
 import { hasPageRecoveryFlag } from '@shared/page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
+import { ResultFiles } from './result-files'
 import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
@@ -2955,6 +2956,10 @@ async function start(): Promise<void> {
         : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
     },
   })
+  const resultFiles = new ResultFiles({
+    artifact: (id, version) => artifacts.sendable(id, version),
+    botFile: (botId, path) => agentHost.botFile(botId, path),
+  })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
@@ -3654,6 +3659,7 @@ async function start(): Promise<void> {
       sender.once('destroyed', () => port1.close())
     },
     artifacts,
+    resultFiles,
     genUiFrames,
     browserViews,
     externalBrowser,

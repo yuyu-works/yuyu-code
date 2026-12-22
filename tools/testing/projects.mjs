@@ -130,6 +130,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/page-recovery.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
+  'src/main/result-files.test.ts',
   'src/main/sharing/index.test.ts',
   'src/main/sync/multi-relay-sync.test.ts',
   'src/main/system-model.test.ts',
