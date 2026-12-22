@@ -3,7 +3,11 @@ import { useShallow } from 'zustand/react/shallow'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { botChats, type BotView } from '@shared/bots'
 import { collectGlobalSidebarBots, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
-import { sortWithPersonalFirst, usePersonalBotId } from '@renderer/features/bots/personal-agent'
+import {
+  sortWithPersonalFirst,
+  usePersonalBotId,
+  usePersonalBotIds,
+} from '@renderer/features/bots/personal-agent'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { activeBotSessionsByBotId, useSessionsStore } from '@renderer/stores/sessions'
@@ -29,7 +33,8 @@ export function useHostBots(hostId: string | null, away = false): BotView[] {
   }, [byId, homes, hostId, remoteBotBackups, away, order, personalBotId])
 }
 
-/** Returns merged, deduplicated Bots across `hosts` in cross-host global order. */
+/** Returns merged, deduplicated Bots across `hosts` in cross-host global order, with any configured
+ * Personal Agents pinned to the first rows. */
 export function useGlobalBots(
   hosts: readonly (string | null)[],
   away: readonly string[],
@@ -39,20 +44,21 @@ export function useGlobalBots(
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const globalOrder = useViewStore((s) => s.globalBotOrder)
   const hostBotOrders = useViewStore((s) => s.botOrder)
-  return useMemo(
-    () =>
-      collectGlobalSidebarBots({
-        hosts,
-        away,
-        byId,
-        homes,
-        remoteBotBackups,
-        globalOrder,
-        hostBotOrders,
-        thisComputerKey: THIS_COMPUTER,
-      }),
-    [hosts, away, byId, homes, remoteBotBackups, globalOrder, hostBotOrders],
-  )
+  const personalBotIds = usePersonalBotIds(hosts)
+  return useMemo(() => {
+    const entries = collectGlobalSidebarBots({
+      hosts,
+      away,
+      byId,
+      homes,
+      remoteBotBackups,
+      globalOrder,
+      hostBotOrders,
+      thisComputerKey: THIS_COMPUTER,
+    })
+    const pinned = ({ bot }: GlobalSidebarBotEntry) => personalBotIds.includes(bot.id)
+    return [...entries.filter(pinned), ...entries.filter((entry) => !pinned(entry))]
+  }, [hosts, away, byId, homes, remoteBotBackups, globalOrder, hostBotOrders, personalBotIds])
 }
 
 /** Subscribes to the live running session count across all online shown hosts' Bots. */
