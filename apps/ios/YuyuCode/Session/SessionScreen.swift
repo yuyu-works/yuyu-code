@@ -2867,15 +2867,8 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
       .overlay(alignment: .bottom) {
         Group {
           if farFromEnd {
-            Group {
-              if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
-                WaitingBelowChip(agentName: model.agentName) { jump() }
-              } else if !suppressFloatingJumpButton {
-                JumpButton(state: jumpState) { jump() }
-              }
-            }
-            .padding(.bottom, 12)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+            jumpControl
+              .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
           }
         }
         // The animation covers the floating button alone, not the whole thread's list.
@@ -2932,6 +2925,22 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
           backOnline = false
         }
       }
+  }
+
+  /// Goes back to the latest entry. Left out where large text or the keyboard leaves the thread less
+  /// height than it takes, as it would reach up under the title.
+  private var jumpControl: some View {
+    ViewThatFits(in: .vertical) {
+      Group {
+        if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
+          WaitingBelowChip(agentName: model.agentName) { jump() }
+        } else if !suppressFloatingJumpButton {
+          JumpButton(state: jumpState) { jump() }
+        }
+      }
+      .padding(.bottom, JumpButton.gap)
+      Color.clear.frame(width: 0, height: 0)
+    }
   }
 
   /// 统一悬浮在对话列表安全区顶部的胶囊栈（重连、页内查找、工作流面包屑、计划条与历史加载），

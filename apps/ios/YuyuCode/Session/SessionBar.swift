@@ -371,12 +371,9 @@ struct SessionBackButton: View {
     count > 99 ? "99+" : count.formatted()
   }
 
-  /// 按位数微调右上角水平偏移（已计入 2pt 切口外环尺寸），避免压住返回箭头。
-  private var badgeOffsetX: CGFloat {
-    if count > 99 { return 12 }
-    if count >= 10 { return 9 }
-    return 6
-  }
+  /// Where the count starts, its ring included: clear of the arrow at the arrow's largest. Larger
+  /// text widens it towards the title, never back over the arrow.
+  private var badgeStart: CGFloat { count < 10 ? 27 : 23.5 }
 
   var body: some View {
     GlassButton(action: action) {
@@ -385,19 +382,20 @@ struct SessionBackButton: View {
         .offset(x: -1)
         .frame(width: 44, height: 44)
     }
-    .overlay(alignment: .topTrailing) {
+    .overlay(alignment: .topLeading) {
       if count > 0 {
         Text(verbatim: badgeText)
-          .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
+          // As large as fits between the arrow and the title, where 99+ has no room to grow.
+          .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, largest: count > 99 ? 1 : 1.2))
           .monospacedDigit()
           .foregroundStyle(.white)
-          .padding(.horizontal, 5.5)
+          .padding(.horizontal, count > 99 ? 3.5 : 5.5)
           .frame(minWidth: 19, minHeight: 19)
           .background(Palette.attDot, in: Capsule())
           .padding(2)
           .background(Palette.app, in: Capsule())
           .shadow(color: Palette.attDot.opacity(0.24), radius: 2, y: 1)
-          .offset(x: badgeOffsetX, y: -4)
+          .offset(x: badgeStart, y: -4)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       }
