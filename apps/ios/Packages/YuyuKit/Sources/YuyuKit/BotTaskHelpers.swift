@@ -108,6 +108,62 @@ public struct BotTaskSections: Equatable, Sendable {
   }
 }
 
+/// The jobs a Bot handed to others by where each one stands, for the Tasks view to list after its own.
+/// The same groups as the desktop's `handoffTaskRows`.
+public struct BotHandoffSections: Equatable, Sendable {
+  public struct Row: Hashable, Sendable, Identifiable {
+    public var handoff: BotHandoffView
+    public var state: PersonalAgentHelpers.HandoffState
+
+    public var id: String { handoff.id }
+
+    public init(handoff: BotHandoffView, state: PersonalAgentHelpers.HandoffState) {
+      self.handoff = handoff
+      self.state = state
+    }
+  }
+
+  public var needsYou: [Row] = []
+  public var running: [Row] = []
+  public var queued: [Row] = []
+  public var waitingHost: [Row] = []
+  public var todayDone: [Row] = []
+
+  public init() {}
+
+  /// Give all of the computer's `requests`: those of the Bots doing the jobs say where each one stands.
+  /// A job handed to `bot` itself is its own work, and one reassigned since is listed where it went.
+  public static func build(
+    for bot: BotView,
+    requests: [BotRequest],
+    now: Date = Date(),
+    calendar: Calendar = .current
+  ) -> BotHandoffSections {
+    let startOfTodayMs = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
+
+    var sections = BotHandoffSections()
+    for handoff in bot.handoffs ?? [] where handoff.toBotId != bot.id && handoff.reassignedTo == nil {
+      let row = Row(
+        handoff: handoff,
+        state: PersonalAgentHelpers.handoffState(handoffId: handoff.id, status: handoff.status, requests: requests))
+      switch handoff.status {
+      case .running:
+        switch row.state.status {
+        case .waitingUser: sections.needsYou.append(row)
+        case .waitingHost: sections.waitingHost.append(row)
+        case .queued: sections.queued.append(row)
+        default: sections.running.append(row)
+        }
+      case .completed:
+        if (handoff.endedAt ?? 0) >= startOfTodayMs { sections.todayDone.append(row) }
+      case .failed:
+        break
+      }
+    }
+    return sections
+  }
+}
+
 /// One grouped day section for the Last 7 days screen.
 public struct BotDoneDaySection: Equatable, Sendable, Identifiable {
   public var id: Double { dayStartMs }

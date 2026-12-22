@@ -18,6 +18,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
+import { closeUpProductName } from '@shared/yuyu/brand-text'
 import { useTeamText } from './team-i18n'
 import {
   fingerprintsMatch,
@@ -35,11 +36,32 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { Head, Notice, SettingsStyles } from '@renderer/features/routines/kit'
-import { Pill, Skel } from '@renderer/features/settings/controls'
-import { RowFrame, RowText, Thing } from '@renderer/features/settings/rows'
+import {
+  ControlError,
+  Pill,
+  SetInput,
+  SettingSelect,
+  Skel,
+} from '@renderer/features/settings/controls'
+import { GroupNote, RowFrame, RowText, Thing } from '@renderer/features/settings/rows'
 import './team-pages.css'
 
-export { Button, Head, Icon, Notice, Pill, RowFrame, RowText, SettingsStyles, Skel, Thing }
+export {
+  Button,
+  ControlError,
+  GroupNote,
+  Head,
+  Icon,
+  Notice,
+  Pill,
+  RowFrame,
+  RowText,
+  SetInput,
+  SettingSelect,
+  SettingsStyles,
+  Skel,
+  Thing,
+}
 
 export function TeamIcon({ icon, size = 14 }: { icon: IconSvgElement; size?: number }) {
   return <Icon icon={icon} size={size} />
@@ -102,7 +124,8 @@ export function TeamPageLayout({
             {actions && <span className="k-routine__acts">{actions}</span>}
           </header>
           <div className="k-routine__body ui-ss kettu-settings">
-            {notice}
+            {/* As wide as what it stands over. */}
+            {aside || wide || !notice ? notice : <div className="yy-team-narrow">{notice}</div>}
             {aside ? (
               <div className="k-routine__grid">
                 <div className="k-routine__form">{children}</div>
@@ -139,6 +162,21 @@ export function TeamLine({
   children?: ReactNode
 }) {
   return <RowFrame text={<RowText name={title} description={note} />}>{children}</RowFrame>
+}
+
+/** A row in small gray type: nothing to list yet, or a hint beside its button. */
+export function TeamQuiet({ text, children }: { text: ReactNode; children?: ReactNode }) {
+  return (
+    <RowFrame
+      text={
+        <span className="ui-sg-label">
+          <small>{text}</small>
+        </span>
+      }
+    >
+      {children}
+    </RowFrame>
+  )
 }
 
 export function TeamItem({
@@ -344,9 +382,19 @@ export function ItFingerprintField({
 export function TeamFace({ name, size = 22 }: { name: string; size?: number }) {
   return (
     <span className="ui-as-user__initials yy-team-face" style={{ width: size, height: size }}>
-      {(name.trim() || '?').slice(0, 1).toUpperCase()}
+      {[...(name.trim() || '?')][0]!.toUpperCase()}
     </span>
   )
+}
+
+/** Small facts in a row, with a dot between those that are there. */
+export function TeamFacts({ items }: { items: ReactNode[] }) {
+  return items.filter(Boolean).map((item, idx) => (
+    <span key={idx}>
+      {idx > 0 && ' · '}
+      {item}
+    </span>
+  ))
 }
 
 export function TeamMono({ children }: { children: ReactNode }) {
@@ -475,8 +523,35 @@ export function ServerAsideCards({
   )
 }
 
+/** Why something stopped, with what to do next. */
+export function StopCard({
+  tone,
+  title,
+  body,
+  children,
+}: {
+  tone: 'warn' | 'bad'
+  title: string
+  body: string
+  children?: ReactNode
+}) {
+  return (
+    <TeamCard>
+      <div className="yy-team-status-hero">
+        <div className="yy-team-status-hero__head" data-tone={tone}>
+          <TeamIcon icon={Alert02Icon} size={18} />
+          <h1>{title}</h1>
+        </div>
+        <p className="yy-team-status-hero__body">{body}</p>
+        {children && <div className="yy-team-buttons">{children}</div>}
+      </div>
+    </TeamCard>
+  )
+}
+
 /** Browser sign-in waiting view (Section 4): uses TurnDots, no primary CTA, 60s trouble helper. */
 export function BrowserSignInCard({
+  official = false,
   loginHost,
   certificate,
   signInUrl,
@@ -485,6 +560,8 @@ export function BrowserSignInCard({
   onOpenAgain,
   onCancel,
 }: {
+  /** For the user's own account rather than a company's. */
+  official?: boolean
   loginHost: string
   /** How this computer trusts the server. A browser may warn unless the system trusts it too. */
   certificate?: CertificateTrustRecord | null
@@ -557,10 +634,14 @@ export function BrowserSignInCard({
       <div className="yy-team-status-hero">
         <div className="yy-team-status-hero__head">
           <TurnDots phase="working" className="text-(--accent)" />
-          <h1>{t('teamInstances.browserSignIn.title')}</h1>
+          <h1>
+            {official
+              ? t('teamInstances.account.signingIn')
+              : t('teamInstances.browserSignIn.title')}
+          </h1>
         </div>
         <p className="yy-team-status-hero__body">
-          {t('teamInstances.browserSignIn.body', { login: loginHost })}
+          {closeUpProductName(t('teamInstances.browserSignIn.body', { login: loginHost }))}
         </p>
         <div className="yy-team-buttons">
           <Button
@@ -575,7 +656,7 @@ export function BrowserSignInCard({
             {t('teamInstances.common.cancel')}
           </Button>
         </div>
-        {showTrouble && (
+        {showTrouble && !official && (
           <details className="yy-team-details yy-team-details--inline">
             <summary>{t('teamInstances.browserSignIn.troubleSummary')}</summary>
             {certificate && certificate.trustedBy !== 'system' && (

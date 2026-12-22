@@ -1506,7 +1506,8 @@ fun YuyuToastBar(
                     text = toast.message,
                     style = YuyuType.buttonSmall,
                     color = colors.toastInk,
-                    maxLines = 2,
+                    // Two lines cut off which computer has not answered when the text is large.
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1514,7 +1515,7 @@ fun YuyuToastBar(
                 Text(
                     text = toast.actionLabel,
                     style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.control,
+                    color = colors.toastInk,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .clickable {

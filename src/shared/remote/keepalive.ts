@@ -32,6 +32,11 @@ export interface KeepaliveTimings {
   waitingEarlyCompareMs?: number
   /** How often a side pings while something long comes in, BEAT_MS unless a test shortens it. */
   beatMs?: number
+  /**
+   * Whether the side pings every `quietMs` whatever it hears, as a device does whose pings time the
+   * path: a host that keeps sending would otherwise hide that the path got slow.
+   */
+  steady?: boolean
 }
 
 /** Direct / SSH waiting-for-request-answer keepalive: 2s quiet -> ping -> 3s answer (5s drop). */
@@ -52,6 +57,7 @@ export const DEVICE_KEEPALIVE: KeepaliveTimings = {
   answerMs: 5_000,
   waitingQuietMs: DIRECT_WAITING_QUIET_MS,
   waitingAnswerMs: DIRECT_WAITING_ANSWER_MS,
+  steady: true,
 }
 
 export const DEVICE_RELAY_KEEPALIVE: KeepaliveTimings = {
@@ -60,6 +66,7 @@ export const DEVICE_RELAY_KEEPALIVE: KeepaliveTimings = {
   waitingQuietMs: RELAY_WAITING_QUIET_MS,
   waitingAnswerMs: RELAY_WAITING_ANSWER_MS,
   waitingEarlyCompareMs: RELAY_WAITING_EARLY_COMPARE_MS,
+  steady: true,
 }
 
 export const HOST_KEEPALIVE: KeepaliveTimings = { quietMs: 15_000, answerMs: 5_000 }
@@ -121,6 +128,8 @@ export interface KeepaliveOptions extends KeepaliveTimings {
  */
 export class Keepalive {
   private heardAt: number
+  /** When something first came after the last ping, as its answer does, or null until then. */
+  private answeredAt: number | null
   private pingedAt: number | null = null
   private pingAnswerMs = 0
   private pingEarlyCompareMs: number | null = null
@@ -134,6 +143,7 @@ export class Keepalive {
 
   constructor(private readonly options: KeepaliveOptions) {
     this.heardAt = this.now()
+    this.answeredAt = this.heardAt
     this.schedule(options.quietMs)
   }
 
@@ -145,6 +155,7 @@ export class Keepalive {
   /** Something came from the other side. */
   heard(): void {
     this.heardAt = this.now()
+    this.answeredAt ??= this.heardAt
   }
 
   /**
@@ -176,10 +187,9 @@ export class Keepalive {
     const now = this.now()
     this.waitingSince = now
     if (this.stopped || this.pingedAt !== null) return
-    const nextAt = this.nextPingAt()
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    this.schedule(nextAt - now)
+    this.schedule(Math.min(this.nextPingAt(), this.nextSteadyAt()) - now)
   }
 
   /**
@@ -216,6 +226,12 @@ export class Keepalive {
     return Math.min(idleAt, base + this.options.waitingQuietMs)
   }
 
+  /** When a ping goes whatever was heard; never while something long comes in, which beats. */
+  private nextSteadyAt(): number {
+    if (!this.options.steady || this.beat || this.answeredAt === null) return Infinity
+    return this.answeredAt + this.options.quietMs
+  }
+
   private sendPing(now: number): void {
     const answerMs =
       this.waiting && this.options.waitingAnswerMs !== undefined
@@ -230,6 +246,7 @@ export class Keepalive {
         ? this.options.waitingEarlyCompareMs
         : null
     this.pingedAt = now
+    this.answeredAt = null
     this.pingAnswerMs = answerMs
     this.pingEarlyCompareMs = earlyMs
     this.earlyCompared = false
@@ -271,8 +288,12 @@ export class Keepalive {
         return this.schedule(nextDue - now)
       }
     }
-    const nextAt = this.nextPingAt()
-    if (now < nextAt) return this.schedule(nextAt - now)
-    this.sendPing(now)
+    if (now >= this.nextPingAt()) return this.sendPing(now)
+    if (now >= this.nextSteadyAt()) {
+      // Nothing is due by it: the connection is given up only for a ping after a quiet spell.
+      this.answeredAt = null
+      this.options.ping()
+    }
+    this.schedule(Math.min(this.nextPingAt(), this.nextSteadyAt()) - now)
   }
 }

@@ -1439,7 +1439,7 @@ class AccountPairing(
                 .take(Relay.MAX_REGIONS)
             HostRelay(id = host.relayId, urls = fallbackUrls)
         }
-        val known = KnownHost(
+        val incoming = KnownHost(
             name = welcome.name,
             publicKey = host.publicKey,
             addresses = welcome.addresses,
@@ -1450,6 +1450,16 @@ class AccountPairing(
             lastRelay = origin,
             accountId = if (own != null) null else accountId,
         )
+        val existing = store?.find(incoming.id)
+        val known = if (existing != null) {
+            incoming.preservingLocalStateFrom(
+                existing = existing,
+                preserveExistingOwnRelays = welcome.relay == null,
+                mainOrigin = main,
+            )
+        } else {
+            incoming
+        }
         try {
             store?.save(known)
         } catch (_: Throwable) {

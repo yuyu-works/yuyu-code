@@ -421,7 +421,7 @@ const ZH: TerminalDevicesCopy = {
   computerActionsPaused: '在你交还前，{agent} 的操作已暂停。',
   computerLastUsed: '上次使用：{app}',
   computerToggleOnHost: '{host} 上的电脑操作',
-  computerOwnerFootnote: '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统辅助功能权限仍需在电脑端授予。',
+  computerOwnerFootnote: '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统权限仍需在电脑端授予。',
   typeIntoWindow: '输入文字到 {app}…',
   liveControlNeedsNewer: '此实时控制功能需要更新 {host} 上的鱼鱼 Code。',
 };

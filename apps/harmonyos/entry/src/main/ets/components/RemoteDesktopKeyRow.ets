@@ -5,12 +5,13 @@ import { DESKTOP_KEY_ROW, desktopKeyStep, desktopTextScale } from '../state/Remo
 import {
   toolbarCommit, toolbarIsMac, toolbarKey, toolbarModifier, toolbarText,
 } from '../state/RemoteDesktopToolbarInput';
+import { DesktopTyping } from '../state/RemoteDesktopTyping';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import { YuyuIcon } from './YuyuIcon';
 
-const FIELD: string = 'remote-desktop-ime';
+const FIELD: string = 'remote-desktop-ime-';
 const HIDE_WIDTH: number = 58;
 const KEY_SPACE: number = 6;
 
@@ -29,12 +30,14 @@ export struct RemoteDesktopKeyRow {
   @Link @Watch('refreshModifiers') stickyRevision: number;
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onClose: () => void = () => {};
-  @State private typed: string = '';
+  @State private typed: string[] = ['', ''];
+  @State private word: string = '';
   @State private active: RemoteDesktopModifier[] = [];
   @State private locked: RemoteDesktopModifier[] = [];
   private editing: boolean = false;
   private longPressed: boolean = false;
   private repeat: DesktopKeyRepeat = new DesktopKeyRepeat();
+  private typing: DesktopTyping = new DesktopTyping();
 
   aboutToAppear(): void {
     this.refreshModifiers();
@@ -64,8 +67,37 @@ export struct RemoteDesktopKeyRow {
     if (this.canControl && text.length > 0) this.send(toolbarCommit(text, false, this.sticky));
   }
 
+  private focus(): void {
+    this.getUIContext().getFocusController().requestFocus(FIELD + this.typing.field);
+  }
+
+  private read(field: number, text: string, word: string): void {
+    if (text.length > 0) {
+      // Only a change of state empties the field.
+      this.typed[field] = text;
+      this.typed[field] = '';
+    }
+    this.commit(this.typing.read(field, text, word));
+    this.word = this.typing.word;
+  }
+
+  // Whether the key went to a word that is still being put together.
+  private endWord(code: string): boolean {
+    const text = this.typing.end(code);
+    if (text === undefined) return false;
+    this.word = '';
+    this.focus();
+    this.commit(text);
+    return true;
+  }
+
+  private press(code: string): void {
+    if (!this.endWord(code)) this.sendKey(code);
+  }
+
   private hold(code: string): void {
     this.longPressed = true;
+    if (this.endWord(code)) return;
     if (!desktopKeyRepeats(code)) {
       this.sendKey(code);
       return;
@@ -138,7 +170,7 @@ export struct RemoteDesktopKeyRow {
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.55) } })
     .accessibilityGroup(true).accessibilityText(name)
     .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) this.longPressed = false; })
-    .onClick((): void => { if (!this.longPressed) this.sendKey(code); })
+    .onClick((): void => { if (!this.longPressed) this.press(code); })
     .gesture(
       LongPressGesture({ fingers: 1, repeat: false, duration: 400 })
         .onAction((): void => this.hold(code))
@@ -154,20 +186,20 @@ export struct RemoteDesktopKeyRow {
 
   // Keeps nothing: every key and every committed word is sent and dropped.
   @Builder
-  private Field() {
-    TextInput({ text: $$this.typed })
-      .id(FIELD).width(1).height(1).padding(0).opacity(0).accessibilityLevel('no')
-      .enterKeyType(EnterKeyType.Send).enablePreviewText(false)
-      .onAppear((): void => { this.getUIContext().getFocusController().requestFocus(FIELD); })
+  private Field(field: number) {
+    TextInput({ text: this.typed[field] })
+      .id(FIELD + field).width(1).height(1).padding(0).opacity(0).accessibilityLevel('no')
+      .enterKeyType(EnterKeyType.Send)
+      .onAppear((): void => { if (field === this.typing.field) this.focus(); })
       .onWillInsert((value: InsertValue): boolean => {
+        // A mark that ends a word goes in behind it, since the word itself is heard of only afterwards.
+        if (this.typing.word.length > 0) return true;
         this.commit(value.insertValue);
         return false;
       })
-      // An external keyboard types without asking first.
-      .onChange((text: string): void => {
-        if (text.length === 0) return;
-        this.typed = '';
-        this.commit(text);
+      // An external keyboard types without asking first, and so does one that told of the word before.
+      .onChange((text: string, word?: PreviewText): void => {
+        this.read(field, text, word === undefined ? '' : word.value);
       })
       .onSubmit((_key: EnterKeyType, event: SubmitEvent): void => {
         event.keepEditableState();
@@ -188,15 +220,28 @@ export struct RemoteDesktopKeyRow {
         if (this.canControl) this.send(toolbarText(text));
       })
       .onEditChange((editing: boolean): void => {
-        if (!editing && this.editing) this.onClose();
+        if (field !== this.typing.field) return;
+        if (!editing && this.editing) {
+          this.typing.leave();
+          this.onClose();
+        }
         this.editing = editing;
       });
   }
 
   build() {
     Column() {
+      if (this.word.length > 0) {
+        Text(this.word).fontSize(17).maxFontScale(1.3).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.START)
+          .constraintSize({ maxWidth: this.wide - 2 * this.side - 16 })
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 }).borderRadius(12).backgroundColor(this.palette.raised)
+          .border({ width: 0.75, color: this.palette.lineStrong }).hitTestBehavior(HitTestMode.None)
+          .position({ x: this.side + 8, y: -8 }).markAnchor({ y: '100%' });
+      }
       Row() {
-        this.Field();
+        this.Field(0);
+        this.Field(1);
         Scroll() {
           Row() {
             ForEach(this.modifiers(), (mod: RemoteDesktopModifier) => {

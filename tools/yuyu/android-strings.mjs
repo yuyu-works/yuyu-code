@@ -23,7 +23,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { brand } from './ios-strings.mjs'
+import { brand, MAC_CONTROL, MAC_PERMISSION_TEXT, MAC_SCREEN } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
 
@@ -107,7 +107,7 @@ const FORMATTER = [
     }
 
     /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
-    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{sc=Han}) +(?=\\p{sc=Han})""")
 `,
   ],
 ]
@@ -122,6 +122,19 @@ function closeHanGaps(text) {
 }
 
 const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
+
+// Android's own keys about the permissions a Mac asks for, beside those it shares with iOS.
+const ANDROID_MAC_PERMISSION_TEXT = [
+  ['Mac control permission', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['Mac screen permission', MAC_SCREEN.en, MAC_SCREEN.zh],
+  ['Accessibility permission', MAC_CONTROL.en, MAC_CONTROL.zh],
+  ['Screen recording permission', MAC_SCREEN.en, MAC_SCREEN.zh],
+  [
+    'Screen Recording or Accessibility permission was revoked on the computer.',
+    'Permission to record the screen or control the computer was revoked.',
+    '电脑上的录屏或控制电脑权限已被撤销。',
+  ],
+]
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
 function brandTable(source) {
@@ -361,6 +374,11 @@ function brandTable(source) {
       '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
     ],
     ['with a code', '需访问密码'],
+    ['Edit access code', '修改访问密码'],
+    [
+      'Leave blank for a random 4-character code, or enter 4–16 letters or numbers.',
+      '留空就随机生成 4 位访问密码，也可以自己定 4–16 位字母或数字。',
+    ],
     ['Always deny', '始终拒绝'],
     [
       'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
@@ -437,12 +455,12 @@ function brandTable(source) {
       '请在 Mac「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许鱼鱼 Code 录屏。',
     ],
     [
-      'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
-      '当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许鱼鱼 Code。',
+      `View only. To take over, open System Settings → Privacy & Security on the Mac and allow Yuyu Code under ${MAC_CONTROL.en}.`,
+      `当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性」的${MAC_CONTROL.zh}中允许鱼鱼 Code。`,
     ],
     [
-      'Check Screen Recording and Accessibility permissions on the computer, then try again.',
-      '请在电脑上检查屏幕录制和辅助功能权限，再重试。',
+      `In System Settings on the computer, check ${MAC_SCREEN.en} and ${MAC_CONTROL.en}, then try again.`,
+      `请在电脑的系统设置里检查${MAC_SCREEN.zh}和${MAC_CONTROL.zh}，再重试。`,
     ],
     ['Restore the minimized window on the computer.', '窗口已最小化，请在电脑上恢复窗口。'],
     ['The window is hidden or on another desktop.', '窗口已隐藏或不在当前桌面。'],
@@ -522,7 +540,19 @@ function brandTable(source) {
       "Can't open this session yet. Some computers haven't sent their lists.",
       '暂时打不开这个会话，还没读到部分电脑的会话列表。',
     ],
+    // Any other link opened while computers are still connecting.
+    ['Opening artifact…', '正在打开产物…'],
+    ["Can't open this artifact yet. %@ hasn't answered.", '暂时打不开这个产物，%@ 还没有回应。'],
+    [
+      "Can't open this artifact yet. Some computers haven't answered.",
+      '暂时打不开这个产物，部分电脑还没有回应。',
+    ],
+    [
+      "Can't import this provider yet. %@ hasn't answered.",
+      '暂时不能导入这个供应商，%@ 还没有回应。',
+    ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],
@@ -914,6 +944,16 @@ function brandTable(source) {
       chinese.set(key, value)
       changed++
     }
+  }
+  for (const key of [
+    'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
+    'Check Screen Recording and Accessibility permissions on the computer, then try again.',
+  ]) {
+    if (chinese.delete(key)) changed++
+  }
+  for (const [key, en, zh] of [...MAC_PERMISSION_TEXT, ...ANDROID_MAC_PERMISSION_TEXT]) {
+    if (en !== key) english.set(key, ours(english.get(key), en))
+    chinese.set(key, ours(chinese.get(key), zh))
   }
   // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
   for (const key of [

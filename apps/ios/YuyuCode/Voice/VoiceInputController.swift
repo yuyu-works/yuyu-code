@@ -88,7 +88,11 @@ final class VoiceInputController {
   @ObservationIgnored private var preparation: Task<Void, Never>?
   @ObservationIgnored private var timer: Task<Void, Never>?
   @ObservationIgnored private var audioEngine: AVAudioEngine?
-  @ObservationIgnored private var sessionActive = false
+  @ObservationIgnored private var sessionActive = false {
+    didSet { Self.holdsAudioSession = sessionActive }
+  }
+  /// True while a recording holds the app's audio session, which alert sounds must leave alone.
+  private(set) static var holdsAudioSession = false
   @ObservationIgnored private var finishRecognition: (@MainActor () async throws -> String)?
   @ObservationIgnored private var cancelRecognition: (@MainActor () -> Void)?
   @ObservationIgnored private var observers: [NSObjectProtocol] = []

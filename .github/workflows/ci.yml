@@ -77,6 +77,9 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      # Android 8 and 9 throw on \p{Is...}, and no test here runs on them. \p{sc=Han} works on all.
+      - name: Check Android's regular expressions
+        run: "! git grep -nE '\\\\[pP]\\{\\^?Is' -- apps/android tools/yuyu/android-strings.mjs"
       - name: Check what plugins rely on
         run: node tools/yuyu/plugin-contract.mjs
       # A pull request into dev that leaves the bridge alone must not fail for one that did not.

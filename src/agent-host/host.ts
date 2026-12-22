@@ -140,6 +140,7 @@ import type {
   ArtifactContentResult,
   ArtifactExportResult,
   ArtifactListResult,
+  BotFileResult,
   ComputerControlAction,
   HostThemeSummary,
   HostToMain,
@@ -8961,6 +8962,22 @@ export class AgentHost {
       }
     }
     this.options.send({ type: 'host:artifact-content', requestId, result })
+  }
+
+  /** `host:bot-file-request`: where a file in a Bot's folder lies, for main to copy or drag. */
+  async botFile(requestId: number, botId: string, path: string): Promise<void> {
+    let result: BotFileResult
+    try {
+      result = { kind: 'found', path: await this.bots.workspaceFilePath(botId, path) }
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') {
+        result = { kind: 'not_found' }
+      } else {
+        this.diagnostics.log('warn', `Could not find a Bot's file: ${(error as Error).message}`)
+        result = { kind: 'failed' }
+      }
+    }
+    this.options.send({ type: 'host:bot-file', requestId, result })
   }
 
   /** `host:artifact-runtime`: a page's message main relayed from an artifact origin it serves. */

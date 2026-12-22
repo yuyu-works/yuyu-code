@@ -5,8 +5,8 @@ import YuyuKit
 
 /// The pages under You, each a route so You, Search and a gallery reach them the same way.
 enum YouPage: Hashable {
-  case account, servers, name, notifications, lock, input, voice, appearance, appIcon, storage, connection, help,
-    whatsNew, about, acknowledgements
+  case account, servers, name, notifications, notificationSounds, lock, input, voice, appearance, appIcon, storage,
+    connection, help, whatsNew, about, acknowledgements
   /// What keeps the company server in use from being used.
   case serverState
   /// A saved company server's certificate, by the server's id.
@@ -20,6 +20,7 @@ enum YouPage: Hashable {
     case .serverCertificate(let id): ServerCertificateView(id: id)
     case .name: DeviceNameSettingView()
     case .notifications: YouNotificationsView()
+    case .notificationSounds: NotificationSoundsView()
     case .lock: LockView()
     case .input: InputSettingsView()
     case .voice: VoiceSettingsView()

@@ -45,6 +45,11 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
             channel = new EncryptedChannel(await handshake.split(), {
               write(bytes) { round.deliver(bytes); },
               message(message) {
+                // The ping a session begins with is no heartbeat, and here gets no answer.
+                if (message.value?.type === 'ping' && !round.began) {
+                  round.began = true;
+                  return;
+                }
                 round.wireMessages.push(message);
                 if (message.kind === 'json') {
                   round.messages.push(message.value);

@@ -34,6 +34,7 @@ import {
   SWARM_MAX_MAX_SPAN_MS,
   SWARM_MAX_MIN_SPAN_MS,
   SWARM_PANEL_SPAN_MS,
+  swarmApprovalWords,
   swarmBoardMessageInvolvesMember,
   swarmPostMentionsMember,
   toggleSwarmBoardVisibility,
@@ -43,6 +44,7 @@ import {
   type SwarmPost,
   type SwarmSnapshot,
 } from './swarm'
+import type { BotWorkRequestEntry, ToolEntry } from './thread'
 
 function makeMember(partial: Partial<SwarmMember> & { name: string }): SwarmMember {
   return {
@@ -1506,6 +1508,92 @@ describe('Swarm 共享模型纯函数', () => {
       const lanesCleared = deriveSwarmLanes(unpostedApprovalSnap, [], at(10, 5))
       const boardCleared = deriveSwarmBoardMessages(unpostedApprovalSnap, [])
       expect(resolveSwarmFocus('web', lanesCleared.agents, boardCleared)).toBeNull()
+    })
+  })
+
+  describe('what an approval shows', () => {
+    const script = "printf 'one\\n'\nprintf 'two\\n'\nprintf 'three\\n'"
+    const call: ToolEntry = {
+      kind: 'tool',
+      id: 'e1',
+      title: 'Print three lines',
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      rawInput: script,
+      description: 'Counts to three',
+      permission: { requestId: 'r1', options: [], reason: 'Auto mode asks before a script' },
+      permissionResult: null,
+    }
+    const passedOn: BotWorkRequestEntry = {
+      kind: 'bot_work_request',
+      id: 'e2',
+      workSessionId: 's2',
+      workSessionTitle: 'Release',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: script,
+      toolKind: 'execute',
+      locations: [],
+      rawInput: script,
+      permission: { requestId: 'r2', options: [] },
+      permissionResult: null,
+      reason: 'The release waits for it',
+      after: null,
+    }
+    /** What its card shows, from the top. */
+    const shown = (entry: ToolEntry | BotWorkRequestEntry, title: string) => {
+      const { heading, command, ask } = swarmApprovalWords(entry, title)
+      return [command ? heading : title, command, ask].filter((part) => part !== undefined)
+    }
+
+    it('shows the whole command, then why it is asked', () => {
+      expect(shown(call, call.title)).toEqual([
+        'Print three lines',
+        script,
+        'Auto mode asks before a script\nCounts to three',
+      ])
+      expect(shown({ ...call, permission: { requestId: 'r1', options: [] } }, call.title)).toEqual([
+        'Print three lines',
+        script,
+        'Counts to three',
+      ])
+      expect(shown(passedOn, 'Print three lines')).toEqual([
+        'Print three lines',
+        script,
+        'The release waits for it',
+      ])
+    })
+
+    it('shows a command once when the title only repeats it', () => {
+      const once = [script, 'Auto mode asks before a script\nCounts to three']
+      const line = "printf 'one\\n' printf 'two\\n' printf 'three\\n'"
+      for (const title of [script, line, `Run ${line}`, `\`${line}\``, "printf 'one\\n'"]) {
+        expect(shown(call, title)).toEqual(once)
+      }
+      // A title that names only the program leaves out what it does.
+      expect(shown(call, 'Run printf')).toEqual(['Run printf', ...once])
+
+      const permission = { requestId: 'r1', options: [], reason: 'Counts to three' }
+      expect(shown({ ...call, permission }, script)).toEqual([script, 'Counts to three'])
+      expect(shown({ ...call, permission }, 'Counts to three')).toEqual(['Counts to three', script])
+    })
+
+    it('shows the title and the reasons of a request that runs no command', () => {
+      const edit: ToolEntry = {
+        ...call,
+        title: 'Edit notes.txt',
+        toolKind: 'edit',
+        rawInput: '{"path":"notes.txt"}',
+        description: undefined,
+      }
+      expect(shown(edit, edit.title)).toEqual(['Edit notes.txt', 'Auto mode asks before a script'])
+      expect(shown({ ...call, rawInput: undefined }, 'Run a script')).toEqual([
+        'Run a script',
+        'Auto mode asks before a script\nCounts to three',
+      ])
     })
   })
 })

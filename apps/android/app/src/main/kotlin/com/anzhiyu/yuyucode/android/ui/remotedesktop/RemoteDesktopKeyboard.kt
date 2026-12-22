@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +45,9 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -128,10 +132,28 @@ internal fun RemoteDesktopKeyboard(
     onHide: () -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
-    val typing = remember { TerminalImeInputController() }
+    val field = remember { TerminalImeInputController() }
+    var timesEmptied by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val softKeyboard = LocalSoftwareKeyboardController.current
-    var composing by remember { mutableStateOf("") }
+    val window = LocalActivity.current?.window
+    val context = LocalContext.current
+    val currentOnText by rememberUpdatedState(onText)
+    val currentOnKey by rememberUpdatedState(onKey)
+    val view = LocalView.current
+    val typing = remember(window, context, view) {
+        RemoteDesktopTyping(
+            collects = context::inputMethodCollectsLetters,
+            offer = { keyCode, leftAlone -> window?.offerToInputMethod(keyCode, leftAlone) ?: leftAlone() },
+            later = { ms, action -> view.postDelayed(action, ms) },
+            startOver = {
+                field.reset()
+                timesEmptied++
+            },
+            onText = { currentOnText(it) },
+            onKey = { code, held -> currentOnKey(code, held) },
+        )
+    }
     val lastTapMs = remember { mutableStateMapOf<RemoteDesktopModifier, Long>() }
 
     LaunchedEffect(focus) {
@@ -140,28 +162,30 @@ internal fun RemoteDesktopKeyboard(
     }
 
     TerminalHiddenImeField(
-        controller = typing,
+        controller = field,
         focusRequester = focus,
-        hasStickyModifier = modifiers.activeModifiers().isNotEmpty(),
-        clearEpoch = 0,
-        onSendBytes = onText,
+        // A modifier makes a shortcut of a letter, but not of one that goes on with a word.
+        hasStickyModifier = modifiers.activeModifiers().isNotEmpty() && typing.letters.isEmpty(),
+        clearEpoch = timesEmptied,
+        onSendBytes = typing::type,
+        modifier = Modifier.takeOfferedKeys(),
         suggestions = false,
-        onComposingChange = { composing = it },
+        onComposingChange = { typing.letters = it },
     )
 
     // A key that is held goes on with the modifiers it began with, though its first press uses them up.
     var heldWith by remember { mutableStateOf(emptyList<RemoteDesktopModifier>()) }
     fun send(code: String, again: Boolean = false) {
         if (!again) heldWith = modifiers.activeModifiers()
-        typing.onExternalKeySent()
-        onKey(code, heldWith)
+        field.onExternalKeySent()
+        typing.press(code, heldWith)
     }
 
     val rowTop = height - bottom - RemoteDesktopMetrics.KEY_ROW_HEIGHT
-    if (composing.isNotEmpty()) {
+    if (typing.letters.isNotEmpty()) {
         // What an input method is still turning into text, which the computer has not seen yet.
         Text(
-            text = composing,
+            text = typing.letters,
             style = YuyuType.body,
             color = HudInk,
             maxLines = 1,

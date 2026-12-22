@@ -49,6 +49,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
 import { i18n } from '@renderer/lib/i18n'
 import { initInstances } from '@renderer/stores/instances'
+import { initTeams } from '@renderer/stores/teams'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -1126,12 +1127,14 @@ export function bootstrap(): Promise<unknown> {
     initBrowser()
     initDevices()
     if (TEAM_INSTANCES && window.kettu?.instances) void initInstances()
+    if (TEAM_INSTANCES && window.kettu?.teams) void initTeams()
     void initAccount()
     void initRemoteDataServices()
     if (CLOUD_SYNC) void initConfigSync()
     followWindowTitle()
   }
   if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
+  if (isWeb && TEAM_INSTANCES && window.kettu?.teams) void initTeams()
   if (isHosted) void initAccount()
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,

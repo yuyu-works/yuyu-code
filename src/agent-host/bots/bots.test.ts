@@ -1709,6 +1709,19 @@ describe('BotManager & BotTools', () => {
       /workspace|"\.\."/i,
     )
 
+    // A file the app copies or drags out is found only inside the workspace.
+    expect(await manager.workspaceFilePath(bot.id, 'inbox/todo.txt')).toBe(
+      path.join(canonicalWorkspace, 'inbox', 'todo.txt'),
+    )
+    await expect(manager.workspaceFilePath(bot.id, 'gone.txt')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    for (const refused of ['', 'inbox', '../bot.json', '/etc/passwd', 'escape-file.txt']) {
+      await expect(manager.workspaceFilePath(bot.id, refused)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+    }
+
     const headlessManager = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
@@ -6068,6 +6081,33 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     online = true
     await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
     expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
+  })
+
+  it('waits another day when work that is over is tried again while its computer is away', async () => {
+    const manager = makeManager({ waitHostMs: 30 })
+    await manager.load()
+    const bot = await makeBot(manager)
+    const { id } = await dispatchRemote(manager, bot.id)
+    const work = async () => (await manager.workOf(bot.id)).find((r) => r.id === id)!
+    clock += 60
+    await vi.waitFor(async () => expect((await work()).status).toBe('expired'))
+
+    // The computer that never came back is most likely still away when the user tries again.
+    const again = { status: 'waiting_host', waitingSince: clock, endedAt: null, error: null }
+    await expect(manager.retryPending(id)).resolves.toMatchObject(again)
+    await manager.cancelRequest(id)
+    expect((await work()).status).toBe('cancelled')
+    await expect(manager.retryPending(id)).resolves.toMatchObject(again)
+    expect(remoteCalls.some((c) => c.kind === 'dispatch_session')).toBe(false)
+
+    // Trying it once more changes nothing: it already waits, and says why.
+    await expect(manager.retryPending(id)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await work()).toMatchObject(again)
+
+    online = true
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+    await vi.waitFor(async () => expect((await work()).status).toBe('running'))
+    expect(remoteCalls.filter((c) => c.kind === 'dispatch_session')).toHaveLength(1)
   })
 
   it('resumes work its computer cut off once, and waits for the user when cut off again', async () => {

@@ -16,6 +16,8 @@ struct RequestBarLabel: View {
   let items: [NeedItem]
   /// Squeezed into the tab bar's row once the tab bar is minimized.
   var inline = false
+  /// How many times their size the words grow at most, where the bar cannot grow with them.
+  var largest: CGFloat?
   @Environment(AppModel.self) private var app
 
   var body: some View {
@@ -23,11 +25,15 @@ struct RequestBarLabel: View {
       marks
       VStack(alignment: .leading, spacing: inline ? 0 : 1) {
         title
-          .font(inline ? Typography.scaled(14.5, .medium, relativeTo: .subheadline) : Typography.rowTitle)
+          .font(
+            inline
+              ? Typography.scaled(14.5, .medium, relativeTo: .subheadline, largest: largest)
+              : Typography.scaled(16, .medium, relativeTo: .callout, largest: largest)
+          )
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
         second
-          .font(Typography.scaled(inline ? 12.5 : 14.5, relativeTo: .subheadline))
+          .font(Typography.scaled(inline ? 12.5 : 14.5, relativeTo: .subheadline, largest: largest))
           .lineLimit(1)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -63,21 +69,21 @@ struct RequestBarLabel: View {
   @ViewBuilder private var second: some View {
     let asks = app.requests.asks
     if let item = items.first, items.count == 1 {
-      let mono: CGFloat = inline ? 12 : 13
+      let line = item.line(asks, view: app.requests.view(item), mono: inline ? 12 : 13, largest: largest)
       if let other = elsewhere(item) {
         HStack(spacing: 4) {
           HostIcon(other.info, size: inline ? 10 : 11.5, relativeTo: .subheadline).fixedSize()
-          Text("\(Text(verbatim: other.displayName)) · \(item.line(asks, view: app.requests.view(item), mono: mono))")
+          Text("\(Text(verbatim: other.displayName)) · \(line)")
         }
         .foregroundStyle(Palette.ink2)
       } else {
         HStack(spacing: 6) {
           Image(icon: item.icon(asks)).font(Typography.icon(inline ? 12.5 : 14.5)).foregroundStyle(Palette.attDot)
-          item.line(asks, view: app.requests.view(item), mono: mono).foregroundStyle(Palette.ink2)
+          line.foregroundStyle(Palette.ink2)
         }
       }
     } else {
-      Text(verbatim: items.map { $0.name(in: app) }.joined(separator: " · ")).foregroundStyle(Palette.ink2)
+      Text(verbatim: names(" · ")).foregroundStyle(Palette.ink2)
     }
   }
 
@@ -93,8 +99,16 @@ struct RequestBarLabel: View {
         "\(Text(verbatim: item.name(in: app))) · \(item.line(app.requests.asks, view: app.requests.view(item)))")
     }
     return Text(
-      "\(Text("\(items.count) need you")) · \(Text(verbatim: items.map { $0.name(in: app) }.joined(separator: ", ")))"
+      "\(Text("\(items.count) need you")) · \(Text(verbatim: names(", ")))"
     )
+  }
+
+  /// Who asks, each once; another Bot by its own name where its job asks in a Bot's chat.
+  private func names(_ separator: String) -> String {
+    var seen: Set<String> = []
+    return items.map { $0.askerName(app.requests.asks) ?? $0.name(in: app) }
+      .filter { seen.insert($0).inserted }
+      .joined(separator: separator)
   }
 }
 
@@ -182,7 +196,8 @@ private struct AccessoryRequestBar: View {
       app.requests.openSheet()
     } label: {
       Group {
-        if !items.isEmpty { RequestBarLabel(items: items, inline: inline) }
+        // The system keeps the accessory 48 points high, which holds two lines up to this size.
+        if !items.isEmpty { RequestBarLabel(items: items, inline: inline, largest: 1.15) }
       }
       .padding(.leading, inline ? 8 : 12)
       .padding(.trailing, inline ? 12 : 18)

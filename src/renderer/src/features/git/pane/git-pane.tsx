@@ -540,7 +540,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               </TabsContent>
               {tab === 'changes' && (
                 <StashSection
-                  key={status.projectPath}
+                  key={`stash:${status.projectPath}`}
                   status={status}
                   files={files}
                   changesError={changes.error}
@@ -549,7 +549,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
-                  key={status.projectPath}
+                  key={`commit:${status.projectPath}`}
                   status={status}
                   files={files}
                   changesError={changes.error}

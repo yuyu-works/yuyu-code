@@ -44,6 +44,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
@@ -113,6 +114,11 @@ fun SessionWorkbenchArtifactsPane(
     val projectName = remember(projectPath) {
         host.state.value.projectName(projectPath).ifBlank { host.state.value.name }
     }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = projectName.takeIf { it.isNotBlank() },
+    )
 
     Column(
         modifier = Modifier

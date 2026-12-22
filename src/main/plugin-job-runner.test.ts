@@ -26,11 +26,8 @@ const fakeChildren: FakeChild[] = []
 const parseJobResponseInWorkerMock = vi.fn()
 
 vi.mock('electron', () => ({
-  session: {
-    defaultSession: {
-      resolveProxy: vi.fn(async () => 'DIRECT'),
-    },
-  },
+  // As in the app, where the windows' session is given a dead proxy (`WINDOW_PROXY`).
+  session: { defaultSession: { resolveProxy: async () => 'PROXY 127.0.0.1:9' } },
   utilityProcess: {
     fork: vi.fn(() => {
       const child = new FakeChild()
@@ -58,7 +55,7 @@ vi.mock('./plugin-media', () => ({
   cancelPluginImage: vi.fn(),
 }))
 
-const { session, utilityProcess } = await import('electron')
+const { utilityProcess } = await import('electron')
 const { PluginJobRunner } = await import('./plugin-job-runner')
 const { verifyExtractedImageFile } = await import('./plugin-job-parser')
 const { parsePluginImage } = await import('./plugin-media')
@@ -66,7 +63,6 @@ const { parsePluginImage } = await import('./plugin-media')
 const tempDirs: string[] = []
 afterEach(async () => {
   vi.unstubAllEnvs()
-  vi.mocked(session.defaultSession.resolveProxy).mockReset().mockResolvedValue('DIRECT')
   fakeChildren.length = 0
   parseJobResponseInWorkerMock.mockReset()
   for (const dir of tempDirs.splice(0)) {
@@ -124,7 +120,10 @@ const owner: ProfileOwner = {
 }
 const target = 'https://images.example.com/root/v1/images/generations'
 
-async function setupRunner(proxy: ProxySettings = { mode: 'environment' }) {
+async function setupRunner(
+  proxy: ProxySettings = { mode: 'environment' },
+  resolveSystemProxy: (url: string) => Promise<string> = async () => 'DIRECT',
+) {
   const dir = await mkdtemp(path.join(tmpdir(), 'yuyu-job-runner-'))
   tempDirs.push(dir)
   const fake = new Map<string, string>()
@@ -167,6 +166,7 @@ async function setupRunner(proxy: ProxySettings = { mode: 'environment' }) {
     profiles,
     sensitiveDumps,
     proxy: () => proxy,
+    resolveSystemProxy,
   })
   return { dir, profiles, runner, row, sensitiveDumps }
 }
@@ -447,9 +447,7 @@ describe('PluginJobRunner', () => {
         vi.stubEnv(name, name === 'HTTPS_PROXY' ? 'http://proxy.test:1' : '')
         vi.stubEnv(name.toLowerCase(), '')
       }
-      const lookup = vi.mocked(session.defaultSession.resolveProxy)
-      lookup.mockResolvedValueOnce('PROXY system.test:2')
-      const { dir, runner, row } = await setupRunner(proxy)
+      const { dir, runner, row } = await setupRunner(proxy, async () => 'PROXY system.test:2')
       const result = runner.execute(drawing(row, dir))
       await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
       expect(fakeChildren[0]!.messages[0]).toMatchObject({ proxyEnv, systemProxy })
@@ -460,6 +458,37 @@ describe('PluginJobRunner', () => {
       await result
     },
   )
+
+  it('looks up the proxy of every request in the settings of the system', async () => {
+    const looked: string[] = []
+    const { dir, runner, row } = await setupRunner(undefined, async (url) => {
+      looked.push(url)
+      return 'DIRECT'
+    })
+    const poll = template.operations[0]!.poll!
+    const job = drawing(row, dir)
+    const url = 'https://images.example.com/out/1.png'
+    for (const run of [
+      () => runner.execute(job),
+      () =>
+        runner.poll({
+          ...job,
+          type: 'host:plugin-job-poll',
+          pollPath: poll.path,
+          pollSpec: poll,
+          serverJobId: 'srv-1',
+        }),
+      () => runner.download({ ...job, type: 'host:plugin-job-download', url, index: 0 }),
+    ]) {
+      fakeChildren.length = 0
+      const answer = run()
+      await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
+      expect(fakeChildren[0]!.messages[0]).toMatchObject({ systemProxy: 'DIRECT' })
+      fakeChildren[0]!.emit('exit', 0)
+      await answer
+    }
+    expect(looked).toEqual([target, 'https://images.example.com/root/tasks/srv-1', url])
+  })
 
   it('starts its workers without the environment the app was started with', async () => {
     const { dir, runner, row } = await setupRunner()
