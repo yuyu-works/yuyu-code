@@ -338,28 +338,61 @@ async function setupMultiRelay(
 }
 
 describe('HostClient relay preference routing and credential isolation', () => {
-  it('keeps ordinary sponsors behind the preferred pool when rebuilding dial candidates', async () => {
+  it('tries nodes by speed, ordinary sponsors alone counting 30 ms slower', async () => {
     const t = await setupMultiRelay()
     const regions = t.client.options.relay!.regions!
-    regions.ranked = () => [
-      { id: 'hk-1', url: HK, rtt: 1 },
-      { id: 'sh-1', url: SH, rtt: 50 },
-      { id: 'main', url: MAIN, rtt: 100 },
-    ]
-    const routes = () =>
-      t.client
-        .regionRoutes(t.host.relay, t.host.id)
-        .filter((r) => !r.own)
-        .map((r) => r.url)
-    expect(routes()).toEqual([HK, SH, MAIN])
+    regions.isSponsor = (url) => url !== MAIN
+    const routes = (hkRtt: number): string[] => {
+      regions.ranked = () => [
+        { id: 'main', url: MAIN, rtt: 100 },
+        { id: 'sh-1', url: SH, rtt: 50 },
+        { id: 'hk-1', url: HK, rtt: hkRtt },
+      ]
+      const found = t.client.regionRoutes(t.host.relay, t.host.id)
+      return found.filter((r) => !r.own).map((r) => r.url)
+    }
+    // Without Pro both sponsor nodes are ordinary.
+    expect(routes(1)).toEqual([HK, SH, MAIN])
+    expect(routes(30)).toEqual([HK, SH, MAIN])
+    expect(routes(80)).toEqual([SH, MAIN, HK])
     regions.proPool = (url) => (url === HK ? 'sponsor' : url === SH ? 'premium' : undefined)
-    expect(routes()).toEqual([SH, MAIN, HK])
+    expect(routes(1)).toEqual([HK, SH, MAIN])
+    expect(routes(30)).toEqual([SH, HK, MAIN])
+
+    // So it is within a tier, which all three share.
     t.client.setHostRelayRoute(t.host.id, 'official')
-    const tier = (url: string) => t.client.relayTierFor(t.host.relay, t.host.id, url)!
-    expect(tier(SH)).toBe(tier(MAIN))
-    expect(tier(HK)).toBeGreaterThan(tier(SH))
+    const tiers = [HK, SH, MAIN].map((url) => t.client.relayTierFor(t.host.relay, t.host.id, url))
+    expect(new Set(tiers).size).toBe(1)
+    expect(routes(1)).toEqual([HK, SH, MAIN])
+    expect(routes(30)).toEqual([SH, HK, MAIN])
     t.client.setRelayPreference('official:hk-1')
-    expect(routes()[0]).toBe(HK)
+    expect(routes(30)[0]).toBe(HK)
+  })
+
+  it('tries no node for Pro over 30 ms slower than for Free, whatever the speeds', async () => {
+    const t = await setupMultiRelay()
+    const regions = t.client.options.relay!.regions!
+    let seed = 920
+    const random = (below: number): number => (seed = (seed * 48_271) % 2_147_483_647) % below
+    for (let round = 0; round < 300; round++) {
+      const nodes = Array.from({ length: 2 + random(7) }, (_, i) => ({
+        id: `n-${i}`,
+        url: `https://n-${i}.relay.kettu.sh`,
+        rtt: random(400),
+        pool: ([undefined, 'premium', 'sponsor'] as const)[random(3)],
+      }))
+      const poolOf = (url: string) => nodes.find((node) => node.url === url)?.pool
+      regions.ranked = () => nodes.map(({ id, url, rtt }) => ({ id, url, rtt }))
+      regions.isSponsor = (url) => poolOf(url) !== undefined
+      const speeds = (pro: boolean): number[] => {
+        regions.proPool = (url) => (pro ? poolOf(url) : undefined)
+        return t.client
+          .regionRoutes(t.host.relay, t.host.id)
+          .flatMap(({ own, rtt }) => (own || rtt === null ? [] : [rtt]))
+      }
+      const free = speeds(false)
+      expect(speeds(true).filter((ms, n) => ms - free[n]! > 30)).toEqual([])
+    }
   })
 
   it('ranks official regions and own relay by total RTT in automatic mode and orders manual picks first', async () => {
@@ -561,6 +594,34 @@ describe('a node picked on this computer, with a host that orders its relays', (
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(t.connection()).toMatchObject({ state: 'online', relay: SH })
   })
+
+  it(
+    'leaves a slow premium node for a far faster ordinary one of its tier',
+    { timeout: 30_000 },
+    async () => {
+      const t = await setupMultiRelay({
+        initialPreference: 'official:sh-1',
+        policy: { mode: 'priority', order: ['community'] },
+        latencyMs: { [MAIN]: 260, [SH]: 250 },
+      })
+      const regions = t.client.options.relay!.regions!
+      regions.isSponsor = (url) => url !== MAIN
+      regions.proPool = (url) => (url === HK ? 'sponsor' : url === SH ? 'premium' : undefined)
+      t.client.start()
+      await online(t, SH)
+      t.client.setRelayPreference('auto')
+      // Asked again while waiting: on a busy machine the first handshake can look no faster.
+      await expect
+        .poll(
+          () => {
+            t.client.resume()
+            return t.connection()
+          },
+          { timeout: 10_000, interval: 200 },
+        )
+        .toMatchObject({ state: 'online', relay: HK })
+    },
+  )
 
   it('leaves the session where it is when that node cannot be reached', async () => {
     const t = await setupMultiRelay({ policy: { mode: 'priority', order: ['community'] } })
