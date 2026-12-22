@@ -228,7 +228,8 @@ public actor YuyuAccount {
   private let service: AccountService
   private let store: AccountStore
   private let client: AccountClientInfo
-  private let policy: InstancePolicy
+  /// Read each time it counts, since a policy can expire or change while the app runs.
+  private let policy: @Sendable () -> InstancePolicy
   private let language: @Sendable () -> String
   private var stored: AccountStore.Stored?
   private var access: (token: String, expiresAt: Date)?
@@ -258,11 +259,9 @@ public actor YuyuAccount {
     self.store = store
     self.client = client
     self.policy =
-      policy?()
-      ?? InstancePolicy.evaluate(
-        instance: service.instance,
-        appVersion: client.version ?? "1.0.0",
-        at: now())
+      policy ?? {
+        InstancePolicy.evaluate(instance: service.instance, appVersion: client.version ?? "1.0.0", at: now())
+      }
     self.language = language
     self.now = now
     do {
@@ -309,6 +308,7 @@ public actor YuyuAccount {
   /// without a failure.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
     guard case .signedOut = status else { return status }
+    let policy = policy()
     if !policy.canSignIn {
       if policy.requiresUpgrade {
         return set(.signedOut(reason: nil, failure: .upgradeRequired))
@@ -367,6 +367,7 @@ public actor YuyuAccount {
     case "client_upgrade_required": return set(.signedOut(reason: nil, failure: .upgradeRequired))
     case "account_disabled": return set(.signedOut(reason: nil, failure: .disabled))
     case "group_not_allowed": return set(.signedOut(reason: nil, failure: .notAllowed))
+    case "provider_failed": return set(.signedOut(reason: nil, failure: .providerFailed))
     case let error?:
       Logger.account.error("The sign-in came back with \(error)")
       return set(.signedOut(reason: nil, failure: .service))
@@ -407,16 +408,16 @@ public actor YuyuAccount {
     set(.signedOut)
   }
 
-  /// Signs out at the service, then forgets the sign-in here, even when the service is away.
+  /// Forgets the sign-in here, then ends it at the service. In this order a service that is away, or an app
+  /// that closes meanwhile, never leaves the sign-in on this device.
   public func signOut() async {
     if case .signingIn = status { return cancelSignIn() }
     if stored != nil { pairingAccount.invalidate() }
     // After a refresh in flight, so the token revoked is the newest.
     _ = try? await refreshing?.value
-    let signing = generation
     let refreshToken = stored?.refreshToken
     let accessToken = access?.token ?? stored?.accessToken
-    guard refreshToken != nil || accessToken != nil else { return }
+    forget(nil)
     do {
       if let refreshToken {
         try await service.revoke(refreshToken)
@@ -426,7 +427,6 @@ public actor YuyuAccount {
     } catch {
       Logger.account.warning("Signed out here, but not at the account service: \(error.localizedDescription)")
     }
-    if generation == signing || stored == nil { forget(nil) }
   }
 
   /// Reads the account again, refreshing the access token when needed (hosted only), as the account's
@@ -705,6 +705,7 @@ public actor YuyuAccount {
   /// A relay token of the account, which only the relays take, for about an hour. Throws
   /// `AccountNotSignedIn` while signed out, and what the service answered otherwise.
   public func relayToken(remoteDesktop: Bool = false) async throws -> RelayToken {
+    let policy = policy()
     guard policy.allowsOfficialRelay else {
       throw InstanceEgressBlockedError(
         reason: .policyBlocked(policy.blockingReasons),
@@ -719,6 +720,7 @@ public actor YuyuAccount {
   public func submitReport(bundle: Data, description: String, version: String, platform: String) async throws
     -> String
   {
+    let policy = policy()
     guard policy.allowsProblemReportUpload else {
       throw InstanceEgressBlockedError(
         reason: .policyBlocked(policy.blockingReasons),

@@ -113,7 +113,8 @@ public enum CanonicalOrigin {
     return built
   }
 
-  private static func isLoopbackHost(_ host: String) -> Bool {
+  /// This device's own addresses, as `host(of:)` gives them.
+  static func isLoopbackHost(_ host: String) -> Bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1"
   }
 
@@ -295,7 +296,6 @@ public enum InstanceDiscoveryError: Error, Equatable, Sendable, LocalizedError {
   case selfHostedRequiresInternalEgress
   case policyVersionRollback(previous: Int, current: Int)
   case instanceIdChanged(previous: String, current: String)
-  case invalidPolicyExpiry
 
   public var errorDescription: String? {
     switch self {
@@ -317,7 +317,6 @@ public enum InstanceDiscoveryError: Error, Equatable, Sendable, LocalizedError {
     case .selfHostedRequiresInternalEgress: "Self-hosted instances must enforce internal egress."
     case .policyVersionRollback: "The server returned an older policy version than previously verified."
     case .instanceIdChanged: "This address now reports a different instance ID."
-    case .invalidPolicyExpiry: "The server policy expiration timestamp could not be read."
     }
   }
 }
@@ -513,62 +512,10 @@ public struct InstanceDiscovery: Equatable, Sendable {
       throw InstanceDiscoveryError.missingOIDCProvider
     }
 
-    let rawPolicyObj: JSONValue?
-    if let rawPolicy = json["policy"], rawPolicy != .null {
-      guard rawPolicy.objectValue != nil else {
-        throw InstanceDiscoveryError.invalidJSON
-      }
-      rawPolicyObj = rawPolicy
-    } else {
-      rawPolicyObj = nil
-    }
-
-    var policyVersion: Int?
-    if let pv = rawPolicyObj?["policyVersion"] ?? json["policyVersion"], pv != .null {
-      let minAllowed = rawPolicyObj?["policyVersion"] != nil ? 1 : 0
-      guard let intVal = pv.intValue, intVal >= minAllowed else {
-        throw InstanceDiscoveryError.invalidJSON
-      }
-      policyVersion = intVal
-    }
-
-    var policyExpiresAt: Date?
-    if let rawExpiry = rawPolicyObj?["expiresAt"] ?? json["policyExpiresAt"], rawExpiry != .null {
-      guard let text = rawExpiry.stringValue,
-        let parsed = Self.parseISO8601(text)
-      else {
-        throw InstanceDiscoveryError.invalidPolicyExpiry
-      }
-      policyExpiresAt = parsed
-    }
-
-    var effectiveMinVersion = minVersion
-    if let rawPolicyMin = rawPolicyObj?["minimumClientVersion"]?.stringValue {
-      guard let parsedPolicyMin = SemanticVersion(strict: rawPolicyMin) else {
-        throw InstanceDiscoveryError.invalidVersion(rawPolicyMin)
-      }
-      if parsedPolicyMin > effectiveMinVersion {
-        effectiveMinVersion = parsedPolicyMin
-      }
-    }
-
-    var policyFlags: InstancePolicyFlags?
-    if let rawPolicy = rawPolicyObj {
-      policyFlags = InstancePolicyFlags(
-        allowPublicEgress: rawPolicy["allowPublicEgress"]?.boolValue,
-        allowPublicUpdates: rawPolicy["allowPublicUpdates"]?.boolValue,
-        allowOfficialMarketplace: rawPolicy["allowOfficialMarketplace"]?.boolValue,
-        allowOfficialRelay: rawPolicy["allowOfficialRelay"]?.boolValue,
-        allowExternalAvatars: rawPolicy["allowExternalAvatars"]?.boolValue,
-        allowSiteIcons: rawPolicy["allowSiteIcons"]?.boolValue)
-    }
-
-    var requiredCapabilities: [String] = []
-    if let rawReq = rawPolicyObj?["requiredCapabilities"] ?? json["requiredCapabilities"], rawReq != .null {
-      guard case .array(let items) = rawReq else { throw InstanceDiscoveryError.invalidJSON }
-      let strings = items.compactMap(\.stringValue)
-      guard strings.count == items.count else { throw InstanceDiscoveryError.invalidJSON }
-      requiredCapabilities = strings
+    var policy: InstancePolicyDocument?
+    if let rawPolicy = json["policy"] {
+      policy = InstancePolicyDocument(rawPolicy)
+      guard policy != nil else { throw InstanceDiscoveryError.invalidJSON }
     }
 
     return InstanceDiscovery(
@@ -578,14 +525,14 @@ public struct InstanceDiscovery: Equatable, Sendable {
       name: name,
       identityProviders: providers,
       endpoints: endpoints,
-      minimumClientVersion: effectiveMinVersion,
+      minimumClientVersion: max(minVersion, policy?.minimumClientVersion ?? minVersion),
       modules: modules,
       egress: egress,
       recovery: recovery,
-      policyVersion: policyVersion,
-      policyExpiresAt: policyExpiresAt,
-      policyFlags: policyFlags,
-      requiredCapabilities: requiredCapabilities)
+      policyVersion: policy?.version,
+      policyExpiresAt: policy?.expiresAt,
+      policyFlags: policy?.flags,
+      requiredCapabilities: policy?.requiredCapabilities ?? [])
   }
 
   private static func isValidOIDCIssuer(_ raw: String, allowLoopbackHTTP: Bool) -> Bool {
@@ -601,16 +548,6 @@ public struct InstanceDiscovery: Equatable, Sendable {
       return true
     }
     return false
-  }
-
-  private static func parseISO8601(_ text: String) -> Date? {
-    (try? Date(text, strategy: .iso8601))
-      ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
-  }
-
-  private static func stringArray(_ value: JSONValue?) -> [String]? {
-    guard case .array(let items)? = value else { return nil }
-    return items.compactMap(\.stringValue)
   }
 }
 
@@ -997,96 +934,6 @@ public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
     self.forcedPolicyFlags = forcedPolicyFlags
   }
 
-  /// Parses an Apple Managed App Configuration dictionary (`UserDefaults` key `com.apple.configuration.managed`).
-  /// Supports the cross-platform managed policy schema (`lockedInstanceOrigin`, `lockedInstanceId`,
-  /// `lockedCertificateSha256`, `disallowPersonalSpace`, etc.). Fails closed (`isMalformed = true`,
-  /// `allowOfficial = false`) if managed server keys are present but invalid.
-  public init?(managedValue: Any?) {
-    guard let dict = managedValue as? [String: Any], !dict.isEmpty else { return nil }
-    let hasRawOrigin =
-      dict["lockedInstanceOrigin"] != nil || dict["serverOrigin"] != nil || dict["instanceOrigin"] != nil
-    let rawOrigin =
-      (dict["lockedInstanceOrigin"] as? String)
-      ?? (dict["serverOrigin"] as? String)
-      ?? (dict["instanceOrigin"] as? String)
-    let normalizedOrigin = rawOrigin.flatMap { CanonicalOrigin.normalize($0) }
-
-    let hasRawInstanceId = dict["lockedInstanceId"] != nil
-    let rawInstanceId = dict["lockedInstanceId"] as? String
-    let normalizedInstanceId = rawInstanceId.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
-
-    let hasRawCert = dict["lockedCertificateSha256"] != nil || dict["certificateSha256"] != nil
-    let rawCert = (dict["lockedCertificateSha256"] as? String) ?? (dict["certificateSha256"] as? String)
-    let normalizedCert = rawCert.flatMap { CertificateVerifier.normalizeFingerprint($0) }
-
-    let hasRawMinVer = dict["minimumClientVersion"] != nil
-    let rawMinVer = dict["minimumClientVersion"] as? String
-    let validMinVer = rawMinVer.flatMap { SemanticVersion(strict: $0)?.description }
-
-    let hasRawExpires = dict["expiresAt"] != nil
-    let rawExpires = dict["expiresAt"] as? String
-    let parsedExpires = rawExpires.flatMap {
-      (try? Date($0, strategy: .iso8601))
-        ?? (try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
-    }
-
-    let reqCaps = (dict["requiredCapabilities"] as? [String]) ?? []
-
-    let name =
-      ((dict["lockedInstanceName"] as? String) ?? (dict["serverName"] as? String))?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-
-    if (hasRawOrigin && normalizedOrigin == nil)
-      || (hasRawInstanceId && normalizedInstanceId == nil)
-      || (hasRawCert && normalizedCert == nil)
-      || (hasRawMinVer && validMinVer == nil)
-      || (hasRawExpires && parsedExpires == nil)
-    {
-      self.lockedOrigin = normalizedOrigin
-      self.lockedInstanceId = normalizedInstanceId
-      self.lockedName = name?.isEmpty == true ? nil : name
-      self.lockedCertificateSHA256 = normalizedCert
-      self.minimumClientVersion = validMinVer
-      self.expiresAt = parsedExpires
-      self.requiredCapabilities = reqCaps
-      self.allowOfficial = false
-      self.isMalformed = true
-      self.forcedPolicyFlags = nil
-      return
-    }
-
-    let allowOfficial: Bool
-    if let disallowPersonal = dict["disallowPersonalSpace"] as? Bool {
-      allowOfficial = !disallowPersonal
-    } else if let explicit = dict["allowOfficialInstance"] as? Bool {
-      allowOfficial = explicit
-    } else if let companyOnly = dict["companyOnly"] as? Bool {
-      allowOfficial = !companyOnly
-    } else {
-      allowOfficial = normalizedOrigin == nil && normalizedCert == nil && normalizedInstanceId == nil
-    }
-    guard
-      normalizedOrigin != nil || normalizedInstanceId != nil || normalizedCert != nil
-        || validMinVer != nil || parsedExpires != nil || !reqCaps.isEmpty || !allowOfficial
-    else { return nil }
-    self.lockedOrigin = normalizedOrigin
-    self.lockedInstanceId = normalizedInstanceId
-    self.lockedName = name?.isEmpty == true ? nil : name
-    self.lockedCertificateSHA256 = normalizedCert
-    self.minimumClientVersion = validMinVer
-    self.expiresAt = parsedExpires
-    self.requiredCapabilities = reqCaps
-    self.allowOfficial = allowOfficial
-    self.isMalformed = false
-    let publicEgress = dict["allowPublicEgress"] as? Bool
-    self.forcedPolicyFlags = InstancePolicyFlags(
-      allowPublicUpdates: dict["allowPublicUpdates"] as? Bool ?? publicEgress,
-      allowOfficialMarketplace: (dict["allowOfficialMarketplace"] as? Bool) ?? publicEgress,
-      allowOfficialRelay: dict["allowOfficialRelay"] as? Bool ?? publicEgress,
-      allowExternalAvatars: dict["allowExternalAvatars"] as? Bool ?? publicEgress,
-      allowSiteIcons: (dict["allowSiteIcons"] as? Bool) ?? publicEgress)
-  }
-
   /// Whether `instance` is permitted under this managed device configuration.
   public func allows(_ instance: ServerInstance) -> Bool {
     if isMalformed { return false }
@@ -1216,7 +1063,12 @@ public final class InstanceStore: Sendable {
   /// Returns whether they changed.
   @discardableResult
   public func reloadManagedConfig() -> Bool {
-    false
+    let read = readManagedConfig()
+    return managed.withLock { current in
+      guard current != read else { return false }
+      current = read
+      return true
+    }
   }
 
   /// All available server instances (official hosted when allowed by MDM, followed by saved company servers).
@@ -1322,6 +1174,10 @@ public final class InstanceStore: Sendable {
         guard managedConfig?.allowOfficial != false else {
           throw InstanceStoreError.blockedByManagedPolicy
         }
+        let inUse = current.companyInstances.first { $0.id == current.activeInstanceId }
+        guard inUse?.policyFlags?.disallowPersonalSpace != true else {
+          throw InstanceStoreError.personalSpaceDisabled
+        }
         current.activeInstanceId = ServerInstance.officialId
         current.hasSelectedInstance = true
         current.recoveryBlocked = false
@@ -1385,6 +1241,9 @@ public final class InstanceStore: Sendable {
         }
         return updated
       }
+      // Servers device management closed do not take room from the ones it opens.
+      let usable = current.companyInstances.filter { managedConfig?.allows($0) ?? true }
+      guard usable.count < Self.maxCompanies else { throw InstanceStoreError.tooManyCompanies }
       current.companyInstances.append(candidate)
       if activate {
         current.activeInstanceId = candidate.id
@@ -1429,6 +1288,11 @@ public final class InstanceStore: Sendable {
       }
       return removed
     }
+  }
+
+  /// Whether the server at `origin` can be saved: it is already, or there is room for one more.
+  public func hasRoom(forOrigin origin: String) -> Bool {
+    companyInstances.count < Self.maxCompanies || instance(forOrigin: origin) != nil
   }
 
   /// Finds an existing saved company instance by canonical origin.

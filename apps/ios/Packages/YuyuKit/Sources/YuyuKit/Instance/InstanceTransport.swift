@@ -45,6 +45,7 @@ public struct InstanceCertificateRejectedError: Error, Equatable, Sendable, Loca
 /// Result of probing a company server origin before sending credentials.
 public enum InstanceProbeResult: Equatable, Sendable {
   /// TLS verified (by system CA or matching prior pin) and `GET /api/v1/instance` validated cleanly.
+  /// `systemTrusted` is what iOS says of the certificate by itself, also when a pin matched.
   case verified(certificate: X509CertificateInfo, discovery: InstanceDiscovery, systemTrusted: Bool)
   /// TLS handshake aborted before any HTTP request was sent; user must review and confirm certificate.
   case needsTrust(certificate: X509CertificateInfo, previousPin: PinnedCertificate?, isChanged: Bool)
@@ -127,10 +128,8 @@ public enum InstanceTransport {
       }
       let discovery = try InstanceDiscovery.parse(data: data, expectedOrigin: origin)
       switch decision {
-      case .trustedBySystem(let cert):
-        return .verified(certificate: cert, discovery: discovery, systemTrusted: true)
-      case .trustedPinned(let cert):
-        return .verified(certificate: cert, discovery: discovery, systemTrusted: false)
+      case .trustedBySystem(let cert), .trustedPinned(let cert):
+        return .verified(certificate: cert, discovery: discovery, systemTrusted: delegate.systemTrusted)
       case .requiresUserConfirmation(let cert):
         return .needsTrust(certificate: cert, previousPin: nil, isChanged: false)
       case .requiresSystemTrust(let cert):
@@ -159,7 +158,7 @@ public enum InstanceTransport {
       if error is InstanceDiscoveryError || error is AccountServiceError || error is InstanceCertificateRejectedError {
         throw error
       }
-      throw AccountNetworkError(message: "Could not reach \(origin): \(error.localizedDescription)")
+      throw AccountNetworkError(message: "Could not reach \(origin): \(error.localizedDescription)", cause: error)
     }
   }
 
@@ -228,7 +227,7 @@ public enum InstanceTransport {
       if error is CancellationError || error is InstanceDiscoveryError || error is AccountServiceError {
         throw error
       }
-      throw AccountNetworkError(message: "Could not reach \(origin): \(error.localizedDescription)")
+      throw AccountNetworkError(message: "Could not reach \(origin): \(error.localizedDescription)", cause: error)
     }
   }
 
@@ -306,6 +305,7 @@ private final class ServerTrustDelegate: NSObject, URLSessionTaskDelegate, Senda
   private let allowSystemTrustWhenUnpinned: Bool
   private let now: @Sendable () -> Date
   private let decisionLock = Mutex<CertificateTrustDecision?>(nil)
+  private let systemTrust = Mutex(false)
 
   init(
     expectedHost: String,
@@ -324,6 +324,9 @@ private final class ServerTrustDelegate: NSObject, URLSessionTaskDelegate, Senda
   var recordedDecision: CertificateTrustDecision? {
     decisionLock.withLock { $0 }
   }
+
+  /// Whether iOS trusts the certificate by itself.
+  var systemTrusted: Bool { systemTrust.withLock { $0 } }
 
   // Always refuse HTTP redirects so credentials or discovery never cross origins.
   func urlSession(
@@ -368,6 +371,7 @@ private final class ServerTrustDelegate: NSObject, URLSessionTaskDelegate, Senda
     SecTrustSetPolicies(serverTrust, policy)
     var evalError: CFError?
     let systemTrusted = SecTrustEvaluateWithError(serverTrust, &evalError)
+    systemTrust.withLock { $0 = systemTrusted }
 
     let decision = CertificateVerifier.evaluate(
       presented: certInfo,

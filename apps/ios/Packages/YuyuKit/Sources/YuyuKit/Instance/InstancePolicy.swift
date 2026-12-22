@@ -69,8 +69,8 @@ public struct InstancePolicy: Equatable, Sendable {
   /// The only self-hosted relays this device may use, as canonical origins; nil without such a list.
   public var allowedRelayOrigins: [String]?
 
-  public var canSignIn: Bool { blockingReasons.isEmpty }
-  public var canOperate: Bool { blockingReasons.isEmpty }
+  /// With the public internet closed, the official service is out of reach without being blocked itself.
+  public var canSignIn: Bool { blockingReasons.isEmpty && (egress != .hosted || allowsOfficialDomains) }
 
   public var requiresUpgrade: Bool {
     if case .upgradeRequired = versionCheck { return true }
@@ -152,7 +152,8 @@ public struct InstancePolicy: Equatable, Sendable {
       base && (server ?? true) && (mdm ?? true)
     }
 
-    let allowsOfficialDomains = baseOfficial && (managed?.allowOfficial ?? true) && (managed?.isMalformed != true)
+    let allowsOfficialDomains = narrow(
+      baseOfficial && blocks.isEmpty, serverFlags?.allowPublicEgress, mdmFlags?.allowPublicEgress)
     let allowsOfficialRelay = narrow(
       allowsOfficialDomains, serverFlags?.allowOfficialRelay, mdmFlags?.allowOfficialRelay)
     let allowsVendorPush = narrow(allowsOfficialDomains, serverFlags?.allowOfficialRelay, mdmFlags?.allowOfficialRelay)
@@ -162,9 +163,13 @@ public struct InstancePolicy: Equatable, Sendable {
       allowsOfficialDomains, serverFlags?.allowExternalAvatars, mdmFlags?.allowExternalAvatars)
     let allowsPublicSiteIcons = narrow(
       allowsOfficialDomains, serverFlags?.allowSiteIcons, mdmFlags?.allowSiteIcons)
-    let allowsPublicLinks = narrow(allowsOfficialDomains, serverFlags?.allowPublicEgress, mdmFlags?.allowPublicEgress)
     let allowsPublicUpdates = narrow(
       allowsOfficialDomains, serverFlags?.allowPublicUpdates, mdmFlags?.allowPublicUpdates)
+    let allowsPublicSharing = narrow(
+      allowsOfficialDomains, serverFlags?.allowPublicSharing, mdmFlags?.allowPublicSharing)
+    // Listed twice, a relay has to be on both lists.
+    let relayLists = [serverFlags?.allowedRelayOrigins, mdmFlags?.allowedRelayOrigins].compactMap(\.self)
+    let allowedRelayOrigins = relayLists.first?.filter { origin in relayLists.allSatisfy { $0.contains(origin) } }
 
     return InstancePolicy(
       instanceId: instance.instanceId,
@@ -173,20 +178,20 @@ public struct InstancePolicy: Equatable, Sendable {
       recovery: instance.recovery,
       versionCheck: versionCheck,
       blockingReasons: blocks,
-      allowsPersonalSpace: managed?.allowOfficial ?? true,
+      allowsPersonalSpace: (managed?.allowOfficial ?? true) && serverFlags?.disallowPersonalSpace != true,
       allowsOfficialDomains: allowsOfficialDomains,
       allowsOfficialRelay: allowsOfficialRelay,
       allowsVendorPush: allowsVendorPush,
       allowsPublicMarketplace: allowsPublicMarketplace,
       allowsExternalAvatars: allowsExternalAvatars,
       allowsPublicSiteIcons: allowsPublicSiteIcons,
-      allowsPublicLinks: allowsPublicLinks,
+      allowsPublicLinks: allowsOfficialDomains,
       allowsPublicUpdates: allowsPublicUpdates,
-      allowsPublicSharing: allowsOfficialDomains,
+      allowsPublicSharing: allowsPublicSharing,
       allowsShortPairingCodes: allowsOfficialDomains,
       allowsProblemReportUpload: allowsOfficialDomains,
       allowsOfficialAuthFallback: allowsOfficialDomains,
-      allowedRelayOrigins: nil)
+      allowedRelayOrigins: allowedRelayOrigins)
   }
 }
 
@@ -198,6 +203,8 @@ public enum EgressBlockReason: Equatable, Sendable {
   case crossOriginBlocked(expectedOrigin: String, actualOrigin: String)
   case insecureScheme
   case policyBlocked([PolicyBlockReason])
+  /// A relay the company's list leaves out.
+  case relayNotListed(host: String)
 }
 
 public enum EgressDecision: Equatable, Sendable {
@@ -232,6 +239,8 @@ public struct InstanceEgressBlockedError: Error, Equatable, Sendable, LocalizedE
       "Blocked non-HTTPS request."
     case .policyBlocked:
       "Blocked by server policy."
+    case .relayNotListed(let host):
+      "Blocked relay \(host), which is not on the company's list."
     }
   }
 }
@@ -286,9 +295,12 @@ public enum InstanceEgressGuard {
     guard let actualOrigin = CanonicalOrigin.origin(of: url, allowLoopbackHTTP: allowLoopbackHTTP) else {
       return .blocked(.insecureScheme)
     }
+    let revokes = url.path() == instance.endpoints.revoke
     if policy.blockingReasons.contains(where: {
       switch $0 {
-      case .blockedByManagedPolicy, .certificateChanged, .policyExpired: true
+      case .blockedByManagedPolicy, .certificateChanged: true
+      // The server still has to hear of a sign-out, or the session lives on there.
+      case .policyExpired: !revokes
       default: false
       }
     }) {
@@ -364,13 +376,33 @@ public enum InstanceEgressGuard {
     case .publicLink:
       return policy.allowsPublicLinks ? .allowed : .blocked(.publicInternetBlocked(host: host))
     case .ownRelay:
+      guard policy.blockingReasons.isEmpty else { return .blocked(.policyBlocked(policy.blockingReasons)) }
+      if instance.isPrivate && isPublicAuxiliaryHost(host) { return .blocked(.publicInternetBlocked(host: host)) }
+      // A list names the relays the company runs; the official ones have a switch of their own.
+      if isOfficialHost(host) {
+        return policy.allowsOfficialRelay ? .allowed : .blocked(.officialDomainBlocked(host: host))
+      }
+      if let listed = policy.allowedRelayOrigins {
+        guard let origin = relayOrigin(of: url), listed.contains(origin) else {
+          return .blocked(.relayNotListed(host: host))
+        }
+      }
       return .allowed
     }
   }
 
-  /// Whether a link tapped anywhere in the app may leave it without asking.
+  /// A relay is dialed over `wss` and asked for its computers over `https`, both at one origin.
+  private static func relayOrigin(of url: URL) -> String? {
+    var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    if parts?.scheme?.lowercased() == "wss" { parts?.scheme = "https" }
+    return parts?.url.flatMap { CanonicalOrigin.origin(of: $0) }
+  }
+
+  /// Whether a link tapped anywhere in the app may leave it without asking: any the policy lets out, the
+  /// company's own pages, and what iOS handles itself, such as this app's settings, a mail or its update.
   public static func opensDirectly(_ url: URL, instance: ServerInstance, policy: InstancePolicy) -> Bool {
-    true
+    if policy.allowsPublicLinks || CanonicalOrigin.isSameOrigin(url, as: instance.origin) { return true }
+    return ["app-settings", "itms-apps", "itms-beta", "mailto", "sms", "tel"].contains(url.scheme?.lowercased() ?? "")
   }
 
   /// Wraps an `AccountService.Fetch` closure so any request violating the active instance's
@@ -382,12 +414,12 @@ public enum InstanceEgressGuard {
     allowLoopbackHTTP: Bool = false,
     base: @escaping AccountService.Fetch
   ) -> AccountService.Fetch {
-    let policy = policy()
-    return { request in
+    { request in
       guard let url = request.url else {
         throw URLError(.badURL)
       }
-      switch evaluateAccountRequest(url: url, instance: instance, policy: policy, allowLoopbackHTTP: allowLoopbackHTTP)
+      switch evaluateAccountRequest(
+        url: url, instance: instance, policy: policy(), allowLoopbackHTTP: allowLoopbackHTTP)
       {
       case .allowed:
         return try await base(request)

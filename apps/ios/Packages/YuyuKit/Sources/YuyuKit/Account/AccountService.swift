@@ -88,7 +88,8 @@ public struct AccountService: Sendable {
     allowLoopbackHTTP: Bool = false
   ) -> URL? {
     guard let version = SemanticVersion.fromBundleVersion(clientVersion),
-      let startURL = CanonicalOrigin.url(origin: instance.origin, path: startPath, allowLoopbackHTTP: allowLoopbackHTTP),
+      let startURL = CanonicalOrigin.url(
+        origin: instance.origin, path: startPath, allowLoopbackHTTP: allowLoopbackHTTP),
       (16...64).contains(state.utf8.count),
       state.utf8.allSatisfy({
         (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
@@ -129,11 +130,15 @@ public struct AccountService: Sendable {
       throw error
     } catch let error as InstanceCertificateRejectedError {
       throw error
+    } catch let error as InstanceCertificateNotInstalledError {
+      throw error
     } catch {
-      throw AccountNetworkError(message: "Could not reach \(base.absoluteString): \(error.localizedDescription)")
+      throw AccountNetworkError(
+        message: "Could not reach \(base.absoluteString): \(error.localizedDescription)", cause: error)
     }
     if (300..<400).contains(response.statusCode) {
-      throw AccountServiceError(code: "redirect_refused", message: "Discovery redirect refused", status: response.statusCode)
+      throw AccountServiceError(
+        code: "redirect_refused", message: "Discovery redirect refused", status: response.statusCode)
     }
     guard (200..<300).contains(response.statusCode) else {
       throw AccountServiceError(
@@ -141,7 +146,8 @@ public struct AccountService: Sendable {
         message: "/api/v1/instance answered \(response.statusCode)",
         status: response.statusCode)
     }
-    return try InstanceDiscovery.parse(data: data, expectedOrigin: instance.origin, allowLoopbackHTTP: allowLoopbackHTTP)
+    return try InstanceDiscovery.parse(
+      data: data, expectedOrigin: instance.origin, allowLoopbackHTTP: allowLoopbackHTTP)
   }
 
   public func exchangeCode(_ code: String, verifier: String) async throws -> TokenSet {
@@ -417,8 +423,11 @@ public struct AccountService: Sendable {
       throw error
     } catch let error as InstanceCertificateRejectedError {
       throw error
+    } catch let error as InstanceCertificateNotInstalledError {
+      throw error
     } catch {
-      throw AccountNetworkError(message: t("Could not reach \(base.absoluteString): \(error.localizedDescription)"))
+      throw AccountNetworkError(
+        message: t("Could not reach \(base.absoluteString): \(error.localizedDescription)"), cause: error)
     }
     let body: JSONValue? = data.isEmpty ? nil : try? JSONDecoder().decode(JSONValue.self, from: data)
     if (200..<300).contains(response.statusCode) {
@@ -565,7 +574,14 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
 /// The service could not be reached, or did not answer in time.
 public struct AccountNetworkError: Error, Hashable, Sendable, LocalizedError {
   public var message: String
+  /// What the system said went wrong, such as no network on this device, when it said so.
+  public var code: URLError.Code?
   public var errorDescription: String? { message }
+
+  init(message: String, cause: (any Error)? = nil) {
+    self.message = message
+    code = (cause as? URLError)?.code
+  }
 }
 
 /// How the account page lists this app, cut to what the service takes.

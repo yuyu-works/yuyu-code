@@ -173,7 +173,7 @@ public enum SignInFailure: String, Hashable, Sendable {
   init(_ error: any Error) {
     if error is InstanceCertificateChangedError {
       self = .certificateChanged
-    } else if error is InstanceCertificateRejectedError {
+    } else if error is InstanceCertificateRejectedError || error is InstanceCertificateNotInstalledError {
       self = .certificateUntrusted
     } else if error is InstanceEgressBlockedError {
       self = .policyBlocked

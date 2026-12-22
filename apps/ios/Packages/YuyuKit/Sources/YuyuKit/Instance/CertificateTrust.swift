@@ -200,8 +200,13 @@ public enum CertificateTrustDecision: Equatable, Sendable {
 /// Pure certificate verification, fingerprint normalization/comparison, hostname matching,
 /// and trust evaluation logic. Never allows ignoring expired or hostname-mismatched certificates.
 public enum CertificateVerifier {
-  /// Marks text this app copied together with the fingerprint the server sent, in every language.
+  /// Marks text this app copied together with the fingerprint the server sent, in every language. Pasted
+  /// back as the fingerprint from IT, that text would match whoever the server is.
   public static let copiedFromPageMark = "yuyu-code:fingerprint-from-server"
+
+  private static func isCopiedFromPage(_ text: String) -> Bool {
+    text.range(of: copiedFromPageMark, options: .caseInsensitive) != nil
+  }
 
   /// A certificate as text for IT, which "Copy details" puts on the clipboard.
   /// - Parameter checked: whether its fingerprint was compared with one from IT. Until then the text
@@ -210,12 +215,12 @@ public enum CertificateVerifier {
     origin: String, issuer: String, notBefore: Date?, notAfter: Date?, sha256: String, checked: Bool
   ) -> String {
     let valid = [notBefore, notAfter].map { $0?.ISO8601Format() ?? "unknown" }.joined(separator: " - ")
-    return """
-      Server: \(origin)
-      Issuer: \(issuer)
-      Valid: \(valid)
-      SHA-256: \(formatFingerprintLines(sha256).joined(separator: " "))
-      """
+    var lines = [
+      "Server: \(origin)", "Issuer: \(issuer)", "Valid: \(valid)",
+      "SHA-256: \(formatFingerprintLines(sha256).joined(separator: " "))",
+    ]
+    if !checked { lines.append("Sent by the server, not checked yet [\(copiedFromPageMark)]") }
+    return lines.joined(separator: "\n")
   }
 
   /// Normalizes a SHA-256 fingerprint entered or pasted by the user (accepts raw hex, spaces,
@@ -297,8 +302,14 @@ public enum CertificateVerifier {
   }
 
   /// Extracts a canonical HTTPS server origin and optional SHA-256 fingerprint from QR payloads or
-  /// setup text sent by IT (supports plain URL, JSON object, or multi-line key/value text).
+  /// setup text sent by IT (supports plain URL, JSON object, or multi-line key/value text). Text copied
+  /// from the app's own page gives its address alone.
   public static func extractSetupInput(_ raw: String) -> (origin: String?, fingerprint: String?) {
+    let found = setupInput(raw)
+    return isCopiedFromPage(raw) ? (found.origin, nil) : found
+  }
+
+  private static func setupInput(_ raw: String) -> (origin: String?, fingerprint: String?) {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return (nil, nil) }
 
@@ -364,6 +375,7 @@ public enum CertificateVerifier {
   public static func compareFingerprints(serverHex: String, userInput: String) -> FingerprintComparison {
     let trimmed = userInput.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return .empty }
+    if isCopiedFromPage(trimmed) { return .copiedFromPage }
     guard let normalizedServer = normalizeFingerprint(serverHex),
       let normalizedInput = normalizeFingerprint(trimmed),
       let serverBytes = decodeHex(normalizedServer),
@@ -441,32 +453,32 @@ public enum CertificateVerifier {
         presented)
     }
 
+    // iOS refuses a certificate it does not trust for any other name, whatever the app answers, so a
+    // fingerprint stands in for the system's trust only on this device's own addresses.
+    let usable = systemTrusted || CanonicalOrigin.isLoopbackHost(normalizedHost)
+
     if let rawManaged = managedLockedSHA256 {
       guard let lockedHex = normalizeFingerprint(rawManaged) else {
         return .rejected(.unreadableCertificate, presented)
       }
-      if constantTimeEqualHex(presented.sha256Fingerprint, lockedHex) {
-        return .trustedPinned(presented)
+      guard constantTimeEqualHex(presented.sha256Fingerprint, lockedHex) else {
+        return .rejected(.managedCertificateMismatch(expectedSHA256: lockedHex), presented)
       }
-      return .rejected(.managedCertificateMismatch(expectedSHA256: lockedHex), presented)
+      return usable ? .trustedPinned(presented) : .requiresSystemTrust(presented)
     }
 
     if let previousPin {
       if previousPin.host.lowercased() != normalizedHost {
         return .rejected(.originHostMismatch, presented)
       }
-      if constantTimeEqualHex(presented.sha256Fingerprint, previousPin.sha256Fingerprint)
-        && presented.spkiPin == previousPin.spkiPin
-      {
-        return .trustedPinned(presented)
-      }
-      return .changedPin(previous: previousPin, presented: presented)
+      guard constantTimeEqualHex(presented.sha256Fingerprint, previousPin.sha256Fingerprint),
+        presented.spkiPin == previousPin.spkiPin
+      else { return .changedPin(previous: previousPin, presented: presented) }
+      return usable ? .trustedPinned(presented) : .requiresSystemTrust(presented)
     }
 
-    if systemTrusted {
-      return .trustedBySystem(presented)
-    }
-    return .requiresUserConfirmation(presented)
+    if systemTrusted { return .trustedBySystem(presented) }
+    return usable ? .requiresUserConfirmation(presented) : .requiresSystemTrust(presented)
   }
 
   /// Determines whether the user is allowed to confirm trust on the certificate review screen.
@@ -492,7 +504,8 @@ public enum CertificateVerifier {
     }
   }
 
-  /// The certificate to keep with a server that was just verified, nil when iOS trusts it by itself.
+  /// The certificate to keep with a server that was just verified, nil when iOS trusts it by itself. One
+  /// that device management locks is kept either way, since the policy compares the two from then on.
   public static func certificateToKeep(
     presented: X509CertificateInfo,
     origin: String,
@@ -502,29 +515,8 @@ public enum CertificateVerifier {
     managedLockedSHA256: String?,
     at now: Date = .now
   ) -> PinnedCertificate? {
-    systemTrusted ? nil : previousPin
-  }
-
-  /// Runtime TLS pin check for every pinned HTTPS connection.
-  /// Enforces exact leaf SHA-256 + SPKI pin match (or managed locked SHA-256), bound host match,
-  /// SAN hostname match, and current validity.
-  public static func matchesRuntimePin(
-    der: Data,
-    forHost host: String,
-    pin: PinnedCertificate?,
-    managedLockedSHA256: String? = nil,
-    at now: Date = .now
-  ) -> Bool {
-    guard let cert = X509CertificateInfo(der: der) else { return false }
-    let decision = evaluate(
-      presented: cert,
-      forHost: host,
-      systemTrusted: false,
-      previousPin: pin,
-      managedLockedSHA256: managedLockedSHA256,
-      at: now)
-    if case .trustedPinned = decision { return true }
-    return false
+    if managedLockedSHA256 != nil { return presented.pinned(forOrigin: origin, host: host, trustedAt: now) }
+    return systemTrusted ? nil : previousPin
   }
 
   // MARK: Helpers
