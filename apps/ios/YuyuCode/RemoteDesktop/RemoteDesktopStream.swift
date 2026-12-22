@@ -252,6 +252,12 @@ final class RemoteDesktopStream {
   func start() {
     guard !started else { return }
     started = true
+    #if DEBUG
+      if RemoteDesktopGallery.isOn {
+        startGallery()
+        return
+      }
+    #endif
     connectionState = host.state
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
@@ -264,6 +270,28 @@ final class RemoteDesktopStream {
       openStream(bypassBackoff: false)
     }
   }
+
+  #if DEBUG
+    /// A painted screen under control, with no computer behind it.
+    private func startGallery() {
+      let size = RemoteDesktopGallery.size
+      connectionState = .connected
+      viewerId = "gallery"
+      mode = .control
+      displays = [
+        RemoteDesktopDisplay(
+          id: 1, index: 0, name: "Built-in Display", width: Int(size.width), height: Int(size.height),
+          scaleFactor: 2, primary: true)
+      ]
+      pictureSize = size
+      fallbackImage = RemoteDesktopGallery.picture()
+      usingJpegFallback = true
+      cursorIncluded = false
+      hasRenderedFrame = true
+      phase = .live
+      handleHostCursorState(RemoteDesktopGallery.cursor)
+    }
+  #endif
 
   /// Tears down the viewer and closes the host session cleanly.
   func stop() {
