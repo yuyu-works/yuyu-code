@@ -1,6 +1,6 @@
 # Yuyu Code Browser Connector
 
-**English** · [简体中文](./README.zh-CN.md)
+**English** · [简体中文](./README.md)
 
 Manifest V3 browser extension for Chrome, Microsoft Edge, Brave, Arc, Vivaldi, and Chromium that connects your desktop browser to the local Yuyu Code desktop app over Native Messaging (`com.anzhiyu.yuyucode.browser`). It is based on [Kettu](https://github.com/KettuAI/browser-extension)'s browser extension.
 

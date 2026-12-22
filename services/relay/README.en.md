@@ -14,7 +14,7 @@
   <a href="./docs/deploy.md">Deployment guide</a> &nbsp;·&nbsp;
   <a href="./PROTOCOL.md">Protocol</a> &nbsp;·&nbsp;
   <a href="https://code.anzhiyu.com/en/">Website</a> &nbsp;·&nbsp;
-  <a href="./README.zh-CN.md">简体中文</a>
+  <a href="./README.md">简体中文</a>
 </p>
 
 </div>

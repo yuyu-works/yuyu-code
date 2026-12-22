@@ -12,7 +12,7 @@
 <p>
   <a href="https://code.anzhiyu.com/en/">Website</a> &nbsp;·&nbsp;
   <a href="../../README.en.md">Desktop app</a> &nbsp;·&nbsp;
-  <a href="./README.zh-CN.md">简体中文</a>
+  <a href="./README.md">简体中文</a>
 </p>
 
 </div>
