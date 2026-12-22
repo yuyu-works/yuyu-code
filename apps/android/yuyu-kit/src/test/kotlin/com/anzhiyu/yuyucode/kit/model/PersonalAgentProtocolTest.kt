@@ -354,6 +354,59 @@ class PersonalAgentProtocolTest {
     }
 
     @Test
+    fun `decodes which Bot asks and the words a result sets apart`() {
+        val asks = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_work_request",
+                  "id": "entry-ask-1",
+                  "workSessionId": "work-1",
+                  "workSessionTitle": "January Quote",
+                  "toolTitle": "Which price list?",
+                  "askedBy": { "botId": "bot-quote1", "botName": "Quotes" },
+                  "permission": {
+                    "requestId": "perm-1",
+                    "options": [{ "id": "allow", "name": "Allow", "kind": "allow_once" }]
+                  }
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotWorkRequest
+        assertEquals(AskingBot(botId = "bot-quote1", botName = "Quotes"), asks.entry.askedBy)
+        assertTrue(asks.toPendingRequest() is ThreadRequest.BotWorkRequest)
+
+        val back = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "user",
+                  "id": "entry-back-1",
+                  "content": [],
+                  "from": {
+                    "sessionId": "work-1",
+                    "handoff": {
+                      "id": "job-1",
+                      "botId": "bot-quote1",
+                      "name": "Quotes",
+                      "title": "January Quote",
+                      "status": "completed",
+                      "result": "Done.\n\nReply to Mr. Wang:\n> Here it is.",
+                      "replySuggestion": { "label": "Reply to Mr. Wang", "text": "Here it is.", "rest": "Done." },
+                      "tookMs": 1000
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.User
+        assertEquals(
+            HandoffReply(label = "Reply to Mr. Wang", text = "Here it is.", rest = "Done."),
+            back.entry.from?.handoff?.replySuggestion,
+        )
+    }
+
+    @Test
     fun `updates HostCache on bot personalChanged and clears personalBotId when bot is removed`() {
         val cache = HostCache()
         cache.loadBots(

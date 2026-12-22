@@ -33,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarFetchResult
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
@@ -457,6 +458,11 @@ data class HostUiState(
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
 
+    /** The computer's Bots in the order it keeps, as Home shows them; oldest first from one that keeps none. */
+    val botsInOrder: List<BotView> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HomeBotOrder.ordered(bots, botOrder.orEmpty(), { it.id }, { it.createdAt })
+    }
+
     /** Configured Personal Agent Bot ID when this host supports `personal-agent-v1`, else null. */
     val effectivePersonalBotId: String?
         get() = if (supportsPersonalAgent) {
@@ -594,13 +600,27 @@ data class HostUiState(
     val needsYuyuUpdate: Boolean
         get() = closingReason == ClosingReason.UPDATE_HOST && linkVisual != HostLinkVisual.Online
 
-    /** Active non-archived Bot work sessions waiting for user approval or input. */
+    /**
+     * Bot work whose question a Bot's chat here asks too, as `<computer>/<work session>`: one question,
+     * so it counts once, in that chat.
+     */
+    val workAskedInChats: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val chats = waitingBotMainSessions
+            .filterNot { chat -> bots.any { it.chatForSessionId(chat.id)?.archived == true } }
+            .mapTo(HashSet()) { it.id }
+        botRequests
+            .filter { isBotRequestAwaitingApproval(it) && it.sessionId != null && it.escalatedSessionId in chats }
+            .mapTo(HashSet()) { "${it.targetHostId ?: id}/${it.sessionId}" }
+    }
+
+    /** Active non-archived Bot work sessions waiting for the user, but for those a Bot's chat asks for. */
     val waitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sessions.filter {
             it.isBotWork &&
                 it.prepared == null &&
                 !isSessionArchived(it.id) &&
-                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
+                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION) &&
+                "$id/${it.id}" !in workAskedInChats
         }
     }
 
@@ -618,7 +638,9 @@ data class HostUiState(
     fun waitingBotWorkCount(botId: String): Int =
         maxOf(
             waitingBotWorkSessions.count { it.bot?.botId == botId },
-            botRequests.count { it.botId == botId && isBotRequestAwaitingApproval(it) },
+            botRequests.count {
+                it.botId == botId && isBotRequestAwaitingApproval(it) && !isAskedInAnotherBotsChat(it, bots)
+            },
         )
 
     /**
@@ -741,7 +763,7 @@ data class HostUiState(
     val waitingCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         var total = 0
         for (s in sessions) {
-            if (s.prepared == null && !isSessionArchived(s.id)) {
+            if (s.prepared == null && !isSessionArchived(s.id) && "$id/${s.id}" !in workAskedInChats) {
                 total += s.permissionCount
             }
         }

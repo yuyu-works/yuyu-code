@@ -295,6 +295,7 @@ import com.anzhiyu.yuyucode.android.ui.session.WorkGroupRow
 import com.anzhiyu.yuyucode.android.ui.session.WorkflowSuggestionTimelineCard
 import com.anzhiyu.yuyucode.android.ui.session.buildViewerGallery
 import com.anzhiyu.yuyucode.android.ui.session.groupSessionTimeline
+import com.anzhiyu.yuyucode.android.ui.session.withoutHandOuts
 import com.anzhiyu.yuyucode.android.ui.session.loadConversationImageBytes
 import com.anzhiyu.yuyucode.android.ui.session.relativeToProject
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
@@ -377,8 +378,8 @@ fun BotChatScreen(
 
     val hostChannels = hostState.botChannels
     val isPersonalAgent = hostState.isPersonalBot(bot.id)
-    val otherBots = remember(hostState.bots, bot.id) {
-        hostState.bots.filter { it.id != bot.id }
+    val otherBots = remember(hostState.botsInOrder, bot.id) {
+        hostState.botsInOrder.filter { it.id != bot.id }
     }
     val allPendingShares by app.pendingBotShares.items.collectAsState()
     val botPendingShares = remember(allPendingShares, host.id, bot.id) {
@@ -464,6 +465,7 @@ fun BotChatScreen(
             val targetHost = resolveTargetHost(req.targetHostId)
             val sid = req.sessionId
             if (sid != null) seenSessions.add("${targetHost?.id ?: req.targetHostId ?: host.id}/$sid")
+            if (isAskedInAnotherBotsChat(req, hostState.bots)) continue
             out.add(
                 BotWorkApprovalItem(
                     key = "req:${req.id}",
@@ -1007,12 +1009,17 @@ fun BotChatScreen(
     val expandedTools = remember(host.id, mainSessionId) { mutableStateMapOf<String, ToolEntry>() }
     var loadingToolIds by remember(host.id, mainSessionId) { mutableStateOf<Set<String>>(emptySet()) }
 
-    val timelineItems = remember(sessionState?.entries, sessionState?.suggestions, sessionState?.turnRunState) {
+    val timelineItems = remember(
+        sessionState?.entries,
+        sessionState?.suggestions,
+        sessionState?.turnRunState,
+        isPersonalAgent,
+    ) {
         if (sessionState == null) {
             emptyList()
         } else {
             groupSessionTimeline(
-                entries = sessionState.entries,
+                entries = if (isPersonalAgent) withoutHandOuts(sessionState.entries) else sessionState.entries,
                 suggestions = sessionState.suggestions,
                 lastTurnRunState = sessionState.turnRunState,
             )
@@ -2051,6 +2058,7 @@ fun BotChatScreen(
                                             entry = entry.entry,
                                             app = app,
                                             host = host,
+                                            hostState = hostState,
                                             sessionId = activeSid,
                                             onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
                                             onAnswer = { decision, payload ->

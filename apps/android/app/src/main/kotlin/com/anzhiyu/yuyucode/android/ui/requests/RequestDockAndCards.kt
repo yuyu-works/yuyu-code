@@ -255,7 +255,7 @@ fun RequestDock(
                         )
                     }
                     Text(
-                        text = formatRequestHeaderHeadline(requestHeadline(current, hostState?.name)),
+                        text = formatRequestHeaderHeadline(requestHeader(current, hostState?.name)),
                         style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                         color = colors.ink,
                         maxLines = REQUEST_HEADER_MAX_LINES,
@@ -436,7 +436,7 @@ fun InlinePendingRequestCard(
                 modifier = Modifier.padding(top = 2.dp),
             )
             Text(
-                text = formatRequestHeaderHeadline(requestHeadline(request, hostState?.name)),
+                text = formatRequestHeaderHeadline(requestHeader(request, hostState?.name)),
                 style = YuyuType.buttonSmall,
                 color = colors.ink,
                 maxLines = REQUEST_HEADER_MAX_LINES,
@@ -3517,7 +3517,11 @@ internal fun requestIcon(request: ThreadRequest): YuyuIcon = when (request) {
     is ThreadRequest.BotTargetAccess -> YuyuIcon.FolderOpen
     is ThreadRequest.BotSshAccess -> YuyuIcon.Terminal
     is ThreadRequest.BotChannelReply -> YuyuIcon.Send
-    is ThreadRequest.BotWorkRequest -> toolKindIcon(request.entry.toolKind)
+    is ThreadRequest.BotWorkRequest -> if (request.entry.permission?.questions.isNullOrEmpty()) {
+        toolKindIcon(request.entry.toolKind)
+    } else {
+        YuyuIcon.ChatQuestion
+    }
     is ThreadRequest.BotDelivery -> YuyuIcon.Bot
     is ThreadRequest.RoutineChange -> YuyuIcon.Routines
     is ThreadRequest.McpChange -> YuyuIcon.Mcp
@@ -3644,8 +3648,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     }
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
-    is ThreadRequest.BotWorkRequest -> request.entry.displayTitle.ifBlank {
-        request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
+    is ThreadRequest.BotWorkRequest -> {
+        val title = request.entry.displayTitle.ifBlank {
+            request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
+        }
+        request.entry.askedBy?.let { YuyuStrings.tf("%@ asks you: %@", it.botName, title) } ?: title
     }
     is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {
         request.entry.projectName.ifBlank { YuyuStrings.t("Code delivery") }
@@ -3660,6 +3667,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.Decision -> request.entry.title.ifBlank { YuyuStrings.t("Pick an option") }
     is ThreadRequest.FileAccess -> YuyuStrings.t("Needs macOS file access")
 }
+
+/** The header over a request's own body: another Bot's question names the Bot, as the body says what it asks. */
+internal fun requestHeader(request: ThreadRequest, computerName: String?): String =
+    (request as? ThreadRequest.BotWorkRequest)?.entry?.askedBy?.let { YuyuStrings.tf("%@ asks you", it.botName) }
+        ?: requestHeadline(request, computerName)
 
 /** Keeps one button for options that would show the same label and mean the same answer. */
 internal fun distinctPermissionOptionsByLabel(

@@ -602,6 +602,40 @@ private fun isCollapsibleWorkStep(entry: ThreadEntry): Boolean = when (entry) {
     else -> false
 }
 
+private val HAND_OUTS = setOf("handoff_to_bot", "start_session")
+
+/**
+ * Leaves out the calls that hand a job out while they run, and once their turn shows a receipt, as the
+ * desktop does. A call that failed, came to no receipt or asked first keeps its row.
+ */
+internal fun withoutHandOuts(entries: List<ThreadEntry>): List<ThreadEntry> {
+    val kept = ArrayList<ThreadEntry>(entries.size)
+    var receipt = false
+    for (entry in entries.asReversed()) {
+        when (entry) {
+            is ThreadEntry.User -> if (isTurnBoundaryUser(entry) && entry.entry.steered != true) receipt = false
+            is ThreadEntry.TurnEnd -> receipt = false
+            is ThreadEntry.BotHandoff, is ThreadEntry.BotReceipt -> receipt = true
+            is ThreadEntry.Tool -> {
+                val call = McpCall.of(entry.entry.title)?.singleOrNull()
+                val handsOut = call != null && call.server == McpCall.KETTU && call.direct && call.tool in HAND_OUTS
+                val status = entry.entry.status
+                val running = status == ToolEntry.Status.PENDING || status == ToolEntry.Status.IN_PROGRESS
+                if (handsOut && isCollapsibleWorkStep(entry) &&
+                    (running || (receipt && status == ToolEntry.Status.COMPLETED))
+                ) {
+                    continue
+                }
+            }
+            else -> Unit
+        }
+        kept.add(entry)
+    }
+    if (kept.size == entries.size) return entries
+    kept.reverse()
+    return kept
+}
+
 // ============================================================================
 // 1. 工作时间线折叠组（1:1 复刻 iOS WorkViews.swift：单步直出 + 多步折叠语义汇总 + 轨道圆点展开）
 // ============================================================================

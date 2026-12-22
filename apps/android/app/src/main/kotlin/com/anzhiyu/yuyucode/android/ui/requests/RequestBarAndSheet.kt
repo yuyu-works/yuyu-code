@@ -1217,7 +1217,7 @@ private fun SheetThreadRequestBody(
             YuyuIconView(icon = requestIcon(request), size = 13.dp, tint = colors.attDot)
         }
         Text(
-            text = formatRequestHeaderHeadline(requestHeadline(request, hostState.name)),
+            text = formatRequestHeaderHeadline(requestHeader(request, hostState.name)),
             style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
             color = colors.ink,
             maxLines = REQUEST_HEADER_MAX_LINES,
