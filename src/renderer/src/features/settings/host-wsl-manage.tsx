@@ -20,6 +20,7 @@ import {
   type WslRoute,
   type WslStartupMode,
 } from '@shared/remote/hosts'
+import { CLI_NAME, DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -113,7 +114,10 @@ function failureText(
         />
       )
     case 'uninstall_foreign':
-      return t('hosts.page.uninstall.foreign', { ...values, path: detail ?? '~/.local/bin/kettu' })
+      return t('hosts.page.uninstall.foreign', {
+        ...values,
+        path: detail ?? `~/.local/bin/${CLI_NAME}`,
+      })
     case 'uninstall_running':
       return t('hosts.page.uninstall.running', values)
     case 'uninstall_failed':
@@ -509,7 +513,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
                 label={t('hosts.page.uninstall.data')}
                 hint={t('hosts.page.uninstall.dataHint', {
                   name,
-                  folder: '~/.local/share/kettu',
+                  folder: `~/.local/share/${DAEMON_XDG_FOLDER}`,
                 })}
               />
             )}
