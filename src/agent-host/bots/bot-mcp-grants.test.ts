@@ -2910,19 +2910,28 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     // Trigger Home Host remote permission sync via session_update event.
     homeEvents.length = 0
     workerEvents.length = 0
-    await homeManager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: remoteHostId,
-      sessionId: workId,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-      error: null,
-      branch: null,
-    })
-    // It asks the other computer once more before it shows a card.
-    const cardsAre = (count: number) =>
-      vi.waitFor(() => expect(escalatedCards).toHaveLength(count), { timeout: 10_000 })
-    await cardsAre(1)
+    // It asks the other computer once more, two seconds later, before it shows a card.
+    const showsCards = async (count: number) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await homeManager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: remoteHostId,
+          sessionId: workId,
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          error: null,
+          branch: null,
+        })
+        await vi.waitFor(async () => {
+          await vi.advanceTimersByTimeAsync(2_000)
+          expect(escalatedCards).toHaveLength(count)
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+    await showsCards(1)
 
     const escalated = escalatedCards.at(-1)!
     await homeManager.answerEscalatedWorkRequest(escalated.mainSessionId, escalated.requestId, {
@@ -2970,16 +2979,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     )
     const remoteEntry2 = await findToolEntry(workerSessions, workId, 'tool:remote-2')
     expect(remoteEntry2.permission?.options.map((o) => o.id)).toEqual(['allow_once', 'decline'])
-    await homeManager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: remoteHostId,
-      sessionId: workId,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-      error: null,
-      branch: null,
-    })
-    await cardsAre(2)
+    await showsCards(2)
     const second = escalatedCards.at(-1)!
     await homeManager.answerEscalatedWorkRequest(second.mainSessionId, second.requestId, {
       optionId: 'allow_once',
@@ -3023,17 +3023,8 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       new AbortController().signal,
     )
     const remoteEntry3 = await findToolEntry(workerSessions, workId, 'tool:remote-3')
-    await homeManager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: remoteHostId,
-      sessionId: workId,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-      error: null,
-      branch: null,
-    })
     // Wait until Home Host has pulled and tracked remote-3 (still pending because grant was revoked).
-    await cardsAre(3)
+    await showsCards(3)
     expect((await findToolEntry(workerSessions, workId, 'tool:remote-3')).permission).not.toBeNull()
     await workerSessions.respond(workId, remoteEntry3.permission!.requestId, {
       optionId: 'decline',
