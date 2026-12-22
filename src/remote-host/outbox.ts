@@ -834,8 +834,9 @@ function isSessionListEvent(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false
   const { type, event } = value as { type?: unknown; event?: unknown }
   if (type !== 'event' || typeof event !== 'object' || event === null) return false
-  const kind = (event as { type?: unknown }).type
-  return kind === 'session.summary' || kind === 'session.removed'
+  // A New session page's summary has no `rev` and moves no delta cursor, so nothing waits for it.
+  const { type: kind, rev } = event as { type?: unknown; rev?: unknown }
+  return (kind === 'session.summary' || kind === 'session.removed') && typeof rev === 'number'
 }
 
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */

@@ -888,6 +888,71 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 
+  it('does not hold list events behind a New session summary that has no rev', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlight: 16,
+        inFlightBytes: 1024,
+        highPriorityReserveBytes: 4096,
+        smallMessageBytes: 256,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
+
+    // A New session page's summary lists the agent's commands, so it is over smallMessageBytes and
+    // waits. It has no rev and moves no delta cursor.
+    const prepared = {
+      type: 'event',
+      event: {
+        type: 'session.summary',
+        summary: {
+          id: 'sNew',
+          status: 'idle',
+          permissionCount: 0,
+          attention: 'none',
+          prepared: { commands: [{ name: 'review', description: 'x'.repeat(300) }] },
+        },
+      },
+    }
+    const permB = {
+      type: 'event',
+      event: {
+        type: 'session.summary',
+        rev: 101,
+        summary: {
+          id: 'sB',
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          attention: 'permission',
+        },
+      },
+    }
+    const removedC = {
+      type: 'event',
+      event: { type: 'session.removed', rev: 102, sessionId: 'sC' },
+    }
+
+    await outbox.push({ kind: 'json', value: prepared })
+    await outbox.push({ kind: 'json', value: permB })
+    await outbox.push({ kind: 'json', value: removedC })
+
+    // The permission request and the removal go at once, still in rev order.
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: permB },
+      { kind: 'json', value: removedC },
+    ])
+
+    outbox.ack(1)
+    expect(conn.sent.slice(3).map((item) => item.message)).toEqual([
+      { kind: 'json', value: prepared },
+    ])
+  })
+
   it('coalesces queued providers.changed and per-agent agentProviders.changed events', async () => {
     const conn = fakeConnection(0)
     const dropped: number[] = []
