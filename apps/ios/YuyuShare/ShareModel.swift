@@ -38,9 +38,9 @@ final class ShareModel {
   private(set) var tooLarge: [String] = []
   private(set) var thumbnail: UIImage?
   var note = ""
-  /// Selected Bot destination (Personal Agent by default when available); nil when sharing to a session.
+  /// The Bot it goes to, the assistant unless another is picked; nil when it goes to a session.
   var selectedBot: ShareChoices.Bot?
-  /// Whether "More destinations" (New session / Recent session) is expanded when Bots are available.
+  /// Whether the sessions under "More destinations" are unfolded.
   var showMoreDestinations = false
   /// A recent session it goes to; nil for a new session or Bot target.
   var session: ShareChoices.Session?
@@ -61,17 +61,22 @@ final class ShareModel {
     self.choices = choices.online
     offline = choices.offlineHosts
     bots = self.choices.orderedBots
-    selectedBot = bots.first
+    // Without an assistant a new session stays the first choice, as it is without Bots.
+    selectedBot = bots.first(where: \.isPersonal)
     // A new session on the computer of the latest session, else the first with a project.
     let latest = self.choices.sessions.first.flatMap { self.choices.host($0.hostId) }
     hostId =
       (latest?.projects.isEmpty == false ? latest : nil)?.id
       ?? self.choices.hosts.first { !$0.projects.isEmpty }?.id
     pickDefaults()
-    if selectedBot == nil && hostId == nil { session = self.choices.sessions.first }
+    if selectedBot == nil && hostId == nil {
+      session = self.choices.sessions.first
+      if session == nil { selectedBot = bots.first }
+    }
   }
 
   var hasBots: Bool { !bots.isEmpty }
+  var hasAssistant: Bool { bots.contains(where: \.isPersonal) }
   var selectedBotOffline: Bool { selectedBot?.offline == true }
   var host: ShareChoices.Host? { hostId.flatMap(choices.host) }
   /// A new session can start: some computer has a project.

@@ -7,6 +7,8 @@ import SwiftUI
 struct ShareView: View {
   @Bindable var model: ShareModel
   let close: (_ saved: Bool) -> Void
+  /// The Bot the share waits for now, said for a moment before the page closes.
+  @State private var queuedFor: ShareChoices.Bot?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -63,6 +65,13 @@ struct ShareView: View {
       }
     }
     .tint(Palette.control)
+    .allowsHitTesting(queuedFor == nil)
+    .accessibilityHidden(queuedFor != nil)
+    .overlay {
+      if let queuedFor {
+        ShareQueuedNote(bot: queuedFor).transition(.opacity)
+      }
+    }
   }
 
   private var form: some View {
@@ -102,7 +111,7 @@ struct ShareView: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
         }
-        if model.hasBots {
+        if model.hasAssistant {
           moreDestinationsSection
         } else {
           sessionDestinations
@@ -137,13 +146,13 @@ struct ShareView: View {
       if let selectedBot = model.selectedBot {
         let hint: String =
           selectedBot.isPersonal
-          ? String(localized: "Your assistant will pick the right helper or handle it directly.", table: "Yuyu")
+          ? String(localized: "Your Personal Assistant hands it to the right Bot or does it itself.", table: "Yuyu")
           : String(localized: "\(selectedBot.name) will handle this directly in its chat.", table: "Yuyu")
         Text(verbatim: hint)
           .font(.footnote)
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
-          .padding(.horizontal, 20)
+          .padding(.horizontal, 32)
       }
     }
     .padding(.top, 4)
@@ -161,13 +170,10 @@ struct ShareView: View {
         Text("\(hostName) is offline", tableName: "Yuyu")
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(Palette.ink)
-        Text(
-          "Handing off will save this on your iPhone and send it automatically once \(hostName) comes back online.",
-          tableName: "Yuyu"
-        )
-        .font(.footnote)
-        .foregroundStyle(Palette.ink2)
-        .fixedSize(horizontal: false, vertical: true)
+        Text("It will send next time you open Yuyu Code when it is online.", tableName: "Yuyu")
+          .font(.footnote)
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
     }
@@ -200,11 +206,13 @@ struct ShareView: View {
               .foregroundStyle(Palette.faint)
               .accessibilityHidden(true)
           }
-          .padding(.horizontal, 20)
+          .padding(.horizontal, 32)
           .padding(.vertical, 12)
           .contentShape(Rectangle())
         }
-        .accessibilityValue(model.showMoreDestinations ? Text("Expanded", tableName: "Yuyu") : Text("Collapsed", tableName: "Yuyu"))
+        .accessibilityValue(
+          model.showMoreDestinations ? Text("Expanded", tableName: "Yuyu") : Text("Collapsed", tableName: "Yuyu")
+        )
         .padding(.top, 10)
         if model.showMoreDestinations {
           sessionDestinations
@@ -322,9 +330,60 @@ struct ShareView: View {
   }
 
   private func save(_ action: PendingShare.Action) {
+    let bot = action == .sendNow ? model.selectedBot : nil
     Task {
-      if await model.save(action: action) { close(true) }
+      guard await model.save(action: action) else { return }
+      if let bot {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { queuedFor = bot }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        let spoken = UIAccessibility.isVoiceOverRunning
+        if spoken { AccessibilityNotification.Announcement(ShareQueuedNote.spoken(bot)).post() }
+        try? await Task.sleep(for: .seconds(spoken ? 4 : 2))
+      }
+      close(true)
     }
+  }
+}
+
+/// Says that the share is kept for a Bot, and when it goes out: only the app can send it.
+private struct ShareQueuedNote: View {
+  let bot: ShareChoices.Bot
+
+  private static func title(_ bot: ShareChoices.Bot) -> String {
+    String(localized: "Queued for \(bot.name)", table: "Yuyu")
+  }
+
+  private static func detail(_ bot: ShareChoices.Bot) -> String {
+    bot.offline
+      ? String(localized: "It will send next time you open Yuyu Code when it is online.", table: "Yuyu")
+      : String(localized: "It will send next time you open Yuyu Code.", table: "Yuyu")
+  }
+
+  static func spoken(_ bot: ShareChoices.Bot) -> String { "\(title(bot)). \(detail(bot))" }
+
+  var body: some View {
+    VStack(spacing: 6) {
+      Image(icon: .check)
+        .font(.system(size: 22, weight: .semibold))
+        .foregroundStyle(Palette.success)
+        .padding(.bottom, 4)
+        .accessibilityHidden(true)
+      Text(verbatim: Self.title(bot))
+        .font(.headline)
+        .foregroundStyle(Palette.ink)
+      Text(verbatim: Self.detail(bot))
+        .font(.subheadline)
+        .foregroundStyle(Palette.ink2)
+    }
+    .multilineTextAlignment(.center)
+    .padding(.horizontal, 22)
+    .padding(.vertical, 20)
+    .frame(maxWidth: 290)
+    .raised(.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .padding(24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.desk.opacity(0.8))
+    .accessibilityElement(children: .combine)
   }
 }
 

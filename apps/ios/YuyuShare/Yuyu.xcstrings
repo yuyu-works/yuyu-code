@@ -78,13 +78,24 @@
         }
       }
     },
-    "Handing off will save this on your iPhone and send it automatically once %@ comes back online.": {
+    "It will send next time you open Yuyu Code when it is online.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点「交给它」会先暂存在手机里，等 %@ 恢复在线后自动发出。"
+            "value": "下次打开鱼鱼 Code 且电脑上线时自动发出。"
+          }
+        }
+      }
+    },
+    "It will send next time you open Yuyu Code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次打开鱼鱼 Code 时自动发出。"
           }
         }
       }
@@ -111,6 +122,17 @@
         }
       }
     },
+    "Queued for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂存，将发给 %@"
+          }
+        }
+      }
+    },
     "Save as draft": {
       "extractionState": "manual",
       "localizations": {
@@ -133,13 +155,13 @@
         }
       }
     },
-    "Your assistant will pick the right helper or handle it directly.": {
+    "Your Personal Assistant hands it to the right Bot or does it itself.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "助理会自动交给合适的助手，或自己直接处理。"
+            "value": "个人助理会交给合适的 Bot，没有就自己做。"
           }
         }
       }
