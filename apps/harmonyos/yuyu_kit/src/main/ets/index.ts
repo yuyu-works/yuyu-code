@@ -63,6 +63,7 @@ export * from './protocol/RelayDial';
 export * from './protocol/Pairing';
 export * from './protocol/Discovery';
 export * from './protocol/AccountClient';
+export * from './protocol/SessionRenewal';
 export * from './protocol/AccountDevices';
 export * from './model/AccountPresentation';
 export * from './protocol/RelayRegions';

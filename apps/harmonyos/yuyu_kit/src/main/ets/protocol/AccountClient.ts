@@ -2,8 +2,13 @@
 // relay tokens, and the account's device list. Pure ArkTS: the platform injects
 // the HTTP transport, the credential vault, and the PKCE randomness.
 
+import { encodeBase64 } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
+import type { Ed25519KeyPair } from '../crypto/Primitives';
+import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
 import type { RelayGroup } from './ProtocolTypes';
 import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups } from './Relay';
+import type { RenewalView, SessionRenewal, SessionVault } from './SessionRenewal';
 import {
   YUYU_ACCOUNT_CLIENT_ID,
   YUYU_DAEMON_CLIENT_ID,
@@ -16,8 +21,10 @@ import {
   DEFAULT_OIDC_START_PATH,
   DEFAULT_REVOKE_PATH,
   DEFAULT_TOKEN_PATH,
+  INSTANCE_DISCOVERY_PATH,
   isClientVersionBelowMinimum,
   OFFICIAL_INSTANCE_ID,
+  parseInstanceDiscovery,
   parseStableVersionParts,
 } from '../yuyu/InstanceModels';
 import type { InstanceMode } from '../yuyu/InstanceModels';
@@ -202,6 +209,9 @@ export interface AccountTokens {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
+  /** From a company server: how long the access lasts, and how long the sign-in can be renewed. */
+  lifetimeMs?: number;
+  sessionEndsInMs?: number;
 }
 
 export interface AccountRelayToken {
@@ -236,10 +246,14 @@ interface RelayTokenResponse {
 export interface AccountResponse {
   status: number;
   body: string;
+  /** Under lower-case names, from a transport that passes them on. */
+  headers?: Record<string, string>;
 }
 
 export interface AccountTransport {
-  request(path: string, method: string, headers: Record<string, string>, body: string): Promise<AccountResponse>;
+  /** `quiet` marks a request the app repeats by itself, whose failure no page may show yet. */
+  request(path: string, method: string, headers: Record<string, string>, body: string,
+    quiet?: boolean): Promise<AccountResponse>;
 }
 
 /** A client signed in to the account: a device as `GET /api/v1/me/clients` lists it. */
@@ -263,13 +277,24 @@ interface TokenResponse {
   access_token: string;
   refresh_token: string;
   expires_in: number;
+  session_expires_in?: number;
 }
 
-interface ServiceFailure {
+export interface ServiceFailure {
   error?: string;
   reason?: string;
   devices?: number;
   maxDevices?: number;
+  /** Unix seconds, with a proof refused for its time. */
+  serverTime?: number;
+}
+
+/** What a company server lists this device under. */
+interface ClientName {
+  name: string;
+  os: string;
+  arch: string;
+  version: string;
 }
 
 export class AccountError extends Error {
@@ -432,10 +457,86 @@ function daemonFailure(response: AccountResponse, preparing: boolean): AccountEr
   return new AccountError('service', '', status);
 }
 
+/** The service's own word on a failure, or null when something in between answered. */
+export function readServiceFailure(response: AccountResponse): ServiceFailure | null {
+  try {
+    const failure = JSON.parse(response.body) as ServiceFailure | null;
+    return failure !== null && typeof failure === 'object' && typeof failure.error === 'string' ? failure : null;
+  } catch {
+    return null;
+  }
+}
+
+function accountFailure(response: AccountResponse): AccountError {
+  if (response.status === 426) {
+    return new AccountError('client_upgrade_required', '', 426);
+  }
+  const failure = readServiceFailure(response);
+  const codes: string[] = [
+    'invalid_grant', 'invalid_token', 'account_disabled', 'device_limit', 'client_upgrade_required',
+  ];
+  const code = failure !== null && codes.includes(failure.error as string) ? failure.error as string : 'service';
+  const reasons: string[] = ['signed_out_from_account_page', 'signed_out_by_admin', 'account_disabled',
+    'refresh_token_reused', 'authorization_code_reused', 'expired'];
+  const reason = failure !== null && typeof failure.reason === 'string' && reasons.includes(failure.reason)
+    ? failure.reason : '';
+  return new AccountError(code, reason, response.status);
+}
+
+/** The tokens in a company server's answer, or null when it holds none that can be used. */
+export function readCompanyTokens(body: string, now: number): AccountTokens | null {
+  let answer: TokenResponse | null;
+  try {
+    answer = JSON.parse(body) as TokenResponse | null;
+  } catch {
+    return null;
+  }
+  if (answer === null || typeof answer !== 'object' || !nonempty(answer.access_token) ||
+    typeof answer.expires_in !== 'number' || !Number.isFinite(answer.expires_in) || answer.expires_in <= 0) {
+    return null;
+  }
+  const lifetimeMs = Math.min(answer.expires_in, SELF_HOSTED_MAX_TOKEN_LIFETIME_S) * 1000;
+  const ends = answer.session_expires_in;
+  return {
+    accessToken: answer.access_token,
+    refreshToken: nonempty(answer.refresh_token) ? answer.refresh_token : '',
+    expiresAt: now + lifetimeMs,
+    lifetimeMs: lifetimeMs,
+    sessionEndsInMs: typeof ends === 'number' && Number.isFinite(ends) && ends > 0 ? ends * 1000 : 0,
+  };
+}
+
+/** Whether a sign-in was renewed for no time at all, as a company server does in the last second of one. */
+export function isRenewedForNothing(body: string): boolean {
+  try {
+    const answer = JSON.parse(body) as TokenResponse | null;
+    return answer !== null && typeof answer === 'object' && answer.session_expires_in === 0;
+  } catch {
+    return false;
+  }
+}
+
+function stableClientVersion(version: string): string {
+  const parts = parseStableVersionParts(version);
+  return parts !== null ? `${parts[0]}.${parts[1]}.${parts[2]}` : '0.0.0';
+}
+
+function boundedClientInfo(client: ClientInfo): ClientInfo {
+  return {
+    kind: 'harmonyos',
+    name: client.name.trim().slice(0, 100) || 'unknown',
+    os: client.os.trim().slice(0, 40) || 'unknown',
+    arch: client.arch.trim().slice(0, 40) || 'unknown',
+    version: client.version.slice(0, 40),
+  };
+}
+
 export class AccountService {
   private transport: AccountTransport;
   private now: () => number;
   private instance: AccountInstanceConfig;
+  // How far the server's clock is ahead of this device's. Used for signing and nothing else.
+  private clockAheadMs: number = 0;
 
   constructor(
     transport: AccountTransport,
@@ -451,14 +552,14 @@ export class AccountService {
     return this.instance;
   }
 
-  signInUrl(challenge: string, state: string, client: ClientInfo, language: string): string {
+  /** `keyHash` binds the sign-in to a key, and goes only to a company server that said it renews sign-ins. */
+  signInUrl(challenge: string, state: string, client: ClientInfo, language: string, keyHash: string = ''): string {
     if (this.instance.mode === 'self-hosted') {
-      const parts = parseStableVersionParts(client.version);
-      const stableVersion = parts !== null ? `${parts[0]}.${parts[1]}.${parts[2]}` : '0.0.0';
+      const stableVersion = stableClientVersion(client.version);
       if (isClientVersionBelowMinimum(stableVersion, this.instance.minimumClientVersion)) {
         throw new AccountError('client_upgrade_required', '', 426);
       }
-      // Exact 6 query parameters expected by self-hosted GET /api/auth/oidc/start.
+      // GET /api/auth/oidc/start refuses any parameter it does not know.
       const fields: Record<string, string> = {
         client_id: ACCOUNT_CLIENT_ID,
         client_version: stableVersion,
@@ -467,15 +568,12 @@ export class AccountService {
         code_challenge_method: 'S256',
         state: state,
       };
+      if (keyHash.length > 0) {
+        fields['bind_pk_sha256'] = keyHash;
+      }
       return `${this.instance.origin}${this.instance.oidcStartPath}?${accountForm(fields)}`;
     }
-    const normalized: ClientInfo = {
-      kind: 'harmonyos',
-      name: client.name.trim().slice(0, 100) || 'unknown',
-      os: client.os.trim().slice(0, 40) || 'unknown',
-      arch: client.arch.trim().slice(0, 40) || 'unknown',
-      version: client.version.slice(0, 40),
-    };
+    const normalized = boundedClientInfo(client);
     const fields: Record<string, string> = {
       client_id: ACCOUNT_CLIENT_ID,
       redirect_uri: ACCOUNT_REDIRECT_URI,
@@ -487,12 +585,62 @@ export class AccountService {
     return `${this.instance.origin}${yuyuSitePrefix(language === 'zh-CN')}/signin/app/?${accountForm(fields)}`;
   }
 
-  async exchange(code: string, verifier: string): Promise<AccountTokens> {
+  /**
+   * Whether a company server renews sign-ins, which it can start or stop doing between two of them. Throws when it
+   * gives no answer, which is not a no: a sign-in for 15 minutes would take the place of one for days.
+   */
+  async renewsSignIns(): Promise<boolean> {
+    const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
+    const discovery = parseInstanceDiscovery(answer, this.instance.origin);
+    if (!discovery.ok) {
+      return false;
+    }
+    if (discovery.document.instanceId !== this.instance.instanceId) {
+      throw new AccountError('instance_mismatch');
+    }
+    return discovery.document.renewsSignIns;
+  }
+
+  /** `key` is the one a company sign-in started with. */
+  async exchange(code: string, verifier: string, key: Ed25519KeyPair | null = null): Promise<AccountTokens> {
     const fields: Record<string, string> = {
       grant_type: 'authorization_code', client_id: ACCOUNT_CLIENT_ID,
       redirect_uri: ACCOUNT_REDIRECT_URI, code: code, code_verifier: verifier,
     };
-    return this.tokens(fields);
+    if (key === null) {
+      return this.tokens(fields);
+    }
+    fields['bind_pk'] = encodeBase64(key.publicKey);
+    const answer = await this.signedForm(fields, key.seed);
+    if (answer.status < 200 || answer.status >= 300) {
+      throw accountFailure(answer);
+    }
+    const tokens = readCompanyTokens(answer.body, this.now());
+    if (tokens === null) {
+      throw new AccountError('service');
+    }
+    return tokens;
+  }
+
+  /** Asks a company server to go on with a sign-in. Each refusal means something else, so it comes back as it is. */
+  async renew(refreshToken: string, seed: Uint8Array, clientVersion: string): Promise<AccountResponse> {
+    const fields: Record<string, string> = {
+      grant_type: 'refresh_token', refresh_token: refreshToken,
+      client_id: ACCOUNT_CLIENT_ID, client_version: stableClientVersion(clientVersion),
+    };
+    return this.signedForm(fields, seed, true);
+  }
+
+  /** Names this device in a company server's list of signed-in devices, which knows only its kind until then. */
+  async nameClient(accessToken: string, client: ClientInfo): Promise<void> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
+    };
+    const bounded = boundedClientInfo(client);
+    const name: ClientName = {
+      name: bounded.name, os: bounded.os, arch: bounded.arch, version: stableClientVersion(client.version),
+    };
+    await this.send('/api/v1/me/clients/current', 'PATCH', headers, JSON.stringify(name));
   }
 
   async refresh(refreshToken: string): Promise<AccountTokens> {
@@ -734,19 +882,16 @@ export class AccountService {
   }
 
   private async tokens(fields: Record<string, string>): Promise<AccountTokens> {
-    const result = JSON.parse(await this.form(this.instance.tokenPath, fields)) as TokenResponse;
+    const body = await this.form(this.instance.tokenPath, fields);
     if (this.instance.mode === 'self-hosted') {
-      if (result === null || !nonempty(result.access_token) ||
-        typeof result.expires_in !== 'number' || !Number.isFinite(result.expires_in) || result.expires_in <= 0) {
+      const tokens = readCompanyTokens(body, this.now());
+      if (tokens === null) {
         throw new AccountError('service');
       }
-      const boundedSeconds = Math.min(result.expires_in, SELF_HOSTED_MAX_TOKEN_LIFETIME_S);
-      return {
-        accessToken: result.access_token,
-        refreshToken: '',
-        expiresAt: this.now() + boundedSeconds * 1000,
-      };
+      tokens.refreshToken = '';
+      return tokens;
     }
+    const result = JSON.parse(body) as TokenResponse;
     if (result === null || !nonempty(result.access_token) || !nonempty(result.refresh_token) ||
       typeof result.expires_in !== 'number' || !Number.isFinite(result.expires_in) || result.expires_in < 0) {
       throw new AccountError('service');
@@ -762,43 +907,62 @@ export class AccountService {
     return this.send(path, 'POST', headers, accountForm(fields));
   }
 
-  private async send(path: string, method: string, headers: Record<string, string>, body: string,
-    daemonStatus?: number): Promise<string> {
+  /**
+   * A token request with a proof over its exact bytes. One refused for its time or its number has used up neither a
+   * code nor a refresh token, so it is signed again, once for each.
+   */
+  private async signedForm(fields: Record<string, string>, seed: Uint8Array,
+    quiet: boolean = false): Promise<AccountResponse> {
+    const body = accountForm(fields);
+    const refused: string[] = [];
+    while (true) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded' };
+      headers[SESSION_PROOF_HEADER] = await signSessionProof({
+        seed: seed,
+        instanceId: this.instance.instanceId,
+        path: this.instance.tokenPath,
+        body: body,
+        time: Math.max(0, Math.floor((this.now() + this.clockAheadMs) / 1000)),
+      });
+      const response = await this.request(this.instance.tokenPath, 'POST', headers, body, quiet);
+      const failure = readServiceFailure(response);
+      const reason = failure !== null && typeof failure.reason === 'string' ? failure.reason : '';
+      if (failure === null || failure.error !== 'invalid_session_proof' || refused.includes(reason)) {
+        return response;
+      }
+      refused.push(reason);
+      const serverTime = failure.serverTime;
+      if (reason === 'clock_skew' && typeof serverTime === 'number' && Number.isFinite(serverTime) && serverTime > 0) {
+        this.clockAheadMs = serverTime * 1000 - this.now();
+      } else if (reason !== 'replayed') {
+        return response;
+      }
+    }
+  }
+
+  private async request(path: string, method: string, headers: Record<string, string>, body: string,
+    quiet: boolean = false): Promise<AccountResponse> {
     headers['Accept'] = 'application/json';
-    let response: AccountResponse;
     try {
-      response = await this.transport.request(path, method, headers, body);
+      return await this.transport.request(path, method, headers, body, quiet);
     } catch (error) {
       if (error instanceof AccountError) {
         throw error;
       }
       throw new AccountError('network');
     }
+  }
+
+  private async send(path: string, method: string, headers: Record<string, string>, body: string,
+    daemonStatus?: number): Promise<string> {
+    const response = await this.request(path, method, headers, body);
     if (daemonStatus !== undefined && response.status !== daemonStatus) {
       throw daemonFailure(response, path === DAEMON_PREPARE);
     }
     if (response.status >= 200 && response.status < 300) {
       return response.body;
     }
-    if (response.status === 426) {
-      throw new AccountError('client_upgrade_required', '', 426);
-    }
-    let failure: ServiceFailure;
-    try {
-      failure = JSON.parse(response.body) as ServiceFailure;
-    } catch {
-      throw new AccountError('service', '', response.status);
-    }
-    const codes: string[] = [
-      'invalid_grant', 'invalid_token', 'account_disabled', 'device_limit', 'client_upgrade_required',
-    ];
-    const code = failure !== null && typeof failure.error === 'string' && codes.includes(failure.error)
-      ? failure.error : 'service';
-    const reasons: string[] = ['signed_out_from_account_page', 'signed_out_by_admin', 'account_disabled',
-      'refresh_token_reused', 'authorization_code_reused', 'expired'];
-    const reason = failure !== null && typeof failure.reason === 'string' && reasons.includes(failure.reason)
-      ? failure.reason : '';
-    throw new AccountError(code, reason, response.status);
+    throw accountFailure(response);
   }
 }
 
@@ -818,6 +982,10 @@ interface PendingSignIn {
   expiresAt: number;
   instanceId?: string;
   origin?: string;
+  /** It started with a key of its own, which the session vault keeps until the browser comes back. */
+  hasKey?: boolean;
+  /** What the company server then lists this device under. */
+  client?: ClientInfo;
 }
 
 /** One browser sign-in on its way. Switching servers leaves it running; cancelling it does not. */
@@ -834,7 +1002,15 @@ interface SavedAccount {
   instanceId?: string;
   origin?: string;
   expiredOnLeave?: boolean;
+  /** The company server renews this sign-in, whose secrets are in the session vault and never here. */
+  renews?: boolean;
+  /** Why the company server ended the last sign-in, for the page until the next one. */
+  endedBy?: string;
 }
+
+/** What `SessionRenewal` says when a company server ends a sign-in. */
+const COMPANY_SIGN_IN_ENDS: string[] = ['expired', 'no_access', 'account_disabled', 'signed_out_for_safety',
+  'signed_out_elsewhere', 'signed_out_by_admin'];
 
 export interface AccountViewState {
   status: 'loading' | 'signedOut' | 'signingIn' | 'signedIn';
@@ -847,6 +1023,10 @@ export interface AccountViewState {
   instanceId?: string;
   mode?: InstanceMode;
   accessExpiresAt?: number;
+  /** Why a company sign-in that still stands gives no access for now. */
+  accessTrouble?: string;
+  /** When the company server asks for the browser again whatever happens, in unix milliseconds. */
+  sessionEndsAt?: number;
   /** Populated ONLY when launching the system browser fails (`error === 'browser'`) for copy-link fallback. */
   lastSignInUrl?: string;
 }
@@ -921,6 +1101,9 @@ export class AccountSession {
   private crypto: AccountCrypto;
   private changed: (state: AccountViewState) => void;
   private now: () => number;
+  private readonly renewal: SessionRenewal | null;
+  /** The secrets of the active company server's sign-in. Null where none may be kept. */
+  private secrets: SessionVault | null = null;
   private saved: SavedAccount = emptyAccount();
   private access: AccountTokens | null = null;
   private relay: AccountRelayToken | null = null;
@@ -937,29 +1120,42 @@ export class AccountSession {
   private failedBrowserUrl: string = '';
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
-    changed: (state: AccountViewState) => void, now: () => number = Date.now) {
+    changed: (state: AccountViewState) => void, now: () => number = Date.now,
+    renewal: SessionRenewal | null = null) {
     this.service = service;
     this.vault = vault;
     this.crypto = crypto;
     this.changed = changed;
     this.now = now;
+    this.renewal = renewal;
+    if (renewal !== null) {
+      renewal.listener = {
+        changed: (scope: string): void => this.renewalChanged(scope),
+        renewsNoMore: (scope: string, accessToken: string, leftMs: number): void =>
+          this.renewalOff(scope, accessToken, leftMs),
+        ended: (scope: string, code: string): void => this.renewalEnded(scope, code),
+      };
+    }
   }
 
   /**
    * Switches this session cleanly to a different instance's service and isolated vault. Requests already out finish
    * with the service and the vault they started with.
    */
-  reconfigure(service: AccountService, vault: AccountVault): boolean {
-    if (!sameServer(this.service.instanceConfig(), service.instanceConfig())) {
+  reconfigure(service: AccountService, vault: AccountVault, secrets: SessionVault | null = null): boolean {
+    if (!sameServer(this.service.instanceConfig(), service.instanceConfig()) ||
+      this.secrets?.scope !== secrets?.scope) {
       // Leaving a company server signs out there. An official sign-in finishes on its own.
       if (this.isSelfHosted()) {
         this.dropSignIn();
       }
       this.signInAttempt = null;
     }
+    this.renewal?.leave();
     this.advanceGeneration();
     this.service = service;
     this.vault = vault;
+    this.secrets = secrets;
     this.saved = emptyAccount();
     this.access = null;
     this.relay = null;
@@ -988,14 +1184,20 @@ export class AccountSession {
       if (saved === null || typeof saved.refreshToken !== 'string' || !validPending) {
         throw new AccountError('storage');
       }
+      if (saved.pending !== null && saved.pending.expiresAt <= this.now()) {
+        saved.pending = null;
+        this.clearSignInKey();
+        this.vault.write(JSON.stringify(saved));
+      }
       if (cfg.mode === 'self-hosted') {
         const hasSignedIn = saved.reading !== null;
+        const renews = saved.renews === true;
         const accessTok = typeof saved.accessToken === 'string' ? saved.accessToken : '';
         const accessExp = typeof saved.accessExpiresAt === 'number' && Number.isSafeInteger(saved.accessExpiresAt)
           ? saved.accessExpiresAt : 0;
         if (hasSignedIn) {
           if (saved.instanceId !== cfg.instanceId || saved.origin !== cfg.origin ||
-            accessTok.length === 0 || accessExp <= 0 ||
+            (!renews && (accessTok.length === 0 || accessExp <= 0)) ||
             !validSelfHostedAccount(saved.reading as AccountReading, cfg.instanceId)) {
             throw new AccountError('storage');
           }
@@ -1004,21 +1206,28 @@ export class AccountSession {
           (saved.pending.instanceId !== cfg.instanceId || saved.pending.origin !== cfg.origin)) {
           throw new AccountError('storage');
         }
+        const stands = hasSignedIn &&
+          (renews ? this.restoreRenewal((saved.reading as AccountReading).account.id) : accessExp > this.now());
         this.saved = saved;
-        if (hasSignedIn && accessExp <= this.now()) {
+        if (!stands) {
+          this.clearLeftovers(saved.pending !== null && saved.pending.hasKey === true);
+        }
+        if (hasSignedIn && !stands) {
           this.saved = emptyAccount();
+          this.saved.pending = saved.pending;
           this.access = null;
           this.persist();
           this.initialized = true;
           this.publish('expired');
           return true;
         }
-        if (hasSignedIn) {
+        if (hasSignedIn && !renews) {
           this.access = { accessToken: accessTok, refreshToken: '', expiresAt: accessExp };
         }
-        if (!hasSignedIn && saved.expiredOnLeave === true && saved.pending === null) {
+        const endedBy = saved.expiredOnLeave === true ? 'expired' : saved.endedBy ?? '';
+        if (!hasSignedIn && COMPANY_SIGN_IN_ENDS.includes(endedBy) && saved.pending === null) {
           this.initialized = true;
-          this.publish('expired');
+          this.publish(endedBy);
           return true;
         }
       } else {
@@ -1027,10 +1236,6 @@ export class AccountSession {
           throw new AccountError('storage');
         }
         this.saved = saved;
-      }
-      if (this.saved.pending !== null && this.saved.pending.expiresAt <= this.now()) {
-        this.saved.pending = null;
-        this.persist();
       }
       this.initialized = true;
       this.publish();
@@ -1045,8 +1250,10 @@ export class AccountSession {
     this.language = language === 'zh-CN' ? 'zh-CN' : 'en';
   }
 
+  /** A company sign-in that is renewed can be made again early. The one before it stands until then. */
   async signIn(client: ClientInfo, open: (url: string) => Promise<void>): Promise<void> {
-    if (!this.initialize() || this.state.status === 'signingIn' || this.saved.reading !== null) {
+    if (!this.initialize() || this.state.status === 'signingIn' ||
+      (this.saved.reading !== null && this.saved.renews !== true)) {
       return;
     }
     const generation = this.advanceGeneration();
@@ -1061,15 +1268,28 @@ export class AccountSession {
         return;
       }
       const cfg = this.service.instanceConfig();
-      const signInTarget = this.service.signInUrl(challenge, state, client, this.language);
-      launchedUrl = signInTarget;
       const pending: PendingSignIn = { verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000 };
+      let keyHash = '';
       if (cfg.mode === 'self-hosted') {
         pending.instanceId = cfg.instanceId;
         pending.origin = cfg.origin;
+        const key = await this.newSignInKey();
+        const hash = key !== null ? await sessionKeyHash(key.publicKey) : '';
+        if (generation !== this.generation) {
+          return;
+        }
+        this.clearSignInKey();
+        if (key !== null && this.renewal !== null && this.secrets !== null && this.renewal.keepKey(this.secrets, key)) {
+          keyHash = hash;
+          pending.hasKey = true;
+          pending.client = client;
+        }
       }
+      const signInTarget = this.service.signInUrl(challenge, state, client, this.language, keyHash);
+      launchedUrl = signInTarget;
       this.saved.pending = pending;
       this.saved.expiredOnLeave = undefined;
+      this.saved.endedBy = undefined;
       this.persist();
       this.publish();
       try {
@@ -1083,11 +1303,41 @@ export class AccountSession {
     } catch (error) {
       if (generation === this.generation) {
         const code = this.errorCode(error as Error, true);
-        if (this.cancel()) {
+        if (this.saved.reading !== null ? this.dropPending() : this.cancel()) {
           this.failedBrowserUrl = code === 'browser' ? launchedUrl : '';
           this.publish(code);
         }
       }
+    }
+  }
+
+  /** A key for the next sign-in, or null when nothing here could renew it: the server, the store or the device. */
+  private async newSignInKey(): Promise<Ed25519KeyPair | null> {
+    if (this.renewal === null || this.secrets === null || !(await this.service.renewsSignIns())) {
+      return null;
+    }
+    try {
+      const crypto = currentCryptoPrimitives();
+      const key = await crypto.generateEd25519KeyPair();
+      // Tried out first: a sign-in started with a key that does not sign could not be finished at all.
+      const text = crypto.randomBytes(32);
+      const works = await crypto.ed25519Verify(key.publicKey, await crypto.ed25519Sign(key.seed, text), text);
+      return works ? key : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Ends a sign-in that was made early. The one before it goes on. */
+  private dropPending(): boolean {
+    this.saved.pending = null;
+    this.clearSignInKey();
+    try {
+      this.persist();
+      return true;
+    } catch {
+      this.publish('storage');
+      return false;
     }
   }
 
@@ -1102,6 +1352,7 @@ export class AccountSession {
       this.publish('storage', this.state.busy, true);
       return false;
     }
+    this.clearSignInKey();
     this.dropSignIn();
     this.advanceGeneration();
     this.saved = emptyAccount();
@@ -1120,7 +1371,9 @@ export class AccountSession {
     }
     const pending = this.saved.pending;
     const cfg = this.service.instanceConfig();
-    if (pending === null || this.state.busy || callback['state'] !== pending.state) {
+    // A sign-in made early comes back to one that still stands, and its being checked is in nobody's way.
+    const isAgain = this.saved.reading !== null;
+    if (pending === null || (this.state.busy && !isAgain) || callback['state'] !== pending.state) {
       return false;
     }
     if (pending.instanceId !== undefined &&
@@ -1128,14 +1381,28 @@ export class AccountSession {
       return false;
     }
     if (pending.expiresAt <= this.now()) {
-      if (this.cancel()) {
+      if (isAgain) {
+        if (this.dropPending()) {
+          this.publish('service');
+        }
+      } else if (this.cancel()) {
         this.publish('expired');
       }
       return true;
     }
+    const secrets = this.secrets;
+    let key: Ed25519KeyPair | null = null;
     // Consume before exchanging so duplicate callbacks cannot reuse the authorization code.
     try {
-      this.vault.write(JSON.stringify(emptyAccount()));
+      if (isAgain) {
+        this.saved.pending = null;
+        this.persist();
+      } else {
+        this.vault.write(JSON.stringify(emptyAccount()));
+      }
+      if (pending.hasKey === true && this.renewal !== null && secrets !== null) {
+        key = this.renewal.takeKey(secrets);
+      }
     } catch {
       this.publish('storage');
       return true;
@@ -1158,26 +1425,29 @@ export class AccountSession {
           error === 'provider_failed'
             ? error : 'service');
       }
-      if (!callback['code']) {
+      if (!callback['code'] || (pending.hasKey === true && key === null)) {
         throw new AccountError('service');
       }
-      tokens = await service.exchange(callback['code'], pending.verifier);
+      const sentAt = this.renewal !== null ? this.renewal.uptime() : 0;
+      tokens = await service.exchange(callback['code'], pending.verifier, key);
       if (attempt.cancelled) {
         throw new AccountError('cancelled');
       }
       const reading = await service.me(tokens.accessToken, this.language);
-      if (attempt.cancelled || (generation !== this.generation && !isVacant(vault))) {
+      if (attempt.cancelled || (generation !== this.generation && !isAgain && !isVacant(vault))) {
         throw new AccountError('cancelled');
       }
+      const renews = key !== null && tokens.refreshToken.length > 0;
       const saved: SavedAccount = cfg.mode === 'self-hosted'
         ? {
             refreshToken: '',
-            accessToken: tokens.accessToken,
-            accessExpiresAt: tokens.expiresAt,
+            accessToken: renews ? undefined : tokens.accessToken,
+            accessExpiresAt: renews ? undefined : tokens.expiresAt,
             instanceId: cfg.instanceId,
             origin: cfg.origin,
             reading: reading,
             pending: null,
+            renews: renews ? true : undefined,
           }
         : { refreshToken: tokens.refreshToken, reading: reading, pending: null };
       try {
@@ -1187,17 +1457,27 @@ export class AccountSession {
       }
       // Another server may be active by now. Its session stays as it is, and this sign-in is read on the way back.
       if (sameServer(this.service.instanceConfig(), cfg)) {
+        const before = this.endRenewal();
+        if (renews && this.renewal !== null && secrets !== null) {
+          this.renewal.begin(this.service, secrets, reading.account.id, (key as Ed25519KeyPair).seed, tokens, sentAt);
+        }
         this.saved = saved;
-        this.access = tokens;
+        this.access = renews ? null : tokens;
         this.advanceGeneration();
         this.publish();
+        if (before.length > 0) {
+          void this.revokeUnused(service, before);
+        }
+        if (renews && pending.client !== undefined) {
+          void this.nameDevice(service, tokens.accessToken, pending.client);
+        }
       }
     } catch (error) {
       if (generation === this.generation) {
         this.publish(this.errorCode(error as Error, true));
       }
       if (tokens !== null) {
-        const revokeToken = cfg.mode === 'self-hosted' ? tokens.accessToken : tokens.refreshToken;
+        const revokeToken = tokens.refreshToken.length > 0 ? tokens.refreshToken : tokens.accessToken;
         if (revokeToken.length > 0) {
           await this.revokeUnused(service, revokeToken);
         }
@@ -1220,7 +1500,7 @@ export class AccountSession {
     if (!this.isSelfHosted()) {
       return;
     }
-    const token = this.access?.accessToken ?? this.saved.accessToken ?? '';
+    const token = this.endRenewal() || (this.access?.accessToken ?? this.saved.accessToken ?? '');
     const hadSession = this.saved.reading !== null || this.saved.pending !== null || token.length > 0;
     const leavingService = this.service;
     this.dropSignIn();
@@ -1257,15 +1537,21 @@ export class AccountSession {
       return this.cancel();
     }
     const service = this.service;
-    const token = this.isSelfHosted()
+    let token = this.isSelfHosted()
       ? (this.access?.accessToken ?? this.saved.accessToken ?? '')
       : this.saved.refreshToken;
     try {
+      if (this.renewal !== null && this.secrets !== null) {
+        token = this.renewal.tokenOf(this.service, this.secrets) || token;
+        this.renewal.erase(this.secrets);
+      }
       this.vault.write(JSON.stringify(emptyAccount()));
     } catch {
       this.publish('storage');
       return false;
     }
+    this.endRenewal();
+    this.dropSignIn();
     const generation = this.advanceGeneration();
     this.saved = emptyAccount();
     this.access = null;
@@ -1300,7 +1586,7 @@ export class AccountSession {
     if (!this.initialize() || this.saved.reading === null) {
       return;
     }
-    if (this.isSelfHosted() &&
+    if (this.isSelfHosted() && this.saved.renews !== true &&
       (this.access === null || this.access.accessToken.length === 0 || this.access.expiresAt <= this.now())) {
       this.advanceGeneration();
       this.saved = emptyAccount();
@@ -1572,6 +1858,9 @@ export class AccountSession {
     const generation = this.generation;
     this.publish('', true);
     try {
+      if (this.saved.renews === true) {
+        await this.renewal?.resume();
+      }
       const reading = await this.authorized(async (token: string): Promise<AccountReading> =>
         this.service.me(token, this.language));
       if (reading !== null && generation === this.generation) {
@@ -1593,6 +1882,9 @@ export class AccountSession {
     }
     if (this.access !== null && this.access.accessToken !== refused && this.access.expiresAt > this.now()) {
       return this.access.accessToken;
+    }
+    if (this.saved.renews === true && this.renewal !== null && this.secrets !== null) {
+      return this.renewal.accessToken(this.secrets.scope, refused);
     }
     if (this.isSelfHosted()) {
       throw new AccountError('expired');
@@ -1661,6 +1953,11 @@ export class AccountSession {
     }
     if (error instanceof AccountError &&
       ['invalid_grant', 'invalid_token', 'account_disabled', 'expired', 'instance_mismatch'].includes(error.code)) {
+      const kept = this.endRenewal();
+      // Another server in the place of this one must not get to see it.
+      if (kept.length > 0 && error.code !== 'instance_mismatch') {
+        void this.revokeUnused(this.service, kept);
+      }
       this.advanceGeneration();
       this.saved = emptyAccount();
       this.access = null;
@@ -1672,7 +1969,10 @@ export class AccountSession {
         return;
       }
     }
-    this.publish(this.errorCode(error), false, false, error instanceof AccountError ? error.reason : '');
+    const code = this.errorCode(error);
+    // Why a sign-in gives no access for now has a place of its own in the state.
+    this.publish(code === this.renewalView()?.trouble ? '' : code, false, false,
+      error instanceof AccountError ? error.reason : '');
   }
 
   private errorCode(error: Error, surfacingNetwork: boolean = false): string {
@@ -1699,6 +1999,126 @@ export class AccountSession {
     } catch {
       // No local credential remains. Revocation can still be done from the account's devices page.
     }
+  }
+
+  /** Goes on with the renewed sign-in kept for this server. False without one. Throws when that cannot be told. */
+  private restoreRenewal(accountId: string): boolean {
+    return this.renewal !== null && this.secrets !== null &&
+      this.renewal.restore(this.service, this.secrets, accountId);
+  }
+
+  /** Lets go of a renewed sign-in and deletes its secrets. The result ends it on the server, or is '' without one. */
+  private endRenewal(): string {
+    if (this.renewal === null || this.secrets === null) {
+      return '';
+    }
+    const token = this.renewal.tokenOf(this.service, this.secrets);
+    this.renewal.release(this.secrets);
+    try {
+      this.renewal.erase(this.secrets);
+    } catch {
+      // The next start without a sign-in here deletes them.
+    }
+    return token;
+  }
+
+  /** Deletes what a sign-in that nobody finished, or that could not be deleted before, left behind. */
+  private clearLeftovers(keepsKey: boolean): void {
+    if (this.renewal === null || this.secrets === null) {
+      return;
+    }
+    const token = this.renewal.tokenOf(this.service, this.secrets);
+    this.renewal.release(this.secrets);
+    if (!keepsKey) {
+      this.clearSignInKey();
+    }
+    try {
+      this.secrets.remove('session');
+    } catch {
+      // Tried again at the next start.
+    }
+    if (token.length > 0) {
+      void this.revokeUnused(this.service, token);
+    }
+  }
+
+  private clearSignInKey(): void {
+    try {
+      this.secrets?.remove('signIn');
+    } catch {
+      // It fits no sign-in any more, and the next one replaces it.
+    }
+  }
+
+  private async nameDevice(service: AccountService, accessToken: string, client: ClientInfo): Promise<void> {
+    try {
+      await service.nameClient(accessToken, client);
+    } catch {
+      // The server lists this device by its kind.
+    }
+  }
+
+  private isRenewed(scope: string): boolean {
+    return this.saved.renews === true && this.secrets?.scope === scope;
+  }
+
+  private renewalView(): RenewalView | null {
+    return this.saved.reading !== null && this.saved.renews === true && this.secrets !== null
+      ? this.renewal?.view(this.secrets.scope) ?? null : null;
+  }
+
+  private renewalChanged(scope: string): void {
+    if (this.isRenewed(scope)) {
+      this.publish('', this.state.busy);
+    }
+  }
+
+  /** From now on the sign-in lasts only as long as its access, as on a server that renews none. */
+  private renewalOff(scope: string, accessToken: string, leftMs: number): void {
+    if (!this.isRenewed(scope)) {
+      return;
+    }
+    const expiresAt = Math.floor(this.now() + leftMs);
+    this.access = { accessToken: accessToken, refreshToken: '', expiresAt: expiresAt };
+    this.saved.renews = undefined;
+    this.saved.accessToken = accessToken;
+    this.saved.accessExpiresAt = expiresAt;
+    try {
+      this.persist();
+    } catch {
+      // Kept in memory, and written with the next request.
+    }
+    this.publish('', this.state.busy);
+  }
+
+  private renewalEnded(scope: string, code: string): void {
+    if (!this.isRenewed(scope)) {
+      return;
+    }
+    // One that was made early and is still in the browser takes its place.
+    const pending = this.saved.pending;
+    this.advanceGeneration();
+    this.saved = emptyAccount();
+    this.saved.pending = pending;
+    this.saved.endedBy = code;
+    this.access = null;
+    try {
+      this.persist();
+    } catch {
+      this.publish('storage');
+      return;
+    }
+    this.publish(code);
+  }
+
+  /** A company sign-in is renewed while the app is in front, or when something needs it. */
+  setForeground(isForeground: boolean): void {
+    this.renewal?.setForeground(isForeground);
+  }
+
+  /** What kept a company sign-in from being renewed may be gone, such as a missing network. */
+  wake(): void {
+    this.renewal?.wake();
   }
 
   private dropSignIn(): void {
@@ -1731,6 +2151,11 @@ export class AccountSession {
       next.mode = 'self-hosted';
       if (status === 'signedIn' && this.access !== null) {
         next.accessExpiresAt = this.access.expiresAt;
+      }
+      const renewal = this.renewalView();
+      if (renewal !== null) {
+        next.accessTrouble = renewal.trouble;
+        next.sessionEndsAt = renewal.endsAt;
       }
     }
     if (error === 'browser' && this.failedBrowserUrl.length > 0) {
