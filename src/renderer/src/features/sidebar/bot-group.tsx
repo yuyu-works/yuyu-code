@@ -6,6 +6,7 @@ import {
   memo,
   Suspense,
   useCallback,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -78,6 +79,7 @@ import {
   useHostSupportsPersonalAgent,
   useIsPersonalBot,
   usePersonalBotId,
+  usePersonalBotIds,
 } from '@renderer/features/bots/personal-agent'
 import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
@@ -574,16 +576,29 @@ export function GlobalBotList({
   const entries = useGlobalBots(hosts, away)
   const density = useViewStore((s) => s.botDensity)
   const showHost = showsHostAcrossHosts(hosts)
-  const movable = entries.length > 1
+  const personalBotIds = usePersonalBotIds(hosts)
+  const setupHere = useShowsPersonalSetup(null, false)
+  const showSetupRow = setupHere && hosts.includes(null) && personalBotIds.length === 0
+  const pinned = entries.filter((entry) => personalBotIds.includes(entry.bot.id)).length
+  const movable = entries.length > pinned + 1
   return (
     <div className="kettu-bot-list" data-density={density}>
+      {showSetupRow && <PersonalSetupRow hostId={null} />}
       <SortableList
         className="kettu-bot-rows"
-        onMove={(from, to) => moveGlobalBot(entries, from, to)}
+        onMove={(from, to) => {
+          if (from < pinned || to < pinned) return
+          moveGlobalBot(entries, from, to)
+        }}
         onPress={(id) => openBot(id)}
       >
         {entries.map((entry, index) => (
-          <SortableGroup key={entry.bot.id} id={entry.bot.id} index={index} disabled={!movable}>
+          <SortableGroup
+            key={entry.bot.id}
+            id={entry.bot.id}
+            index={index}
+            disabled={!movable || index < pinned}
+          >
             {(handleRef) => (
               <BotRow
                 bot={entry.bot}
@@ -610,11 +625,32 @@ export const HostBots = memo(function HostBots({
   away: boolean
 }) {
   const loaded = useBotsStore((s) => s.loaded)
-  const syncedAt = useBotsStore((s) => s.syncedAt)
   const botCount = useHostBots(hostId, away).length
+  const showSetupRow = useShowsPersonalSetup(hostId, away)
+  if (!loaded || (botCount === 0 && !showSetupRow)) return null
+  return <BotList hostId={hostId} away={away} />
+})
+
+/**
+ * Whether `hostId` offers to set up a Personal Agent, above its Bots. The user is asked once: on
+ * this computer when it can have one, and never while another computer has theirs.
+ */
+function useShowsPersonalSetup(hostId: string | null, away: boolean): boolean {
+  const loaded = useBotsStore((s) => s.loaded)
+  const syncedAt = useBotsStore((s) => s.syncedAt)
   const supportsPersonal = useHostSupportsPersonalAgent(hostId)
+  const askedHere = useHostSupportsPersonalAgent(null)
   const personalBotId = usePersonalBotId(hostId)
-  const showSetupRow = shouldShowPersonalSetupRow({
+  const elsewhere = useBotsStore((s) =>
+    Object.entries(s.personalBotByHost).some(([host, id]) => host !== '' && id !== null),
+  )
+  // Another computer names its assistant only once it is connected; the offer must not come up
+  // until then at each start.
+  useEffect(() => {
+    if (elsewhere) setPersonalSetupDismissed(null, true)
+  }, [elsewhere])
+  if (elsewhere || (hostId !== null && askedHere)) return false
+  return shouldShowPersonalSetupRow({
     supportsPersonal,
     away,
     personalBotId,
@@ -622,9 +658,7 @@ export const HostBots = memo(function HostBots({
     loaded,
     syncedAt,
   })
-  if (!loaded || (botCount === 0 && !showSetupRow)) return null
-  return <BotList hostId={hostId} away={away} />
-})
+}
 
 /** Row-1 one-click onboarding prompt shown when Personal Agent is supported on `hostId` but unset. */
 function PersonalSetupRow({ hostId }: { hostId: string | null }) {
@@ -681,20 +715,10 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
 /** 单台电脑下的 Bot 列表，支持拖拽排序（个人智能体固定在第一行）。 */
 export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
-  const loaded = useBotsStore((s) => s.loaded)
-  const syncedAt = useBotsStore((s) => s.syncedAt)
   const density = useViewStore((s) => s.botDensity)
-  const supportsPersonal = useHostSupportsPersonalAgent(hostId)
   const personalBotId = usePersonalBotId(hostId)
   const pinnedFirst = Boolean(personalBotId && bots[0]?.id === personalBotId)
-  const showSetupRow = shouldShowPersonalSetupRow({
-    supportsPersonal,
-    away,
-    personalBotId,
-    hostId,
-    loaded,
-    syncedAt,
-  })
+  const showSetupRow = useShowsPersonalSetup(hostId, away)
   const movable = !away && bots.length > (pinnedFirst ? 2 : 1)
   return (
     <div className="kettu-bot-list" data-density={density}>

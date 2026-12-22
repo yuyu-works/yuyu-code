@@ -1,6 +1,8 @@
 // Capability gating, ordering, reassignment error classification, and candidate selection helpers
 // for the Personal Agent (#408).
 
+import { useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   BOT_HANDLE_RE,
   isBotPrivate,
@@ -13,7 +15,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
-import type { HostsStatus } from '@shared/remote/hosts'
+import type { HostConnection, HostsStatus } from '@shared/remote/hosts'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -84,11 +86,41 @@ export function useHostSupportsPersonalAgent(hostId: string | null): boolean {
   return desktopHostSupports
 }
 
-/** Returns the configured Personal Agent Bot ID on `hostId` when supported, else null. */
+/** Whether a connection says its computer has no Personal Agent; one that is out of reach says nothing. */
+function lacksPersonalAgent(connection: HostConnection | undefined): boolean {
+  return connection?.state === 'online' && !connection.features?.includes(PERSONAL_AGENT_V1_FEATURE)
+}
+
+/**
+ * The Personal Agents of `hosts`, in that order. A computer out of reach keeps the one it named
+ * last, so its rows and receipts do not turn into another Bot's each time the connection drops.
+ */
+export function usePersonalBotIds(hosts: readonly (string | null)[]): readonly string[] {
+  const without = useHostsStore(
+    useShallow((s) =>
+      hosts.filter((id) =>
+        id === null
+          ? !isWeb && !selfSupportsPersonalAgent(s.status)
+          : lacksPersonalAgent(s.status?.hosts?.find((host) => host.id === id)?.connection),
+      ),
+    ),
+  )
+  const servedWithout = useWebHostStore((s) => isWeb && lacksPersonalAgent(s.host?.connection))
+  return useBotsStore(
+    useShallow((s) =>
+      hosts.flatMap((id) =>
+        without.includes(id) || (id === null && servedWithout)
+          ? []
+          : (s.personalBotByHost[id ?? ''] ?? []),
+      ),
+    ),
+  )
+}
+
+/** The Personal Agent of `hostId`, or null when it has none; see `usePersonalBotIds`. */
 export function usePersonalBotId(hostId: string | null): string | null {
-  const supported = useHostSupportsPersonalAgent(hostId)
-  const id = useBotsStore((s) => s.personalBotByHost[hostId ?? ''] ?? null)
-  return supported ? id : null
+  const hosts = useMemo(() => [hostId], [hostId])
+  return usePersonalBotIds(hosts)[0] ?? null
 }
 
 /** Returns the configured Personal Agent routing mode on `hostId`. */
@@ -96,7 +128,7 @@ export function usePersonalRoutingMode(hostId: string | null): BotRoutingMode {
   return useBotsStore((s) => s.routingModeByHost[hostId ?? ''] ?? 'auto')
 }
 
-/** Returns whether `botId` is the configured Personal Agent on its home host (and capability is active). */
+/** Returns whether `botId` is the configured Personal Agent on its home host. */
 export function useIsPersonalBot(botId: string | null | undefined): boolean {
   const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : null))
   const personalId = usePersonalBotId(home)
