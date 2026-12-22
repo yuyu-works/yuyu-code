@@ -25,7 +25,7 @@ foreground process with Ctrl+C.
 
 ### Optional local relay
 
-The [relay](../../services/relay/README.md) can pair clients with an access key. With the Go
+The [relay](../../services/relay/README.en.md) can pair clients with an access key. With the Go
 toolchain specified in [go.mod](../../services/relay/go.mod), run:
 
 ```sh
@@ -554,7 +554,7 @@ program, commands, service, user, settings file and Docker image. Build `cmd/yuy
 them. `brandCommand()` gives upstream's text that says `kettu-relay` ours, and so do
 `ios-strings.mjs` and `android-strings.mjs` for the phone apps.
 
-See the [relay guide](../../services/relay/README.md) for source builds and the
+See the [relay guide](../../services/relay/README.en.md) for source builds and the
 [protocol description](../../services/relay/PROTOCOL.md) for interoperability.
 
 ### The iOS app

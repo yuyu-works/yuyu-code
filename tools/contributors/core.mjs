@@ -574,7 +574,7 @@ export function assertSafeContributorUpdate({
 }
 
 /**
- * 幂等插入或更新 README.md / README.zh-CN.md 中的贡献者墙区块。
+ * 幂等插入或更新 README.md / README.en.md 中的贡献者墙区块。
  *
  * @param {string} content
  * @param {ReadonlyArray<{ login: string, avatarUrl?: string | null }>} contributors

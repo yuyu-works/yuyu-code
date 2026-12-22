@@ -1,6 +1,6 @@
 # Development
 
-How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.md). Run these commands from `apps/ios`.
+How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.en.md). Run these commands from `apps/ios`.
 
 ## Building
 
