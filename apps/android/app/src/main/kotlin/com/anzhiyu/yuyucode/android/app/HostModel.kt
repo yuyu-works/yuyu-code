@@ -97,7 +97,9 @@ import com.anzhiyu.yuyucode.kit.client.moveBotHome
 import com.anzhiyu.yuyucode.kit.client.moveBotRequest
 import com.anzhiyu.yuyucode.kit.client.moveBotRequestToFront
 import com.anzhiyu.yuyucode.kit.client.newBotChat
+import com.anzhiyu.yuyucode.kit.client.reassignBotWork
 import com.anzhiyu.yuyucode.kit.client.removeBotChannelGroup
+import com.anzhiyu.yuyucode.kit.client.setPersonalBot
 import com.anzhiyu.yuyucode.kit.client.removeBotWebhook
 import com.anzhiyu.yuyucode.kit.client.renameBotChat
 import com.anzhiyu.yuyucode.kit.client.resetBotMain
@@ -180,6 +182,11 @@ import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotPersonalState
+import com.anzhiyu.yuyucode.kit.model.BotReassignParams
+import com.anzhiyu.yuyucode.kit.model.BotReassignResult
+import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
+import com.anzhiyu.yuyucode.kit.model.PERSONAL_AGENT_V1_FEATURE
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
@@ -251,6 +258,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
+import com.anzhiyu.yuyucode.kit.remote.BROWSER_CONTROL_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.QUEUE_REORDER_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
@@ -314,6 +322,8 @@ data class HostUiState(
     val terminalAllowed: Boolean = false,
     /** Whether the connected host advertises `queue-reorder` in welcome features. */
     val supportsQueueReorder: Boolean = false,
+    /** Whether this phone may drive the host's browser (`browser-control`), or only watch it. */
+    val supportsBrowserControl: Boolean = false,
     val updateReadyVersion: String? = null,
     /** 主机 `host.info` 详情与能力标记（含 `updates`、`remoteUpdateFlow` 等）。 */
     val hostDetails: HostDetails? = null,
@@ -337,6 +347,9 @@ data class HostUiState(
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
     val botTargets: List<BotHostTarget> = emptyList(),
+    val supportsPersonalAgent: Boolean = false,
+    val personalBotId: String? = null,
+    val botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO,
     val sshServers: List<ManagedSshServer> = emptyList(),
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
@@ -435,6 +448,21 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    /** Configured Personal Agent Bot ID when this host supports `personal-agent-v1`, else null. */
+    val effectivePersonalBotId: String?
+        get() = if (supportsPersonalAgent) {
+            personalBotId?.takeIf { id -> bots.any { it.id == id } }
+        } else {
+            null
+        }
+
+    /** Configured Personal Agent Bot when supported and present on this host. */
+    val personalBot: BotView?
+        get() = effectivePersonalBotId?.let(::bot)
+
+    /** True when [botId] is this host's Personal Agent and `personal-agent-v1` is advertised. */
+    fun isPersonalBot(botId: String): Boolean = effectivePersonalBotId == botId
 
     fun agentProviderConfig(agentId: String): AgentProvidersConfig =
         agentProviders[agentId] ?: AgentProvidersConfig()
@@ -949,6 +977,9 @@ class HostModel(
     private var hasLiveTasks = false
     @Volatile
     private var hasLiveAgents = false
+    @Volatile
+    var hasSyncedBotList: Boolean = false
+        private set
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
@@ -1079,6 +1110,7 @@ class HostModel(
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
+            supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -1176,6 +1208,8 @@ class HostModel(
         if (remote != null) {
             observeRemote(remote)
         } else {
+            hostCache.updatePersonalAgentSupport(channel.hasFeature(PERSONAL_AGENT_V1_FEATURE))
+            publishCache()
             botScreens.reconnected()
             deviceListWatcher.reconnected()
             sessionWatches.reconnected()
@@ -1183,6 +1217,7 @@ class HostModel(
             scheduleUpdateAdminRefresh()
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
+            app?.onHostConnectedForPendingShares(this)
         }
     }
 
@@ -1465,6 +1500,7 @@ class HostModel(
             preloadNotificationChoicesIfNeeded()
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
+            app?.onHostConnectedForPendingShares(this)
         } else {
             cancelConflictRetryJob()
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
@@ -1634,9 +1670,18 @@ class HostModel(
                 if (SESSION_LIST_DELTA_FEATURE !in msg.features) {
                     sessionsRevision = null
                 }
+                val supportsPersonal = PERSONAL_AGENT_V1_FEATURE in msg.features
+                if (hostCache.supportsPersonalAgent != supportsPersonal) {
+                    hostCache.updatePersonalAgentSupport(supportsPersonal)
+                    publishCache()
+                    persistLists()
+                }
                 val canReorder = QUEUE_REORDER_FEATURE in msg.features
                 _state.update { cur ->
-                    if (cur.supportsQueueReorder == canReorder) cur else cur.copy(supportsQueueReorder = canReorder)
+                    cur.copy(
+                        supportsQueueReorder = canReorder,
+                        supportsBrowserControl = BROWSER_CONTROL_FEATURE in msg.features,
+                    )
                 }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
@@ -1666,6 +1711,7 @@ class HostModel(
                     hasLiveLists = false
                     hasLiveTasks = false
                     hasLiveAgents = false
+                    hasSyncedBotList = false
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
@@ -1676,6 +1722,7 @@ class HostModel(
                     _state.update {
                         it.copy(
                             supportsQueueReorder = false,
+                            supportsBrowserControl = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             sshServers = emptyList(),
@@ -1689,6 +1736,7 @@ class HostModel(
                     clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
+                    app?.onHostForgotten(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
@@ -1733,6 +1781,7 @@ class HostModel(
                     -> listOf(ListDomain.TASKS)
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
+                    is HostEventMessage.BotPersonalChanged,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
                     -> listOf(ListDomain.BOTS)
@@ -1838,6 +1887,7 @@ class HostModel(
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
                     evictCachedBotAvatar(parsed.botId)
+                    app?.onHostBotRemoved(id, parsed.botId)
                 }
                 if (parsed is HostEventMessage.TaskChanged) {
                     app?.requests?.onTaskChanged(id, parsed.task)
@@ -2366,6 +2416,8 @@ class HostModel(
                     }
                 }
                 botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                hasSyncedBotList = true
+                app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
                 anyCoreApplied = true
                 anyDataApplied = true
             }
@@ -2694,6 +2746,9 @@ class HostModel(
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
                 botMemoryProposals = hostCache.botMemoryProposals,
+                supportsPersonalAgent = hostCache.supportsPersonalAgent,
+                personalBotId = if (hostCache.supportsPersonalAgent) hostCache.personalBotId else null,
+                botRoutingMode = hostCache.botRoutingMode,
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
@@ -3915,6 +3970,7 @@ class HostModel(
             client.deleteBot(botId, keepSessions = keepSessions)
             evictCachedBotAvatar(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
+            app?.onHostBotRemoved(id, botId)
             publishCache()
             persistLists()
             scheduleRefresh()
@@ -3975,6 +4031,37 @@ class HostModel(
         }
     }
 
+    /** Sets or clears the default Personal Agent Bot and optional routing mode (`bots.setPersonal`). */
+    suspend fun setPersonalBot(
+        botId: String?,
+        routingMode: BotRoutingMode? = null,
+    ): Result<BotPersonalState> = runCatching {
+        if (!_state.value.supportsPersonalAgent) {
+            throw IllegalStateException("Personal Assistant is not supported on this computer.")
+        }
+        val state = client.setPersonalBot(botId, routingMode)
+        hostCache.updatePersonalBot(state.personalBotId, state.routingMode)
+        publishCache()
+        persistLists()
+        state
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+    }
+
+    /** Reassigns a Bot work request or handoff to another Bot or self work (`bots.reassign`). */
+    suspend fun reassignBotWork(params: BotReassignParams): Result<BotReassignResult> = runCatching {
+        if (!_state.value.supportsPersonalAgent) {
+            throw IllegalStateException("Personal Assistant is not supported on this computer.")
+        }
+        val result = client.reassignBotWork(params)
+        result.request?.let { hostCache.apply(HostEventMessage.BotRequestUpdated(it)) }
+        publishCache()
+        runCatching { refreshBots() }
+        result
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+    }
+
     /** Detaches a Bot work session into a regular user project session (D9). */
     fun detachBotSession(sessionId: String, onSuccess: (() -> Unit)? = null) {
         scope.launch {
@@ -3986,6 +4073,13 @@ class HostModel(
         }
     }
 
+    private fun botRequestError(error: Throwable): String? =
+        if (_state.value.supportsPersonalAgent) {
+            com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(error, YuyuStrings.t("Action failed"))
+        } else {
+            error.message
+        }
+
     /** Retries an offline pending or failed Bot dispatch request. */
     fun retryPendingBotRequest(requestId: String) {
         scope.launch {
@@ -3994,7 +4088,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(botRequestError(it)) }
         }
     }
 
@@ -4006,7 +4100,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure { reportActionError(botRequestError(it)) }
         }
     }
 
@@ -4138,6 +4232,8 @@ class HostModel(
             }
         }
         val currentBots = hostCache.bots.toMap()
+        hasSyncedBotList = true
+        app?.onHostBotsSynced(id, currentBots.keys.toSet())
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
@@ -4204,6 +4300,7 @@ class HostModel(
         client.moveBotHome(botId, hostId)
         evictCachedBotAvatar(botId)
         hostCache.apply(HostEventMessage.BotRemoved(botId))
+        app?.onHostBotRemoved(id, botId)
         publishCache()
         persistLists()
     }

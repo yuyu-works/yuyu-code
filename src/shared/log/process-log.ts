@@ -4,7 +4,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import os from 'node:os'
-import { createRedactor, type Redactor } from './redact'
+import { createRedactor, CUT_SECRET_CHARS, cutMasked, type Redactor } from './redact'
 import { pruneLogFolder, RotatingFile } from './rotating-file'
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
@@ -62,6 +62,7 @@ interface Rate {
 
 const operations = new AsyncLocalStorage<string>()
 const secrets = new Set<string>()
+const secretSources = new Set<() => Iterable<string>>()
 const rates = new Map<string, Rate>()
 const sideFiles = new Map<string, RotatingFile>()
 const beforeOpen: { record: Record<string, unknown>; urgent: boolean }[] = []
@@ -75,7 +76,12 @@ let verbose = false
 let echo = true
 let prunes = false
 let pruning: Promise<void> | null = null
-let redact: Redactor = createRedactor({ home: os.homedir(), secrets: () => secrets })
+let redact: Redactor = createRedactor({ home: os.homedir(), secrets: heldSecrets })
+
+function* heldSecrets(): Iterable<string> {
+  yield* secrets
+  for (const source of secretSources) yield* source()
+}
 
 export function openProcessLog(options: ProcessLogOptions): void {
   if (file) return
@@ -174,9 +180,27 @@ export function removeLogSecret(value: string): void {
   secrets.delete(value)
 }
 
+/**
+ * Also masks what `source` gives whenever a record is written, for secrets that come and go; they
+ * are apart from the others, so neither push the other out. Returns how to end it.
+ */
+export function addLogSecretSource(source: () => Iterable<string>): () => void {
+  secretSources.add(source)
+  return () => void secretSources.delete(source)
+}
+
 /** Text masked as this process masks its log, with the secrets it holds now. */
 export function redactLogText(text: string): string {
   return redact(text)
+}
+
+/**
+ * The first `limit` characters of a text, masked in the same way. More of it is read before the
+ * cut, so that a secret there is masked whole.
+ */
+export function redactLogStart(text: string, limit: number): string {
+  const read = text.slice(0, limit + CUT_SECRET_CHARS)
+  return cutMasked(redact(read), limit, text.length > read.length)
 }
 
 /** Only for tests: a redactor with a fixed home folder. */

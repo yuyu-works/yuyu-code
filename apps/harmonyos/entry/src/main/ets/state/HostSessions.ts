@@ -18,7 +18,8 @@ export class HostCallError extends Error {
   readonly reason: string | undefined;
   /** What the host wrote, for code that looks for something in it. */
   readonly hostText: string;
-  private readonly words: HostMessage | undefined;
+  /** The message its reason names, for an error that is kept and told later. */
+  readonly words: HostMessage | undefined;
 
   constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string) {
     const words = hostMessage(reason, params) ??

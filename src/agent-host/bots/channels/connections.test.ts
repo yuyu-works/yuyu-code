@@ -7,9 +7,10 @@ import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { addLogSecretSource } from '@shared/log/process-log'
 import {
   botChannelKey,
   PLUGIN_BOT_CHANNEL_EVENTS,
@@ -17,6 +18,7 @@ import {
 } from '@shared/plugin-bot-channels'
 import type { PluginSetting } from '@shared/plugins'
 import type { InstalledBotChannel } from '../../plugins/service'
+import type { SecretAnswer } from '../../plugin-runtime/call'
 import { PluginFiles } from '../../plugin-runtime/files'
 import { createPluginApi, type PluginApiDeps } from '../../plugin-runtime/functions'
 import { PluginWebSockets } from '../../plugin-runtime/ws'
@@ -164,7 +166,7 @@ describe('Per-Bot channel connections', () => {
           const values = m.handlePluginCredentials(pluginId, {
             channel: p.channel,
             connection: p.connection.id,
-          })
+          }).result as Record<string, string>
           return [{ ok: true, identity: identityOf(values) }]
         },
         hookReply: async (pluginId, _trigger, event, payload) => {
@@ -181,7 +183,7 @@ describe('Per-Bot channel connections', () => {
           const values = m.handlePluginCredentials(pluginId, {
             channel: p.channel,
             connection: p.connection.id,
-          })
+          }).result as Record<string, string>
           return { answers: [{ ok: true, identity: identityOf(values) }], errors: [] }
         },
       },
@@ -318,6 +320,29 @@ describe('Per-Bot channel connections', () => {
     expect(() =>
       manager.handlePluginCredentials(FS, { channel: 'feishu', connection: devId }),
     ).toThrow(/Unknown connection/)
+  })
+
+  it('marks which of the credentials are secrets, for the logs to mask', async () => {
+    const tested: SecretAnswer[] = []
+    const { handlePluginCredentials } = manager
+    vi.spyOn(manager, 'handlePluginCredentials').mockImplementation((...args) => {
+      const answer = handlePluginCredentials.apply(manager, args)
+      tested.push(answer)
+      return answer
+    })
+    const first = { appId: 'cli_one', appSecret: 'first-value-12345' }
+    const id = await manager.connect('bot-dev', FS_KEY, first)
+    const second = { appId: 'cli_one', appSecret: 'second-value-6789' }
+    await manager.connect('bot-dev', FS_KEY, second)
+    expect(tested.map(({ result, secrets }) => ({ result, secrets }))).toEqual([
+      { result: first, secrets: [first.appSecret] },
+      { result: second, secrets: [second.appSecret] },
+    ])
+    // The second test replaces what the first one gave, and the connection keeps its own.
+    expect(tested[1]!.name).toBe(tested[0]!.name)
+    const kept = manager.handlePluginCredentials(FS, { channel: 'feishu', connection: id })
+    expect(kept).toMatchObject({ name: id, result: second, secrets: [second.appSecret] })
+    expect(kept.name).not.toBe(tested[0]!.name)
   })
 
   it('keeps a private Bot’s own bot for private chats and turns its groups away', async () => {
@@ -1244,6 +1269,25 @@ describe('Per-Bot channel connections', () => {
         payload: { body: 'After unbind' },
       })
       expect(afterUnbind).toMatchObject({ ok: false, code: 'not_paired' })
+    })
+
+    it('masks the error a channel plugin answers with before it cuts it', async () => {
+      await setupPairedDevBot()
+      const before = 'x'.repeat(250)
+      onProactiveSendImpl = async () => ({
+        answers: [{ ok: false, error: `${before}first-value-12345 was refused` }],
+        errors: [],
+      })
+      const endMasking = addLogSecretSource(() => ['first-value-12345'])
+      const sent = await manager.sendProactive({
+        botId: 'bot-dev',
+        channelKey: TG_KEY,
+        chatId: 'dm-owner',
+        payload: { body: 'Hello' },
+      })
+      endMasking()
+      expect(sent).toMatchObject({ code: 'delivery_failed', error: `${before}<redacted>...` })
+      expect(logs.at(-1)?.message).toContain(`${before}<redacted>`)
     })
 
     it('blocks groups for private Bots and blocks paused Bots while allowing private Bot owner DM', async () => {
