@@ -6174,6 +6174,40 @@
           }
         }
       }
+    },
+    "Turn off app lock": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off app lock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭应用锁定"
+          }
+        }
+      }
+    },
+    "Turn off request verification": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off request verification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭允许请求前验证"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
