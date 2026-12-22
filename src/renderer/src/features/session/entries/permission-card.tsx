@@ -18,6 +18,7 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
 import {
+  askedAccessOf,
   previewsCommand,
   type AgentId,
   type PermissionKind,
@@ -49,7 +50,7 @@ import { codeSpans, labelText, respondToPermission, toolLabel } from './helpers'
 import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
-import { ContentBlock, ToolMedia } from './tool-parts'
+import { ContentBlock, ToolMedia, UnlistedAccess } from './tool-parts'
 import { useAnswering } from './use-answering'
 import { cachedStats, useDiffStats } from './use-diff-stats'
 
@@ -470,6 +471,7 @@ export function PermissionEntry({
         </div>,
       )
     }
+    if (askedAccessOf(entry)?.length === 0) more.push(<UnlistedAccess key="unlisted" />)
     entry.content.forEach((content, i) => {
       if (command && isCommandEcho(content, command)) return
       more.push(

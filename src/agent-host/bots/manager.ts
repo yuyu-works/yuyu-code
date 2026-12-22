@@ -26025,7 +26025,7 @@ function remoteToolEntryToSnapshot(
     reason = 'above_grant'
     requiresUser = true
   }
-  const access = askedAccessOf(entry.content)
+  const access = askedAccessOf(entry)
   return {
     workSessionId: request.sessionId!,
     botId: request.botId,
@@ -26041,7 +26041,7 @@ function remoteToolEntryToSnapshot(
     projectPath: request.projectPath,
     locations: entry.locations,
     ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
-    ...(access.length > 0 ? { content: access } : {}),
+    ...(access?.length ? { content: access } : {}),
     permission: { ...permission, requestId },
     reason,
     requiresUser,

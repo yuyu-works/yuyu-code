@@ -28,7 +28,12 @@ import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
-import { previewsCommand, type PermissionOption, type ToolEntry } from '@shared/thread'
+import {
+  askedAccessOf,
+  previewsCommand,
+  type PermissionOption,
+  type ToolEntry,
+} from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/segmented-control'
@@ -47,7 +52,7 @@ import {
 import { planDiff } from '@renderer/features/session/entries/plan-diff'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
-import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
+import { ContentBlock, UnlistedAccess } from '@renderer/features/session/entries/tool-parts'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -386,6 +391,12 @@ export function HomeBlockingEntryBody({
                 <p className="k-ov-detail-lead" dir="auto">
                   {reason}
                 </p>
+              )}
+
+              {askedAccessOf(toolLike)?.length === 0 && (
+                <div className="mb-4">
+                  <UnlistedAccess />
+                </div>
               )}
 
               {command && previewsCommand(command) && (
