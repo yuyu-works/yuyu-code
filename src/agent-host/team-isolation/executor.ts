@@ -356,6 +356,7 @@ export class TeamIsolationExecutor {
       sourceRepoPath: params.sourceRepoPath,
       baseCommit: params.baseCommit,
       expectedRemoteUrl: params.expectedRemoteUrl,
+      remoteName: params.remoteName,
     })
 
     const skills = validateApprovedTeamSkills(params.skills)
@@ -621,6 +622,7 @@ export class TeamIsolationExecutor {
         sourceRepoPath: params.sourceRepoPath,
         baseCommit: params.baseCommit,
         expectedRemoteUrl: params.expectedRemoteUrl,
+        remoteName: params.remoteName,
       })
       assertNotRevokedOrStopped()
 
@@ -630,6 +632,7 @@ export class TeamIsolationExecutor {
         workspacePath,
         taskId: params.scope.taskId,
         attempt: params.scope.attempt,
+        originUrl: verifiedRepo.originUrl,
         rejectEscapingSymlinks: true,
       })
       live.gitConfigSha256 = preparedWorktree.gitConfigSha256

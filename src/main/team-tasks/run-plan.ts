@@ -122,8 +122,8 @@ export async function planRun(
     },
     harnessId: HARNESS,
     boundRepoId: binding?.repoId ?? '',
-    // The remote was compared above, whatever it is called. The executor only knows `origin`.
-    expectedRemoteUrl: binding?.remoteName === 'origin' ? project?.repo?.canonicalUrl : null,
+    expectedRemoteUrl: project?.repo?.canonicalUrl,
+    remoteName: binding?.remoteName,
     baseCommit: content.repositories[0]?.baseCommit ?? '',
     teamPolicy: policy,
     projectRole: lead(newestProject, newestTeam, me) ? 'lead' : 'member',

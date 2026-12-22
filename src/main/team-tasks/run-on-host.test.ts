@@ -81,7 +81,8 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
   const baseCommit = await createTestGitRepo(folder)
   const canonicalUrl = 'https://git.shanque.example/mobile/app'
   const remote = `https://ann:${GIT_TOKEN}@git.shanque.example/mobile/app.git`
-  await execAsync('git', ['remote', 'set-url', 'origin', remote], folder)
+  // The member's own copy is `origin`, as is usual with forks.
+  await execAsync('git', ['remote', 'add', 'team', remote], folder)
   const repoId = generateUuidV4()
 
   const userDataPath = await tempFolder('yuyu-team-host-')
@@ -231,6 +232,8 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     expect(worktree.dirtyFiles.join()).toContain('fix.txt')
     const workspace = t.workspaceOf(attemptId)
     const own = ['-c', `safe.directory=${workspace}`, '-c', 'user.name=A', '-c', 'user.email=a@b.c']
+    const origin = await execAsync('git', [...own, 'remote', 'get-url', 'origin'], workspace)
+    expect(origin.stdout).toBe('https://git.shanque.example/mobile/app.git\n')
     await execAsync('git', [...own, 'add', '.'], workspace)
     await execAsync('git', [...own, 'commit', '-m', 'Fix'], workspace)
     const { headCommit, ...committed } = await looks()

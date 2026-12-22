@@ -1,5 +1,16 @@
 import { execFile } from 'node:child_process'
-import { chmod, lstat, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempFolder } from '../testing/temp'
@@ -8,10 +19,12 @@ import {
   inspectIsolatedWorktree,
   makeReadOnly,
   normalizeGitRemoteUrl,
+  publicRemoteUrl,
   removeIsolatedDirectory,
   sha256Hex,
   validateApprovedTeamPrompts,
   validateApprovedTeamSkills,
+  verifySourceRepository,
 } from './clean-worktree'
 import {
   validateTeamAnswerConfirmation,
@@ -133,6 +146,21 @@ describe('clean-worktree resource validation', () => {
     expect(normalizeGitRemoteUrl('file:///etc/passwd')).toBeNull()
   })
 
+  it.each([
+    ['https://me:s3cret@git.example.com/Org/app.git', 'https://git.example.com/Org/app.git'],
+    ['https://s3cret@git.example.com:8443/app?t=s3cret#s3cret', 'https://git.example.com:8443/app'],
+    ['ssh://git:s3cret@git.example.com:2222/app.git', 'ssh://git@git.example.com:2222/app.git'],
+    ['git@git.example.com:org/app.git', 'git@git.example.com:org/app.git'],
+    ['me:s3cret@git.example.com:org/app.git', null],
+    ['ext::sh -c s3cret', null],
+    ['ext::s3cret', null],
+    ['file:///srv/git/app.git', null],
+    ['/srv/git/app.git', null],
+    ['', null],
+  ])('tells no secret in the address of a remote: %s', (raw, told) => {
+    expect(publicRemoteUrl(raw)).toBe(told)
+  })
+
   it('validates teamIsolation RPC payloads strictly', () => {
     expect(() =>
       validateTeamAnswerConfirmation({
@@ -197,8 +225,9 @@ describe('clean-worktree resource validation', () => {
         'linux',
       )
     const runId = '0f8fad5b-d9cb-469f-a165-70867728950e'
-    expect(start({ runId, endWhenDone: true }, { localProviderId: 'intranet' })).toMatchObject({
-      ...{ runId, endWhenDone: true, modelDestination: { localProviderId: 'intranet' } },
+    const told = { runId, endWhenDone: true, remoteName: 'team' }
+    expect(start(told, { localProviderId: 'intranet' })).toMatchObject({
+      ...{ ...told, modelDestination: { localProviderId: 'intranet' } },
     })
     for (const wrong of ['../../home', runId.toUpperCase(), `${runId}/..`, 'run-1', 7]) {
       expect(() => start({ runId: wrong }), String(wrong)).toThrow()
@@ -410,7 +439,7 @@ describe('clean-worktree resource validation', () => {
   })
 
   /** What an attempt gets of a repository with one commit. */
-  async function attemptWorktree() {
+  async function attemptWorktree(remotes: Record<string, string> = {}, remoteName?: string) {
     const root = await tempFolder('team-wt-attempt-')
     const [src, workspacePath] = [path.join(root, 'src'), path.join(root, 'dst')]
     await mkdir(path.join(src, 'lib'), { recursive: true })
@@ -419,11 +448,54 @@ describe('clean-worktree resource validation', () => {
     await gitRun(['add', '.'], src)
     await gitRun(['commit', '-m', 'base'], src)
     const baseCommit = await gitRun(['rev-parse', 'HEAD'], src)
-    const { branch } = await createIsolatedTeamWorktree({
-      ...{ sourceRepoRoot: src, baseCommit, workspacePath, taskId: 'task-1', attempt: 1 },
+    for (const [name, url] of Object.entries(remotes)) {
+      await gitRun(['remote', 'add', name, url], src)
+    }
+    const source = { sourceRepoPath: src, baseCommit, remoteName }
+    const { originUrl } = await verifySourceRepository(source)
+    const { branch, gitConfigSha256: expectedConfigSha256 } = await createIsolatedTeamWorktree({
+      ...{
+        sourceRepoRoot: src,
+        baseCommit,
+        workspacePath,
+        taskId: 'task-1',
+        attempt: 1,
+        originUrl,
+      },
     })
-    return { root, params: { runId: 'run-1', workspacePath, branch, baseCommit } }
+    const params = { runId: 'run-1', workspacePath, branch, baseCommit, expectedConfigSha256 }
+    return { root, source, params }
   }
+
+  it('is pushed to the repository of the team, and can still be inspected', async () => {
+    const [address, name] = ['https://git.example.com/org/app.git', 'team']
+    const { root, source, params } = await attemptWorktree(
+      { origin: 'git@git.example.com:me/app.git', [name]: address.replace('//', '//me:s3cret@') },
+      name,
+    )
+    const { workspacePath, branch } = params
+    const config = path.join(workspacePath, '.git', 'config')
+    expect(await gitRun(['remote', 'get-url', 'origin'], workspacePath)).toBe(address)
+    expect(await readFile(config, 'utf8')).not.toContain('s3cret')
+
+    await gitRun(['commit', '--allow-empty', '-m', 'mine'], workspacePath)
+    const there = path.join(root, 'there.git')
+    await gitRun(['init', '--bare', there], root)
+    const push = ['push', '--set-upstream', 'origin', 'HEAD']
+    await gitRun(['-c', `url.${there}.insteadOf=${address}`, ...push], workspacePath)
+    expect(await readFile(config, 'utf8')).toContain(`merge = refs/heads/${branch}`)
+    const headCommit = await gitRun(['rev-parse', branch], there)
+    expect(await inspectIsolatedWorktree(params)).toMatchObject({ aheadCommits: 1, headCommit })
+    await chmod(config, 0o644)
+    await appendFile(config, '[core]\n\tfsmonitor = /tmp/evil.sh\n')
+    await expect(inspectIsolatedWorktree(params)).rejects.toThrow(/integrity/)
+
+    // The same remote as in the app's own comparison, which takes no notice of case.
+    const verify = (expectedRemoteUrl: string, remoteName = name) =>
+      verifySourceRepository({ ...source, expectedRemoteUrl, remoteName })
+    expect(await verify('https://git.example.com/Org/App')).toMatchObject({ originUrl: address })
+    await expect(verify('https://git.example.com/org/app', 'origin')).rejects.toThrow(/match/)
+  })
 
   it('names the last commit of a worktree while there is one', async () => {
     const { params } = await attemptWorktree()

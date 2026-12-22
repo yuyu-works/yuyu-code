@@ -402,6 +402,11 @@ export interface TeamPreviewManifestParams {
   sourceRepoPath: string
   boundRepoId: string
   expectedRemoteUrl?: string | null
+  /**
+   * What the bound repository calls the team's one, `origin` unless given. Its address without
+   * credentials becomes the worktree's `origin`.
+   */
+  remoteName?: string
   baseCommit: string
   teamPolicy: TeamPolicyLimits | null
   projectRole: TeamProjectRole

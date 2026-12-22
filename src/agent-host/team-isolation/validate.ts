@@ -343,6 +343,7 @@ export function validateTeamPreviewManifest(
   }
   const expectedRemoteUrl =
     o.expectedRemoteUrl === null ? null : optString(o, 'expectedRemoteUrl', MAX_URL)
+  const remoteName = optString(o, 'remoteName', MAX_NAME)
   const projectMaxLevel = optLevel(o, 'projectMaxLevel')
   const localBindingMaxLevel = optLevel(o, 'localBindingMaxLevel')
   const skills = validateSkills(o.skills)
@@ -353,6 +354,7 @@ export function validateTeamPreviewManifest(
     sourceRepoPath,
     boundRepoId: reqString(o, 'boundRepoId', MAX_ID),
     ...(expectedRemoteUrl !== undefined ? { expectedRemoteUrl } : {}),
+    ...(remoteName !== undefined ? { remoteName } : {}),
     baseCommit: reqString(o, 'baseCommit', 128),
     teamPolicy: validatePolicy(o.teamPolicy),
     projectRole: reqRole(o),

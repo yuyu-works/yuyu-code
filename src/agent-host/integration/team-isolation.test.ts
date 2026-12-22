@@ -718,10 +718,12 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
       'DO_NOT_LEAK_UNCOMMITTED',
     )
 
-    // Isolated worktree has zero remotes and is independent of main repo .git.
+    // The worktree is independent of the main repo's .git. Its one remote is the bound repository,
+    // without the credentials that the main repo has for it.
     const workspacePath = h.executor.workspacePathOf(run.runId)!
-    const remotes = await execAsync('git', ['-C', workspacePath, 'remote'])
-    expect(remotes.stdout.trim()).toBe('')
+    const remotes = await execAsync('git', ['-C', workspacePath, 'remote', '-v'])
+    const origin = 'origin\thttps://git.corp.internal/org/app.git'
+    expect(remotes.stdout).toBe(`${origin} (fetch)\n${origin} (push)\n`)
     expect((await stat(path.join(workspacePath, '.git'))).isDirectory()).toBe(true)
   })
 
