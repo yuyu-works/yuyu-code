@@ -793,6 +793,7 @@ export struct MediaViewerSheet {
               Video({ src: 'file://' + (this.slotStateOf(item.sourceKey).videoFilePath ?? '') })
                 .width('100%')
                 .height('75%')
+                .objectFit(ImageFit.Contain)
                 .controls(true)
                 .autoPlay(true);
             } else if (this.slotStateOf(item.sourceKey).dataUrl !== undefined) {
