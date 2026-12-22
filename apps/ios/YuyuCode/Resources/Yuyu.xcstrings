@@ -4178,6 +4178,74 @@
         }
       }
     },
+    "Retries the failed turn immediately": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retries the failed turn immediately"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择后立即重试失败的这一轮"
+          }
+        }
+      }
+    },
+    "Same-model account %@ is ready (%lld%% left).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same-model account %1$@ is ready (%2$lld%% left)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到同模型可用账号 %1$@（剩余 %2$lld%%）。"
+          }
+        }
+      }
+    },
+    "Same-model account %@ is ready.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same-model account %@ is ready."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到同模型可用账号 %@。"
+          }
+        }
+      }
+    },
+    "Wait for the limit to reset, or view usage across your accounts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait for the limit to reset, or view usage across your accounts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可等待限额重置，或打开用量查看各账号额度。"
+          }
+        }
+      }
+    },
     "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.": {
       "extractionState": "manual",
       "localizations": {
