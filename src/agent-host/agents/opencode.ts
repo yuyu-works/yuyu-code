@@ -33,6 +33,7 @@ export const OPENCODE: AgentDefinition = {
       parse: (body) => parseJsonVersion(body, ['version']),
     },
     npm: '@opencode/cli',
+    needsInstallScript: true,
   },
   cli: OPENCODE_CLI,
 }

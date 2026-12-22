@@ -381,13 +381,19 @@
     "simulator": "{{name}} simulator",
     "simulatorNote": "This shuts it down. Its apps and data stay."
   },
+  "agentInstall": {
+    "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
+    "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",
+    "notPutBack": "The program did not run after the update, and {{version}} could not be put back. Reason: {{reason}} To put it back yourself, run this in a terminal: {{command}}",
+    "notAProgram": "{{name}} is not a program this computer can run, so its install may be incomplete."
+  },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
     "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
     "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
     "hint": {
-      "doubao": "Install Doubao CLI with `npm install -g @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
+      "doubao": "Install Doubao CLI with `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
     }
   },
   "doubao": {
