@@ -1615,9 +1615,56 @@
   width: min(100%, calc(var(--kpp-cell-max-h) * var(--kpp-cell-ar, 1)), 360px);
 }
 
-.kpp-cell > .kpp-thumb {
+.kpp-cell > .kpp-thumb,
+.kpp-cell__open > .kpp-thumb {
   width: 100%;
   max-height: var(--kpp-cell-max-h);
+}
+
+.kpp-cell__open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.kpp-cell__open:focus-visible .kpp-thumb {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.kpp-cell__save {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--media-badge);
+  color: var(--media-foreground);
+  cursor: pointer;
+}
+
+.kpp-cell__save:hover {
+  background: var(--media-shade);
+}
+
+.kpp-cell__save:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.kpp-batch__kept {
+  margin: 0;
+  font-size: calc(12px * var(--type-scale-small));
+  color: var(--text-tertiary);
 }
 
 .kpp-cell--placeholder {

@@ -969,7 +969,7 @@
       "sentMayBeCharged": "The request was already sent and may have incurred charges.",
       "notSentSafe": "Not sent yet; no charges were incurred. You can regenerate.",
       "unknownTitle": "Result unconfirmed",
-      "unknownExplain": "The app closed or lost connection while waiting for a response. Check the original job or your provider bill before regenerating.",
+      "unknownExplain": "The app closed or lost connection while waiting for a response, so the result is unknown. The request was sent and may have been charged. Check your provider’s bill before regenerating.",
       "failure": {
         "address_restricted": {
           "title": "Address restricted",
@@ -1021,8 +1021,9 @@
           "body": "You declined this request. Nothing was sent."
         },
         "expired": {
-          "title": "Confirmation expired",
-          "body": "Nobody confirmed within 90 seconds. Nothing was sent."
+          "title": "Expired",
+          "bodyNotSent": "It wasn’t confirmed within 90 seconds, or the app restarted while it was queued. Nothing was sent.",
+          "bodySent": "The image links from the service expired before the images were downloaded."
         }
       },
       "actions": {
@@ -1037,6 +1038,16 @@
         "mayChargeAgain": "May incur new charges",
         "actionFailed": "Could not complete that action. Try again."
       }
+    },
+    "image": {
+      "open": "Open image {{place}}",
+      "save": "Save image {{place}}",
+      "saveAs": "Save as…",
+      "saved": "Image saved",
+      "saveFailed": "Couldn’t save the image.",
+      "gone": "This image is no longer kept.",
+      "keptUntil": "Images are kept until {{time}}. Save the ones you want.",
+      "cleared": "These images are gone. Finished images stay here for {{minutes}} minutes, so save the ones you want."
     }
   },
   "queueReorder": {
