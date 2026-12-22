@@ -24080,6 +24080,7 @@ export class SessionManager {
   private resolveStarterGrant(
     starterRecord: SessionRecord | undefined,
     targetAgentId?: AgentId,
+    allowChainedDelegation = false,
   ): {
     scope: StartedScope
     starter: ModeRank | null
@@ -24104,11 +24105,12 @@ export class SessionManager {
       }
     }
     if (
+      allowChainedDelegation &&
       targetAgentId !== undefined &&
       harnessOf(targetAgentId) === 'antigravity' &&
       starterRecord.origin === 'user' &&
       (starterRecord.startedBy !== undefined || starterRecord.remoteStartedBy !== undefined) &&
-      this.verifyOwnerFullAccessChain(starterRecord.id)
+      this.isOwnerDelegationSource(starterRecord.id)
     ) {
       return {
         scope: 'same-scope',
@@ -24187,7 +24189,7 @@ export class SessionManager {
       starterRecord !== undefined &&
       (params.parentId === undefined || params.parentId === starterRecord.id)
     const grant = parentMatches
-      ? this.resolveStarterGrant(starterRecord, params.agentId)
+      ? this.resolveStarterGrant(starterRecord, params.agentId, params.startedBy !== undefined)
       : { scope: 'cross-scope' as StartedScope, starter: null, inheritsFromPolicy: false }
     const scope: StartedScope =
       grant.scope === 'same-scope'

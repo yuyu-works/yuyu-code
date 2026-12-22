@@ -2995,10 +2995,9 @@ describe("a plugin's tools, settings and storage", () => {
       const dirA = path.join(root, `${label}-a`)
       const dirB = path.join(root, `${label}-b`)
       const hA = await host(emptyPluginsFile(), { userDataPath: dirA })
-      const hB = await host(emptyPluginsFile(), { userDataPath: dirB })
+      let hB: Awaited<ReturnType<typeof host>> | null = null
       try {
         hA.market.files = files
-        hB.market.files = files
 
         const plan = await hA.plugins.inspect(fromMarket)
         expect(plan.contents.native, label).toBe(true)
@@ -3008,6 +3007,9 @@ describe("a plugin's tools, settings and storage", () => {
         expect(exported, label).toHaveLength(1)
         expect(exported[0]?.contents.native, label).toBe(true)
         expect(exported[0]?.hasNativeBinary, label).toBe(true)
+
+        hB = await host(emptyPluginsFile(), { userDataPath: dirB })
+        hB.market.files = files
 
         const baseItem = {
           id: `kettu:${LISTING}`,
@@ -3041,7 +3043,7 @@ describe("a plugin's tools, settings and storage", () => {
         expect(syncedB[0]?.hasNativeBinary, label).toBe(true)
       } finally {
         hA.plugins.stop()
-        hB.plugins.stop()
+        hB?.plugins.stop()
       }
     }
 

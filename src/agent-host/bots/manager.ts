@@ -8527,19 +8527,6 @@ export class BotManager {
     return undefined
   }
 
-  private hasAnsweringWorkPermission(workSessionId: string | null): boolean {
-    if (!workSessionId) return false
-    for (const item of this.workPermissions.values()) {
-      if (
-        item.workSessionId === workSessionId &&
-        this.answeringWorkPermissions.has(item.snapshot.requestId)
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
   private finishTrackedWorkPermission(
     key: string,
     tracked: TrackedWorkPermission,
@@ -21585,24 +21572,8 @@ export class BotManager {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           if ((update.directPermissionCount ?? 0) > 0 || this.hasEscalatedWorkPermission(request)) {
             request.status = 'waiting_user'
-            if (
-              request.targetHostId !== null &&
-              request.sessionId &&
-              this.deps.remote &&
-              this.hasAnsweringWorkPermission(request.sessionId)
-            ) {
-              void this.syncRemoteWorkPermissions(request)
-            }
           } else if (this.hasHandlingWorkPermission(request)) {
             request.status = 'running'
-            if (
-              request.targetHostId !== null &&
-              request.sessionId &&
-              this.deps.remote &&
-              this.hasAnsweringWorkPermission(request.sessionId)
-            ) {
-              void this.syncRemoteWorkPermissions(request)
-            }
           } else if (request.targetHostId === null) {
             const pendingSnapshots =
               request.sessionId && this.deps.sessions.pendingWorkPermissions

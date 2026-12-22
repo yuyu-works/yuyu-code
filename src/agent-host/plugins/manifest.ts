@@ -230,8 +230,8 @@ export interface YuyuEntry {
   syncBackend: PluginSyncBackendDecl | null
   /** Pluggable memory storage backend declaration; null when undeclared. */
   memoryBackend: PluginMemoryBackendDecl | null
-  /** Pluggable external quota source declaration; null when undeclared. */
-  quotaSource: PluginQuotaSourceDecl | null
+  /** Pluggable external quota source declaration; omitted when undeclared. */
+  quotaSource?: PluginQuotaSourceDecl | null
 }
 
 export interface PluginManifest {
@@ -1182,7 +1182,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     botChannels,
     syncBackend,
     memoryBackend,
-    quotaSource,
+    ...(quotaSource !== null ? { quotaSource } : {}),
   }
   return entry
 }
