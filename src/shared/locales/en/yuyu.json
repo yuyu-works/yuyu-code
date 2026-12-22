@@ -384,10 +384,21 @@
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
-    "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+    "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
+    "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
+    "hint": {
+      "doubao": "Install Doubao CLI with `npm install -g @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
+    }
+  },
+  "doubao": {
+    "auth": {
+      "login": "Sign in with Doubao",
+      "description": "Run `doubao login` in your terminal. Doubao CLI handles your account and credentials."
+    }
   },
   "harnesses": {
     "about": {
+      "doubao": "ByteDance’s official Doubao agent CLI for terminal and automation workflows.",
       "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
     }
   },

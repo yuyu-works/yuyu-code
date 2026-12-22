@@ -35,6 +35,7 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   trae: 'ByteDance',
   auggie: 'Augment',
   nova: 'Compass',
+  doubao: 'ByteDance',
 }
 
 export function useAction(): [(run: () => Promise<unknown>) => void, boolean, string | null] {

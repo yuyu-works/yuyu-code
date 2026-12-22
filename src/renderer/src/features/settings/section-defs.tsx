@@ -1408,7 +1408,11 @@ export function useHarnessesSection(): SectionDef {
     const row = (item: (typeof items)[number], grp: GroupDef): RowDef => {
       const aliases = harnessSearchAliases(item.harnessId).join(' ')
       const description =
-        item.harnessId === 'trae' ? i18n.t('yuyu:harnesses.about.trae') : undefined
+        item.harnessId === 'doubao'
+          ? i18n.t('yuyu:harnesses.about.doubao')
+          : item.harnessId === 'trae'
+            ? i18n.t('yuyu:harnesses.about.trae')
+            : undefined
       return {
         id: item.harnessId,
         setting: 'harnesses.installed',

@@ -11,11 +11,12 @@ import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
 import { DEEPSEEK } from './agents/deepseek'
 import { DEVECO } from './agents/deveco'
+import { DOUBAO, supportsDoubao } from './agents/doubao'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { ZCODE } from './agents/zcode'
-import { detectAgent, type DetectContext } from './catalog'
+import { buildCatalog, detectAgent, type DetectContext } from './catalog'
 import { HostedRun } from './hosted-run'
 import { BUNDLED, acceptsVersion } from './harness-versions'
 import { ZCodeConnection } from './zcode/connection'
@@ -993,6 +994,86 @@ describe('DevEco Code ACP launch', () => {
     expect(await detectAgent(DEVECO, { ...ctx, platform: 'linux' })).toMatchObject({
       state: 'not-installed',
     })
+  })
+})
+
+describe('Doubao CLI ACP launch', () => {
+  const args = ['acp', 'serve']
+
+  it('resolves the Windows npm shim to scripts/run.cjs for probing and starting', async () => {
+    const appData = 'C:\\Users\\alice\\AppData\\Roaming'
+    const cmd = path.win32.join(appData, 'npm', 'doubao.cmd')
+    const script = 'node_modules\\@bytedance\\doubao-cli\\scripts\\run.cjs'
+    const entry = path.win32.join(appData, 'npm', script)
+    const ctx = winDetectContext(
+      {
+        [cmd]: `"node.exe" "%dp0%\\${script}" %*`,
+        [entry]: '#!/usr/bin/env node',
+      },
+      {
+        env: { APPDATA: appData, PATH: '', PATHEXT: '.EXE;.CMD' },
+        probeCli: async (program, _env, words) => {
+          expect(program).toBe(ctx.node.nodePath)
+          expect(words).toEqual([entry])
+          return { version: '2.41.1' }
+        },
+      },
+    )
+    expect(await detectAgent(DOUBAO, ctx)).toMatchObject({
+      state: 'available',
+      cli: { path: entry, version: '2.41.1' },
+      spec: {
+        command: ctx.node.nodePath,
+        args: [entry, ...args],
+        env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' },
+        shell: false,
+        display: {
+          command: ctx.node.nodePath,
+          args: [entry, ...args],
+          env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' },
+        },
+      },
+    })
+  })
+
+  it('detects Doubao CLI under npm_config_prefix off PATH on macOS and Linux', async () => {
+    const program = '/custom prefix/bin/doubao'
+    const ctx = winDetectContext(
+      { [program]: '' },
+      {
+        platform: 'darwin',
+        env: { PATH: '/usr/bin', npm_config_prefix: '/custom prefix' },
+        probeCli: async () => ({ version: '2.41.1' }),
+      },
+    )
+    expect(await detectAgent(DOUBAO, ctx)).toMatchObject({
+      state: 'available',
+      cli: { path: program, version: '2.41.1' },
+      spec: {
+        command: program,
+        args,
+        env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' },
+        display: {
+          command: program,
+          args,
+          env: { DOUBAO_CLI_NO_UPDATE_CHECK: '1' },
+        },
+      },
+    })
+  })
+
+  it('offers the npm install route only on platform and arch targets shipped by @bytedance/doubao-cli', () => {
+    expect(supportsDoubao('darwin', 'arm64')).toBe(true)
+    expect(supportsDoubao('win32', 'x64')).toBe(true)
+    expect(supportsDoubao('linux', 'x64')).toBe(true)
+    expect(supportsDoubao('darwin', 'x64')).toBe(false)
+    expect(supportsDoubao('linux', 'arm64')).toBe(false)
+    expect(supportsDoubao('win32', 'arm64')).toBe(false)
+
+    const supported = buildCatalog(null, 'darwin', 'arm64').find((def) => def.id === 'doubao')
+    const unsupported = buildCatalog(null, 'darwin', 'x64').find((def) => def.id === 'doubao')
+    expect(supported?.installs).toEqual({ npm: '@bytedance/doubao-cli' })
+    expect(unsupported?.installs).toBeUndefined()
   })
 })
 

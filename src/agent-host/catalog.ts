@@ -37,6 +37,7 @@ import { DEVECO, supportsDevEco } from './agents/deveco'
 import { DEVIN } from './agents/devin'
 import { DIMCODE } from './agents/dimcode'
 import { DIRAC } from './agents/dirac'
+import { DOUBAO, supportsDoubao } from './agents/doubao'
 import { DROID } from './agents/droid'
 import { fakeAgent } from './agents/fake-agent'
 import { FAST_AGENT } from './agents/fast-agent'
@@ -74,7 +75,7 @@ import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
-import { t, type HostKey, type YuyuKey } from './i18n'
+import { t, tCatalog, type CatalogKey, type HostKey } from './i18n'
 import {
   CLI_FILES,
   checkCli,
@@ -212,7 +213,7 @@ export interface AgentDefinition {
    * `url` is where a harness that is not installed or lacks Node.js sends the user; `guide` is
    * its vendor's install page, which the install window links whatever the state.
    */
-  install: { hint: HostKey; url: string; notice?: HostKey | `yuyu:${YuyuKey}`; guide?: string }
+  install: { hint: CatalogKey; url: string; notice?: CatalogKey; guide?: string }
   /** Pushes `_auth/status_update` as it starts, naming its account. */
   reportsAccount?: boolean
   /**
@@ -332,8 +333,8 @@ export function modelNoteOf(
 
 export interface TerminalLogin {
   id: string
-  name: HostKey
-  description: HostKey
+  name: CatalogKey
+  description: CatalogKey
   args: readonly string[]
 }
 
@@ -371,6 +372,7 @@ export {
   DEVIN,
   DIMCODE,
   DIRAC,
+  DOUBAO,
   DROID,
   fakeAgent,
   FAST_AGENT,
@@ -408,6 +410,7 @@ export {
 export function buildCatalog(
   fakeAgentPath: string | null,
   platform: Platform = process.platform,
+  arch: string = process.arch,
 ): AgentDefinition[] {
   const catalog = [
     CLAUDE_CODE,
@@ -461,6 +464,9 @@ export function buildCatalog(
     ZCODE,
     KIRO,
     TRAE,
+    supportsDoubao(platform, arch)
+      ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli' } }
+      : DOUBAO,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog
@@ -1398,7 +1404,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       if (!current && !npmPath && !effectiveOther) {
         return {
           state: 'not-installed',
-          detail: t('detect.npmMissing', { agent: def.name, hint: t(def.install.hint) }),
+          detail: t('detect.npmMissing', { agent: def.name, hint: tCatalog(def.install.hint) }),
           reason: { kind: 'needs-npm' },
         }
       }
@@ -1640,7 +1646,10 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       }
       return {
         state: 'not-installed',
-        detail: t('detect.commandMissing', { command: launch.command, hint: t(def.install.hint) }),
+        detail: t('detect.commandMissing', {
+          command: launch.command,
+          hint: tCatalog(def.install.hint),
+        }),
         reason: { kind: 'not-installed' },
       }
     }
@@ -1649,7 +1658,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       if (!program) {
         return {
           state: 'not-installed',
-          detail: t('detect.commandMissing', { command: 'uvx', hint: t(def.install.hint) }),
+          detail: t('detect.commandMissing', { command: 'uvx', hint: tCatalog(def.install.hint) }),
           reason: { kind: 'needs-uv', minimum: def.requiresUv ?? null, installed: null },
         }
       }
