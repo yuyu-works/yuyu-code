@@ -50,10 +50,6 @@ const KNOWN_GAPS = new Map(Object.entries({
     'settings.addAgent', 'settings.removeAgent', 'agents.claudeSettings', 'agents.setClaudeSetting',
     'agents.autoCompact', 'agents.setAutoCompact',
   ],
-  671: [
-    'remote.renameHost', 'remote.checkOwnRelay', 'remote.useOwnRelay', 'remote.closePairing',
-    'remote.answerPairing', 'remote.activity',
-  ],
   673: ['providers.applyModelSync', 'providers.import'],
   674: [
     'browser.takeOver', 'browser.navigate', 'browser.newTab', 'browser.closeTab', 'browser.reload',

@@ -150,7 +150,7 @@ export class HostSessions {
       update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
       update.agentSignInLink !== undefined ||
       update.hostEnvironment !== undefined || update.memoryChanged === true ||
-      update.pairingEvent !== undefined || update.sharingStatus !== undefined ||
+      update.sharingStatus !== undefined ||
       update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {
       this.flush();
       this.publish(update);
