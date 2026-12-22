@@ -1296,6 +1296,7 @@ fun BotChatScreen(
         }
     }
 
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val problemReportController = rememberProblemReportCardController(
         app = app,
         host = host,
@@ -1309,7 +1310,6 @@ fun BotChatScreen(
         onOpenUrl = { url -> pendingExternalUrl = url },
     )
     val isMainRunning = sessionState?.isRunning == true || preSessionState.sending
-    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val waitingCapsuleCount = waitingWorkApprovals.size +
         handedOff.needsYou.size +
         (bot.grantAsks?.size ?: 0) +

@@ -274,6 +274,8 @@ internal fun resolveReassignCandidates(
         }
 }
 
+private val offlineComputer = Regex("""(.+?) is (?:still )?offline\.?""")
+
 /**
  * Maps host RPC refusal codes/reasons to localized EN/ZH copy so Chinese UI never surfaces
  * raw English host messages or raw filesystem path errors.
@@ -286,6 +288,11 @@ internal fun localizePersonalAgentError(
     val rpc = error as? HostRpcException
     val reason = rpc?.reason?.trim()?.lowercase(Locale.ROOT)
     val code = rpc?.code?.trim()?.lowercase(Locale.ROOT)
+    // The code alone does not say that a computer is away, nor which one.
+    if ((reason ?: code) == "conflict") {
+        offlineComputer.matchEntire(error?.message?.trim().orEmpty())
+            ?.let { return YuyuStrings.tf("%@ is offline.", it.groupValues[1]) }
+    }
     val mappedKey = when (reason ?: code) {
         "bot_paused" -> "Unpause this Bot before reassigning work to it."
         "already_reassigned" -> "This job has already been reassigned."
@@ -863,7 +870,6 @@ private fun PersonalAgentReceiptJobBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isReassigned) 0.72f else 1f)
             .clickable(onClick = openAction)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -879,6 +885,7 @@ private fun PersonalAgentReceiptJobBlock(
                     avatar = targetBot.avatar,
                     name = targetBot.name,
                     size = 24.dp,
+                    modifier = Modifier.alpha(if (isReassigned) 0.65f else 1f),
                     botId = targetBot.id,
                     host = host,
                     offline = !host.isOnline,
@@ -887,6 +894,7 @@ private fun PersonalAgentReceiptJobBlock(
                 Box(
                     modifier = Modifier
                         .size(24.dp)
+                        .alpha(if (isReassigned) 0.65f else 1f)
                         .clip(RoundedCornerShape(percent = 26))
                         .background(colors.primaryBg),
                     contentAlignment = Alignment.Center,
@@ -901,7 +909,7 @@ private fun PersonalAgentReceiptJobBlock(
             Text(
                 text = routingLabel,
                 style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
+                color = if (isReassigned) colors.ink2 else colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -2797,7 +2805,6 @@ fun PersonalAgentHandoffCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(if (isReassigned) 0.72f else 1f)
                 .clickable { if (returnCardId != null) onJumpToDelivery(returnCardId) else onOpenBot() }
                 .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2812,6 +2819,7 @@ fun PersonalAgentHandoffCard(
                         avatar = targetBot.avatar,
                         name = targetBot.name,
                         size = 24.dp,
+                        modifier = Modifier.alpha(if (isReassigned) 0.65f else 1f),
                         botId = targetBot.id,
                         host = host,
                     )
@@ -2819,6 +2827,7 @@ fun PersonalAgentHandoffCard(
                     Box(
                         modifier = Modifier
                             .size(24.dp)
+                            .alpha(if (isReassigned) 0.65f else 1f)
                             .clip(RoundedCornerShape(percent = 26))
                             .background(colors.primaryBg),
                         contentAlignment = Alignment.Center,
@@ -2829,7 +2838,7 @@ fun PersonalAgentHandoffCard(
                 Text(
                     text = YuyuStrings.tf("Handed to %@ (assistant)", botLabel),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    color = if (isReassigned) colors.ink2 else colors.ink,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
