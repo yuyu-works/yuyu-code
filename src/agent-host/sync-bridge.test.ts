@@ -2772,6 +2772,7 @@ describe('AgentHostSyncBridge', () => {
       const projDir = path.join(h.userDataPath, 'proj-alpha')
       await mkdir(projDir, { recursive: true })
       const memoryDeletesCalled: Array<{ scope: unknown; id: string }> = []
+      const logged: string[] = []
       const bridge = new AgentHostSyncBridge({
         plugins: {
           listForSync: async () => [],
@@ -2836,7 +2837,9 @@ describe('AgentHostSyncBridge', () => {
           isBuiltinLayer: (layer) => layer !== 'global',
         },
         listProjects: () => [{ path: projDir, name: 'proj-alpha', archivedAt: null }],
-        log: () => {},
+        log: (_level, message) => {
+          logged.push(message)
+        },
       })
 
       const res = await bridge.applyChanges({
@@ -2890,6 +2893,15 @@ describe('AgentHostSyncBridge', () => {
         { status: 'failed', reason: 'memory index write failed' },
       ])
       expect(memoryDeletesCalled).toHaveLength(2)
+      // The log says which step failed, never the ID or the message, which can hold a path.
+      expect(logged).toEqual([
+        'Failed to delete custom skill: Error',
+        'Failed to remove synced plugin: Error',
+        'Failed to delete synced Bot: Error',
+        'Failed to delete synced routine: Error',
+        'Failed to delete synced model provider: Error',
+        'Failed to delete synced memory: Error',
+      ])
 
       // Missing memory service reports memory_unavailable for memoryDeletes.
       const noMemBridge = new AgentHostSyncBridge({

@@ -121,7 +121,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** What goes into the log: the type only, since messages carry names, IDs and paths. */
+/** yuyu: what every step logs: the type only, since messages carry names, IDs and paths. */
 function errorKind(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code
   if (typeof code === 'string') return code
@@ -409,7 +409,7 @@ export class AgentHostSyncBridge {
           const reason = errorMessage(error)
           const msg = `Failed to delete custom skill "${rawId}": ${reason}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to delete custom skill: ${errorKind(error)}`)
           skillDeleteOutcomes.push({ status: 'failed', reason })
         }
       }
@@ -468,7 +468,7 @@ export class AgentHostSyncBridge {
           const reason = errorMessage(error)
           const msg = `Failed to remove synced plugin "${stableId}": ${reason}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to remove synced plugin: ${errorKind(error)}`)
           pluginDeleteOutcomes.push({ status: 'failed', reason })
         }
       }
@@ -515,7 +515,7 @@ export class AgentHostSyncBridge {
           const reason = errorMessage(error)
           const msg = `Failed to delete synced Bot "${botId}": ${reason}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to delete synced Bot: ${errorKind(error)}`)
           botDeleteOutcomes.push({ status: 'failed', reason })
         }
       }
@@ -565,7 +565,7 @@ export class AgentHostSyncBridge {
           const reason = errorMessage(error)
           const msg = `Failed to delete synced routine "${routineId}": ${reason}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to delete synced routine: ${errorKind(error)}`)
           routineDeleteOutcomes.push({ status: 'failed', reason })
         }
       }
@@ -611,7 +611,7 @@ export class AgentHostSyncBridge {
           const reason = errorMessage(error)
           const msg = `Failed to delete synced model provider "${providerId}": ${reason}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to delete synced model provider: ${errorKind(error)}`)
           providerDeleteOutcomes.push({ status: 'failed', reason })
           continue
         }
@@ -622,7 +622,10 @@ export class AgentHostSyncBridge {
           } catch (error) {
             const msg = `Failed to clean up bindings for deleted model provider "${providerId}": ${errorMessage(error)}`
             warnings.push(msg)
-            this.deps.log?.('warn', msg)
+            this.deps.log?.(
+              'warn',
+              `Failed to clean up bindings for deleted model provider: ${errorKind(error)}`,
+            )
           }
         }
       }
@@ -749,7 +752,7 @@ export class AgentHostSyncBridge {
             const reason = errorMessage(error)
             const msg = `Failed to delete synced memory "${del.id}": ${reason}`
             warnings.push(msg)
-            this.deps.log?.('warn', msg)
+            this.deps.log?.('warn', `Failed to delete synced memory: ${errorKind(error)}`)
             memoryDeleteOutcomes.push({ status: 'failed', reason })
           }
         }
