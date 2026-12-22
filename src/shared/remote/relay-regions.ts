@@ -80,7 +80,10 @@ export const SPONSORS_CHANNEL_FEATURE = 'relay-sponsors'
 /** A host signs in to this many sponsor nodes at most. */
 export const MAX_SPONSOR_REGIONS = 2
 
-/** An official region goes first unless a sponsor node's round trip is this much shorter. */
+/**
+ * An ordinary sponsor node counts as this much slower than it is, so that an official region, and
+ * for Pro a premium node, goes before one about as fast. The pool decides nothing beyond that.
+ */
 export const SPONSOR_HANDICAP_MS = 30
 
 /** The list as the main relay answers it and the channel carries it. */
@@ -131,14 +134,11 @@ export interface ListedRegion {
   penaltyMs: number
 }
 
-/** A region's round trip as ranking takes it, with the handicap of a sponsor node. */
-const rankedRtt = (region: HostLegRegion, rtt: number): number =>
+/** A region's round trip as ranking takes it, with the handicap of an ordinary sponsor node. */
+const rankedRtt = (region: Pick<ListedRegion, 'operator' | 'proPool'>, rtt: number): number =>
   effectiveRtt(
     region.operator === 'sponsor' && region.proPool !== 'premium' ? rtt + SPONSOR_HANDICAP_MS : rtt,
   )
-
-const poolOrder = (a: Pick<ListedRegion, 'proPool'>, b: Pick<ListedRegion, 'proPool'>): number =>
-  Number(a.proPool === 'sponsor') - Number(b.proPool === 'sponsor')
 
 /**
  * Resolves the effective relay pool tier for a listed or active region:
@@ -735,7 +735,7 @@ export function withSponsors(
   }
   const score = (region: ListedRegion): number => {
     const rtt = hostRtt(region)
-    return rtt === null ? Infinity : effectiveRtt(rtt) + region.penaltyMs
+    return rtt === null ? Infinity : rankedRtt(region, rtt) + region.penaltyMs
   }
   const order = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
   const sponsors = list.regions
@@ -744,7 +744,7 @@ export function withSponsors(
         region.state === 'active' &&
         !regions.some((kept) => kept.url === region.url || kept.id === region.id),
     )
-    .sort((a, b) => poolOrder(a, b) || order(rank(a), rank(b)) || order(score(a), score(b)))
+    .sort((a, b) => order(rank(a), rank(b)) || order(score(a), score(b)))
     .slice(0, MAX_SPONSOR_REGIONS)
     .map(asRelay)
   return [...regions.slice(0, MAX_REGIONS - sponsors.length), ...sponsors]
@@ -791,7 +791,7 @@ export function rankRegions(
     if (region.bulk) entry.bulk = true
     if (region.group) entry.group = region.group
     if (region.operator) entry.operator = region.operator
-    return { entry, order, score, proPool: region.proPool, unknownPenalty: penaltyMs + failPenalty }
+    return { entry, order, score, unknownPenalty: penaltyMs + failPenalty }
   })
   ranked.sort((a, b) => {
     if (preferBulk) {
@@ -799,8 +799,6 @@ export function rankRegions(
       const bBulk = b.entry.bulk === true
       if (aBulk !== bBulk) return aBulk ? -1 : 1
     }
-    const pool = poolOrder(a, b)
-    if (pool !== 0) return pool
     if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
     if (a.score === null && b.score !== null) return 1
     if (a.score !== null && b.score === null) return -1
@@ -914,7 +912,7 @@ export interface FastestRegionsOptions {
 }
 
 /**
- * A device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs`, excluding regions
+ * A device's best active regions by `rankedRtt(region, deviceRtt) + penaltyMs`, excluding regions
  * currently in repeated-failure cooldown unless all measured active regions are cooling down.
  */
 export function fastestRegions(
@@ -938,17 +936,13 @@ export function fastestRegions(
     )
     .map((entry) => ({
       ...entry,
-      score: effectiveRtt(entry.rtt) + entry.region.penaltyMs,
+      score: rankedRtt(entry.region, entry.rtt) + entry.region.penaltyMs,
     }))
 
   const healthy = measured.filter((entry) => !entry.coolingDown)
   const pool = healthy.length > 0 ? healthy : measured
   return pool
-    .sort(
-      (a, b) =>
-        poolOrder(a.region, b.region) ||
-        (a.score !== b.score ? a.score - b.score : a.order - b.order),
-    )
+    .sort((a, b) => (a.score !== b.score ? a.score - b.score : a.order - b.order))
     .slice(0, PREFERRED_REGIONS)
     .map((entry) => entry.region.id)
 }

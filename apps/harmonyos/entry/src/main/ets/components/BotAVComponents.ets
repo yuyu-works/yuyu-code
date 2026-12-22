@@ -148,6 +148,7 @@ export struct BotAVProfileHeader {
             customImageUrl: this.store.botAvatars[`${this.hostId}/${this.bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
+            interactive: true,
             reduceMotion: this.store.reduceMotion,
           });
         }
@@ -219,7 +220,7 @@ export struct BotAVProfileHeader {
       }
     }
     .width('100%')
-    .padding({ left: 2, right: 2, top: 4, bottom: 2 });
+    .padding({ left: 2, right: 2, top: this.compact ? 16 : 20, bottom: 2 });
   }
 }
 
