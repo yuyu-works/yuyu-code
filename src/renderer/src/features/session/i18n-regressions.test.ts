@@ -468,10 +468,12 @@ describe('renderer i18n regressions', () => {
   )
 })
 
-describe('a job the Personal Assistant handed out that brought nothing back', () => {
+describe('a job handed to a Bot that brought nothing back', () => {
   const TITLE = 'Check the "May" books'
   const CANCELLED = `Task "${TITLE}" was cancelled.`
   const EXPIRED = `Task "${TITLE}" expired.`
+  /** What the host says of a part the cancelled work had handed on. */
+  const PARENT_CANCELLED = 'Parent task was cancelled.'
   const OFFLINE: Partial<BotRequest> = {
     status: 'expired',
     error: 'Office Mac did not come back online within 24 hours.',
@@ -501,7 +503,7 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
     en: {
       cancelled: 'Cancelled',
       expired: 'Expired',
-      failed: ['could not finish', 'Couldn\u2019t finish'],
+      failed: ['could not finish', 'Couldn\u2019t finish', 'Not done'],
       offline: 'Office Mac stayed offline',
       noAnswer: 'No one answered within 24 hours',
       queued: 'Waited in line for 24 hours without its turn',
@@ -592,15 +594,18 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
     return { bot: me, handoff: view }
   }
 
+  /** `sessionId` is the sender's, the assistant's chat unless a test names another. */
+  type CardOptions = Parameters<typeof seed>[1] & { sessionId?: string }
+
   function resultCard(
     result: string,
     work: Partial<BotRequest> | null,
-    options: Parameters<typeof seed>[1] = {},
+    { sessionId = 's-me', ...options }: CardOptions = {},
   ): string {
     seed(work, options)
     return render(
       createElement(HandoffResultCard, {
-        sessionId: 's-me',
+        sessionId,
         handoff: {
           id: 'ho-1',
           botId: 'bot-ops',
@@ -614,11 +619,15 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
     )
   }
 
-  function sentCard(summary: string | null, work: Partial<BotRequest> | null): string {
-    seed(work, {})
+  function sentCard(
+    summary: string | null,
+    work: Partial<BotRequest> | null,
+    { sessionId = 's-me', ...options }: CardOptions = {},
+  ): string {
+    seed(work, options)
     return render(
       createElement(HandoffSentCard, {
-        sessionId: 's-me',
+        sessionId,
         entry: {
           kind: 'bot_handoff',
           id: 'entry-1',
@@ -726,23 +735,58 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
   })
 
   it.each(['en', 'zh-CN'] as const)(
-    'leaves the cards alone while the feature is off in %s',
+    'says the same of a job another Bot or a session handed out in %s',
     (language) => {
       applyLanguage(language)
       const copy = COPY[language]
-      for (const [result, work] of [
-        [CANCELLED, { status: 'cancelled' }],
-        [EXPIRED, NO_ANSWER],
-      ] as const) {
-        const html = resultCard(result, work, { assistant: false })
-        expect(html).toContain(copy.failed[0])
-        expect(html).toContain(result.split('"')[0]!.trim())
-        expect(html).not.toContain(copy.cancelled)
+      const words = 'The bank sent no statement.'
+      for (const sender of [{ assistant: false }, { sessionId: 's-own' }]) {
+        for (const html of [
+          resultCard(CANCELLED, { status: 'cancelled' }, sender),
+          resultCard(CANCELLED, null, sender),
+          sentCard(CANCELLED, { status: 'cancelled' }, sender),
+          sentCard(PARENT_CANCELLED, null, sender),
+        ]) {
+          expect(html).toContain(copy.cancelled)
+          expect(html).not.toContain('was cancelled')
+          for (const word of copy.failed) expect(html).not.toContain(word)
+        }
+        for (const [work, reason] of [
+          [OFFLINE, copy.offline],
+          [NO_ANSWER, copy.noAnswer],
+        ] as const) {
+          const back = resultCard(EXPIRED, work, sender)
+          expect(back).toContain(reason)
+          for (const html of [back, sentCard(EXPIRED, work, sender)]) {
+            expect(html).toContain(copy.expired)
+            expect(html).not.toContain('expired.')
+            for (const word of copy.failed) expect(html).not.toContain(word)
+          }
+        }
+        const back = resultCard(words, { status: 'failed' }, sender)
+        expect(back).toContain(words)
+        for (const html of [back, sentCard(words, { status: 'failed' }, sender)]) {
+          expect(copy.failed.some((word) => html.includes(word))).toBe(true)
+        }
       }
-      const { bot, handoff } = seed({ status: 'cancelled' }, { assistant: false })
-      const row = render(createElement(HandoffTaskRow, { bot, handoff }))
-      expect(row).toContain(copy.failed.at(-1))
-      expect(row).not.toContain(copy.cancelled)
+    },
+  )
+
+  it.each(['en', 'zh-CN'] as const)(
+    'tells a cancelled job from a failed one in the Tasks of every Bot in %s',
+    (language) => {
+      applyLanguage(language)
+      const copy = COPY[language]
+      const row = (work: Partial<BotRequest>, assistant: boolean): string =>
+        render(createElement(HandoffTaskRow, seed(work, { assistant })))
+      for (const assistant of [true, false]) {
+        const cancelled = row({ status: 'cancelled' }, assistant)
+        expect(cancelled).toContain(copy.cancelled)
+        for (const word of copy.failed) expect(cancelled).not.toContain(word)
+        const failed = row({ status: 'failed' }, assistant)
+        expect(copy.failed.some((word) => failed.includes(word))).toBe(true)
+        expect(failed).not.toContain(copy.cancelled)
+      }
     },
   )
 })
