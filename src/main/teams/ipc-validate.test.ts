@@ -80,8 +80,16 @@ describe('team IPC field-level validators', () => {
         requestId: VALID_UUID_2,
         method: 'admin-sas',
         confirmedSafetyCodeGroups: ['12345', '67890', '54321'],
-      }).method,
-    ).toBe('admin-sas')
+      }),
+    ).toMatchObject({ method: 'admin-sas', projectId: null })
+    expect(() =>
+      parseApproveDeviceInput({
+        teamId: VALID_UUID,
+        requestId: VALID_UUID_2,
+        method: 'admin-sas',
+        projectId: 'not-a-uuid',
+      }),
+    ).toThrow(TypeError)
     expect(() =>
       parseApproveDeviceInput({
         teamId: VALID_UUID,

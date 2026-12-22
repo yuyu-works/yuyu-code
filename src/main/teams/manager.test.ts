@@ -2090,6 +2090,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       teamId,
       requestId: req.requestId,
       method: 'admin-sas',
+      projectId: req.projectId,
       confirmedSafetyCodeGroups: codeGroups,
     })
     expect(approved.ok).toBe(true)
@@ -3065,6 +3066,68 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
+  it('4 lets someone from an open invite into no project that the approver was not shown', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const made = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!made.ok || !shown.ok) throw new Error('setup failed')
+    await owner.syncTeam(server.instanceId, teamId)
+    const { projectId } = made.data
+    const card = () => owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    const approve = (seen: string | null) =>
+      owner.approveDeviceRequest({
+        teamId,
+        requestId,
+        method: 'admin-sas',
+        projectId: seen,
+        confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
+      })
+    expect(card().projectId).toBeNull()
+    // Now the server says that the invite was for a project, which nobody chose on any computer.
+    const team = server.teams.get(teamId)!
+    for (const invite of team.invites.values()) invite.projectId = projectId
+    expect(await approve(null)).toEqual({ ok: false, code: 'project_changed' })
+    expect(team.state.members.size).toBe(1)
+    expect(card().projectId).toBe(projectId)
+    expect((await approve(projectId)).ok).toBe(true)
+    expect(team.projects.get(projectId)!.state.members.size).toBe(2)
+  })
+
+  it('4 lets someone from a personal invite into the project that this computer kept', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId } = await bootstrapTeam(owner)
+    const [web, pay] = await Promise.all(
+      ['Web', 'Pay'].map((name) =>
+        owner.act(teamId, () =>
+          owner.createProject({ teamId, name, enableProjectRecovery: false }),
+        ),
+      ),
+    )
+    if (!web?.ok || !pay?.ok) throw new Error('create failed')
+    const { projectId } = web.data
+    const invite = await owner.createInvite({ teamId, targetAccountId: memberId, projectId })
+    if (!invite.ok) throw new Error('invite failed')
+    const joined = await member.joinAndEnrollFromInvite(invite.data.nativeLink!)
+    if (!joined.ok || !joined.data.requestId) throw new Error('join failed')
+    // The server names another project for it, and an open invite that never was.
+    const team = server.teams.get(teamId)!
+    const [real] = [...team.invites.values()]
+    real!.projectId = pay.data.projectId
+    const id = generateUuidV4()
+    team.invites.set(id, { ...real!, id, accountId: null, claimedBy: memberId, confirmed: false })
+    await owner.syncTeam(server.instanceId, teamId)
+    const [card] = owner.snapshot().byTeamId[teamId]!.enrollmentRequests
+    expect(card!.projectId).toBe(projectId)
+    const { requestId } = joined.data
+    const approval = { teamId, requestId, method: 'invite-link', projectId } as const
+    expect((await owner.approveDeviceRequest(approval)).ok).toBe(true)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(member.snapshot().byTeamId[teamId]!.projects.map((p) => p.name)).toEqual(['Web'])
   })
 
   it('4 leaves no key behind when the user declines what the invite led to', async () => {

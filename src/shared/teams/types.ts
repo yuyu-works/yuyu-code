@@ -35,6 +35,7 @@ export type TeamErrorCode =
   | 'last_lead'
   | 'invalid_code'
   | 'wrong_device_code'
+  | 'project_changed'
   | 'sas_mismatch'
   | 'sas_expired'
   | 'request_expired'
@@ -187,6 +188,8 @@ export interface TeamEnrollmentRequestView {
   hasLinkMac: boolean
   linkMacVerified: boolean
   isOwnDevice: boolean
+  /** The project that the approval also lets a new member into. The approver has to see it. */
+  projectId: string | null
   isAllDevicesLostReset: boolean
   revealed: boolean
   /** Computed 3-group 5-digit safety code once commitment-reveal completes on this device. */
@@ -533,6 +536,8 @@ export interface TeamsApi {
     teamId: string
     requestId: string
     method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    /** The project that the approver was shown, if any. Refused when it is another one by now. */
+    projectId?: string | null
     scannedQrPayload?: string
     confirmedSafetyCodeGroups?: string[]
   }): Promise<TeamActionResult<void>>

@@ -178,6 +178,7 @@ export function parseApproveDeviceInput(
     teamId: parseUuidField(obj.teamId, 'approveDeviceRequest.teamId'),
     requestId: parseUuidField(obj.requestId, 'approveDeviceRequest.requestId'),
     method,
+    projectId: parseOptionalUuidField(obj.projectId, 'approveDeviceRequest.projectId') ?? null,
     ...(scannedQrPayload !== undefined ? { scannedQrPayload } : {}),
     ...(confirmedSafetyCodeGroups !== undefined ? { confirmedSafetyCodeGroups } : {}),
   }

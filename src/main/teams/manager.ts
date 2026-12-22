@@ -635,6 +635,26 @@ function applyLocks(detail: TeamDetailSnapshot, state: StoredTeamState): TeamDet
   }
 }
 
+/**
+ * The open invite that a request came of, if it was one, and the project that the invite is for.
+ * What this computer kept of a personal invite that it sent counts. Of any other invite there is
+ * only the server's word, so whoever approves has to see the project first.
+ */
+function inviteOf(
+  secrets: StoredTeamSecrets | null,
+  invites: readonly WireInviteRecord[],
+  { accountId, inviteId }: Pick<WireDeviceRequest, 'accountId' | 'inviteId'>,
+): { open: WireInviteRecord | undefined; projectId: string | null } {
+  const sent = inviteId ? secrets?.inviteSecrets[inviteId] : undefined
+  if (sent?.targetAccountId === accountId) {
+    return { open: undefined, projectId: sent.projectId ?? null }
+  }
+  const open = invites.find(
+    (row) => !row.accountId && (row.id === inviteId || row.claimedBy === accountId),
+  )
+  return { open, projectId: open?.projectId ?? null }
+}
+
 /** What may be saved: invite links and safety codes are only for the run that made them. */
 function withoutCodes(detail: TeamDetailSnapshot): TeamDetailSnapshot {
   return {
@@ -1716,7 +1736,7 @@ export class TeamManager {
       ? await this.readOwnRequest(pass, secrets, secrets.pendingEnrollment)
       : null
     const enrollmentRequests = requestRows
-      ? await this.readRequests(pass, secrets, requestRows)
+      ? await this.readRequests(pass, secrets, requestRows, inviteRows ?? [])
       : (last?.enrollmentRequests ?? [])
     if (secrets && requestsRes.ok) {
       const open = new Set(requestsRes.data.requests.map((r) => r.requestId))
@@ -2304,6 +2324,7 @@ export class TeamManager {
     pass: SyncPass,
     secrets: StoredTeamSecrets | null,
     rows: readonly WireDeviceRequest[],
+    invites: readonly WireInviteRecord[],
   ): Promise<TeamEnrollmentRequestView[]> {
     const { ctx, teamId, names } = pass
     const teamDevices = [...pass.team.state.devices.values()]
@@ -2340,6 +2361,8 @@ export class TeamManager {
         hasLinkMac: Boolean(request.mac),
         linkMacVerified,
         isOwnDevice: row.accountId === ctx.accountId,
+        projectId:
+          row.accountId === ctx.accountId ? null : inviteOf(secrets, invites, row).projectId,
         isAllDevicesLostReset: theirs.length > 0 && theirs.every((d) => d.revoked),
         ...check,
         expiresAt: row.expiresAt,
@@ -4052,6 +4075,7 @@ export class TeamManager {
     teamId: string
     requestId: string
     method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    projectId?: string | null
     scannedQrPayload?: string
     confirmedSafetyCodeGroups?: string[]
   }): Promise<TeamActionResult<void>> {
@@ -4288,6 +4312,17 @@ export class TeamManager {
         }
       } else {
         // New member or all-devices-lost reset (method 3 or 4): rotate TK!
+        const invitesRes = await http.listInvites(params.teamId)
+        if (!invitesRes.ok) return mapHttpError(invitesRes)
+        const { open: matchingOpenInvite, projectId: attachedProjectId } = inviteOf(
+          secrets,
+          invitesRes.data.invites,
+          wire,
+        )
+        if (attachedProjectId !== (params.projectId ?? null)) {
+          await this.syncTeam(ctx.instanceId, params.teamId)
+          return { ok: false, code: 'project_changed' }
+        }
         const built = await buildTeamAddMemberAndDeviceCommit({
           state: teamState,
           signer: signing,
@@ -4297,19 +4332,6 @@ export class TeamManager {
           method: params.method === 'invite-link' ? 3 : 4,
           requestId: params.requestId,
         })
-
-        // Detect pending open invite and optional attached project grant.
-        const invitesRes = await http.listInvites(params.teamId)
-        if (!invitesRes.ok) return mapHttpError(invitesRes)
-        const matchingOpenInvite = invitesRes.data.invites.find(
-          (inv) =>
-            !inv.accountId &&
-            ((reqInviteId && inv.id === reqInviteId) || inv.claimedBy === reqAccountId),
-        )
-        const attachedProjectId =
-          matchingOpenInvite?.projectId ??
-          (reqInviteId ? secrets.inviteSecrets[reqInviteId]?.projectId : undefined) ??
-          null
 
         let projectGrant:
           | {
