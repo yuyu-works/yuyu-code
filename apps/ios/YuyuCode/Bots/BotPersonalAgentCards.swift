@@ -55,8 +55,9 @@ private struct CardLinkStyle: ButtonStyle {
 
 /// How a job stands, in the words the receipt and the result share; nil for a state this version
 /// does not know.
-private func jobStateWords(_ status: BotRequestStatus, stopped: Bool = false) -> String? {
+private func jobStateWords(_ status: BotRequestStatus, stopped: Bool = false, cutOff: Bool = false) -> String? {
   switch status {
+  case .waitingUser where cutOff, .approvalTimeout where cutOff: String(localized: "Interrupted")
   case .received, .running: String(localized: "Working", table: "Yuyu")
   case .queued: String(localized: "Queued", table: "Yuyu")
   case .waitingUser, .approvalTimeout: String(localized: "Needs you", table: "Yuyu")
@@ -451,6 +452,9 @@ struct BotRoutingReceiptCard: View {
 
     var waitsForUser: Bool { status == .waitingUser || status == .approvalTimeout }
 
+    /// A restart took what the job asked, so it is resumed instead of answered.
+    var cutOff: Bool { waitsForUser && request?.isCutOff == true }
+
     var canRetry: Bool {
       !handedOff && requestId != nil && request?.supersededBy == nil && (status == .failed || status == .expired)
     }
@@ -465,7 +469,8 @@ struct BotRoutingReceiptCard: View {
 
     /// Only the assistant's own work reads as stopped; a handed-off job is cancelled, begun or not.
     var stateWords: String? {
-      jobStateWords(status, stopped: handoffId == nil && !handedOff && request?.startedAt != nil)
+      jobStateWords(
+        status, stopped: handoffId == nil && !handedOff && request?.startedAt != nil, cutOff: cutOff)
     }
   }
 
@@ -555,7 +560,9 @@ struct BotRoutingReceiptCard: View {
       head(job, isReassigned: isReassigned)
 
       if !isReassigned {
-        if let route = answerRoute(for: job) {
+        if job.cutOff {
+          interruptedStrip(job)
+        } else if let route = answerRoute(for: job) {
           answerStrip(job, route: route)
         } else if job.status == .waitingHost {
           waitingStrip(job)
@@ -714,6 +721,33 @@ struct BotRoutingReceiptCard: View {
         Text("Respond", tableName: "Yuyu")
       }
       .buttonStyle(.primary(.small))
+    }
+  }
+
+  private func interruptedStrip(_ job: JobPresentation) -> some View {
+    strip(icon: .pause, ink: Palette.att, tint: Palette.attTint, text: BotV2Labels.interruptedNote) {
+      Button {
+        retryJob(job)
+      } label: {
+        if busyJobIds.contains(job.id) {
+          ProgressView().controlSize(.mini)
+        } else {
+          Text("Resume")
+        }
+      }
+      .buttonStyle(.primary(.small))
+      .disabled(!canAct(on: job))
+
+      // One that timed out has given its slot back, so there is nothing to cancel.
+      if job.request?.status == .waitingUser {
+        Button(role: .destructive) {
+          cancelJob(job)
+        } label: {
+          Text("Cancel")
+        }
+        .buttonStyle(.quiet(.small))
+        .disabled(!canAct(on: job))
+      }
     }
   }
 

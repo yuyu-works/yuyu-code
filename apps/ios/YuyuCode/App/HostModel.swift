@@ -1252,7 +1252,7 @@ final class HostModel: Identifiable {
   /// What one of them opens: the chat that asks its question while it waits for the user, else the Bot doing it.
   func route(toHandedOut row: BotHandoffSections.Row) -> AppRoute {
     let worker = row.handoff.toBotId
-    guard row.state.status == .waitingUser, let bot = bot(worker) else {
+    guard row.state.status == .waitingUser, !row.isCutOff, let bot = bot(worker) else {
       return .bot(BotRef(hostId: id, botId: worker))
     }
     let asking = BotWorkApprovalTarget.resolve(bot: bot, request: row.state.request, bots: bots)
@@ -1900,7 +1900,7 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Retries an offline-queued or failed Bot dispatch request and returns the updated request.
+  /// Retries an offline-queued or failed Bot dispatch request, or resumes one a restart interrupted, and returns the updated request.
   func retryBotRequest(_ requestId: String) async throws -> BotRequest {
     let updated = try await client.retryPendingBotRequest(requestId)
     cache.apply(.botRequest(updated))
@@ -1908,7 +1908,12 @@ final class HostModel: Identifiable {
     return updated
   }
 
+  @ObservationIgnored private var retryingBotRequests: Set<String> = []
+
+  /// A second tap while the first is on its way does nothing: the computer would refuse it.
   func retryPendingBotRequest(_ requestId: String) async {
+    guard retryingBotRequests.insert(requestId).inserted else { return }
+    defer { retryingBotRequests.remove(requestId) }
     do {
       _ = try await retryBotRequest(requestId)
     } catch {

@@ -29,7 +29,7 @@ export function taskNeedKey(need: TaskNeedSummary): string {
 @Component
 export struct TaskDock {
   @Prop @Watch('dropOldNote') taskView: TaskViewSummary;
-  /** The item it shows, by its key; the first one when that no longer waits. */
+  /** The item it shows, by its key. The page may set it, too, to open another. */
   @Link @Watch('dropOldNote') shownNeed: string;
   @Prop hostId: string = '';
   @Prop hostOnline: boolean = true;
@@ -47,12 +47,15 @@ export struct TaskDock {
   @State noteText: string = '';
   /** The item the note was written for, so it is never sent with the answer to another. */
   private noteNeed: string = '';
+  /** Where the item on screen was last, for the next to take its place once it is answered. */
+  private shownAt: number = 0;
 
   aboutToAppear(): void {
     this.dropOldNote();
   }
 
   private dropOldNote(): void {
+    this.shownAt = this.shownIndex();
     const need = this.current();
     const key = need !== undefined ? taskNeedKey(need) : '';
     if (key === this.noteNeed) return;
@@ -70,7 +73,9 @@ export struct TaskDock {
   }
 
   private shownIndex(): number {
-    return Math.max(0, this.items().findIndex((need: TaskNeedSummary): boolean => taskNeedKey(need) === this.shownNeed));
+    const list = this.items();
+    const at = list.findIndex((need: TaskNeedSummary): boolean => taskNeedKey(need) === this.shownNeed);
+    return at >= 0 ? at : Math.max(0, Math.min(this.shownAt, list.length - 1));
   }
 
   private turnPage(by: number): void {
@@ -149,10 +154,10 @@ export struct TaskDock {
   build() {
     if (this.current() !== undefined) {
       Column() {
-        // Keyed by the item: a builder keeps the argument it was first called with.
-        ForEach([this.current()!], (item: TaskNeedSummary) => {
+        // A builder keeps what it was first given, so each need gets a dock of its own.
+        ForEach(this.items().slice(this.shownIndex(), this.shownIndex() + 1), (item: TaskNeedSummary) => {
           this.DockContent(item);
-        }, (item: TaskNeedSummary): string => taskNeedKey(item));
+        }, (item: TaskNeedSummary): string => JSON.stringify(item));
       }
       .width('100%')
       .borderRadius(18)
@@ -520,6 +525,8 @@ export struct TaskDock {
     }
     .width('100%')
     .padding(14)
-    .alignItems(HorizontalAlign.Start);
+    .alignItems(HorizontalAlign.Start)
+    // From here on it stays on screen while others come and go.
+    .onAppear((): void => { this.shownNeed = taskNeedKey(item); });
   }
 }

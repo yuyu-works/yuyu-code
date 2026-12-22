@@ -126,14 +126,6 @@ export interface OverviewResolvedEntry {
   inboxItem?: AgentInboxItem;
 }
 
-export interface OverviewReviewCounts {
-  all: number;
-  permission: number;
-  plan: number;
-  delivery: number;
-  failure: number;
-}
-
 const DAY_MS: number = 24 * 60 * 60 * 1000;
 
 export function botDeliveryReviewKey(hostId: string, requestId: string): string {
@@ -266,21 +258,6 @@ export function buildUnifiedReviewItems(
   }
 
   return out;
-}
-
-export function countReviewFilterBuckets(items: UnifiedReviewItem[]): OverviewReviewCounts {
-  let permission = 0;
-  let plan = 0;
-  let delivery = 0;
-  let failure = 0;
-  for (let i = 0; i < items.length; i++) {
-    const cat = items[i].category;
-    if (cat === 'permission') permission++;
-    else if (cat === 'plan') plan++;
-    else if (cat === 'delivery') delivery++;
-    else failure++;
-  }
-  return { all: items.length, permission, plan, delivery, failure };
 }
 
 export function filterReviewItems(

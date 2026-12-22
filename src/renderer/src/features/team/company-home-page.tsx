@@ -38,7 +38,7 @@ import {
   openSettings,
   openTeamCreate,
   openTeamInvite,
-  openTeamServerInfo,
+  openTeamServerAdd,
 } from '@renderer/stores/view'
 import {
   syncAllTeams,
@@ -358,8 +358,15 @@ export default function CompanyHomePage() {
               {t('teamInstances.home.differentServerBody')}
             </p>
             <div className="yy-team-buttons">
-              <Button size="md" onClick={() => openTeamServerInfo(instance.id)}>
-                {t('teamInstances.info.removeButton')}
+              <Button size="md" onClick={() => openTeamServerAdd({ initialUrl: instance.origin })}>
+                {t('teamInstances.home.addAgain')}
+              </Button>
+              <Button
+                size="md"
+                variant="secondary"
+                onClick={() => void signInInstance(instance.id)}
+              >
+                {t('teamInstances.common.retry')}
               </Button>
             </div>
           </div>
