@@ -28,7 +28,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
+import com.anzhiyu.yuyucode.android.theme.LocalFontPreference
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.ThemeFontPreference
+import com.anzhiyu.yuyucode.android.theme.toCssFontFamily
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
@@ -78,6 +81,7 @@ fun GenUiHtmlSandbox(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val fontPreference = LocalFontPreference.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val clampedInitial = (initialHeightPx ?: GENUI_DEFAULT_HEIGHT_PX)
         .coerceIn(SANDBOX_MIN_HEIGHT_DP, SANDBOX_MAX_HEIGHT_DP)
@@ -90,12 +94,13 @@ fun GenUiHtmlSandbox(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     val initialStateJson = remember(entryId) { encodeGenUiState(state).toString() }
-    val documentHtml = remember(entryId, html, colors.isDark, readOnly) {
+    val documentHtml = remember(entryId, html, colors.isDark, readOnly, fontPreference) {
         buildSandboxedGenUiDocument(
             rawHtml = html,
             colors = colors,
             initialStateJson = encodeGenUiState(currentState).toString(),
             readOnly = readOnly,
+            fontPreference = fontPreference,
         )
     }
 
@@ -212,7 +217,7 @@ fun GenUiHtmlSandbox(
             }
         },
         update = { web ->
-            val key = "$entryId|${colors.isDark}|${html.hashCode()}|$readOnly|${initialStateJson.hashCode()}"
+            val key = "$entryId|${colors.isDark}|${html.hashCode()}|$readOnly|${fontPreference.key}|${initialStateJson.hashCode()}"
             if (lastLoadedKey != key) {
                 lastLoadedKey = key
                 web.loadDataWithBaseURL("about:blank", documentHtml, "text/html", "UTF-8", null)
@@ -247,6 +252,7 @@ internal fun buildSandboxedGenUiDocument(
     colors: YuyuColors,
     initialStateJson: String,
     readOnly: Boolean,
+    fontPreference: ThemeFontPreference = ThemeFontPreference.Default,
 ): String {
     val themeName = if (colors.isDark) "dark" else "light"
     val safeStateJson = initialStateJson.replace("</", "<\\/")
@@ -283,7 +289,7 @@ internal fun buildSandboxedGenUiDocument(
             padding: 0;
             background: transparent;
             color: var(--text-primary);
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font-family: ${fontPreference.toCssFontFamily()};
             font-size: 14px;
             line-height: 1.45;
             -webkit-font-smoothing: antialiased;

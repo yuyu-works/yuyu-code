@@ -63,6 +63,7 @@ import com.anzhiyu.yuyucode.android.ui.home.formatRelativeClock
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.home.hostHomeDerivedCache
 import com.anzhiyu.yuyucode.android.ui.home.projectDisplayName
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.model.BlockedReason
@@ -162,6 +163,7 @@ fun OverviewDetailScreen(
     parentId: String,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    embedded: Boolean = false,
 ) {
     val langVersion = LocalLanguageVersion.current
     @Suppress("UNUSED_VARIABLE")
@@ -171,14 +173,37 @@ fun OverviewDetailScreen(
     val host = remember(hostId) { app.hostById(hostId) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
-    if (host == null) {
+    val hostState = host?.state?.collectAsState()?.value
+    val hostOutputs = host?.sessionOutputs?.collectAsState()?.value.orEmpty()
+    val node = remember(host, hostState, parentId) {
+        if (host != null && hostState != null) {
+            buildHostHomeTree(host, hostState).firstOrNull { it.parentId == parentId }
+        } else {
+            null
+        }
+    }
+
+    val headerTitle = when {
+        node == null -> YuyuStrings.t("Details")
+        node.isTask -> YuyuStrings.t("Task overview")
+        else -> YuyuStrings.t("Session overview")
+    }
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        title = headerTitle,
+        subtitle = hostState?.name?.takeIf { it.isNotBlank() },
+    )
+
+    if (host == null || hostState == null) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.desk)
                 .navigationBarsPadding(),
         ) {
-            SecondaryTopBar(title = YuyuStrings.t("Overview"), onBack = onBack)
+            if (!embedded) {
+                SecondaryTopBar(title = YuyuStrings.t("Overview"), onBack = onBack)
+            }
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(text = YuyuStrings.t("Computer not found"), style = YuyuType.body, color = colors.ink3)
             }
@@ -186,11 +211,6 @@ fun OverviewDetailScreen(
         return
     }
 
-    val hostState by host.state.collectAsState()
-    val hostOutputs by host.sessionOutputs.collectAsState()
-    val node = remember(hostState, parentId) {
-        buildHostHomeTree(host, hostState).firstOrNull { it.parentId == parentId }
-    }
     val outputs = node?.session?.id?.let { hostOutputs[it] }
     var taskView by remember { mutableStateOf<TaskView?>(null) }
 
@@ -223,7 +243,9 @@ fun OverviewDetailScreen(
                 .background(colors.desk)
                 .navigationBarsPadding(),
         ) {
-            SecondaryTopBar(title = YuyuStrings.t("Overview"), onBack = onBack)
+            if (!embedded) {
+                SecondaryTopBar(title = YuyuStrings.t("Overview"), onBack = onBack)
+            }
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(text = YuyuStrings.t("Session or task no longer exists"), style = YuyuType.body, color = colors.ink3)
             }
@@ -246,11 +268,13 @@ fun OverviewDetailScreen(
             .background(colors.desk),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            SecondaryTopBar(
-                title = if (node.isTask) YuyuStrings.t("Task overview") else YuyuStrings.t("Session overview"),
-                subtitle = hostState.name,
-                onBack = onBack,
-            )
+            if (!embedded) {
+                SecondaryTopBar(
+                    title = if (node.isTask) YuyuStrings.t("Task overview") else YuyuStrings.t("Session overview"),
+                    subtitle = hostState.name,
+                    onBack = onBack,
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
