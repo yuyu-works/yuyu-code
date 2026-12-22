@@ -18,6 +18,10 @@ import {
 import type { Engine } from './engine'
 import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
+import { Turns } from './turns'
+
+/** `stop` is why the host stopped the plugin, which is told however much the plugin has written. */
+export type ManagerLogSource = PluginLogSource | 'stop'
 
 export interface PluginManagerOptions {
   engine: Engine
@@ -31,7 +35,7 @@ export interface PluginManagerOptions {
     pluginId: string,
     level: LogLevel,
     text: string,
-    source?: PluginLogSource,
+    source?: ManagerLogSource,
     context?: string,
   ): void
   /** Called whenever a plugin's status changed. */
@@ -57,6 +61,7 @@ function failure(code: PluginRequestError['code'], message: string): PluginReque
 
 export class PluginManager {
   private readonly entries = new Map<string, Entry>()
+  private readonly turns = new Turns()
   private readonly now: () => number
 
   constructor(private readonly options: PluginManagerOptions) {
@@ -75,8 +80,11 @@ export class PluginManager {
       const generation = entry.generation
       const loading = this.load(plugin, entry)
         .catch((error: unknown) => {
-          // A resource limit may have reported the crash while the load was running.
-          if (entry.generation === generation) this.crashed(plugin.id, entry, 'load')
+          // Only what the script did counts, not a file that could not be read. A limit it passed
+          // has already reported the crash.
+          if (error instanceof PluginScriptError && entry.generation === generation) {
+            this.crashed(plugin.id, entry, 'load')
+          }
           throw error
         })
         .finally(() => {
@@ -96,8 +104,8 @@ export class PluginManager {
     return this.active(pluginId).call(name, args, deadline)
   }
 
-  event(pluginId: string, name: string, payload: unknown): void {
-    this.active(pluginId).event(name, payload)
+  async event(pluginId: string, name: string, payload: unknown): Promise<void> {
+    await this.active(pluginId).event(name, payload)
   }
 
   hook(
@@ -215,6 +223,7 @@ export class PluginManager {
         {
           engine: this.options.engine,
           hostCalls: entry.hostCalls,
+          turns: this.turns,
           callHost: (name, args) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
@@ -267,10 +276,10 @@ export class PluginManager {
         id,
         'error',
         `It ${what}; disabled after ${entry.crashes.length} crashes in a minute`,
-        'host',
+        'stop',
       )
     } else {
-      this.options.log(id, 'error', `It ${what} and was stopped`, 'host')
+      this.options.log(id, 'error', `It ${what} and was stopped`, 'stop')
     }
     this.changed()
   }

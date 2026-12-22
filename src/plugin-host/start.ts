@@ -17,14 +17,13 @@ import {
   type PluginError,
   type PluginHostToAgent,
   type PluginHostToMain,
-  type PluginLogSource,
 } from '@shared/plugin-host'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { LogLevel } from '@shared/log/process-log'
 import { loadEngine, type Engine } from './engine'
 import type { EnvironmentLimits } from './environment'
 import { HOST_FUNCTIONS } from './host-functions'
-import { PluginManager } from './plugins'
+import { PluginManager, type ManagerLogSource } from './plugins'
 
 export interface StartedPluginHost {
   /** The agent host's port, which replaces the one before it. */
@@ -194,26 +193,46 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     pluginId: string,
     level: LogLevel,
     text: string,
-    source?: PluginLogSource,
+    source?: ManagerLogSource,
     context?: string,
   ): void => {
     options.log(pluginId, level, text)
     if (!port) return
     const at = now()
-    let rate = logRates.get(pluginId)
-    if (!rate || at - rate.start >= 60_000) {
-      rate = { start: at, count: 0 }
-      logRates.set(pluginId, rate)
+    if (source !== 'stop') {
+      let rate = logRates.get(pluginId)
+      if (!rate || at - rate.start >= 60_000) {
+        rate = { start: at, count: 0 }
+        logRates.set(pluginId, rate)
+      }
+      if (rate.count >= LOG_LIMITS.linesPerMinute) return
+      rate.count++
     }
-    if (rate.count >= LOG_LIMITS.linesPerMinute) return
-    rate.count++
     port.send({
       type: 'log',
       pluginId,
       level,
       text: context ?? text,
       at,
-      ...(source ? { source } : {}),
+      ...(source ? { source: source === 'stop' ? 'host' : source } : {}),
+    })
+  }
+
+  // Apart from the sending, so that nothing here keeps the arguments while the answer is awaited.
+  function awaitAnswer(
+    callId: number,
+    pluginId: string,
+    name: string,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        forwarded.delete(callId)
+        const msg = `Host call "${name}" timed out after ${timeoutMs}ms`
+        emitLog(pluginId, 'error', msg, 'host')
+        reject(new PluginCallError('timeout', `"${name}" did not answer`))
+      }, timeoutMs)
+      forwarded.set(callId, { resolve, reject, timer })
     })
   }
 
@@ -223,24 +242,17 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     forward: (pluginId, name, args) => {
       const to = port
       if (!to) return Promise.reject(unreachable())
-      return new Promise((resolve, reject) => {
-        const callId = nextForward++
-        const timeoutMs = pluginCallWaitMs(name, args)
-        const timer = setTimeout(() => {
-          forwarded.delete(callId)
-          const msg = `Host call "${name}" timed out after ${timeoutMs}ms`
-          emitLog(pluginId, 'error', msg, 'host')
-          reject(new PluginCallError('timeout', `"${name}" did not answer`))
-        }, timeoutMs)
-        forwarded.set(callId, { resolve, reject, timer })
-        try {
-          to.send({ type: 'function-call', callId, pluginId, name, args })
-        } catch (error) {
-          forwarded.delete(callId)
-          clearTimeout(timer)
-          reject(error instanceof Error ? error : new Error(String(error)))
-        }
-      })
+      const callId = nextForward++
+      const answer = awaitAnswer(callId, pluginId, name, pluginCallWaitMs(name, args))
+      try {
+        to.send({ type: 'function-call', callId, pluginId, name, args })
+      } catch (error) {
+        const call = forwarded.get(callId)
+        forwarded.delete(callId)
+        clearTimeout(call?.timer)
+        call?.reject(error instanceof Error ? error : new Error(String(error)))
+      }
+      return answer
     },
     readScript: options.readScript,
     log: emitLog,

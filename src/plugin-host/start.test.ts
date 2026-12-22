@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { LOG_LIMITS } from '@shared/log/process-log'
 import type { AgentToPluginHost, PluginHostToAgent, PluginScript } from '@shared/plugin-host'
 import type { PortChannel } from '@shared/port-channel'
 import { loadEngine, type Engine } from './engine'
@@ -77,7 +80,8 @@ describe('plugin host port failures', () => {
         port.request({ type: 'activate', requestId: 1, plugin: plugin(), trigger: 'event:test' }),
       ).resolves.toMatchObject({ type: 'answer', requestId: 1, result: null })
 
-      vi.useFakeTimers()
+      // The scripts' turns come with setImmediate, which stays real.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       await expect(
         port.request({
           type: 'call',
@@ -114,7 +118,7 @@ describe('plugin host port failures', () => {
 
       const response = await Promise.race([
         port.request({ type: 'activate', requestId: 2, plugin: plugin(), trigger: 'event:test' }),
-        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 50)),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1000)),
       ])
       expect(response).toMatchObject({
         type: 'answer',
@@ -124,6 +128,75 @@ describe('plugin host port failures', () => {
       expect(unhandled).toEqual([])
     } finally {
       process.off('unhandledRejection', onUnhandled)
+      service.stop()
+    }
+  })
+
+  it('keeps no arguments while it waits for the agent host', async () => {
+    const service = serviceFor(`exports.run = () => { kettu.call('agent.echo', { a: 1 }) }`)
+    let args: WeakRef<unknown[]> | null = null
+    const port = new TestPort((message) => {
+      if (message.type === 'function-call') args = new WeakRef(message.args)
+      return false
+    })
+    service.connect(port)
+
+    try {
+      await port.request({
+        type: 'activate',
+        requestId: 1,
+        plugin: plugin(),
+        trigger: 'event:test',
+      })
+      await port.request({
+        type: 'call',
+        requestId: 2,
+        pluginId: 'test-plugin',
+        name: 'run',
+        args: [],
+        deadline: 'call',
+      })
+      await vi.waitFor(() => expect(args).not.toBeNull())
+      port.messages.length = 0
+      await new Promise((resolve) => setImmediate(resolve))
+      setFlagsFromString('--expose-gc')
+      runInNewContext('gc')()
+      expect(args!.deref()).toBeUndefined()
+    } finally {
+      service.stop()
+    }
+  })
+
+  it('tells why it stopped a plugin whose log lines are used up', async () => {
+    const service = serviceFor(`exports.run = () => {
+      for (let i = 0; i < 2 * ${LOG_LIMITS.linesPerMinute}; i++) console.log(i)
+      kettu.call('a'.repeat(257))
+    }`)
+    const port = new TestPort()
+    service.connect(port)
+
+    try {
+      await port.request({
+        type: 'activate',
+        requestId: 1,
+        plugin: plugin(),
+        trigger: 'event:test',
+      })
+      await port.request({
+        type: 'call',
+        requestId: 2,
+        pluginId: 'test-plugin',
+        name: 'run',
+        args: [],
+        deadline: 'call',
+      })
+      const lines = port.messages.filter((message) => message.type === 'log')
+      expect(lines).toHaveLength(LOG_LIMITS.linesPerMinute + 1)
+      expect(lines.at(-1)).toMatchObject({
+        text: 'It exceeded its host call limit and was stopped',
+        source: 'host',
+      })
+    } finally {
       service.stop()
     }
   })

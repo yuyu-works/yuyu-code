@@ -44,6 +44,7 @@ export const INTEGRATION_TESTS = [
   // Rehearses a whole release, which signs and packages small apps too.
   'src/main/yuyu/release.test.ts',
   'src/plugin-host/plugins.test.ts',
+  'src/plugin-host/start.test.ts',
   // Bundles src/preload/plugin-image.ts with Vite and runs real codec decoding in headless Chromium.
   'src/preload/plugin-image.test.ts',
   'src/remote-host/client-forwards.test.ts',
