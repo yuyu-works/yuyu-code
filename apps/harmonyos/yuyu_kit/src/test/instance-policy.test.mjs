@@ -232,4 +232,18 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   });
   assert.equal(mismatchedPin.policyBlocked, true);
   assert.ok(mismatchedPin.policyBlockReasons.includes('certificate_changed'));
+
+  // Shared #603 capability names and external_link origin allowlist (company origin + OIDC issuer only)
+  const withSharedCaps = makeCompanyRecord({
+    policy: {
+      policyVersion: 2,
+      requiredCapabilities: ['egress-internal', 'cert-pinning', 'disable-public-updates', 'disable-site-icons'],
+    },
+  });
+  const sharedEval = evaluateInstancePolicy(withSharedCaps, '0.1.21', NOW_MS);
+  assert.equal(sharedEval.policyBlocked, false);
+  assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/docs`, 'external_link', sharedEval).allowed, true);
+  assert.equal(isOutboundUrlAllowed('https://login.shanque.example/help', 'external_link', sharedEval).allowed, true);
+  assert.equal(isOutboundUrlAllowed('https://gravatar.com/avatar/123', 'external_link', sharedEval).allowed, false);
+  assert.equal(isOutboundUrlAllowed('https://public-unrelated.example/', 'external_link', sharedEval).allowed, false);
 });

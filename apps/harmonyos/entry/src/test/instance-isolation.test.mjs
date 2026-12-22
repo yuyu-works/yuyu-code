@@ -680,7 +680,7 @@ test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC P
       return buildRawHttpResponse(
         200,
         { 'Content-Type': 'application/json' },
-        JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-001', instanceAdmin: false } }),
+        JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-001', instanceAdmin: false, name: 'Lin Wei' } }),
       );
     }
     if (req.method === 'POST' && reqUrl.pathname === '/api/oauth/revoke') {
@@ -797,7 +797,46 @@ test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC P
   assert.equal(await session.completeSignIn(browserCallback), true);
   assert.equal(session.state.status, 'signedIn');
   assert.equal(session.state.reading.account.id, 'emp-001');
+  assert.equal(session.state.reading.account.name, 'Lin Wei');
   assert.equal(session.state.reading.instanceId, COMPANY_A_ID);
+
+  // Verify email-shaped display names from /api/v1/me are rejected (#118 invariant)
+  const emailNameService = new kit.AccountService(
+    {
+      async request() {
+        return {
+          status: 200,
+          body: JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-002', instanceAdmin: false, name: 'lin@corp.example' } }),
+        };
+      },
+    },
+    () => Date.now(),
+    {
+      mode: 'self-hosted',
+      instanceId: savedRecord.instanceId,
+      origin: savedRecord.origin,
+      oidcStartPath: savedRecord.oidcStartPath,
+      tokenPath: savedRecord.tokenPath,
+      revokePath: savedRecord.revokePath,
+      mePath: savedRecord.mePath,
+      minimumClientVersion: savedRecord.minimumClientVersion,
+    },
+  );
+  const emailMe = await emailNameService.me('tok', 'zh-CN');
+  assert.equal(emailMe.account.name, null);
+
+  // Verify #117 callback error codes (group_not_allowed, provider_failed) propagate cleanly
+  const errVault = { value: null, read() { return this.value; }, write(v) { this.value = v; } };
+  const errSession = new kit.AccountSession(service, errVault, cryptoHelper, () => {}, () => Date.now());
+  errSession.initialize();
+  await errSession.signIn(clientInfo, async () => {});
+  const errPending = JSON.parse(errVault.value).pending;
+  assert.equal(
+    await errSession.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${errPending.state}&error=group_not_allowed`),
+    true,
+  );
+  assert.equal(errSession.state.status, 'signedOut');
+  assert.equal(errSession.state.error, 'group_not_allowed');
 
   // Step 4: Rotate server certificate -> pinned client MUST refuse BEFORE sending Authorization header
   activeServerDer = der2;

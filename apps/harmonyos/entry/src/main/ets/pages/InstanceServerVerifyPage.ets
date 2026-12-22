@@ -1614,9 +1614,11 @@ export struct InstanceCertVerifyPage {
         Text(
           this.account.error === 'account_disabled'
             ? formatInstanceTemplate(this.copy().accountCompanyDisabledTitle, 'server', this.currentServerName())
-            : (this.account.error === 'client_upgrade_required'
-              ? this.copy().problemUpgradeTitle
-              : this.copy().signInBrowserTitle),
+            : (this.account.error === 'group_not_allowed'
+              ? formatInstanceTemplate(this.copy().accountCompanyGroupNotAllowedTitle, 'server', this.currentServerName())
+              : (this.account.error === 'client_upgrade_required'
+                ? this.copy().problemUpgradeTitle
+                : this.copy().signInBrowserTitle)),
         )
           .fontSize(this.ts(18))
           .fontWeight(FontWeight.Bold)
@@ -1626,19 +1628,23 @@ export struct InstanceCertVerifyPage {
         Text(
           this.account.error === 'account_disabled'
             ? this.copy().accountCompanyDisabledBody
-            : (this.account.error === 'client_upgrade_required'
-              ? formatInstanceTemplate(
-                formatInstanceTemplate(
-                  formatInstanceTemplate(this.copy().problemUpgradeBody, 'server', this.currentServerName()),
-                  'minimum',
-                  this.trustedRecord?.minimumClientVersion ?? '0.0.0',
-                ),
-                'current',
-                getAppVersionName(),
-              )
-              : (this.account.error.length > 0
-                ? accountMessage(this.account, this.strings.language === 'zh-CN')
-                : formatInstanceTemplate(this.copy().signInBrowserBody, 'login', this.signInHostDisplay()))),
+            : (this.account.error === 'group_not_allowed'
+              ? this.copy().accountCompanyGroupNotAllowedBody
+              : (this.account.error === 'provider_failed'
+                ? this.copy().accountCompanyProviderFailedBody
+                : (this.account.error === 'client_upgrade_required'
+                  ? formatInstanceTemplate(
+                    formatInstanceTemplate(
+                      formatInstanceTemplate(this.copy().problemUpgradeBody, 'server', this.currentServerName()),
+                      'minimum',
+                      this.trustedRecord?.minimumClientVersion ?? '0.0.0',
+                    ),
+                    'current',
+                    getAppVersionName(),
+                  )
+                  : (this.account.error.length > 0
+                    ? accountMessage(this.account, this.strings.language === 'zh-CN')
+                    : formatInstanceTemplate(this.copy().signInBrowserBody, 'login', this.signInHostDisplay()))))),
         )
           .fontSize(this.ts(14.5))
           .lineHeight(this.ts(21))

@@ -364,6 +364,12 @@ export function accountMessage(state: AccountViewState, zh: boolean): string {
         return zh ? '已达到设备数量上限，请联系公司 IT 管理员。' : 'Device limit reached. Contact your IT administrator.';
       }
       return zh ? `已达到设备数量上限，请在 ${YUYU_HOST} 账号页面移除旧设备。` : `Device limit reached. Remove an old device on your ${YUYU_HOST} account page.`;
+    case 'group_not_allowed':
+      return zh ? '你的公司账号还没开通访问权限，请联系公司 IT。'
+        : 'Your company account does not have access yet. Contact your IT administrator.';
+    case 'provider_failed':
+      return zh ? '公司登录服务未能完成验证，请稍后重试或联系公司 IT。'
+        : 'Your company sign-in service could not complete sign-in. Retry later or contact IT.';
     case 'account_disabled':
       if (selfHosted) {
         return zh ? '此公司账号已停用，请联系公司 IT 管理员。' : 'This company account has been disabled. Contact your IT administrator.';

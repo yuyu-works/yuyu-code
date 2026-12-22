@@ -75,6 +75,7 @@ export interface PolicyEvaluationOptions {
 export interface EffectiveInstancePolicy {
   instanceId: string;
   origin: string;
+  oidcIssuerOrigin: string;
   mode: InstanceMode;
   egress: InstanceEgress;
   recovery: InstanceRecovery;
@@ -104,10 +105,21 @@ export interface OutboundDecision {
   reason: string;
 }
 
-/** Capabilities enforced by this HarmonyOS client version. */
+/** Capabilities enforced by this HarmonyOS client version (aligned with desktop/web #603). */
 export const SUPPORTED_HARMONYOS_POLICY_CAPABILITIES: ReadonlyArray<string> = [
-  'internal-egress',
+  'egress-internal',
+  'disallow-personal-space',
   'min-client-version',
+  'cert-pinning',
+  'disable-public-updates',
+  'disable-official-marketplace',
+  'disable-official-relay',
+  'disable-cloud-sync',
+  'disable-public-sharing',
+  'disable-external-avatars',
+  'disable-site-icons',
+  'disable-native-plugin-downloads',
+  'internal-egress',
   'tls-pinning',
   'instance-isolation',
   'no-public-updates',
@@ -121,8 +133,14 @@ export const SUPPORTED_HARMONYOS_POLICY_CAPABILITIES: ReadonlyArray<string> = [
 const PUBLIC_FALLBACK_DOMAINS: ReadonlyArray<string> = [
   ...YUYU_SERVICE_DOMAINS,
   ...YUYU_DOWNLOAD_REDIRECT_HOSTS,
+  'github.com',
   'api.github.com',
   'raw.githubusercontent.com',
+  'avatars.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'gravatar.com',
+  'googleusercontent.com',
+  'google.com',
   'www.google.com',
 ];
 
@@ -348,9 +366,13 @@ export function evaluateInstancePolicy(
   const allowDaemonDelegation = !isPrivateInstance;
   const allowDeviceListManagement = !isPrivateInstance;
 
+  const issuerParsed = instance.oidcIssuer.trim().length > 0
+    ? extractUrlHostAndOrigin(instance.oidcIssuer)
+    : null;
   return {
     instanceId: instance.id === OFFICIAL_INSTANCE_ID ? OFFICIAL_INSTANCE_ID : instance.instanceId,
     origin: instance.origin,
+    oidcIssuerOrigin: issuerParsed !== null ? issuerParsed.origin : '',
     mode: instance.mode,
     egress: instance.egress,
     recovery: instance.recovery,
@@ -437,7 +459,11 @@ export function isOutboundUrlAllowed(
       return { allowed: true, reason: '' };
     }
     if (context === 'external_link') {
-      return { allowed: true, reason: '' };
+      if (parsed.origin === policy.origin ||
+        (policy.oidcIssuerOrigin.length > 0 && parsed.origin === policy.oidcIssuerOrigin)) {
+        return { allowed: true, reason: '' };
+      }
+      return { allowed: false, reason: 'external_link_disabled_by_policy' };
     }
     return { allowed: false, reason: 'blocked_by_private_policy' };
   }

@@ -342,7 +342,9 @@ export function parseCompanyServerInput(raw: string): ParsedServerInput {
           : (typeof parsed['url'] === 'string' ? (parsed['url'] as string)
             : (typeof parsed['server'] === 'string' ? (parsed['server'] as string) : ''));
         const fpVal = typeof parsed['fingerprint'] === 'string' ? (parsed['fingerprint'] as string)
-          : (typeof parsed['certFingerprint'] === 'string' ? (parsed['certFingerprint'] as string) : '');
+          : (typeof parsed['sha256'] === 'string' ? (parsed['sha256'] as string)
+            : (typeof parsed['certificateSha256'] === 'string' ? (parsed['certificateSha256'] as string)
+              : (typeof parsed['certFingerprint'] === 'string' ? (parsed['certFingerprint'] as string) : '')));
         const nameVal = typeof parsed['name'] === 'string' ? (parsed['name'] as string) : '';
         if (urlVal.trim().length > 0) {
           return {
@@ -358,7 +360,7 @@ export function parseCompanyServerInput(raw: string): ParsedServerInput {
     }
   }
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('yuyu://server?') || lower.startsWith('yuyu://instance?')) {
+  if (lower.startsWith('yuyu://server?') || lower.startsWith('yuyu://server/add?') || lower.startsWith('yuyu://instance?')) {
     const qIdx = trimmed.indexOf('?');
     const query = trimmed.slice(qIdx + 1);
     const pairs = query.split('&');
@@ -615,8 +617,9 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
     return { ok: false, error: 'invalid_providers' };
   }
 
-  // Optional extended server policy block (forward-compatible with policy delivery).
+  // Optional extended server policy block (aligned with shared/instances #603 field names).
   const policyObj = asObj(root['policy']);
+  let effectiveMinVersion = minVersion;
   let policyVersion = 1;
   let policyExpiresAtMs: number | null = null;
   let allowOfficialRelay: boolean | null = null;
@@ -630,9 +633,16 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
   let requiredCapabilities: string[] = [];
 
   if (policyObj !== null) {
-    const rawVer = policyObj['version'];
+    const rawVer = policyObj['policyVersion'] !== undefined ? policyObj['policyVersion'] : policyObj['version'];
     if (typeof rawVer === 'number' && Number.isSafeInteger(rawVer) && rawVer >= 1) {
       policyVersion = rawVer;
+    }
+    const policyMinRaw = typeof policyObj['minimumClientVersion'] === 'string'
+      ? (policyObj['minimumClientVersion'] as string).trim()
+      : '';
+    if (policyMinRaw.length > 0 && isValidStableVersion(policyMinRaw) &&
+      compareStableVersion(policyMinRaw, effectiveMinVersion) > 0) {
+      effectiveMinVersion = policyMinRaw;
     }
     const rawExp = policyObj['expiresAt'];
     if (typeof rawExp === 'number' && Number.isFinite(rawExp) && rawExp > 0) {
@@ -643,19 +653,34 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
         policyExpiresAtMs = Math.floor(parsedExp);
       }
     }
+    const allowPublicEgress = readOptionalBool(policyObj, 'allowPublicEgress');
     allowOfficialRelay = readOptionalBool(policyObj, 'allowOfficialRelay');
-    allowPublicMarketplace = readOptionalBool(policyObj, 'allowPublicMarketplace');
-    allowPublicUpdateCheck = readOptionalBool(policyObj, 'allowPublicUpdateCheck');
+    allowPublicMarketplace = readOptionalBool(policyObj, 'allowOfficialMarketplace') ??
+      readOptionalBool(policyObj, 'allowPublicMarketplace');
+    allowPublicUpdateCheck = readOptionalBool(policyObj, 'allowPublicUpdates') ??
+      readOptionalBool(policyObj, 'allowPublicUpdateCheck');
     allowExternalAvatars = readOptionalBool(policyObj, 'allowExternalAvatars');
-    allowExternalSiteIcons = readOptionalBool(policyObj, 'allowExternalSiteIcons');
+    allowExternalSiteIcons = readOptionalBool(policyObj, 'allowSiteIcons') ??
+      readOptionalBool(policyObj, 'allowExternalSiteIcons');
     allowVendorPush = readOptionalBool(policyObj, 'allowVendorPush');
-    allowPersonalMode = readOptionalBool(policyObj, 'allowPersonalMode');
+    const disallowPersonal = readOptionalBool(policyObj, 'disallowPersonalSpace');
+    allowPersonalMode = disallowPersonal === true
+      ? false
+      : readOptionalBool(policyObj, 'allowPersonalMode');
+    if (allowPublicEgress === false) {
+      allowOfficialRelay = false;
+      allowPublicMarketplace = false;
+      allowPublicUpdateCheck = false;
+      allowExternalAvatars = false;
+      allowExternalSiteIcons = false;
+      allowVendorPush = false;
+    }
     allowedRelayOrigins = readStringArray(policyObj['allowedRelayOrigins'], 32);
     requiredCapabilities = readStringArray(policyObj['requiredCapabilities'], 32);
   }
 
   const policy: InstancePolicyDocument = {
-    minimumClientVersion: minVersion,
+    minimumClientVersion: effectiveMinVersion,
     modules,
     egress,
     recovery,
@@ -686,7 +711,7 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
         revoke: revokePath,
         me: mePath,
       },
-      minimumClientVersion: minVersion,
+      minimumClientVersion: effectiveMinVersion,
       modules,
       egress,
       recovery,

@@ -154,6 +154,32 @@ export interface AccountReading {
 interface SelfHostedMeAccount {
   id?: string;
   instanceAdmin?: boolean;
+  name?: string | null;
+}
+
+function sanitizeSelfHostedDisplayName(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    // Strip ASCII control chars, DEL, line/paragraph separators, and Unicode bidi/format controls.
+    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029 ||
+      (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) ||
+      code === 0x200e || code === 0x200f || code === 0xfeff) {
+      continue;
+    }
+    out += raw.charAt(i);
+    if (out.length >= 100) {
+      break;
+    }
+  }
+  const trimmed = out.trim();
+  if (trimmed.length === 0 || trimmed.includes('@')) {
+    return null;
+  }
+  return trimmed;
 }
 
 interface SelfHostedMeResponse {
@@ -588,13 +614,14 @@ export class AccountService {
         !nonempty(acct.id ?? '') || typeof acct.instanceAdmin !== 'boolean') {
         throw new AccountError('service');
       }
+      const displayName = sanitizeSelfHostedDisplayName(acct.name);
       return {
         instanceId: rawSelf.instanceId,
         mode: 'self-hosted',
         account: {
           id: acct.id as string,
           email: '',
-          name: null,
+          name: displayName,
           avatarUrl: null,
           instanceAdmin: acct.instanceAdmin,
         },
@@ -1061,7 +1088,9 @@ export class AccountSession {
       const error = callback['error'];
       if (error !== undefined) {
         throw new AccountError(error === 'access_denied' ? 'cancelled' :
-          error === 'device_limit' || error === 'account_disabled' || error === 'client_upgrade_required'
+          error === 'device_limit' || error === 'account_disabled' ||
+          error === 'client_upgrade_required' || error === 'group_not_allowed' ||
+          error === 'provider_failed'
             ? error : 'service');
       }
       if (!callback['code']) {

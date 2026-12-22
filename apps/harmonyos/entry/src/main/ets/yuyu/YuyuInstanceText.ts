@@ -192,6 +192,9 @@ export interface YuyuInstanceCopy {
   accountCompanyExpiredBody: string;
   accountCompanyDisabledTitle: string;
   accountCompanyDisabledBody: string;
+  accountCompanyGroupNotAllowedTitle: string;
+  accountCompanyGroupNotAllowedBody: string;
+  accountCompanyProviderFailedBody: string;
   accountCompanySessionMinutes: string;
   accountCompanyAdminBadge: string;
   disabledUpdatesText: string;
@@ -378,6 +381,9 @@ const ZH: YuyuInstanceCopy = {
   accountCompanyExpiredBody: '公司要求隔一阵重新登录。点「登录」，在浏览器里确认一下。',
   accountCompanyDisabledTitle: '你在{server}的账号停用了',
   accountCompanyDisabledBody: '找公司 IT 问问。你自己的电脑和会话不受影响。',
+  accountCompanyGroupNotAllowedTitle: '你的公司账号还没开通{server}',
+  accountCompanyGroupNotAllowedBody: '找公司 IT 把你加进可用分组，再回来试一次。',
+  accountCompanyProviderFailedBody: '公司登录服务没能完成验证。过一会儿再试，一直这样就找 IT。',
   accountCompanySessionMinutes: '本次登录还可保持约 {minutes} 分钟',
   accountCompanyAdminBadge: '管理员',
   disabledUpdatesText: '更新由公司管理。',
@@ -564,6 +570,9 @@ const EN: YuyuInstanceCopy = {
   accountCompanyExpiredBody: 'Your company asks you to sign in again from time to time. Choose Sign in and confirm in your browser.',
   accountCompanyDisabledTitle: 'Your {server} account is turned off',
   accountCompanyDisabledBody: 'Ask your company’s IT. Your own computers and sessions aren’t affected.',
+  accountCompanyGroupNotAllowedTitle: 'Your account isn’t set up for {server} yet',
+  accountCompanyGroupNotAllowedBody: 'Ask your company’s IT to add you to an allowed group, then try again.',
+  accountCompanyProviderFailedBody: 'Your company’s sign-in service couldn’t finish. Try again in a bit, or ask IT if it keeps happening.',
   accountCompanySessionMinutes: 'Sign-in stays active for about {minutes} min',
   accountCompanyAdminBadge: 'Admin',
   disabledUpdatesText: 'Your company manages updates.',

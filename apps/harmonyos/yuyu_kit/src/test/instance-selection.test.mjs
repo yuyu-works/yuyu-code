@@ -145,6 +145,28 @@ test('parseInstanceDiscovery validates C1 contract and rejects malformed, cross-
 
   // Reject wrong schemaVersion
   assert.equal(parseInstanceDiscovery(sampleDiscoveryJson({ schemaVersion: 2 }), COMPANY_ORIGIN_A).error, 'unsupported_schema');
+  // Accept #603 policy field names (policyVersion, allowPublicUpdates, allowOfficialMarketplace, allowSiteIcons, disallowPersonalSpace)
+  const withSharedPolicy = parseInstanceDiscovery(
+    sampleDiscoveryJson({
+      policy: {
+        policyVersion: 5,
+        minimumClientVersion: '0.2.5',
+        disallowPersonalSpace: true,
+        allowPublicUpdates: false,
+        allowOfficialMarketplace: false,
+        allowSiteIcons: false,
+        requiredCapabilities: ['egress-internal', 'cert-pinning', 'min-client-version'],
+      },
+    }),
+    COMPANY_ORIGIN_A,
+  );
+  assert.equal(withSharedPolicy.ok, true);
+  assert.equal(withSharedPolicy.document.policy.policyVersion, 5);
+  assert.equal(withSharedPolicy.document.minimumClientVersion, '0.2.5');
+  assert.equal(withSharedPolicy.document.policy.allowPersonalMode, false);
+  assert.equal(withSharedPolicy.document.policy.allowPublicUpdateCheck, false);
+  assert.equal(withSharedPolicy.document.policy.allowPublicMarketplace, false);
+  assert.equal(withSharedPolicy.document.policy.allowExternalSiteIcons, false);
   // Reject non-UUID instanceId
   assert.equal(parseInstanceDiscovery(sampleDiscoveryJson({ instanceId: 'not-a-uuid' }), COMPANY_ORIGIN_A).error, 'invalid_instance_id');
   // Reject cross-origin endpoints.account (anti-spoof)
