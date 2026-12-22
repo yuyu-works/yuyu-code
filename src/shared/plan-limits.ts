@@ -1,6 +1,7 @@
 // Which of an agent's plan-limit windows hold back one of its models, and how full one is.
 
 import type { PlanLimit } from './agent-host'
+import { template, type MessageTemplate, type TemplateKey } from './message-templates'
 import type { ConfigOption } from './thread'
 
 type ModelFamily = 'gemini' | 'claude' | 'gpt'
@@ -1056,6 +1057,25 @@ export function windowParts(limit: Pick<PlanLimit, 'window' | 'label'>): WindowP
     (Object.hasOwn(OTHER_KINDS, id) ? OTHER_KINDS[id] : undefined) ??
     OTHER_PREFIXES.find(([prefix]) => id.startsWith(prefix))?.[1]
   return other ? { provider, kind: other, count: null, scope: null } : unnamed
+}
+
+/**
+ * A window's name inside a sentence, for viewers in another language: Kettu's for the windows it
+ * knows, with a per-model week as "Fable weekly", else the agent's own.
+ */
+export function windowTemplate(
+  limit: Pick<PlanLimit, 'window' | 'label'>,
+): MessageTemplate | string {
+  const { provider, kind, count, scope } = windowParts(limit)
+  if (!kind) return limit.label
+  const named = (group: 'planWindow' | 'planWindowInText'): MessageTemplate =>
+    template(`${group}.${kind}` as TemplateKey, count === null ? undefined : { count })
+  if (scope) {
+    return template('planWindowInText.scoped', { scope, window: named('planWindowInText') })
+  }
+  return provider
+    ? template('planWindowInText.scoped', { scope: `${provider} ·`, window: named('planWindow') })
+    : named('planWindow')
 }
 
 /** From this share used, a window is nearly used up. */

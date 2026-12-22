@@ -18,6 +18,7 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
 import {
+  askedAccessOf,
   previewsCommand,
   type AgentId,
   type PermissionKind,
@@ -40,7 +41,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { optionName } from '@renderer/lib/host-words'
+import { descriptionWords, optionName, toolTitle } from '@renderer/lib/host-words'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -49,7 +50,7 @@ import { codeSpans, labelText, respondToPermission, toolLabel } from './helpers'
 import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
-import { ContentBlock, ToolMedia } from './tool-parts'
+import { ContentBlock, ToolMedia, UnlistedAccess } from './tool-parts'
 import { useAnswering } from './use-answering'
 import { cachedStats, useDiffStats } from './use-diff-stats'
 
@@ -305,7 +306,7 @@ export function PermissionEntry({
   const displayKind =
     entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
   const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
-  const title = displayToolTitle(entry.title, currentLocale())
+  const title = toolTitle(entry)
   const target =
     title !== entry.title && !label.target
       ? title
@@ -360,10 +361,10 @@ export function PermissionEntry({
       option.id === KETTU_ALLOW_SESSION_OPTION_ID ||
       option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
     ) {
-      return option.description
+      return descriptionWords(option)
     }
     const name = plainName(optionName(option))
-    return name === allowWords(s) ? option.description : name
+    return name === allowWords(s) ? descriptionWords(option) : name
   }
 
   const labels: Partial<PermissionLabels> = {
@@ -470,6 +471,7 @@ export function PermissionEntry({
         </div>,
       )
     }
+    if (askedAccessOf(entry)?.length === 0) more.push(<UnlistedAccess key="unlisted" />)
     entry.content.forEach((content, i) => {
       if (command && isCommandEcho(content, command)) return
       more.push(
@@ -541,7 +543,7 @@ export function PermissionEntry({
                 type="button"
                 className="ui-prc__btn ks-permission__other"
                 disabled={busy}
-                title={option.description}
+                title={descriptionWords(option)}
                 onClick={() => void respond(option)}
               >
                 {answering === option.id && (

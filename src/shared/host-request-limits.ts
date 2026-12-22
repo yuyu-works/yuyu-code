@@ -419,6 +419,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.jobCancel': HOST_MS,
   'plugins.jobRetryDownload': AGENT_MS,
   'plugins.jobCheckStatus': AGENT_MS,
+  'plugins.jobImage': HOST_MS,
   'plugins.refs': HOST_MS,
   'plugins.mentionSearch': HOST_MS,
   'plugins.linkCard': HOST_MS,

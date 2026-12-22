@@ -35,6 +35,7 @@ import {
 } from '@shared/bots'
 import { noteStamp, stamped } from '@shared/file-stamp'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
+import type { MessageTemplate } from '@shared/message-templates'
 import {
   isTaskPermissionPolicy,
   isWorkflowPermissionMode,
@@ -1501,6 +1502,10 @@ const LAST_TURN_REASONS: ReadonlySet<unknown> = new Set<LastTurn['reason']>([
   'limit',
 ])
 
+/** Whether it may be read as a template; one a viewer does not know shows the text beside it. */
+const isTemplate = (value: unknown): value is MessageTemplate =>
+  isRecord(value) && isString(value.key) && (value.params === undefined || isRecord(value.params))
+
 function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   if (!isRecord(value) || !LAST_TURN_REASONS.has(value.reason) || !isTime(value.endedAt)) return {}
   const limit = value.limit
@@ -1533,6 +1538,9 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
         ? { exitCode: value.exitCode }
         : {}),
       ...(isString(value.error) ? { error: value.error } : {}),
+      ...(isString(value.error) && isTemplate(value.errorTemplate)
+        ? { errorTemplate: value.errorTemplate }
+        : {}),
       ...(value.reason === 'failed' && value.rateLimited === true ? { rateLimited: true } : {}),
       ...(value.reason === 'failed' &&
       isString(value.switchAgentNoticeId) &&

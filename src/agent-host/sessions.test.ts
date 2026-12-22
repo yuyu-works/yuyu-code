@@ -23,6 +23,7 @@ import { botSessionTitle, DEFAULT_BOT_LIMITS } from '@shared/bots'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
+import { noticeTemplateText, templateText } from '@shared/template-text'
 import {
   harnessOf,
   type AgentId,
@@ -45653,6 +45654,116 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
 
     await sessions.shutdown()
   })
+})
+
+it('sends what it says itself for viewers in another language too', async () => {
+  const targets: SessionTarget[] = []
+  const runtime = {
+    agentId: 'codex',
+    init: { capabilities: { resumeSession: true, prompt: {} } },
+    connection: {
+      isClosed: false,
+      register: (_acpId: string, target: SessionTarget) => targets.push(target),
+      unregister: () => {},
+      newSession: async () => ({ sessionId: 'acp-words', config: [] }),
+      prompt: () => new Promise<never>(() => {}),
+      cancel: async () => {},
+    },
+  }
+  const role = { ref: 'reviewer', title: 'Reviewer', instructions: 'Review it.', suggests: {} }
+  const { sessions, agents } = manager(
+    {},
+    {
+      agents: {
+        name: () => 'Codex',
+        signedIn: () => {},
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+      },
+      commands: {
+        expand: async () => ({
+          needs: { skills: ['lint'], mcp: ['docs', 'issues'] },
+          run: { name: 'review', origin: { kind: 'user' }, sent: 'Review it.' },
+        }),
+        extra: (_agentId: AgentId, needs: unknown) => needs,
+      } as unknown as SessionManagerDeps['commands'],
+      roles: {
+        resolve: async () => ({ ...role, needs: { skills: ['style'], mcp: [] } }),
+        find: async () => null,
+      },
+    },
+  )
+  await sessions.load()
+  const { id } = await sessions.create({
+    agentId: 'codex',
+    projectPath: dir,
+    role: 'reviewer',
+    prompt: [{ type: 'text', text: '/review' }],
+  })
+  await vi.waitFor(() => expect(sessions.summary(id).status).toBe('running'))
+
+  // What a command and a role added to it.
+  const notices = (await sessions.snapshot(id)).entries.filter((e) => e.kind === 'notice')
+  expect(notices.map((notice) => noticeTemplateText(notice, 'zh-CN'))).toEqual([
+    { title: '为 /review 加上了', description: '技能 lint、MCP 服务器 docs和MCP 服务器 issues' },
+    { title: '以角色 Reviewer 开始', description: '技能 style' },
+  ])
+  expect(notices.map((notice) => noticeTemplateText(notice, 'en'))).toEqual(
+    notices.map(({ title, description }) => ({ title, description })),
+  )
+
+  // The mode a plan was approved in.
+  const nameTemplate = { key: 'claude.mode.auto.name' } as const
+  void targets[0]!.requestPermission(
+    {
+      toolCallId: 'plan',
+      toolEntryId: 'plan',
+      plan: '1. Edit',
+      options: [{ id: 'auto', name: 'Auto', nameTemplate, kind: 'allow_always' }],
+      output: {
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'tool',
+              id: 'plan',
+              title: 'Plan',
+              toolKind: 'switch_mode',
+              status: 'pending',
+              content: [],
+              locations: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    },
+    new AbortController().signal,
+  )
+  const plan = async () => {
+    const entry = (await sessions.snapshot(id)).entries.find((e) => e.id === 'plan')
+    return entry?.kind === 'tool' ? entry : null
+  }
+  const requestId = (await plan())!.permission!.requestId
+  await sessions.respond(id, requestId, { optionId: 'auto' })
+  expect((await plan())!.permissionResult).toEqual({
+    optionId: 'auto',
+    kind: 'allow_always',
+    name: 'Auto',
+    nameTemplate,
+  })
+
+  // The one line of a turn its agent cut short.
+  agents.hooks.agentExited('codex', { code: 1, signal: null })
+  const { lastTurn } = sessions.summary(id)
+  expect(lastTurn?.error).toBe('Codex exited before finishing this turn: Exited with code 1.')
+  expect(templateText(lastTurn?.errorTemplate, 'en')).toBe(lastTurn?.error)
+  expect(templateText(lastTurn?.errorTemplate, 'zh-CN')).toBe(
+    'Codex 在本轮对话完成前退出了：进程已退出，退出码 1。',
+  )
 })
 
 describe('SessionView.role and mid-conversation role switching', () => {

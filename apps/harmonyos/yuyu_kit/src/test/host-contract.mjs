@@ -76,14 +76,10 @@ function split(source, separators, types = false) {
 
 const merge = (left, right) => new Map([...left, ...right]);
 
-/**
- * The host's methods, each with the shapes its params may take: a list of Map(name -> required).
- * `null` marks params this reader cannot resolve.
- */
-export function readHostContract(sharedSources, contracts) {
-  const sources = sharedSources.map(blankComments);
+/** The types the host declares, by name, as source text, with the lists some of them pick their names from. */
+function readTypes(sharedSources) {
   const declared = new Map();
-  for (const source of sources) {
+  for (const source of sharedSources.map(blankComments)) {
     for (const found of source.matchAll(/^export interface (\w+)(?: extends ([\w\s,]+?))? \{/gm)) {
       const open = found.index + found[0].length - 1;
       const body = source.slice(open, closing(source, open) + 1);
@@ -95,12 +91,56 @@ export function readHostContract(sharedSources, contracts) {
       const end = rest.search(/\n(?=(?:export|const|type|interface|function|declare)\b)/);
       if (!declared.has(found[1])) declared.set(found[1], (end < 0 ? rest : rest.slice(0, end)).trim());
     }
+    for (const [, name, list] of source.matchAll(/^export const (\w+) = \[([^\]]*)\] as const/gm)) {
+      declared.set(`typeof ${name}`, list);
+    }
   }
+  return declared;
+}
 
-  const members = (body) => split(body.slice(1, -1), ';\n', true).flatMap((member) => {
-    const found = /^(?:readonly )?['"]?([\w.-]+)['"]?(\?)?\s*:([\s\S]*)$/.exec(member);
-    return found ? [{ name: found[1], required: !found[2], type: found[3].trim() }] : [];
-  });
+const members = (body) => split(body.slice(1, -1), ';\n', true).flatMap((member) => {
+  const found = /^(?:readonly )?['"]?([\w.-]+)['"]?(\?)?\s*:([\s\S]*)$/.exec(member);
+  return found ? [{ name: found[1], required: !found[2], type: found[3].trim() }] : [];
+});
+
+/** The texts one of the host's types may have. */
+export const choicesOf = (name, sharedSources) =>
+  [...readTypes(sharedSources).get(name).matchAll(/'([^']+)'/g)].map((found) => found[1]);
+
+/**
+ * A value of one of the host's types as it would arrive, without the optional fields. Where any text will do it
+ * is the path of the field, such as `conflicts.title`, so a test can tell which fields a page shows.
+ */
+export function sampleOf(name, sharedSources) {
+  const declared = readTypes(sharedSources);
+  const picked = (type) => {
+    const list = /^\((typeof \w+)\)\[number\]$/.exec(declared.get(type));
+    return list && [...declared.get(list[1]).matchAll(/'([^']+)'/g)].map((found) => found[1]);
+  };
+  const fill = (written, path) => {
+    const [type] = split(written, '|', true);
+    if (type === 'string') return path;
+    if (type === 'number') return 1;
+    if (type === 'boolean') return true;
+    if (type.startsWith("'")) return type.slice(1, -1);
+    if (type.endsWith('[]')) return [fill(type.slice(0, -2), path)];
+    if (type.startsWith('{')) {
+      return Object.fromEntries(members(type).filter(({ required }) => required)
+        .map((member) => [member.name, fill(member.type, [path, member.name].filter(Boolean).join('.'))]));
+    }
+    const record = /^Record<(\w+), (\w+)>$/.exec(type);
+    if (record) return Object.fromEntries(picked(record[1]).map((key) => [key, fill(record[2], `${path}.${key}`)]));
+    return picked(type)?.[0] ?? fill(declared.get(type), path);
+  };
+  return fill(name, '');
+}
+
+/**
+ * The host's methods, each with the shapes its params may take: a list of Map(name -> required).
+ * `null` marks params this reader cannot resolve.
+ */
+export function readHostContract(sharedSources, contracts) {
+  const declared = readTypes(sharedSources);
 
   const shapes = (written, seen = []) => {
     const type = written.trim();

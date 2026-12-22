@@ -38,6 +38,7 @@ import { BrandIcon } from '@renderer/components/brand'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { choiceWords } from '@renderer/lib/host-words'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
@@ -357,9 +358,7 @@ function useSessionModeName(sessionId: string): string | null {
     const config = s.replicas[sessionId]?.state?.session.config
     if (!config) return null
     const mode = config.find((opt) => opt.category === 'mode')
-    if (!mode || mode.type !== 'select') return null
-    const current = mode.choices?.find((opt) => opt.value === mode.value)
-    return current?.name ?? null
+    return mode?.type === 'select' ? choiceWords(mode, mode.value) : null
   })
 }
 

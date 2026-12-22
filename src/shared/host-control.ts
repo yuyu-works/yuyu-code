@@ -359,8 +359,9 @@ export type MainToHost =
   // The user handed back a terminal the session's agent started.
   | { type: 'host:terminal-handed-back'; sessionId: string; durationMs: number }
   // The plugin host is ready. In the desktop app its port travels in the transfer list; under
-  // Node.js `socketPath` names the socket to connect to.
-  | { type: 'host:plugin-port'; socketPath?: string }
+  // Node.js `socketPath` names the socket to connect to. `hungIn` is the plugin whose script the
+  // process before it hung in, which it was killed for.
+  | { type: 'host:plugin-port'; socketPath?: string; hungIn?: string }
   // Result of a cross-computer Bot bridge call returned from main.
   | { type: 'bot-remote-result'; callId: number; answer: BotRemoteAnswer }
   // Remote host online/offline and session state updates forwarded from main to BotManager.
@@ -622,6 +623,8 @@ export interface HostActivityRunning {
   turnStartedAt: number
   project?: string
   body?: string
+  /** For a body Kettu wrote, for viewers in another language. */
+  bodyTemplate?: MessageTemplate
   /** Current running phase (for example thinking, writing, execute, edit). */
   phase?: string
   /** Active tool kind used to pick the semantic icon on the Lock Screen card. */
@@ -636,6 +639,8 @@ export interface HostActivityRecent {
   title: string
   endedAt: number
   body?: string
+  /** For a body Kettu wrote, for viewers in another language. */
+  bodyTemplate?: MessageTemplate
   project?: string
   /** Duration of the finished turn in milliseconds. */
   workedMs?: number

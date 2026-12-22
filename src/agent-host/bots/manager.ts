@@ -9195,6 +9195,7 @@ export class BotManager {
         workHostId: tracked.targetHostId,
         workHostName: tracked.targetHostName,
         toolTitle: snapshot.toolTitle,
+        ...(snapshot.toolTitleTemplate ? { toolTitleTemplate: snapshot.toolTitleTemplate } : {}),
         toolKind: snapshot.toolKind,
         locations: snapshot.locations,
         ...(snapshot.rawInput !== undefined ? { rawInput: snapshot.rawInput } : {}),
@@ -21629,7 +21630,7 @@ export class BotManager {
   /** Records that work waits for its computer, outside the concurrency count. */
   private holdForHost(request: BotRequest): void {
     request.status = 'waiting_host'
-    request.summary = `${request.targetHostName} is offline. It starts once it is back online.`
+    request.summary = t('bot.work.waitsForHost', { host: request.targetHostName })
     setWorkError(request, null)
     request.waitingSince ??= this.now()
     request.updatedAt = this.now()
@@ -26111,7 +26112,7 @@ function remoteToolEntryToSnapshot(
     reason = 'above_grant'
     requiresUser = true
   }
-  const access = askedAccessOf(entry.content)
+  const access = askedAccessOf(entry)
   return {
     workSessionId: request.sessionId!,
     botId: request.botId,
@@ -26120,6 +26121,7 @@ function remoteToolEntryToSnapshot(
     remoteRequestId: permission.requestId,
     toolEntryId: entry.id,
     toolTitle: entry.title,
+    ...(entry.titleTemplate ? { toolTitleTemplate: entry.titleTemplate } : {}),
     toolKind: entry.toolKind,
     agentId: request.agentId,
     hostId: request.targetHostId,
@@ -26127,7 +26129,7 @@ function remoteToolEntryToSnapshot(
     projectPath: request.projectPath,
     locations: entry.locations,
     ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
-    ...(access.length > 0 ? { content: access } : {}),
+    ...(access?.length ? { content: access } : {}),
     permission: { ...permission, requestId },
     reason,
     requiresUser,

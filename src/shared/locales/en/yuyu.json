@@ -969,7 +969,7 @@
       "sentMayBeCharged": "The request was already sent and may have incurred charges.",
       "notSentSafe": "Not sent yet; no charges were incurred. You can regenerate.",
       "unknownTitle": "Result unconfirmed",
-      "unknownExplain": "The app closed or lost connection while waiting for a response. Check the original job or your provider bill before regenerating.",
+      "unknownExplain": "The app closed or lost connection while waiting for a response, so the result is unknown. The request was sent and may have been charged. Check your provider’s bill before regenerating.",
       "failure": {
         "address_restricted": {
           "title": "Address restricted",
@@ -977,7 +977,7 @@
         },
         "download_domain_blocked": {
           "title": "Download domain not approved",
-          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched."
+          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched. Use a model or service that returns the image itself."
         },
         "connection_failed": {
           "title": "Connection failed",
@@ -994,7 +994,7 @@
         },
         "service_error": {
           "title": "Service error",
-          "body": "The service rejected or failed this request."
+          "body": "The service rejected or failed this request. Check the API key, the model name and your balance."
         },
         "parse_failed": {
           "title": "Could not read service response",
@@ -1021,8 +1021,9 @@
           "body": "You declined this request. Nothing was sent."
         },
         "expired": {
-          "title": "Confirmation expired",
-          "body": "Nobody confirmed within 90 seconds. Nothing was sent."
+          "title": "Expired",
+          "bodyNotSent": "It wasn’t confirmed within 90 seconds, or the app restarted while it was queued. Nothing was sent.",
+          "bodySent": "The image links from the service expired before the images were downloaded."
         }
       },
       "actions": {
@@ -1037,6 +1038,16 @@
         "mayChargeAgain": "May incur new charges",
         "actionFailed": "Could not complete that action. Try again."
       }
+    },
+    "image": {
+      "open": "Open image {{place}}",
+      "save": "Save image {{place}}",
+      "saveAs": "Save as…",
+      "saved": "Image saved",
+      "saveFailed": "Couldn’t save the image.",
+      "gone": "This image is no longer kept.",
+      "keptUntil": "Images are kept until {{time}}. Save the ones you want.",
+      "cleared": "These images are gone. Finished images stay here for {{minutes}} minutes, so save the ones you want."
     }
   },
   "queueReorder": {
@@ -1289,6 +1300,29 @@
       "name": "Show at top level",
       "description": "New sessions agents start appear on their own at the top level, not under the session that started them. Ones already started stay where they are.",
       "keywords": "top level sub-session parent nested indent own list sidebar"
+    }
+  },
+  "agentIcon": {
+    "name": "Icon",
+    "description": "Shown in the sidebar, sessions, menus, usage and everywhere else.",
+    "descriptionShared": "Shown in the sidebar, sessions, menus, usage and everywhere else. All its accounts share the icon and keep their color dots.",
+    "of": "{{name}} icon",
+    "keywords": "change custom icon logo mark avatar picture image",
+    "default": "Default",
+    "presets": {
+      "openai": "OpenAI"
+    },
+    "picture": "Your image",
+    "choose": "Choose image…",
+    "replace": "Change image…",
+    "reset": "Restore default",
+    "hint": "Use a PNG, JPEG, WebP or SVG image. It stays on this device and does not sync.",
+    "hintWeb": "Use a PNG, JPEG, WebP or SVG image. It stays in this browser and does not sync.",
+    "errors": {
+      "tooLarge": "That image is too large. The limit is {{size}} MB and {{px}} pixels a side. The icon has not changed.",
+      "unsupported": "That file is not a PNG, JPEG, WebP or SVG image. The icon has not changed.",
+      "unreadable": "That image is damaged or blank. Try another one. The icon has not changed.",
+      "svg": "That SVG is too complex or has something that cannot be drawn here. Export it as a PNG and choose that. The icon has not changed."
     }
   }
 }

@@ -366,39 +366,41 @@ export struct HomeTreeChildRow {
 
       // Title + optional round label + optional subagent count + trailing status
       Row({ space: 6 }) {
-        Text(this.childTitle(this.taskView()))
-          .fontSize(scaledFont(15, this.store.textSizeIndex))
-          .fontWeight(this.child.running || this.child.waits ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.palette.ink)
-          .opacity(this.child.running || this.child.waits ? 1 : 0.88)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .flexShrink(1);
-
-        if (this.child.kind === 'step' && this.child.step !== undefined && this.child.step.rounds > 1) {
-          Text(fmt(this.strings.taskRound, this.child.step.rounds))
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.palette.faint)
+        Row({ space: 6 }) {
+          Text(this.childTitle(this.taskView()))
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(this.child.running || this.child.waits ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.palette.ink)
+            .opacity(this.child.running || this.child.waits ? 1 : 0.88)
             .maxLines(1)
-            .flexShrink(0);
-        }
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1);
 
-        if (this.runningSubagentCount() > 0) {
-          Row({ space: 3 }) {
-            YuyuIcon({ icon: 'subagent', iconSize: 12, tint: this.palette.ink3 });
-            Text(`${this.runningSubagentCount()}`)
-              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink2);
+          if (this.child.kind === 'step' && this.child.step !== undefined && this.child.step.rounds > 1) {
+            Text(fmt(this.strings.taskRound, this.child.step.rounds))
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.faint)
+              .maxLines(1)
+              .flexShrink(0);
           }
-          .padding({ left: 5, right: 6, top: 1, bottom: 1 })
-          .height(18)
-          .borderRadius(9)
-          .backgroundColor(this.palette.subtle)
-          .flexShrink(0);
-        }
 
-        Blank().layoutWeight(1);
+          if (this.runningSubagentCount() > 0) {
+            Row({ space: 3 }) {
+              YuyuIcon({ icon: 'subagent', iconSize: 12, tint: this.palette.ink3 });
+              Text(`${this.runningSubagentCount()}`)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink2);
+            }
+            .padding({ left: 5, right: 6, top: 1, bottom: 1 })
+            .height(18)
+            .borderRadius(9)
+            .backgroundColor(this.palette.subtle)
+            .flexShrink(0);
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center);
 
         this.TrailingState();
       }

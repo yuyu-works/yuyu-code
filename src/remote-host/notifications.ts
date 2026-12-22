@@ -4,7 +4,7 @@
 // its Ed25519 key has them, since every push is signed.
 
 import { BOT_NAME_CHARS, isBotId } from '@shared/bots'
-import { template, type MessageTemplate } from '@shared/message-templates'
+import { template, type MessageTemplate, type TemplateValue } from '@shared/message-templates'
 import { t } from '@shared/hosts-text'
 import type {
   HostActivityLimit,
@@ -129,29 +129,35 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
   return { target: raw.target, total, questionCount, multiSelect, items }
 }
 
-function readTemplate(value: unknown): MessageTemplate | undefined {
-  if (!value || typeof value !== 'object') return
+const TEMPLATE_KEY =
+  /^(attention|joined|notice|planLimitNotice|planWindow|planWindowInText|routines|tasks|turnFailure)\.[a-zA-Z0-9._]{1,100}$/
+// A failed turn's line says what happened, with why, and why may name a reason of its own.
+const MAX_TEMPLATE_DEPTH = 3
+
+function readTemplate(value: unknown, depth = 0): MessageTemplate | undefined {
+  if (!value || typeof value !== 'object' || depth > MAX_TEMPLATE_DEPTH) return
   const { key, params } = value as Record<string, unknown>
-  if (
-    typeof key !== 'string' ||
-    !/^(attention|tasks|routines|notice|turnFailure)\.[a-zA-Z0-9._]{1,100}$/.test(key)
-  )
-    return
+  if (typeof key !== 'string' || !TEMPLATE_KEY.test(key)) return
   if (params === undefined) return template(key as MessageTemplate['key'])
   if (!params || typeof params !== 'object' || Array.isArray(params)) return
-  const entries = Object.entries(params)
+  const entries = Object.entries(params).map(
+    ([name, item]) => [name, readParam(item, depth)] as const,
+  )
   if (
     entries.length > 8 ||
-    entries.some(
-      ([name, item]) =>
-        !/^[a-zA-Z]{1,40}$/.test(name) ||
-        !(typeof item === 'number'
-          ? Number.isFinite(item)
-          : typeof item === 'string' && item.length <= MAX_TEXT),
-    )
+    entries.some(([name, item]) => !/^[a-zA-Z]{1,40}$/.test(name) || item === undefined)
   )
     return
-  return template(key as MessageTemplate['key'], Object.fromEntries(entries))
+  return template(
+    key as MessageTemplate['key'],
+    Object.fromEntries(entries) as Record<string, TemplateValue>,
+  )
+}
+
+function readParam(value: unknown, depth: number): TemplateValue | undefined {
+  if (typeof value === 'object') return readTemplate(value, depth + 1)
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  return typeof value === 'string' && value.length <= MAX_TEXT ? value : undefined
 }
 
 /**
@@ -337,7 +343,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       title: r.title.slice(0, 200),
       turnStartedAt: r.turnStartedAt,
       ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
-      ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
+      ...(typeof r.body === 'string' && r.body
+        ? { body: r.body.slice(0, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
+        : {}),
       ...(typeof r.phase === 'string' && r.phase ? { phase: r.phase.slice(0, 40) } : {}),
       ...(typeof r.activityKind === 'string' && r.activityKind
         ? { activityKind: r.activityKind.slice(0, 40) }
@@ -364,7 +372,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         agentId: r.agentId,
         title: r.title.slice(0, 200),
         endedAt: r.endedAt,
-        ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
+        ...(typeof r.body === 'string' && r.body
+          ? { body: r.body.slice(0, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
+          : {}),
         ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
         ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
           ? { workedMs: r.workedMs }

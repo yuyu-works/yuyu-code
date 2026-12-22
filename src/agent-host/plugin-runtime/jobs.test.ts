@@ -1374,6 +1374,68 @@ describe('temporary results and storage', () => {
     await expect(submit(next, 'counted')).resolves.toMatchObject({ state: 'awaitingConsent' })
   })
 
+  const outputsGone = (env: Env, job: string) =>
+    vi.waitFor(() => expect(readdir(path.join(env.dir, 'outputs', job))).rejects.toThrow())
+
+  it('gives an original only to a local window, of the plugin that made it, until it expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const env = await setup()
+      const job = await confirmed(env, 'original')
+      await reaches(env.jobs, job, 'succeeded')
+      const card = env.jobs.jobCard(PLUGIN, job, 'win-1')
+      expect(card?.resultsExpireAt).toBe(card!.updatedAt + PLUGIN_JOB_LIMITS.tempResultMs)
+
+      const image = await env.jobs.readOutputImage(PLUGIN, job, 0, 'win-1')
+      expect(image?.mimeType).toBe('image/png')
+      expect(new Uint8Array(image!.bytes)).toEqual(SAMPLE_IMAGE.data)
+
+      expect(await env.jobs.readOutputImage(PLUGIN, job, 0, 'device-1')).toBeNull()
+      expect(await env.jobs.readOutputImage('pba9876543210', job, 0, 'win-1')).toBeNull()
+      expect(await env.jobs.readOutputImage(PLUGIN, job, 1, 'win-1')).toBeNull()
+      expect(await env.jobs.readOutputImage(PLUGIN, 'job_0123456789', 0, 'win-1')).toBeNull()
+
+      env.advance(PLUGIN_JOB_LIMITS.tempResultMs + 1_000)
+      vi.advanceTimersByTime(PLUGIN_JOB_LIMITS.tempResultMs + 1_000)
+      await outputsGone(env, job)
+      expect(env.jobs.jobCard(PLUGIN, job, 'win-1')?.items[0]?.state).toBe('missing')
+      expect(await env.jobs.readOutputImage(PLUGIN, job, 0, 'win-1')).toBeNull()
+      expect(env.jobs.jobCard(PLUGIN, job, 'win-1')).not.toHaveProperty('resultsExpireAt')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops what a stopped job had fetched as it does any other result', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const fetching = Promise.withResolvers<{ ok: false; errorCode: 'cancelled' }>()
+      const env = await setup({
+        executeJob: async () => ({
+          ok: true,
+          sent: true,
+          outputs: [
+            { index: 0, kind: 'image', image: SAMPLE_IMAGE },
+            { index: 1, kind: 'url', url: 'https://images.example.com/1.png?sig=abc' },
+          ],
+        }),
+        downloadItem: () => fetching.promise,
+      })
+      const job = await confirmed(env, 'stopped')
+      await reaches(env.jobs, job, 'downloading')
+      await env.jobs.cancel(PLUGIN, { job })
+      fetching.resolve({ ok: false, errorCode: 'cancelled' })
+      expect(env.jobs.get(PLUGIN, { job }).items[0]?.state).toBe('ready')
+
+      env.advance(PLUGIN_JOB_LIMITS.tempResultMs + 1_000)
+      vi.advanceTimersByTime(PLUGIN_JOB_LIMITS.tempResultMs + 1_000)
+      await outputsGone(env, job)
+      expect(env.jobs.get(PLUGIN, { job }).items[0]?.state).toBe('missing')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('names the format of the picture that stands in for a missing thumbnail', async () => {
     const env = await setup()
     const job = await confirmed(env, 'thumbnail')

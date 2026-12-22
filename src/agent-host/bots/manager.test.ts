@@ -3419,7 +3419,10 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
   })
 
   it('reports expired on_error routine runs and drops persisted silent pendingReports on reload', async () => {
+    // The approval waits go by this clock, so however slow the machine is, none is over too soon.
+    let clock = Date.now()
     const manager = h.makeManager({
+      now: () => clock,
       reportDebounceMs: 10,
       approvalReleaseMs: 10,
       approvalExpireMs: 25,
@@ -3476,12 +3479,12 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       requestId: 'perm-exp-1',
       reason: 'Need owner decision',
     })
-    await vi.waitFor(
-      () => {
-        expect(h.sentMessages).toHaveLength(1)
-      },
-      { timeout: 1000 },
-    )
+    // Unanswered, it first gives its slot up and then expires.
+    const status = async () => (await manager.workOf(bot.id))[0]?.status
+    clock += 10
+    await vi.waitFor(async () => expect(await status()).toBe('approval_timeout'))
+    clock += 15
+    await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
     expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
     expect(h.sentMessages[0]!.text).toContain('OnError Expiring')
     expect(h.sentMessages[0]!.text).toContain('No one answered within 24 hours')

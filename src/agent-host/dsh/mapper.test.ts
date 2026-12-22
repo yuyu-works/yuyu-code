@@ -501,6 +501,20 @@ describe('dsh mapper', () => {
     expect(threadEntries(thread)[0]).toMatchObject({ question: 'Which color?' })
   })
 
+  it('says that a failed request is tried again, for viewers in another language too', () => {
+    const { entries } = run([
+      ['llm/retry', { turn: 1, step: 1, retry: 2, failure: { message: 'HTTP 502' } }],
+    ])
+    expect(entries).toMatchObject([
+      {
+        kind: 'notice',
+        title: 'The model request failed; retrying (2 of ?)',
+        titleTemplate: { key: 'dsh.notice.retry', params: { retry: 2, max: '?' } },
+        description: 'HTTP 502',
+      },
+    ])
+  })
+
   it('leaves events it does not show to the caller', () => {
     const { unknown } = run([
       ['agent/inbox/spliced', {}],

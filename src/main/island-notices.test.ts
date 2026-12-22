@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
+import { alertText } from '@shared/template-text'
 import { LimitNotices, limitNoticeText } from '../agent-host/limit-notices'
 import { setLocale } from './i18n'
 import { IslandBridge, type HelperProcess } from './island/bridge'
@@ -554,6 +555,29 @@ describe('Dynamic Island quota alerts in remaining mode', () => {
     setLocale('zh-CN')
     expect(limitNoticeText(notice, null, NOW, 'used').title).toBe('5 小时限额已用 94%')
     expect(limitNoticeText(notice, null, NOW, 'left').title).toBe('5 小时限额剩余 6%')
+  })
+
+  it('words a limit notice from a computer in the other language', () => {
+    const now = Date.now()
+    for (const level of ['near', 'reached', 'reset'] as const) {
+      for (const [sessionTitle, resetsAt, limitView] of [
+        [null, now + HOUR, 'used'],
+        [null, now + HOUR, 'left'],
+        [null, null, 'used'],
+        ['Fix login', now + HOUR, 'used'],
+        ['Fix login', null, 'used'],
+      ] as const) {
+        const limit = { ...claudeNear.limits[0]!, resetsAt }
+        const notice = { agentId: 'claude-code' as const, key: 'k', account: 'Claude Max' }
+        const [en, zh] = (['en', 'zh-CN'] as const).map((locale) => {
+          setLocale(locale)
+          return limitNoticeText({ ...notice, level, limit }, sessionTitle, now, limitView)
+        })
+        const { title, body } = zh!
+        expect(alertText(en!, 'zh-CN')).toMatchObject({ title, body })
+        expect(alertText(zh!, 'en')).toMatchObject({ title: en!.title, body: en!.body })
+      }
+    }
   })
 
   it('converts plan-limit pop percent and title in IslandBridge when switched to remaining mode', async () => {

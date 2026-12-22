@@ -40,8 +40,11 @@ export interface StartedAgentHost {
     events?: readonly string[] | null,
     windowId?: number | null,
   ): void
-  /** The plugin host's port, once that process is ready. */
-  connectPluginHost(port: PortChannel<AgentToPluginHost>): void
+  /**
+   * The plugin host's port, once that process is ready, and the plugin whose script the process
+   * before it hung in.
+   */
+  connectPluginHost(port: PortChannel<AgentToPluginHost>, hungIn?: string): void
   connectComputerLive(
     binding: ComputerLiveBinding,
     port: PortChannel<FromComputerLive>,
@@ -734,8 +737,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     connect: (port, device, events = null, windowId = null) => {
       if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
     },
-    connectPluginHost: (port) => {
-      if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()
+    connectPluginHost: (port, hungIn) => {
+      if (!withCreatedHost((h) => h.connectPluginHost(port, hungIn))) port.close()
     },
     connectComputerLive: (binding, port, gate) => {
       if (!withHost((h) => h.connectComputerLive(binding, port, gate))) {

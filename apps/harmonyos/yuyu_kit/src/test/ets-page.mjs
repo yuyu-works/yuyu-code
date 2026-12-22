@@ -92,9 +92,16 @@ export function open({ struct }, props) {
   return page;
 }
 
+function draw(page) {
+  shown = page;
+  return fill({ args: [], children: [] }, () => page.build());
+}
+
+/** Every word and icon on the page as it is now. */
+export const textOn = (page) => words(draw(page));
+
 /** What a user can press on the page as it is now, each by the words or icons on it. */
 export function controls(page) {
-  shown = page;
   const found = [];
   const visit = (node) => {
     const { enabled, onClick, onChange, onSubmit, bindMenu } = node.set ?? {};
@@ -109,7 +116,7 @@ export function controls(page) {
     for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
     node.children.forEach(visit);
   };
-  visit(fill({ children: [] }, () => page.build()));
+  visit(draw(page));
   return found;
 }
 

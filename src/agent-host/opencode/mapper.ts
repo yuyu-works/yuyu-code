@@ -20,7 +20,7 @@ import { callsOnlyRowless, listsOnlyRowless } from '../acp/yuyu-calls'
 import { replayedBlock } from '../acp/mapper'
 import { patchFiles } from '../cline/mapper'
 import { diffHunks, fenced } from '../codex/mapper'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { extractPatchInputPaths } from '../patch-paths'
 import {
   addEntry,
@@ -543,7 +543,7 @@ export class SessionMapper {
             kind: 'notice',
             id: ctx.nextId(),
             severity: 'warning',
-            title: t('opencode.notice.retry', { attempt: attempt ?? 1 }),
+            ...titled('opencode.notice.retry', { attempt: attempt ?? 1 }),
             ...(error?.message ? { description: error.message } : {}),
             noticeCopy: {
               kind: 'model_retry',

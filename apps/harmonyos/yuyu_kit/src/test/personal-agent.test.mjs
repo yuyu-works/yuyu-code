@@ -37,6 +37,7 @@ import {
   primaryDeliverableOf,
   primaryFileDeliverable,
   reassignCandidates,
+  recentShareSessions,
   resolveArtifactDeepLinkTarget,
   resolveEffectiveDeliverables,
   selectTurnCompletionRequest,
@@ -440,6 +441,23 @@ test('share targets list the assistant first and leave out computers without the
     ['bot-pa0001', 'bot-pa0002', 'bot-spec01', 'bot-paus01'],
   );
   assert.equal(pickDefaultShareBot(ordered, personalMap, supported, online)?.id, 'bot-pa0001');
+});
+
+test('a share offers the latest sessions of every computer and keeps the picked one', () => {
+  const session = (id, updatedAt, overrides = {}) => ({ id, hostId: id.split('/')[0], updatedAt, ...overrides });
+  // The store lists one computer after the other.
+  const sessions = [
+    ...Array.from({ length: 10 }, (_, i) => session(`h1/s${i}`, 100 + i)),
+    session('h2/busy', 300),
+    session('h2/old', 1),
+    session('h2/archived', 400, { archivedAt: 500 }),
+    session('h2/bot-work', 400, { origin: 'bot_work' }),
+  ];
+  const ids = (pickedId) => recentShareSessions(sessions, pickedId).map((s) => s.id);
+
+  assert.deepEqual(ids(''), ['h2/busy', 'h1/s9', 'h1/s8', 'h1/s7', 'h1/s6', 'h1/s5', 'h1/s4', 'h1/s3']);
+  assert.deepEqual(ids('h2/old'), ['h2/busy', 'h1/s9', 'h1/s8', 'h1/s7', 'h1/s6', 'h1/s5', 'h1/s4', 'h2/old']);
+  assert.deepEqual(ids('h2/archived'), ids(''));
 });
 
 test('typed artifacts use artifacts.export for PDF and sheet defaults to xlsx', () => {

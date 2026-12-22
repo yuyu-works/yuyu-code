@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import {
   ArrowTurnBackwardIcon,
   Cursor02Icon,
@@ -9,9 +9,8 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { ActiveControl, ControlAgent } from '@shared/control'
+import type { ActiveControl } from '@shared/control'
 import { CONTROL_EASE, CONTROL_LEAVE_EASE } from './motion'
-import { StaticAgentMark } from './static-agent-mark'
 
 const CONTROL_ACTION_BASE =
   'inline-flex shrink-0 items-center justify-center whitespace-nowrap outline-none select-none [&_svg]:pointer-events-none [&_svg]:shrink-0'
@@ -23,7 +22,7 @@ const CONTROL_ACTION_BASE =
  */
 export function SurfacePill({
   control,
-  agent,
+  mark,
   agentName,
   scope,
   nudge = 0,
@@ -34,8 +33,8 @@ export function SurfacePill({
   className,
 }: {
   control: ActiveControl
-  /** The agent, for its mark; null draws none. */
-  agent: ControlAgent | null
+  /** The agent's mark, 14 pixels wide, drawn with what the page has loaded; null for none. */
+  mark: ReactNode
   agentName: string
   /** What the user holds, as the pill names it: "this tab", "this device". */
   scope: string
@@ -88,22 +87,14 @@ export function SurfacePill({
         >
           {readOnly ? (
             <>
-              {agent ? (
-                <StaticAgentMark agent={agent.id} size={14} dot={agent.dot} />
-              ) : (
-                <span className="ctl-pill__dot" aria-hidden />
-              )}
+              {mark ?? <span className="ctl-pill__dot" aria-hidden />}
               <span className="ctl-pill__text">
                 {t('pill.watchOnly', { agent: agentName, scope })}
               </span>
             </>
           ) : control.kind === 'agent' ? (
             <>
-              {agent ? (
-                <StaticAgentMark agent={agent.id} size={14} dot={agent.dot} />
-              ) : (
-                <span className="ctl-pill__dot" aria-hidden />
-              )}
+              {mark ?? <span className="ctl-pill__dot" aria-hidden />}
               <span className="ctl-pill__text">{t('pill.agent', { agent: agentName, scope })}</span>
               <button
                 type="button"
