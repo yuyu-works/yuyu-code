@@ -1396,8 +1396,9 @@ private var shortSessionTiming: RemoteChannel.Timing {
     try await waitFor { await setup.host.connections == 2 }
     #expect(try await channel.request("echo", "back") == "back")
     #expect(await setup.host.hellos.last?["resume"] == ["token": "token-1", "received": 0])
-    // No ping went on the dead connection first, and the screens saw no drop.
-    #expect(await setup.host.pings == 0)
+    // No ping went on the dead connection first, only the one that each connection begins with, and
+    // the screens saw no drop.
+    #expect(await setup.host.pings == 2)
     try await Task.sleep(for: .milliseconds(400))
     #expect(recorder.states == [.connecting, .connected])
     #expect(recorder.resumes == 0)

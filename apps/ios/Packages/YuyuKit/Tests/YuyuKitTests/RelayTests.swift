@@ -420,6 +420,17 @@ final class FakeRelays: Sendable {
   private let state = Mutex(State())
   /// How long what the host sends takes to reach the device, so a path through a relay is slower.
   let latency = Mutex<Duration>(.zero)
+  /// The same for one relay by its origin, and what its next messages take instead, in order: the
+  /// answer to the handshake, the welcome, then each pong.
+  let paces = Mutex<[String: (usual: Duration, heldUp: [Duration])]>([:])
+
+  func pace(_ origin: String) -> Duration {
+    let paced = paces.withLock { paces -> Duration? in
+      guard let pace = paces[origin] else { return nil }
+      return pace.heldUp.isEmpty ? pace.usual : paces[origin]!.heldUp.removeFirst()
+    }
+    return paced ?? latency.withLock { $0 }
+  }
 
   func set(_ mode: Mode, for origin: String) { state.withLock { $0.modes[origin] = mode } }
   func isStalled(_ origin: String) -> Bool {
@@ -534,7 +545,7 @@ final class FakeRelaySocket: RelaySocket {
     else { return peer.close() }
     deliver(.text(#"{"type":"joined"}"#))
     while let data = try? await peer.receive() {
-      let latency = relays.latency.withLock { $0 }
+      let latency = relays.pace(origin)
       if latency > .zero { try? await Task.sleep(for: latency) }
       deliver(.data(data))
     }
@@ -1196,9 +1207,11 @@ private struct MoveSetup: Sendable {
 
   @Test func pingsAndComparesOnANetworkChange() async throws {
     let t = try await MoveSetup.onTheRelay()
+    // Each connection begins with a ping.
+    try await waitFor { await t.host.pings == 1 }
     t.direct(true)
     await t.channel.networkChanged()
-    try await waitFor { await t.host.pings == 1 }
+    try await waitFor { await t.host.pings == 3 }
     try await t.recorder.until { $0.reaches.count == 2 }
     #expect(t.recorder.reaches.last == .direct(MoveSetup.loopback))
     await t.channel.stop()
@@ -1322,6 +1335,163 @@ private struct MoveSetup: Sendable {
     try await t.host.send(["type": "event", "event": ["type": "test"]])
     try await t.recorder.until { $0.events.count == 1 }
     await t.channel.stop()
+  }
+}
+
+/// When a session leaves the relay it is on for another one. A handshake or a ping may only have been
+/// held up, so one alone makes no path slow.
+@Suite struct PathMoves {
+  private static let here = HostReach.relay(origin: regionRelay, region: "hk", own: false)
+  private static let there = HostReach.relay(origin: mainRelay, region: nil, own: false)
+  private static let never = Duration.seconds(600)
+
+  private let setup: RelaySetup
+
+  init() async { setup = await RelaySetup() }
+
+  private var timing: RemoteChannel.Timing {
+    var timing = fastTiming
+    timing.probe = .seconds(2)
+    timing.quiet = .seconds(60)
+    timing.answer = .seconds(5)
+    return timing
+  }
+
+  /// How often this device opened the other relay.
+  private var tries: Int { setup.relays.opened.filter { $0.host() == URL(string: mainRelay)?.host() }.count }
+  /// How many of the messages to be held up on `here` have not come yet.
+  private var waiting: Int { setup.relays.paces.withLock { $0[regionRelay]?.heldUp.count ?? 0 } }
+
+  private func pace(_ origin: String, _ usual: Duration, heldUp: [Duration] = []) {
+    setup.relays.paces.withLock { $0[origin] = (usual, heldUp) }
+  }
+
+  /// Connects by the relay `here`.
+  private func connect(_ timing: RemoteChannel.Timing) async throws -> (RemoteChannel, Recorder) {
+    let named = HostRelay(id: setup.hostRelay.id, urls: [mainRelay, regionRelay])
+    await setup.base.host.useRelay(named)
+    await setup.base.host.speak(3)
+    var known = setup.base.known
+    known.relay = named
+    known.lastRelay = regionRelay
+    let channel = setup.channel(known: known, timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [Self.here])
+    return (channel, recorder)
+  }
+
+  @Test func comparesForTwoSlowPingsInARowNotForOne() async throws {
+    pace(regionRelay, .milliseconds(80))
+    pace(mainRelay, .milliseconds(300))
+    var timing = timing
+    // A ping goes every 600 ms.
+    timing.quiet = .milliseconds(100)
+    timing.answer = .milliseconds(600)
+    let (channel, recorder) = try await connect(timing)
+
+    pace(regionRelay, .milliseconds(80), heldUp: [.milliseconds(80), .milliseconds(400)])
+    try await waitFor { waiting == 0 }
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(tries == 0)
+
+    pace(regionRelay, .milliseconds(80), heldUp: [.milliseconds(400), .milliseconds(400)])
+    try await waitFor { tries == 1 }
+    #expect(recorder.reaches == [Self.here])
+    await channel.stop()
+  }
+
+  @Test func triesAPathAgainThatOnlyItsLastHandshakeKeptFromWinning() async throws {
+    pace(regionRelay, .milliseconds(300))
+    pace(mainRelay, .milliseconds(20), heldUp: [.milliseconds(900)])
+    var timing = timing
+    timing.compareAgain = .milliseconds(300)
+    let (channel, recorder) = try await connect(timing)
+    await channel.comparePaths()
+    #expect(tries == 1)
+    #expect(recorder.reaches == [Self.here])
+    // The host's address answered nothing, so it is not in doubt and is not tried again.
+    let dialed = setup.dials.withLock { $0 }
+    #expect(dialed > 0)
+
+    try await recorder.until { $0.reaches.last == Self.there }
+    #expect(tries == 2)
+    #expect(setup.dials.withLock { $0 } == dialed)
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func triesAPathThatIsSlowTwiceNoThirdTime() async throws {
+    pace(regionRelay, .milliseconds(200))
+    pace(mainRelay, .milliseconds(500))
+    var timing = timing
+    timing.compareAgain = .milliseconds(100)
+    let (channel, recorder) = try await connect(timing)
+    await channel.comparePaths()
+    try await waitFor { tries == 2 }
+    try await Task.sleep(for: .milliseconds(900))
+    #expect(tries == 2)
+    #expect(recorder.reaches == [Self.here])
+    await channel.stop()
+  }
+
+  @Test func staysWhereOnlyTheHandshakeWasHeldUp() async throws {
+    pace(regionRelay, .milliseconds(150), heldUp: [.milliseconds(900), .zero])
+    pace(mainRelay, .milliseconds(300))
+    let (channel, recorder) = try await connect(timing)
+    await channel.comparePaths()
+    #expect(tries == 1)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(recorder.reaches == [Self.here])
+    await channel.stop()
+  }
+
+  @Test func leavesWhereThePingAfterTheHandshakeIsAsSlow() async throws {
+    pace(regionRelay, .milliseconds(800), heldUp: [.milliseconds(800), .zero])
+    pace(mainRelay, .milliseconds(50))
+    let (channel, recorder) = try await connect(timing)
+    await channel.comparePaths()
+    try await recorder.until { $0.reaches.last == Self.there }
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func leavesADrainingRelayWhileAComparisonWaitsForTheCheck() async throws {
+    pace(regionRelay, Self.never, heldUp: [.milliseconds(1500), .zero])
+    pace(mainRelay, .milliseconds(50))
+    let (channel, recorder) = try await connect(timing)
+    let comparing = Task { await channel.comparePaths() }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(tries == 0)
+
+    let drained = ContinuousClock.now
+    setup.relays.sockets.first?.drain()
+    try await recorder.until { $0.reaches.last == Self.there }
+    #expect(ContinuousClock.now - drained < .seconds(1))
+    // By a move, with no drop for the screens to see.
+    #expect(recorder.states == [.connecting, .connected])
+    await comparing.value
+    await channel.stop()
+  }
+
+  @Test func leavesARelayThatAnswersNothingWhileAComparisonWaitsForTheCheck() async throws {
+    pace(regionRelay, Self.never, heldUp: [.milliseconds(1500), .zero])
+    pace(mainRelay, .milliseconds(50))
+    var timing = timing
+    timing.relayWaitingQuiet = .milliseconds(100)
+    timing.relayWaitingEarlyCompare = .milliseconds(100)
+    let (channel, recorder) = try await connect(timing)
+    let comparing = Task { await channel.comparePaths() }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(tries == 0)
+
+    let asked = ContinuousClock.now
+    #expect(try await channel.request("echo", "rescued") == "rescued")
+    #expect(ContinuousClock.now - asked < .seconds(1))
+    #expect(recorder.reaches.last == Self.there)
+    #expect(recorder.states == [.connecting, .connected])
+    await comparing.value
+    await channel.stop()
   }
 }
 
