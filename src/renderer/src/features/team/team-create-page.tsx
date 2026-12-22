@@ -2,6 +2,7 @@
 // Name -> server choice -> recovery policy (+ company key fingerprint) -> mandatory YTRK 4-group confirmation.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   Alert02Icon,
   Building03Icon,
@@ -29,11 +30,19 @@ import {
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
+import {
+  companyLoginHost,
+  companySignInProblem,
+  isSignInOpen,
+  ownSignInProblem,
+} from './server-sign-in'
 import { keyringHelpText } from './team-status-format'
 import {
+  BrowserSignInCard,
   Button,
   SetInput,
   SettingSelect,
+  StopCard,
   TeamCard,
   TeamCardSkeleton,
   TeamIcon,
@@ -51,6 +60,7 @@ export interface TeamCreatePageProps {
 export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProps) {
   const { t } = useTeamWorkspaceText()
   const { t: ty, i18n } = useTeamText()
+  const { t: ts } = useTranslation('settings')
   const instancesSnap = useInstancesStore((s) => s.snapshot)
   const instancesLoaded = useInstancesStore((s) => s.loaded)
   const officialStatus = useAccountStore((s) => s.status)
@@ -89,6 +99,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     return list
   }, [i18n.language, instancesSnap, officialStatus?.state])
 
+  const [signInTriedId, setSignInTriedId] = useState<string | null>(null)
   const [selectedServerId, setSelectedServerId] = useState<string>(
     initialInstanceId ?? signedInServers[0]?.id ?? '',
   )
@@ -294,8 +305,26 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     const officialAllowed =
       (policy?.allowPersonalSpace ?? true) && (policy?.allowPublicEgress ?? true)
     const company = instancesSnap?.instances ?? []
-    const signingIn = company.find((i) => instancesSnap?.accounts[i.id]?.state === 'signing-in')
-    const officialSigningIn = officialStatus?.state === 'signing-in'
+    const waiting = company.find(({ id }) => isSignInOpen(instancesSnap?.accounts[id]))
+    const session = waiting && instancesSnap?.accounts[waiting.id]
+    const tried = company.find(({ id }) => id === signInTriedId)
+    const problem = tried
+      ? companySignInProblem(
+          ty,
+          tried,
+          instancesSnap?.accounts[tried.id],
+          instancesSnap?.clientVersion ?? '',
+        )
+      : signInTriedId === OFFICIAL_INSTANCE_ID
+        ? ownSignInProblem(ty, ts, officialStatus)
+        : null
+    // Where something has to be done first, signing in again would only fail again.
+    const signInChoices = problem?.fix ? company.filter(({ id }) => id !== signInTriedId) : company
+    // Until the sign-in has begun, an account still tells of an earlier failure.
+    const signInTo = (id: string) => {
+      const begun = id === OFFICIAL_INSTANCE_ID ? signIn() : signInInstance(id)
+      void begun.then(() => setSignInTriedId(id))
+    }
     return (
       <TeamPageLayout
         backLabel={t('teamWorkspace.common.back')}
@@ -303,37 +332,34 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         glyph={UserGroupIcon}
         title={t('teamWorkspace.create.title')}
       >
-        <TeamCard>
-          <div className="yy-team-status-hero">
-            <div className="yy-team-status-hero__head">
-              <TeamIcon icon={Building03Icon} size={18} />
-              <h1>{t('teamWorkspace.create.noServerTitle')}</h1>
-            </div>
-            <p className="yy-team-status-hero__body" role="status">
-              {signingIn || officialSigningIn
-                ? ty('teamInstances.account.signingIn')
-                : t('teamWorkspace.create.noServerBody')}
-            </p>
-            {signingIn || officialSigningIn ? (
-              <div className="yy-team-buttons">
-                <Button
-                  size="md"
-                  variant="secondary"
-                  onClick={() =>
-                    void (signingIn ? cancelInstanceSignIn(signingIn.id) : cancelSignIn())
-                  }
-                >
-                  {ty('teamInstances.account.cancelSignIn')}
-                </Button>
+        {waiting || officialStatus?.state === 'signing-in' ? (
+          <BrowserSignInCard
+            official={!waiting}
+            loginHost={waiting ? companyLoginHost(waiting) : productName(i18n.language)}
+            certificate={waiting?.certificate}
+            signInUrl={session?.signInUrl}
+            startedAt={session?.signInStartedAt}
+            openFailed={session?.failure === 'local'}
+            onOpenAgain={() => {
+              if (session?.signInUrl) {
+                window.open(session.signInUrl, '_blank', 'noreferrer')
+              } else {
+                signInTo(waiting?.id ?? OFFICIAL_INSTANCE_ID)
+              }
+            }}
+            onCancel={() => void (waiting ? cancelInstanceSignIn(waiting.id) : cancelSignIn())}
+          />
+        ) : (
+          <TeamCard>
+            <div className="yy-team-status-hero">
+              <div className="yy-team-status-hero__head">
+                <TeamIcon icon={Building03Icon} size={18} />
+                <h1>{t('teamWorkspace.create.noServerTitle')}</h1>
               </div>
-            ) : (
+              <p className="yy-team-status-hero__body">{t('teamWorkspace.create.noServerBody')}</p>
               <div className="yy-team-buttons">
-                {company.map((instance) => (
-                  <Button
-                    key={instance.id}
-                    size="md"
-                    onClick={() => void signInInstance(instance.id)}
-                  >
+                {signInChoices.map((instance) => (
+                  <Button key={instance.id} size="md" onClick={() => signInTo(instance.id)}>
                     {t('teamWorkspace.create.noServerSignInTo', { server: instance.name })}
                   </Button>
                 ))}
@@ -341,7 +367,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
                   <Button
                     size="md"
                     variant={company.length > 0 ? 'secondary' : 'primary'}
-                    onClick={() => void signIn()}
+                    onClick={() => signInTo(OFFICIAL_INSTANCE_ID)}
                   >
                     {t('teamWorkspace.create.noServerSignIn')}
                   </Button>
@@ -352,9 +378,20 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
                   </Button>
                 )}
               </div>
-            )}
+            </div>
+          </TeamCard>
+        )}
+        {problem && !waiting && (
+          <div className="mt-4">
+            <StopCard tone="warn" title={problem.title} body={problem.body}>
+              {problem.fix && (
+                <Button size="md" onClick={problem.fix.run}>
+                  {problem.fix.text}
+                </Button>
+              )}
+            </StopCard>
           </div>
-        </TeamCard>
+        )}
       </TeamPageLayout>
     )
   }

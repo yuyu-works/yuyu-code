@@ -1,21 +1,21 @@
 // Full-page team invitation flow (Section 7 / Frame 4):
 // Paste link -> 3-step guide (Check server -> Sign in -> Review invite) -> Preview & Join/Decline.
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  Alert02Icon,
-  CheckmarkCircle02Icon,
-  Tick02Icon,
-  UserGroupIcon,
-} from '@hugeicons/core-free-icons'
+import { CheckmarkCircle02Icon, Tick02Icon, UserGroupIcon } from '@hugeicons/core-free-icons'
 import { formatTeamError, useTeamText, useTeamWorkspaceText, type TeamTranslate } from './team-i18n'
+import {
+  companyLoginHost,
+  companySignInProblem,
+  isSignInOpen,
+  ownSignInProblem,
+} from './server-sign-in'
 import { keyringHelpText } from './team-status-format'
 import {
   OFFICIAL_INSTANCE_ID,
   parseNativeTeamInviteDeepLink,
   parseTeamInviteLink,
-  type InstanceAccountSession,
   type InviteActionErrorCode,
   type InvitePreviewResult,
   type TeamInvitePreview,
@@ -54,6 +54,7 @@ import {
   Head,
   Pill,
   SettingSelect,
+  StopCard,
   TeamCard,
   TeamCardSkeleton,
   TeamFace,
@@ -177,85 +178,6 @@ async function stepBeforeInvite(
     instanceName: server.name,
     origin: server.origin,
   }
-}
-
-/** Why the last sign-in to a company server brought no account back, as its home page says it. */
-function companySignInProblem(
-  session: InstanceAccountSession | null | undefined,
-  server: string,
-  clientVersion: string,
-  t: TeamTranslate,
-): { title: string; body: string } | null {
-  switch (session?.failure) {
-    case 'certificate-changed':
-      return {
-        title: t('teamInstances.home.certChangedTitle', { server }),
-        body: t('teamInstances.home.certChangedBody'),
-      }
-    case 'upgrade-required':
-      return {
-        title: t('teamInstances.home.upgradeTitle'),
-        body: t('teamInstances.home.upgradeBody', {
-          server,
-          minimum: session.minimumClientVersion ?? '',
-          current: clientVersion,
-        }),
-      }
-    case 'policy-blocked':
-      return {
-        title: t('teamInstances.home.policyUpdateTitle', { server }),
-        body: t('teamInstances.home.policyUpdateBody'),
-      }
-    case 'disabled':
-      return {
-        title: t('teamInstances.home.disabledTitle', { server }),
-        body: t('teamInstances.home.disabledBody'),
-      }
-    case 'network':
-      return {
-        title: t('teamInstances.home.unreachableTitle', { server }),
-        body: t('teamInstances.home.unreachableBody'),
-      }
-    case 'timeout':
-      return {
-        title: t('teamInstances.browserSignIn.timeoutTitle'),
-        body: t('teamInstances.browserSignIn.timeoutBody'),
-      }
-    case 'instance-mismatch':
-    case 'local':
-    case 'service':
-      return {
-        title: t('teamInstances.browserSignIn.rejectedTitle'),
-        body: t('teamInstances.browserSignIn.rejectedBody', { server }),
-      }
-    default:
-      return null
-  }
-}
-
-function StopCard({
-  tone,
-  title,
-  body,
-  children,
-}: {
-  tone: 'warn' | 'bad'
-  title: string
-  body: string
-  children?: ReactNode
-}) {
-  return (
-    <TeamCard>
-      <div className="yy-team-status-hero">
-        <div className="yy-team-status-hero__head" data-tone={tone}>
-          <TeamIcon icon={Alert02Icon} size={18} />
-          <h1>{title}</h1>
-        </div>
-        <p className="yy-team-status-hero__body">{body}</p>
-        {children && <div className="yy-team-buttons">{children}</div>}
-      </div>
-    </TeamCard>
-  )
 }
 
 /** Starts over each time it is opened, also from the sidebar while an earlier invite shows. */
@@ -556,13 +478,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     flow.kind === 'needs-sign-in' && flow.instanceId !== OFFICIAL_INSTANCE_ID
       ? (snapshot?.instances.find((item) => item.id === flow.instanceId) ?? null)
       : null
-  const targetOidc = targetInstance?.identityProviders.find((p) => p.type === 'oidc')
-  const targetLoginHost =
-    flow.kind === 'needs-sign-in'
-      ? ((targetOidc ? URL.parse(targetOidc.issuer)?.host : null) ??
-        URL.parse(flow.origin)?.host ??
-        officialName)
-      : ''
+  const targetLoginHost = targetInstance ? companyLoginHost(targetInstance) : officialName
   const targetSession =
     flow.kind === 'needs-sign-in' && flow.instanceId !== OFFICIAL_INSTANCE_ID
       ? snapshot?.accounts[flow.instanceId]
@@ -571,11 +487,23 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     flow.kind === 'needs-sign-in' &&
     (flow.instanceId === OFFICIAL_INSTANCE_ID
       ? officialStatus?.state === 'signing-in'
-      : targetSession?.state === 'signing-in' ||
-        // The browser did not open, but its address can be copied.
-        (targetSession?.failure === 'local' && Boolean(targetSession.signInUrl)))
-  const certificateChanged = targetSession?.failure === 'certificate-changed'
-  const serverChecked = flow.kind === 'needs-sign-in' && !certificateChanged
+      : isSignInOpen(targetSession))
+  const signInProblem =
+    flow.kind !== 'needs-sign-in'
+      ? null
+      : signsInToOfficial
+        ? ownSignInProblem(t, ts, officialStatus)
+        : companySignInProblem(
+            t,
+            { id: flow.instanceId, name: flow.instanceName, origin: flow.origin },
+            targetSession,
+            snapshot?.clientVersion ?? '',
+            link.trim(),
+          )
+  const serverChanged =
+    targetSession?.failure === 'certificate-changed' ||
+    targetSession?.failure === 'instance-mismatch'
+  const serverChecked = flow.kind === 'needs-sign-in' && !serverChanged
 
   const headerState = (() => {
     switch (flow.kind) {
@@ -652,20 +580,10 @@ function InviteFlow({ initialLink }: InvitePageProps) {
       )
     }
     if (flow.kind === 'needs-sign-in' && !isSigningInTarget) {
-      const next = certificateChanged
-        ? {
-            text: t('teamInstances.invite.checkServerAction'),
-            run: () => openTeamServerAdd({ initialUrl: flow.origin, returnToInvite: link.trim() }),
-          }
-        : targetSession?.failure === 'upgrade-required'
-          ? {
-              text: t('teamInstances.common.checkForUpdates'),
-              run: () => openSettings('about'),
-            }
-          : {
-              text: t('teamInstances.common.signIn'),
-              run: () => handleStartSignIn(flow.instanceId),
-            }
+      const next = signInProblem?.fix ?? {
+        text: t('teamInstances.common.signIn'),
+        run: () => handleStartSignIn(flow.instanceId),
+      }
       return (
         <>
           <span className="yy-team-dock-note">{t('teamInstances.invite.stepsDockNote')}</span>
@@ -965,17 +883,6 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     }
   }
 
-  const officialFailure = officialStatus?.state === 'signed-out' ? officialStatus.failure : null
-  const signInProblem =
-    flow.kind !== 'needs-sign-in' || isSigningInTarget
-      ? null
-      : !signsInToOfficial
-        ? companySignInProblem(targetSession, flow.instanceName, snapshot?.clientVersion ?? '', t)
-        : officialFailure && {
-            title: t('teamInstances.browserSignIn.rejectedTitle'),
-            body: ts(`account.failures.${officialFailure}`),
-          }
-
   return (
     <TeamPageLayout
       backLabel={t('teamInstances.common.back')}
@@ -1063,7 +970,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
                       host: URL.parse(flow.origin)?.host ?? flow.origin,
                     })}
             </h1>
-            {!certificateChanged && (
+            {!serverChanged && (
               <p className="ui-as-page-sub k-page-sub">
                 {flow.origin === null
                   ? canUseOfficial

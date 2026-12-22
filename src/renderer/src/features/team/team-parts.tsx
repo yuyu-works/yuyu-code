@@ -523,6 +523,32 @@ export function ServerAsideCards({
   )
 }
 
+/** Why something stopped, with what to do next. */
+export function StopCard({
+  tone,
+  title,
+  body,
+  children,
+}: {
+  tone: 'warn' | 'bad'
+  title: string
+  body: string
+  children?: ReactNode
+}) {
+  return (
+    <TeamCard>
+      <div className="yy-team-status-hero">
+        <div className="yy-team-status-hero__head" data-tone={tone}>
+          <TeamIcon icon={Alert02Icon} size={18} />
+          <h1>{title}</h1>
+        </div>
+        <p className="yy-team-status-hero__body">{body}</p>
+        {children && <div className="yy-team-buttons">{children}</div>}
+      </div>
+    </TeamCard>
+  )
+}
+
 /** Browser sign-in waiting view (Section 4): uses TurnDots, no primary CTA, 60s trouble helper. */
 export function BrowserSignInCard({
   official = false,
