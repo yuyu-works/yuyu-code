@@ -2220,7 +2220,8 @@ export class ConfigSyncService {
     const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
     const copyable = await manager?.copyableConflictIds(rawConflicts)
-    const snapshots = manager ? await manager.listBackups() : []
+    // The status says why they cannot be read.
+    const snapshots = manager ? await manager.listBackups().catch(() => []) : []
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const notices = manager ? await manager.listPeerConflictNotices() : []
     const localDeviceName = this.deps.getDeviceName()
