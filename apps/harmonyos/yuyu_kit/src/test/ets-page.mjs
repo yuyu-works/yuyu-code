@@ -7,6 +7,7 @@ import { blankComments, closing } from './host-contract.mjs';
 
 const ets = new URL('../../../entry/src/main/ets/', import.meta.url);
 
+// What is being filled, and the page it is on.
 let holder = { children: [] };
 let shown;
 
@@ -50,6 +51,7 @@ const component = (name, struct) => Object.assign((props) =>
 function plain(source) {
   const code = blankComments(source);
   const edits = [];
+  // A builder's own declaration has the same shape, so it is left out.
   for (const found of code.matchAll(/(?<!@Builder\s+(?:private\s+)?)\b[A-Z]\w*\(/g)) {
     const end = closing(code, found.index + found[0].length - 1);
     const open = end + 1 + /^\s*/.exec(code.slice(end + 1))[0].length;
