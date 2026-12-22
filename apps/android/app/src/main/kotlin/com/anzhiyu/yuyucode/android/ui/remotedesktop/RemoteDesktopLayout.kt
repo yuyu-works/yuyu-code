@@ -259,10 +259,11 @@ private fun outOfTheWay(
     if (!input.tablet) return picture.translate(0f, -step)
     val whole = if (covered > room) {
         val size = picture.size * min(clear.width / picture.width, clear.height / picture.height)
+        // It fills one side of [clear], so rounding can leave less than no room and coerceIn would throw.
         Rect(
             Offset(
-                ((input.width - size.width) / 2f).coerceIn(clear.left, clear.right - size.width),
-                ((input.height - size.height) / 2f).coerceIn(clear.top, clear.bottom - size.height),
+                max(clear.left, min((input.width - size.width) / 2f, clear.right - size.width)),
+                max(clear.top, min((input.height - size.height) / 2f, clear.bottom - size.height)),
             ),
             size,
         )
