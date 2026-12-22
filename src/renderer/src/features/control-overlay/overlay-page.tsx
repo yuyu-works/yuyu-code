@@ -10,6 +10,7 @@ import {
 import { ControlPointer } from '@renderer/components/control/control-pointer'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { PillDock } from '@renderer/components/control/pill-dock'
+import { StaticAgentMark } from '@renderer/components/control/static-agent-mark'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { SurfacePill } from '@renderer/components/control/surface-pill'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
@@ -303,7 +304,11 @@ function OverlayPage() {
             <SurfacePill
               key="pill"
               control={active}
-              agent={state.agent}
+              mark={
+                state.agent && (
+                  <StaticAgentMark agent={state.agent.id} size={14} dot={state.agent.dot} />
+                )
+              }
               agentName={agentName}
               scope={scope}
               nudge={nudge}

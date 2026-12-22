@@ -1289,5 +1289,28 @@
       "description": "New sessions agents start appear on their own at the top level, not under the session that started them. Ones already started stay where they are.",
       "keywords": "top level sub-session parent nested indent own list sidebar"
     }
+  },
+  "agentIcon": {
+    "name": "Icon",
+    "description": "Shown in the sidebar, sessions, menus, usage and everywhere else.",
+    "descriptionShared": "Shown in the sidebar, sessions, menus, usage and everywhere else. All its accounts share the icon and keep their color dots.",
+    "of": "{{name}} icon",
+    "keywords": "change custom icon logo mark avatar picture image",
+    "default": "Default",
+    "presets": {
+      "openai": "OpenAI"
+    },
+    "picture": "Your image",
+    "choose": "Choose image…",
+    "replace": "Change image…",
+    "reset": "Restore default",
+    "hint": "Use a PNG, JPEG, WebP or SVG image. It stays on this device and does not sync.",
+    "hintWeb": "Use a PNG, JPEG, WebP or SVG image. It stays in this browser and does not sync.",
+    "errors": {
+      "tooLarge": "That image is too large. The limit is {{size}} MB and {{px}} pixels a side. The icon has not changed.",
+      "unsupported": "That file is not a PNG, JPEG, WebP or SVG image. The icon has not changed.",
+      "unreadable": "That image is damaged or blank. Try another one. The icon has not changed.",
+      "svg": "That SVG is too complex or has something that cannot be drawn here. Export it as a PNG and choose that. The icon has not changed."
+    }
   }
 }

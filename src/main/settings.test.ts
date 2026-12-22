@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { AgentPicture } from '@shared/agent-icon'
 import { resolveLocale, type Locale } from '@shared/locale'
 import {
   assertRemoteSettingsPatchAllowed,
@@ -2762,6 +2763,97 @@ describe('the pet on New session', () => {
     expect(CLIENT_PREFS_KEYS).toEqual(
       expect.arrayContaining(['appearance.showPet', 'appearance.pet']),
     )
+  })
+})
+
+describe("the agents' icons", () => {
+  // A PNG of one pixel.
+  const picture: AgentPicture =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const load = async () => {
+    const { agentIcons, agentIconImages } = (await SettingsStore.load(dir)).get().appearance
+    return { agentIcons, agentIconImages }
+  }
+
+  it("are the harnesses' own until the user picks others, which a restart keeps", async () => {
+    expect(await load()).toEqual({ agentIcons: {}, agentIconImages: {} })
+
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { agentIcons: { codex: 'openai' } } })
+    store.update({ appearance: { agentIconImages: { 'claude-code': picture } } })
+    await store.flush()
+    expect(await load()).toEqual({
+      agentIcons: { codex: 'openai' },
+      agentIconImages: { 'claude-code': picture },
+    })
+
+    const later = await SettingsStore.load(dir)
+    later.update({ appearance: { agentIcons: {}, agentIconImages: {} } })
+    await later.flush()
+    expect(await load()).toEqual({ agentIcons: {}, agentIconImages: {} })
+  })
+
+  it('takes a preset the agent has and a small PNG, and nothing else', () => {
+    const good = {
+      appearance: { agentIcons: { codex: 'openai' }, agentIconImages: { codex: picture } },
+    }
+    expect(validateSettingsPatch(good)).toEqual(good)
+    for (const bad of [
+      { agentIcons: { codex: 'claude' } },
+      { agentIcons: { 'claude-code': 'openai' } },
+      { agentIcons: { nobody: 'openai' } },
+      { agentIconImages: { codex: 'data:image/svg+xml;base64,PHN2Zy8+' } },
+      { agentIconImages: { codex: `${picture.slice(0, -4)}${'A'.repeat(100_000)}` } },
+      { agentIconImages: { codex: 'https://example.com/icon.png' } },
+      { agentIconImages: [picture] },
+    ]) {
+      expect(() => validateSettingsPatch({ appearance: bad })).toThrow()
+    }
+  })
+
+  it('drop alone when the file holds one that is damaged or unknown here', async () => {
+    await save({
+      version: 1,
+      appearance: {
+        theme: 'dark',
+        agentIcons: { codex: 'openai', 'claude-code': 'from-a-newer-version' },
+        agentIconImages: { pi: picture, codex: 'data:image/png;base64,AAAA' },
+      },
+    })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    expect(appearance).toMatchObject({
+      theme: 'dark',
+      agentIcons: { codex: 'openai' },
+      agentIconImages: { pi: picture },
+    })
+    expect(appearance.agentIcons).not.toHaveProperty('claude-code')
+    expect(appearance.agentIconImages).not.toHaveProperty('codex')
+  })
+
+  it('sync the presets and never the pictures', () => {
+    const chosen = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { agentIcons: { codex: 'openai' }, agentIconImages: { codex: picture } },
+    })
+    const portable = extractPortableSettings(chosen)
+    expect(portable).toMatchObject({ 'appearance.agentIcons': { codex: 'openai' } })
+    expect(JSON.stringify(portable)).not.toContain('data:image')
+    expect(CLIENT_PREFS_KEYS).toContain('appearance.agentIcons')
+    expect(CLIENT_PREFS_KEYS).not.toContain('appearance.agentIconImages')
+
+    const elsewhere = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { agentIconImages: { pi: picture } },
+    })
+    expect(applyPortableSettings({ ...elsewhere }, portable).appearance).toMatchObject({
+      agentIcons: { codex: 'openai' },
+      agentIconImages: { pi: picture },
+    })
+  })
+
+  it("stay this client's, whichever computer's sessions it shows", () => {
+    const patch = {
+      appearance: { agentIcons: { codex: 'openai' as const }, agentIconImages: { pi: picture } },
+    }
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
   })
 })
 
