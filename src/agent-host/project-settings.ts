@@ -881,29 +881,16 @@ async function codexSettings(
   }
 }
 
-<<<<<<< HEAD
-/** Project config for the OpenCode family. Kilo Code also reads OpenCode files. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** Where OpenCode, and Kilo Code, which reads OpenCode's files too, keep a project's config. */
-=======
 /**
  * Where OpenCode, Kilo Code, which reads OpenCode's files too, and DevEco Code keep a project's
  * config. `holdsSkills` says whether turning the project's config off turns its skills off too.
  */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 const OPENCODE_FAMILY = {
-<<<<<<< HEAD
-  deveco: { configs: ['deveco.json', 'deveco.jsonc'], folders: ['.deveco'] },
-  opencode: { configs: ['opencode.json', 'opencode.jsonc'], folders: ['.opencode'] },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  opencode: { configs: ['opencode.json', 'opencode.jsonc'], folders: ['.opencode'] },
-=======
   opencode: {
     configs: ['opencode.json', 'opencode.jsonc'],
     folders: ['.opencode'],
     holdsSkills: true,
   },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   kilo: {
     configs: ['kilo.json', 'kilo.jsonc', 'opencode.json', 'opencode.jsonc'],
     folders: ['.kilo', '.opencode'],
@@ -1043,17 +1030,9 @@ async function openCodeSettings(
       const relative = p.relative(base, config)
       const parsed: unknown = parseJsonc(text, [], { allowTrailingComma: true })
       const data = isRecord(parsed) ? parsed : {}
-      // DevEco starts its own servers with the rest of the folder config. Include their
-      // definitions in the consent digest without making them available to other harnesses.
       const rest = Object.fromEntries(
         Object.entries(data).filter(
-<<<<<<< HEAD
-          ([key]) => key !== '$schema' && (harness === 'deveco' || key !== 'mcp'),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        Object.entries(data).filter(([key]) => key !== 'mcp' && key !== '$schema'),
-=======
           ([key]) => key !== '$schema' && (key !== 'mcp' || listsServers(root)),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ),
       )
       if (Object.keys(rest).length === 0 && isRecord(parsed)) continue
@@ -1111,11 +1090,6 @@ function openCodeItems(config: Record<string, unknown>): DeclaredItem[] {
   }
   for (const [key, value] of Object.entries(config)) {
     switch (key) {
-      case 'mcp':
-        for (const name of Object.keys(isRecord(value) ? value : {})) {
-          items.push({ kind: 'setting', target: clip(`mcp.${name}`) })
-        }
-        break
       case 'plugin':
         for (const plugin of strings(value)) items.push({ kind: 'plugin', target: clip(plugin) })
         break

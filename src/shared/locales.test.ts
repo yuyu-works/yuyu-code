@@ -540,8 +540,9 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'host:detect.devecoInstallNotice',
       'host:detect.hint.deveco',
       'host:deveco.noModel',
-      'host:deveco.auth.login',
-      'host:deveco.auth.description',
+      'host:deveco.auth.huawei',
+      'host:deveco.auth.huaweiDescription',
+      'host:deveco.auth.required',
       'session:workflow.pace',
       'settings:agents.claudeSettings.auto',
     ]

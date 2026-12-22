@@ -1306,12 +1306,8 @@ export class AcpConnection implements AgentConnection {
           ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ?? null
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
         let agyGrants: AgySessionGrants | undefined
-<<<<<<< HEAD
         let pluginChecked = false
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
         let agyMcp: AgyMcpIdentity | null | undefined
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
         if (this.agy) {
           await this.readAgyConfigServers()
@@ -1597,13 +1593,12 @@ export class AcpConnection implements AgentConnection {
               : ompDecision?.action === 'ask'
                 ? ompDecision
                 : null
-<<<<<<< HEAD
           const request: PermissionRequest = {
             toolCallId: ctx.params.toolCall.toolCallId,
             toolEntryId: entryId,
             output,
             options,
-            ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+            ...(mcpTool !== undefined ? { mcpTool } : {}),
             ...(riskDecision
               ? {
                   risk: riskDecision.risk,
@@ -1621,43 +1616,6 @@ export class AcpConnection implements AgentConnection {
                 () => this.targets.get(ctx.params.sessionId) === target,
               )
             : await target.requestPermission(request, ctx.signal)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          answer = await target.requestPermission(
-            {
-              toolCallId: ctx.params.toolCall.toolCallId,
-              toolEntryId: entryId,
-              output,
-              options,
-              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
-              ...(riskDecision
-                ? {
-                    risk: riskDecision.risk,
-                    ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
-                  }
-                : {}),
-              ...(autoReview ? { autoReview } : {}),
-            },
-            ctx.signal,
-          )
-=======
-          answer = await target.requestPermission(
-            {
-              toolCallId: ctx.params.toolCall.toolCallId,
-              toolEntryId: entryId,
-              output,
-              options,
-              ...(mcpTool !== undefined ? { mcpTool } : {}),
-              ...(riskDecision
-                ? {
-                    risk: riskDecision.risk,
-                    ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
-                  }
-                : {}),
-              ...(autoReview ? { autoReview } : {}),
-            },
-            ctx.signal,
-          )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         } finally {
           this.agyWait?.onCardEnd(ctx.params.sessionId)
           this.ompWait?.onCardEnd(ctx.params.sessionId)
@@ -3836,6 +3794,8 @@ export class AcpConnection implements AgentConnection {
       harnessOf(this.hooks.agentId) === 'deveco' &&
       devecoSignedOut(response.configOptions)
     ) {
+      // yuyu: its process serves this session alone, so it must not stay behind.
+      if (this.canCloseSession) await this.closeSession(response.sessionId).catch(() => {})
       throw new AgentRequestError('auth_required', t('deveco.auth.required'), AUTH_REQUIRED)
     }
     this.readPlan(response._meta)

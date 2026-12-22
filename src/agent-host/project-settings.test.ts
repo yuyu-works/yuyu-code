@@ -86,9 +86,11 @@ describe('the settings a folder declares for one harness', () => {
     const nested = path.join(repo, 'sub')
     await mkdir(nested)
     const settings = await folderSettings('deveco', nested, platform, dir)
-    expect(settings?.items).toEqual([{ kind: 'setting', target: 'mcp.db' }])
+    expect(settings?.items).toEqual([{ kind: 'command', target: 'mcp db: node db.js' }])
     expect(JSON.stringify(settings)).not.toContain('first-secret')
-    expect(await folderServers(repo, platform)).toEqual([])
+    // The servers of the session's own folder are asked about one by one instead.
+    expect((await folderServers(repo, platform)).map(({ name }) => name)).toEqual(['db'])
+    expect(await folderServers(nested, platform)).toEqual([])
     const declared = {
       servers: [],
       settings,

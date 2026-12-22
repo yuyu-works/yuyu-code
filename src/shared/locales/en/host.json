@@ -1097,8 +1097,6 @@
   "deveco": {
     "noModel": "DevEco Code has no available model. Run `deveco auth login` in your terminal or configure a model in DevEco Code, then retry.",
     "auth": {
-      "login": "Sign in with DevEco Code",
-      "description": "Run `deveco auth login` in your terminal. DevEco Code handles your account and credentials.",
       "huawei": "Sign in with a HUAWEI ID",
       "huaweiDescription": "Runs `deveco auth login` in a terminal, which shows its own agreement at the first sign-in",
       "required": "DevEco Code has no model to run. Sign in with a HUAWEI ID, or add a provider to its settings."

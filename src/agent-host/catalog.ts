@@ -470,14 +470,9 @@ export function buildCatalog(
     ZCODE,
     KIRO,
     TRAE,
-<<<<<<< HEAD
     supportsDoubao(platform, arch)
       ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli', needsInstallScript: true } }
       : DOUBAO,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-    DEVECO,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog

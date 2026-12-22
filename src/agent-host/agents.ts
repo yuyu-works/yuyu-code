@@ -305,12 +305,8 @@ import {
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
   pnpmNativeShimSidecars,
-<<<<<<< HEAD
   pnpmWait,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   printedFailure,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
@@ -5495,43 +5491,15 @@ export class AgentManager {
             onOutput,
           })
           const name = path.basename(program).replace(/\.(?:cmd|exe)$/i, '')
-          return programFailure(name, result, timeoutMs)
+          return (
+            programFailure(name, result, timeoutMs) ??
+            printedFailure(plan, result.output.toString())
+          )
         }
         diagnostics.event(h.def.id, 'update', plan.command)
-<<<<<<< HEAD
         if (plan.first) await attempt(plan.first)
         const failure = await attempt(run)
         if (failure && signal.aborted) throw new Error(failure)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        const result = await (this.deps.runProgram ?? runProgram)({
-          program: run.program,
-          args: run.args,
-          cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
-          platform,
-          timeoutMs,
-          signal,
-          onOutput,
-        })
-        const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
-        const failure = programFailure(name, result, timeoutMs)
-        if (failure) throw new Error(failure)
-=======
-        const result = await (this.deps.runProgram ?? runProgram)({
-          program: run.program,
-          args: run.args,
-          cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
-          platform,
-          timeoutMs,
-          signal,
-          onOutput,
-        })
-        const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
-        const failure =
-          programFailure(name, result, timeoutMs) ?? printedFailure(plan, result.output.toString())
-        if (failure) throw new Error(failure)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         await this.refreshHarnesses([h], true)
         const broken = this.brokenProgram(h)
         // yuyu: pnpm takes an older version when it finds this one too new as well.
@@ -13212,31 +13180,8 @@ export class AgentManager {
     slot.signInId = client.signInId
     slot.signInCallback = undefined
     const isAntigravity = slot.def.id === 'antigravity'
-<<<<<<< HEAD
     let runtime: AgentRuntime
     let previousAgy: Pick<Slot, 'agyEmail' | 'agyClearedIdentityKey'> | undefined
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const prevAgyEmail = slot.agyEmail
-    const prevClearedKey = slot.agyClearedIdentityKey
-    if (isAntigravity) {
-      slot.agyStateEpoch++
-      if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
-        slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
-      }
-      slot.agyEmail = null
-    }
-=======
-    const prevAgyEmail = slot.agyEmail
-    const prevClearedKey = slot.agyClearedIdentityKey
-    if (isAntigravity) {
-      void this.cancelAntigravityUsage(slot)
-      slot.agyStateEpoch++
-      if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
-        slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
-      }
-      slot.agyEmail = null
-    }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     try {
       runtime = await this.ensureReady(agentId)
       abort.signal.throwIfAborted()
@@ -13255,6 +13200,7 @@ export class AgentManager {
         throw invalidParams(t('agent.signInInTerminal', { method: method.name }))
       }
       if (isAntigravity) {
+        void this.cancelAntigravityUsage(slot)
         previousAgy = { agyEmail: slot.agyEmail, agyClearedIdentityKey: slot.agyClearedIdentityKey }
         slot.agyStateEpoch++
         if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
