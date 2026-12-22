@@ -12,7 +12,6 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { PortRequestError } from '@shared/port-rpc'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {

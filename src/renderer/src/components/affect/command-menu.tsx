@@ -795,7 +795,7 @@ const css = /* css */ `
 }
 .ui-cmc *, .ui-cmc *::before, .ui-cmc *::after { box-sizing: border-box; }
 /* Kettu: the element resets sit in the base layer, under Tailwind's utilities, since the empty state
-   and the alerts hold buttons of Kettu's own. */
+   and the alerts hold buttons of our own. */
 @layer base {
 :where(.ui-cmc) button { margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 :where(.ui-cmc) svg { display: block; flex: none; }

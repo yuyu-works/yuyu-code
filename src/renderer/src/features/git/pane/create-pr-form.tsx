@@ -36,7 +36,6 @@ import { cn } from '@renderer/lib/utils'
 import {
   clearPullRequestForm,
   createPullRequest,
-  EMPTY_PULL_REQUEST_FORM,
   gitFailureText,
   pullRequestDraftBranch,
   runGitOperation,

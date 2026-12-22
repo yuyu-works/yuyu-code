@@ -1310,10 +1310,7 @@ function ProjectsPage({
   return (
     <>
       <PendingGrantAsks bot={bot} page="projects" />
-      <Section
-        label={t('manage.granted')}
-        count={places.length || undefined}
-      >
+      <Section label={t('manage.granted')} count={places.length || undefined}>
         {places.length === 0 && (
           <div className="k-row">
             <EmptyRow

@@ -169,9 +169,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
               ? {
                   id: 'company-cancel-sign-in',
                   label: ty('teamInstances.account.cancelSignIn'),
-                  icon: (
-                    <RingSpinner aria-hidden className="size-3.5 border-t-(--control-on)" />
-                  ),
+                  icon: <RingSpinner aria-hidden className="size-3.5 border-t-(--control-on)" />,
                   button: 'soft',
                   onSelect: then(() => void cancelInstanceSignIn(activeCompany.id)),
                 }
@@ -212,7 +210,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   if (signedIn) {
     leave.push({
       id: 'sign-out',
-      label: t(isHosted ? 'account.signOutHosted' : 'account.signOut'),
+      label: t('account.signOut'),
       icon: <MenuIcon icon={Logout01Icon} />,
       onSelect: then(() => void signOut()),
     })

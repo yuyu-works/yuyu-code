@@ -33,6 +33,7 @@ function Profile({ offlineHost }: { offlineHost: string | null }) {
   return (
     <BotProfileColumn
       bot={bot}
+      scene={null}
       hostName="This Mac"
       offlineHost={offlineHost}
       floating={false}

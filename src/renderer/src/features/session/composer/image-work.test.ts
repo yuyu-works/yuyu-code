@@ -86,7 +86,7 @@ vi.mock('@renderer/lib/host', () => ({
 
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
 import { attachImages, attachmentsBlock, removeAttachment } from './attachments'
-import { _imageWorkForTests, prepareImage } from './image-work'
+import { _imageWorkForTests, prepareImage, PrepareImageError } from './image-work'
 
 function makePreparedImage(overrides: Partial<PreparedImage> = {}): PreparedImage {
   return {
@@ -199,8 +199,8 @@ describe('image-work worker error handling and recovery', () => {
     for (const outcome of results) {
       expect(outcome.status).toBe('rejected')
       if (outcome.status === 'rejected') {
-        expect(outcome.reason).toBeInstanceOf(Error)
-        expect(outcome.reason.message).toBe('composer:attachments.cannotRead')
+        expect(outcome.reason).toBeInstanceOf(PrepareImageError)
+        expect(outcome.reason.code).toBe('cannotRead')
         expect(outcome.reason.cause).toBe(cause)
       }
     }
@@ -240,8 +240,8 @@ describe('image-work worker error handling and recovery', () => {
     expect(_imageWorkForTests.hasWorker()).toBe(false)
     expect(_imageWorkForTests.pendingCount()).toBe(0)
 
-    await expect(job1).rejects.toThrow('composer:attachments.cannotRead')
-    await expect(job2).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(job1).rejects.toMatchObject({ code: 'cannotRead' })
+    await expect(job2).rejects.toMatchObject({ code: 'cannotRead' })
 
     const recovered = prepareImage(makeBlob('after-messageerror.png'))
     expect(mockState.workers).toHaveLength(2)
@@ -265,7 +265,7 @@ describe('image-work worker error handling and recovery', () => {
     expect(deadWorker.terminated).toBe(1)
     expect(_imageWorkForTests.hasWorker()).toBe(false)
     expect(_imageWorkForTests.pendingCount()).toBe(0)
-    await expect(job).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(job).rejects.toMatchObject({ code: 'cannotRead' })
 
     const recovered = prepareImage(makeBlob('2.png'))
     expect(mockState.workers).toHaveLength(2)
@@ -284,7 +284,7 @@ describe('image-work worker error handling and recovery', () => {
     expect(mockState.workers).toHaveLength(0)
     expect(_imageWorkForTests.hasWorker()).toBe(false)
     expect(_imageWorkForTests.pendingCount()).toBe(0)
-    await expect(failed).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(failed).rejects.toMatchObject({ code: 'cannotRead' })
 
     mockState.setConstructError(null)
     const recovered = prepareImage(makeBlob('ok.png'))
@@ -306,7 +306,7 @@ describe('image-work worker error handling and recovery', () => {
     }
 
     const unclonable = prepareImage(makeBlob('unclonable.png'))
-    await expect(unclonable).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(unclonable).rejects.toMatchObject({ code: 'cannotRead' })
     expect(worker.terminated).toBe(0)
     expect(_imageWorkForTests.hasWorker()).toBe(true)
     expect(_imageWorkForTests.pendingCount()).toBe(1)
@@ -326,8 +326,8 @@ describe('image-work worker error handling and recovery', () => {
     expect(worker.terminated).toBe(1)
     expect(_imageWorkForTests.hasWorker()).toBe(false)
     expect(_imageWorkForTests.pendingCount()).toBe(0)
-    await expect(inFlight).rejects.toThrow('composer:attachments.cannotRead')
-    await expect(failingSend).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(inFlight).rejects.toMatchObject({ code: 'cannotRead' })
+    await expect(failingSend).rejects.toMatchObject({ code: 'cannotRead' })
 
     // 3. Subsequent call creates a fresh worker and succeeds.
     const next = prepareImage(makeBlob('next.png'))
@@ -350,8 +350,8 @@ describe('image-work worker error handling and recovery', () => {
     expect(worker.terminated).toBe(1)
     expect(_imageWorkForTests.hasWorker()).toBe(false)
     expect(_imageWorkForTests.pendingCount()).toBe(0)
-    await expect(first).rejects.toThrow('composer:attachments.cannotRead')
-    await expect(second).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(first).rejects.toMatchObject({ code: 'cannotRead' })
+    await expect(second).rejects.toMatchObject({ code: 'cannotRead' })
   })
 
   it('fails and resets the worker when an invalid message payload arrives', async () => {
@@ -362,7 +362,7 @@ describe('image-work worker error handling and recovery', () => {
     expect(worker.terminated).toBe(1)
     expect(_imageWorkForTests.hasWorker()).toBe(false)
     expect(_imageWorkForTests.pendingCount()).toBe(0)
-    await expect(job).rejects.toThrow('composer:attachments.cannotRead')
+    await expect(job).rejects.toMatchObject({ code: 'cannotRead' })
   })
 
   it('transitions composer attachments out of adding on worker crash and unblocks subsequent images', async () => {
@@ -388,7 +388,7 @@ describe('image-work worker error handling and recovery', () => {
     const afterCrash = draftAttachments(draft)
     expect(afterCrash).toHaveLength(2)
     expect(afterCrash.every((item) => item.status === 'failed')).toBe(true)
-    expect(afterCrash.every((item) => item.error === 'composer:attachments.cannotRead')).toBe(true)
+    expect(afterCrash.every((item) => item.error?.code === 'cannotRead')).toBe(true)
     expect(attachmentsBlock(afterCrash, 'hello')).toEqual({
       message: 'composer:attachments.removeFailed',
       adding: false,

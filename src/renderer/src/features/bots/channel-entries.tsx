@@ -416,9 +416,7 @@ export function ChannelEntryRows({
                 value,
                 label: t(`manage.channelMax.${value}`),
               }))}
-              onChange={(next) =>
-                void setChannelLevel(bot, channel.channelKey, next).catch(warn)
-              }
+              onChange={(next) => void setChannelLevel(bot, channel.channelKey, next).catch(warn)}
             />
             <SettingSwitch
               label={t('manage.channelEnabled', { name })}
@@ -1404,9 +1402,7 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
                   value,
                   label: t(`manage.channelMax.${value}`),
                 }))}
-                onChange={(next) =>
-                  void setChannelLevel(bot, channel.channelKey, next).catch(warn)
-                }
+                onChange={(next) => void setChannelLevel(bot, channel.channelKey, next).catch(warn)}
               />
             </PlainRow>
           </Section>

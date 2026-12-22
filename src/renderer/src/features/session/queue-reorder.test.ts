@@ -326,7 +326,6 @@ describe('queue reorder menu items and keyboard shortcuts', () => {
       '没能调整顺序：请求超时',
     )
   })
-
 })
 
 describe('queue reorder optimistic updates and fake host RPC', () => {
