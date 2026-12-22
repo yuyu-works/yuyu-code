@@ -88,8 +88,6 @@ export struct InstanceGatePage {
         return c.gateChooseBody;
       case 'managed_server':
         return this.hasCompanyAddress() ? c.gateCompanyFilledIn : c.gateCompanyAddBody;
-      case 'managed_expired':
-        return c.gateExpiredBody;
       case 'managed_capability':
         return c.problemUpgradeCompanyManaged;
       case 'managed_version': {

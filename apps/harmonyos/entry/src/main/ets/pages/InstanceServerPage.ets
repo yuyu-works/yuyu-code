@@ -309,7 +309,7 @@ export struct InstanceServerPage {
         if (this.instanceState.managedLocked) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'lock', iconSize: 16, tint: this.palette().control });
-            Text(this.copy().serverManagedLockBanner)
+            Text(this.copy().errorManagedLock)
               .fontSize(this.ts(13))
               .lineHeight(this.ts(18.5))
               .fontColor(this.palette().ink)

@@ -26,7 +26,6 @@ export interface YuyuInstanceCopy {
   serverStatusSettingsPaused: string;
   serverEmptyCompanyTitle: string;
   serverEmptyCompanyBody: string;
-  serverManagedLockBanner: string;
   serverManagedOnlyHint: string;
   serverManagedAddHint: string;
   serverManagedAddComputerHint: string;
@@ -242,7 +241,6 @@ export interface YuyuInstanceCopy {
   gateUnreadableTitle: string;
   gateUnreadableBody: string;
   gateExpiredTitle: string;
-  gateExpiredBody: string;
   gateVersionBody: string;
 }
 
@@ -269,7 +267,6 @@ const ZH: YuyuInstanceCopy = {
   serverStatusSettingsPaused: '公司的安全设置要更新',
   serverEmptyCompanyTitle: '还没有添加公司服务器',
   serverEmptyCompanyBody: '拿到公司 IT 给的地址或二维码后，可以在这里添加。',
-  serverManagedLockBanner: '这是公司管理的设备，只能使用指定的公司服务器。',
   serverManagedOnlyHint: '公司管理的设备，只能用{server}',
   serverManagedAddHint: '这台设备只能用{server}',
   serverManagedAddComputerHint: '公司管理的设备不能添加电脑',
@@ -325,7 +322,7 @@ const ZH: YuyuInstanceCopy = {
   errorAlreadyAdded: '已经加过{server}了。',
   errorBadConfigText: '这段配置读不懂。把 IT 发来的整段原样粘贴过来。',
   errorOfficialAddress: '这是官方服务的地址，不用作为公司服务器添加。',
-  errorManagedLock: '这台设备只能用指定的公司服务器。',
+  errorManagedLock: '这台设备由公司管理，只能用公司的服务器。',
   errorLimitReached: '最多能加 31 台公司服务器。先移除一台不用的，再添加。',
   errorCameraPermission: '没有相机权限。可以粘贴 IT 发来的配置文字。',
   errorScanUnavailable: '这台设备用不了扫码，可以粘贴 IT 发来的配置文字。',
@@ -466,16 +463,15 @@ const ZH: YuyuInstanceCopy = {
   managedSharingOff: '公司关掉了公开分享。已经分享出去的，还能在这里取消。',
   managedCloudSyncOff: '公司关掉了云同步。',
 
-  gateChooseTitle: '读不到之前保存的公司服务器设置',
-  gateChooseBody: '为了安全，先暂停了公网连接。重新选一台服务器就能继续用。',
+  gateChooseTitle: '读不到保存的服务器',
+  gateChooseBody: '为了安全，选好服务器之前什么都不连。你自己的电脑和登录都还在。',
   gateChooseHint: '没看到你公司的服务器？重新添加就行，要再核对一次证书。',
   gateCompanyTitle: '连接公司服务器',
   gateCompanyFilledIn: '公司已经替你填好了。',
-  gateCompanyAddBody: '这台设备由公司管理，不能用官方服务。用公司 IT 给的地址添加服务器。',
+  gateCompanyAddBody: '这台设备由公司管理，只能用公司的服务器。用 IT 给的地址添加。',
   gateUnreadableTitle: '读不到这台设备的公司设置',
-  gateUnreadableBody: '为了安全，先不连任何服务器。找 IT 检查这台设备。',
+  gateUnreadableBody: '为了安全，现在什么都不连。找 IT 检查这台设备。',
   gateExpiredTitle: '这台设备的公司设置过期了',
-  gateExpiredBody: '为了安全，先不连任何服务器。找 IT 更新设置，再检查一次。',
   gateVersionBody: '公司要求 {minimum} 或更新的版本，这台设备是 {current}。',
 };
 
@@ -502,7 +498,6 @@ const EN: YuyuInstanceCopy = {
   serverStatusSettingsPaused: 'Company settings need an update',
   serverEmptyCompanyTitle: 'No company servers added yet',
   serverEmptyCompanyBody: 'Add one using the address or QR code from your company’s IT.',
-  serverManagedLockBanner: 'This device is managed by your company and can only use its designated server.',
   serverManagedOnlyHint: 'Managed by your company · {server} only',
   serverManagedAddHint: 'This device can only use {server}',
   serverManagedAddComputerHint: 'Your company doesn’t allow adding computers here',
@@ -558,7 +553,7 @@ const EN: YuyuInstanceCopy = {
   errorAlreadyAdded: 'You’ve already added {server}.',
   errorBadConfigText: 'Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.',
   errorOfficialAddress: 'That’s the official service address, so you don’t need to add it as a company server.',
-  errorManagedLock: 'This device can only use its designated company server.',
+  errorManagedLock: 'This device is managed by your company and can only use its company server.',
   errorLimitReached: 'You can add up to 31 company servers. Remove one you don’t use, then try again.',
   errorCameraPermission: 'No camera access. You can paste the setup text from IT instead.',
   errorScanUnavailable: 'Camera scan isn’t available on this device. Paste the setup text from IT instead.',
@@ -699,16 +694,15 @@ const EN: YuyuInstanceCopy = {
   managedSharingOff: 'Your company has turned off public sharing. You can still stop sharing what’s already out.',
   managedCloudSyncOff: 'Your company has turned off cloud sync.',
 
-  gateChooseTitle: 'Can’t load saved company server settings',
-  gateChooseBody: 'To stay safe, public internet access is paused until you choose a server again.',
+  gateChooseTitle: 'Can’t read your saved servers',
+  gateChooseBody: 'To stay safe, nothing is connected until you choose a server. Your own computers and sign-in are still saved.',
   gateChooseHint: 'Don’t see your company’s server? Add it again. You’ll check its certificate once more.',
   gateCompanyTitle: 'Connect to your company server',
   gateCompanyFilledIn: 'Your company filled this in for you.',
-  gateCompanyAddBody: 'Your company manages this device, so the official service isn’t available. Add the server using the address from IT.',
+  gateCompanyAddBody: 'This device is managed by your company and can only use its company server. Add it using the address from IT.',
   gateUnreadableTitle: 'Can’t read your company’s settings for this device',
-  gateUnreadableBody: 'To stay safe, nothing connects for now. Ask IT to check this device.',
+  gateUnreadableBody: 'To stay safe, nothing is connected for now. Ask IT to check this device.',
   gateExpiredTitle: 'Your company’s settings for this device have expired',
-  gateExpiredBody: 'To stay safe, nothing connects for now. Ask IT to renew them, then check again.',
   gateVersionBody: 'Your company needs version {minimum} or later. This device has {current}.',
 };
 
