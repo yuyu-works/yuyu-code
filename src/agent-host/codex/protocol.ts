@@ -695,9 +695,29 @@ export interface NetworkPolicyAmendment {
   action: 'allow' | 'deny'
 }
 
+export type FileSystemSpecialPath =
+  | { kind: 'root' | 'minimal' | 'tmpdir' | 'slash_tmp' }
+  | { kind: 'project_roots'; subpath: string | null }
+  | { kind: 'unknown'; path: string; subpath: string | null }
+
+export interface FileSystemEntry {
+  path:
+    | { type: 'path'; path: string }
+    | { type: 'glob_pattern'; pattern: string }
+    | { type: 'special'; value: FileSystemSpecialPath }
+  access: 'read' | 'write' | 'deny'
+}
+
 export interface AdditionalPermissions {
   network?: { enabled?: boolean | null } | null
-  fileSystem?: { read?: string[] | null; write?: string[] | null } | null
+  fileSystem?: {
+    /** Set only when every entry is a path to read or write; Codex plans to drop both. */
+    read?: string[] | null
+    write?: string[] | null
+    /** Since Codex 0.130: all of the access asked for. */
+    entries?: FileSystemEntry[]
+    globScanMaxDepth?: number
+  } | null
 }
 
 export interface CommandExecutionRequestApprovalParams {

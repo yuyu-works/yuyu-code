@@ -15,6 +15,7 @@ import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts'
 import { mediaBytesToDataUrl } from '../../../entry/src/main/ets/state/MediaProtocol.ts';
 import * as liveRequests from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
 import * as syncRequests from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
+import { yuyuInstanceCopy } from '../../../entry/src/main/ets/yuyu/YuyuInstanceText.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { controls, load, open } from './ets-page.mjs';
 import { mismatch, readClientRequests, readHostContract } from './host-contract.mjs';
@@ -137,6 +138,7 @@ test('a page offers a control only to a host that takes its request', async () =
   const pasteboard = { createData() {}, getSystemPasteboard: () => ({ setData: async () => {} }) };
   const parts = {
     ...kit, ...liveRequests, ...syncRequests, HostCallError, mediaBytesToDataUrl, yuyuUiCopy, pasteboard,
+    yuyuInstanceCopy, emptyInstanceSnapshot: () => ({ policy: { allowCloudSync: true } }),
     ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/TerminalDevicesStrings.ets'),
     askLinkConfirmation() {}, scaledFont: (size) => size,
   };

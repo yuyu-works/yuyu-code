@@ -1,10 +1,15 @@
 // Pure TypeScript / ArkTS barrel export for @yuyu/kit core modules.
 
 export * from './yuyu/YuyuBrand';
+export * from './yuyu/CertificateVerification';
+export * from './yuyu/InstanceModels';
+export * from './yuyu/InstanceProbe';
+export * from './yuyu/InstancePolicy';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
 export * from './yuyu/QueueReorder';
 export * from './yuyu/HostMessage';
+export * from './yuyu/AskedAccess';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';

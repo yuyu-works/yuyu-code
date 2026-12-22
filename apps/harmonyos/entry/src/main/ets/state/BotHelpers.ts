@@ -2,6 +2,7 @@
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
 import {
+  asksForAccess,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -21,6 +22,7 @@ import type {
   BotView,
   BotWorkRequestEntry,
   HostSummary,
+  PermissionOption,
   PermissionRequest,
   SessionSummary,
   SessionThread,
@@ -90,6 +92,14 @@ export interface PendingBotAsk {
   botDelivery?: BotDeliveryEntry;
 }
 
+/** What approves it beside its headline; a request for more access is approved in its session, which lists it. */
+function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
+  if (asksForAccess(perm)) return undefined;
+  return perm.options.find((o): boolean => o.kind === 'allow_once') ??
+    perm.options.find((o): boolean => o.tone === 'primary') ??
+    perm.options.find((o): boolean => o.tone !== 'danger');
+}
+
 export function extractPendingAsk(
   hostId: string,
   sessionId: string,
@@ -101,9 +111,7 @@ export function extractPendingAsk(
     const entry = thread.entries[i];
     if (entry.kind === 'permission' && entry.permission !== undefined && entry.permission.resolvedOptionId === undefined) {
       const perm: PermissionRequest = entry.permission;
-      const approve = perm.options.find((o): boolean => o.kind === 'allow_once') ??
-        perm.options.find((o): boolean => o.tone === 'primary') ??
-        perm.options.find((o): boolean => o.tone !== 'danger');
+      const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
       const detail = perm.command ?? perm.filePath ?? perm.summary;
@@ -185,9 +193,7 @@ export function extractPendingAsk(
       botWorkRequestWaits(entry.botWorkRequest)) {
       const wr = entry.botWorkRequest;
       const perm = wr.permission!;
-      const approve = perm.options.find((o): boolean => o.kind === 'allow_once') ??
-        perm.options.find((o): boolean => o.tone === 'primary') ??
-        perm.options.find((o): boolean => o.tone !== 'danger');
+      const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
       return {

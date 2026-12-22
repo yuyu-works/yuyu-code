@@ -2003,6 +2003,8 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
       remoteDesktopFeeds.values.forEach { $0.yield(.state(state)) }
+      // Trying again after the computer closed the connection: why it did may be settled by now.
+      if state == .connecting { closing = nil }
       if state == .connected {
         closing = nil
         nextTry = nil

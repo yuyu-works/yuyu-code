@@ -313,6 +313,7 @@ import type {
 } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
+  askedAccessOf,
   FROM_CHANNEL_QUOTE_CHARS,
   FROM_EVENT_LABEL_CHARS,
   FROM_HANDOFF_MAX_FILES,
@@ -9217,6 +9218,7 @@ export class BotManager {
             ...(tracked.snapshot.rawInput !== undefined
               ? { rawInput: tracked.snapshot.rawInput }
               : {}),
+            ...(tracked.snapshot.content ? { content: tracked.snapshot.content } : {}),
             permission: tracked.snapshot.permission,
             permissionResult: null,
             ...(options?.reason ? { reason: options.reason } : {}),
@@ -26069,6 +26071,7 @@ function remoteToolEntryToSnapshot(
     reason = 'above_grant'
     requiresUser = true
   }
+  const access = askedAccessOf(entry.content)
   return {
     workSessionId: request.sessionId!,
     botId: request.botId,
@@ -26084,6 +26087,7 @@ function remoteToolEntryToSnapshot(
     projectPath: request.projectPath,
     locations: entry.locations,
     ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
+    ...(access.length > 0 ? { content: access } : {}),
     permission: { ...permission, requestId },
     reason,
     requiresUser,

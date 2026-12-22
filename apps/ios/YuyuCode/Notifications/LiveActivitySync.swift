@@ -154,7 +154,7 @@ enum LiveActivityPicker {
                     fields["denyOnly"] = deny
                   }
                 }
-              } else if let perm = tool.permission, fitsInlineApproval(tool) {
+              } else if let perm = tool.permission, tool.fitsInlineApproval {
                 fields["requestId"] = .string(perm.requestId)
                 if requireFaceIDToAllow {
                   // Face ID approval lock hides Allow while keeping Deny available without unlocking.
@@ -417,20 +417,6 @@ enum LiveActivityPicker {
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
       urgentFingerprint: .object(urgent), isRunning: isRunning,
       payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey)
-  }
-
-  /// Aligns local inline-approval eligibility with desktop `allowOnceOption` so buttons never
-  /// appear locally and vanish when background APNs takes over.
-  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
-    switch tool.toolKind {
-    case .execute:
-      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
-    }
   }
 
   private static func actionKind(for kind: ToolEntry.Kind) -> String {

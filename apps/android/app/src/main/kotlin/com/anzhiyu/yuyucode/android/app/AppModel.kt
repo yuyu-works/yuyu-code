@@ -185,6 +185,7 @@ import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import java.io.File
 import java.util.Locale
 
@@ -3197,7 +3198,7 @@ class AppModel(val context: Context) {
                     ?: livePending?.allowOnce?.requestId
                     ?: firstPerm?.permission?.requestId
                     ?: cachedPending?.requestId
-                val allowOptId = if (isDestructive) {
+                val allowOptId = if (isDestructive || firstPerm?.tool?.asksForAccess == true) {
                     null
                 } else {
                     livePending?.allowOnce?.optionId

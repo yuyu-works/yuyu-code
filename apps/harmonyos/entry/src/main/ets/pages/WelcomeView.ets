@@ -12,6 +12,8 @@ import {
   AccountViewState,
   COMPACT_HEIGHT_MAX_VP,
   initialAccountState,
+  OFFICIAL_INSTANCE_ID,
+  TEAM_INSTANCES,
   yuyuSiteUrl,
 } from '@yuyu/kit';
 import type { AppStore, LanguagePreference } from '../state/AppStore';
@@ -23,6 +25,8 @@ import {
   openAccountDevices,
   signInAccount,
 } from '../state/AccountState';
+import { instanceStore } from '../state/InstanceStore';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   emptyNotificationSnapshot,
   NOTIFICATION_STATE_KEY,
@@ -83,6 +87,7 @@ export struct WelcomeView {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('applyInitialStep') initialStep: string = '';
+  onOpenAddCompanyServer: () => void = () => {};
 
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
@@ -299,13 +304,20 @@ export struct WelcomeView {
       accountSession.cancel();
       return;
     }
+    instanceStore.markServerChosen();
     void signInAccount(this.getUIContext().getHostContext(), this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
   }
 
   private handleChooseContinue(): void {
+    // Both ways in are the official service's, and a company server stays in use when its sign-in was put off.
+    if (instanceStore.activePolicy().isPrivateInstance) {
+      instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+    }
     if (this.chosenWay === 'account') {
+      instanceStore.markServerChosen();
       this.pushStep(this.account.status === 'signedIn' ? 'computers' : 'signIn');
     } else if (this.chosenWay === 'local') {
+      instanceStore.markServerChosen();
       if (this.account.status === 'signedIn') {
         void accountSession.signOut();
       }
@@ -834,6 +846,25 @@ export struct WelcomeView {
             ],
             false,
           );
+
+          // Company server link row below the two main cards (behind TEAM_INSTANCES default-off gate)
+          if (TEAM_INSTANCES) {
+            Row() {
+              Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle)
+                .fontSize(this.ts(13.5))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3)
+                .textAlign(TextAlign.Center);
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 44 })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityGroup(true)
+            .onClick((): void => {
+              this.onOpenAddCompanyServer();
+            });
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

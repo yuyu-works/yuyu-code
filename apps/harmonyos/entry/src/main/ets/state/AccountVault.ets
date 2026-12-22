@@ -7,9 +7,55 @@ import { AccountError, AccountVault, decodeBase64Url, encodeBase64Url, utf8Decod
 
 export class SecureAccountVault implements AccountVault {
   private path: string = '';
+  private scopeDir: string = '';
+  private keyAlias: string = 'kettu-account-key-v1';
+  private aad: string = 'kettu-account-v1';
 
-  initialize(filesDir: string): void {
-    this.path = `${filesDir}/account-v1.sealed`;
+  initialize(filesDir: string, scopeKey: string = 'official'): void {
+    const clean = scopeKey.trim();
+    if (clean.length === 0 || clean === 'official') {
+      this.scopeDir = '';
+      this.path = `${filesDir}/account-v1.sealed`;
+      this.keyAlias = 'kettu-account-key-v1';
+      this.aad = 'kettu-account-v1';
+      return;
+    }
+    const safe = clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+    this.scopeDir = `${filesDir}/instances/${safe}`;
+    this.path = `${this.scopeDir}/account-v1.sealed`;
+    this.keyAlias = `yuyu-inst-account-key-${safe}`;
+    this.aad = `yuyu-instance-account-v1:${safe}`;
+  }
+
+  static purgeScope(filesDir: string, scopeKey: string): void {
+    const clean = scopeKey.trim();
+    if (filesDir.length === 0 || clean.length === 0 || clean === 'official') {
+      return;
+    }
+    const safe = clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const sealedPath = `${filesDir}/instances/${safe}/account-v1.sealed`;
+    const tempPath = `${sealedPath}.tmp`;
+    try {
+      if (fileIo.accessSync(sealedPath)) {
+        fileIo.unlinkSync(sealedPath);
+      }
+    } catch {
+      // Best-effort cleanup of scoped vault file.
+    }
+    try {
+      if (fileIo.accessSync(tempPath)) {
+        fileIo.unlinkSync(tempPath);
+      }
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+    try {
+      const query: asset.AssetMap = new Map();
+      query.set(asset.Tag.ALIAS, utf8Encode(`yuyu-inst-account-key-${safe}`));
+      asset.removeSync(query);
+    } catch {
+      // Ignore NOT_FOUND or unavailable asset store during removal.
+    }
   }
 
   read(): string | null {
@@ -29,7 +75,7 @@ export class SecureAccountVault implements AccountVault {
       }
       const parameters: cryptoFramework.GcmParamsSpec = {
         algName: 'GcmParamsSpec', iv: { data: sealed.slice(0, 12) },
-        aad: { data: utf8Encode('kettu-account-v1') }, authTag: { data: sealed.slice(-16) },
+        aad: { data: utf8Encode(this.aad) }, authTag: { data: sealed.slice(-16) },
       };
       // @SuppressWarnings syscap
       const cipher = cryptoFramework.createCipher('AES256|GCM|NoPadding');
@@ -47,10 +93,13 @@ export class SecureAccountVault implements AccountVault {
       if (this.path.length === 0) {
         throw new AccountError('storage');
       }
+      if (this.scopeDir.length > 0) {
+        this.ensureScopeDir();
+      }
       const nonce = cryptoFramework.createRandom().generateRandomSync(12).data;
       const parameters: cryptoFramework.GcmParamsSpec = {
         algName: 'GcmParamsSpec', iv: { data: nonce },
-        aad: { data: utf8Encode('kettu-account-v1') }, authTag: { data: new Uint8Array(16) },
+        aad: { data: utf8Encode(this.aad) }, authTag: { data: new Uint8Array(16) },
       };
       // @SuppressWarnings syscap
       const cipher = cryptoFramework.createCipher('AES256|GCM|NoPadding');
@@ -82,9 +131,25 @@ export class SecureAccountVault implements AccountVault {
     }
   }
 
+  private ensureScopeDir(): void {
+    const segments: string[] = [];
+    let current = this.scopeDir;
+    while (current.length > 1 && !fileIo.accessSync(current)) {
+      segments.unshift(current);
+      const slash = current.lastIndexOf('/');
+      if (slash <= 0) {
+        break;
+      }
+      current = current.substring(0, slash);
+    }
+    for (let i = 0; i < segments.length; i++) {
+      fileIo.mkdirSync(segments[i]);
+    }
+  }
+
   private key(create: boolean): cryptoFramework.SymKey {
     const attributes: asset.AssetMap = new Map();
-    attributes.set(asset.Tag.ALIAS, utf8Encode('kettu-account-key-v1'));
+    attributes.set(asset.Tag.ALIAS, utf8Encode(this.keyAlias));
     attributes.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     let bytes: Uint8Array;
     try {

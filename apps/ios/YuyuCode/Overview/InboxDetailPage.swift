@@ -289,15 +289,19 @@ struct InboxDetailPage: View {
     }
     let prose = (lastMsg?.isEmpty == false ? lastMsg : nil) ?? tool.description
     let destructive = tool.effectivePermissionRisk == .destructive
-
-    if let prose, !prose.isEmpty {
-      reportText(prose, host: item.host)
-        .foregroundStyle(Palette.ink)
-        .lineSpacing(4)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
+    let words = Group {
+      if let prose, !prose.isEmpty {
+        reportText(prose, host: item.host)
+          .foregroundStyle(Palette.ink)
+          .lineSpacing(4)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 20)
+          .padding(.top, 14)
+      }
     }
+
+    // The answers stay in view below, so what they would allow comes before a long message.
+    if !tool.asksForAccess { words }
 
     Text("Wants to \(Text(tool.wantsWhat))")
       .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
@@ -332,6 +336,12 @@ struct InboxDetailPage: View {
       InboxFactsCard(rows: rows)
         .padding(.horizontal, 16)
     }
+
+    AskedAccessRows(tool: tool)
+      .padding(.horizontal, 16)
+      .padding(.top, 10)
+
+    if tool.asksForAccess { words }
 
     if destructive {
       HStack(spacing: 6) {

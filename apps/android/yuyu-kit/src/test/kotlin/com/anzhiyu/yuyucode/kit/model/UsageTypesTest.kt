@@ -545,4 +545,21 @@ class UsageTypesTest {
         assertEquals(5, status.scanning?.doneFiles)
         assertEquals(250L, status.logs.single().rows)
     }
+
+    @Test
+    fun planLimitExtraUsageIsNotReachedAndUntimedQuotaReachedIsRecognized() {
+        val now = 1_700_000_000_000.0
+        val extra = ModelJson.decodeFromString(
+            PlanLimit.serializer(),
+            """{"window":"seven_day","label":"Weekly","usedPercent":100,"resetsAt":${now + 3600000},"state":"reached","observedAt":$now,"extraUsage":true}""",
+        )
+        assertEquals(true, extra.extraUsage)
+        assertEquals(false, extra.isReached(now))
+
+        val untimed = ModelJson.decodeFromString(
+            PlanLimit.serializer(),
+            """{"window":"quota","label":"Usage","usedPercent":100,"resetsAt":null,"state":"reached","observedAt":$now}""",
+        )
+        assertEquals(true, untimed.isReached(now))
+    }
 }

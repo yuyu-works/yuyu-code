@@ -148,56 +148,16 @@
 
           Spacer(minLength: 0)
 
-          VStack(spacing: 8) {
-            RemoteDesktopVoicePanel(
-              controller: controller,
-              previewText: $desktopPreviewText,
-              isPreviewing: true,
-              onCancel: {},
-              onStopToPreview: {},
-              onRetryRecord: {},
-              onConfirmSend: {},
-              onFallbackToSystem: {}
-            )
-
-            // Matching Remote Desktop expanded toolbar row showing the new Voice button
-            HStack(spacing: 6) {
-              HStack(spacing: 5) {
-                Image(icon: .mic).font(Typography.icon(13.5, .medium))
-                Text("Voice", tableName: "Yuyu").font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-              }
-              .foregroundStyle(.white)
-              .padding(.horizontal, 11)
-              .frame(height: 32)
-              .background(Palette.switchOn.opacity(0.75), in: Capsule())
-              .overlay(Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.65))
-
-              HStack(spacing: 5) {
-                Image(icon: .keyboard).font(Typography.icon(13.5, .medium))
-                Text("Keyboard").font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-              }
-              .foregroundStyle(.white.opacity(0.92))
-              .padding(.horizontal, 11)
-              .frame(height: 32)
-              .background(Color.white.opacity(0.11), in: Capsule())
-
-              HStack(spacing: 5) {
-                Image(icon: .cursor).font(Typography.icon(13.5, .medium))
-                Text("Trackpad").font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-              }
-              .foregroundStyle(.white.opacity(0.92))
-              .padding(.horizontal, 11)
-              .frame(height: 32)
-              .background(Color.white.opacity(0.11), in: Capsule())
-
-              Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .yuyuGlass(
-              in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, tint: .black.opacity(0.65),
-              fallback: .darkOverlay)
-          }
+          RemoteDesktopVoicePanel(
+            controller: controller,
+            previewText: $desktopPreviewText,
+            isPreviewing: true,
+            onCancel: {},
+            onStopToPreview: {},
+            onRetryRecord: {},
+            onConfirmSend: {},
+            onFallbackToSystem: {}
+          )
           .environment(\.colorScheme, .dark)
           .padding(.horizontal, 12)
           .padding(.bottom, 10)

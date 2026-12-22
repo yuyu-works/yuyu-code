@@ -13,7 +13,7 @@
   enum HomeGallery {
     private static let modes: Set<String> = [
       "home", "home-one", "home-ready", "overview", "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive",
-      "inbox-done", "inbox-running", "inbox-pick", "inbox-handoff",
+      "inbox-done", "inbox-running", "inbox-pick", "inbox-handoff", "remote-desktop",
     ]
     static var isOn: Bool { page.map { modes.contains($0) } ?? false }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
@@ -81,6 +81,11 @@
             try? await Task.sleep(for: .milliseconds(100))
           }
           app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-handoff")))
+        }
+      case "remote-desktop":
+        Task { @MainActor in
+          try? await Task.sleep(for: .seconds(1))
+          app.remoteDesktop = RemoteDesktopTarget(hostId: "gallery-macbook")
         }
       default:
         break
