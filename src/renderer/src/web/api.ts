@@ -670,7 +670,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             removeOrSuspendMember: (params) => teams.removeOrSuspendMember(params),
             togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
               teams.togglePostRemovalExternalItem(teamId, memberAccountId, itemId),
-            revokeDevice: (teamId, deviceId) => teams.revokeDevice(teamId, deviceId),
+            revokeDevice: (teamId, deviceId, last) => teams.revokeDevice(teamId, deviceId, last),
             rotateScopeKeys: (teamId, projectId) => teams.rotateScopeKeys(teamId, projectId),
             recoverTeamWithCode: (params) => teams.recoverTeamWithCode(params),
             rotateTeamRecoveryCode: (params) => teams.rotateTeamRecoveryCode(params),
