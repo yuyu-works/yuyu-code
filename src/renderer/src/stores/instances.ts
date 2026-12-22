@@ -8,7 +8,8 @@ import {
   type InstancesSnapshot,
   type SavedInstanceRecord,
 } from '@shared/instances'
-import { dismissToast, showToast, type ToastId } from '@renderer/components/ui/toast'
+import type { ToastId } from '@renderer/components/affect/toaster'
+import { dismissToast, showToast } from '@renderer/components/ui/toast'
 import { teamText, type TeamTextKey } from '@renderer/features/team/team-i18n'
 
 interface InstancesStore {
