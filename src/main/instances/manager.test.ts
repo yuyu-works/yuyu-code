@@ -515,7 +515,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
             source: 'auto',
             autoUpdateSafeExtensions: true,
           },
-          cloud: { enabled: true },
+          cloud: { enabled: true, marketplaceCatalog: false },
         }),
         appState: {
           get: () => ({ dismissedBrowserExtensionUpdate: null }) as never,

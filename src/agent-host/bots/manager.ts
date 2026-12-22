@@ -6696,9 +6696,12 @@ export class BotManager {
         sourceSessionId = await this.ensureMainSession(originBotId, title, { autoTitle: false })
       }
       const originBot = fromBotId ? this.bots.get(fromBotId) : undefined
+      const starterRank = originBot ? null : this.safeStarterRank(sourceSessionId)
       const callerLevel: BotGrantLevel = originBot
         ? this.workspaceBaseLevel(originBot, sourceSessionId)
-        : callerLevelOfRank(this.safeStarterRank(sourceSessionId))
+        : starterRank !== null
+          ? grantLevelOfModeRank(starterRank)
+          : 'read'
       const chain =
         fromBotId && fromBotId !== targetBot.id ? [fromBotId, targetBot.id] : [targetBot.id]
 
