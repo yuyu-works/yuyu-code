@@ -119,6 +119,7 @@ import {
   type ReleaseNotesRequestOptions,
 } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import { parseCleanableCategories } from '@shared/storage-cleanup'
@@ -1402,7 +1403,7 @@ export function registerIpcHandlers({
         ? {
             filters: [
               {
-                name: 'Kettu Migration / Bot Export (.zip, .json, .md)',
+                name: `${PRODUCT_NAME} Migration / Bot Export (.zip, .json, .md)`,
                 extensions: ['zip', 'json', 'md'],
               },
             ],
