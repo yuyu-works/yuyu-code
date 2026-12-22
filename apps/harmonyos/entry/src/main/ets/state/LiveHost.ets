@@ -98,7 +98,12 @@ export class LiveHost {
   }
 
   static async loadPairedHosts(): Promise<PairedHost[]> {
-    const query = assetQuery();
+    return LiveHost.loadScopeHosts(activeHostScopeKey);
+  }
+
+  /** Loads non-secret paired host metadata for a specific scope without mutating active scope. */
+  static async loadScopeHosts(scopeKey: string): Promise<PairedHost[]> {
+    const query = assetQuery(undefined, scopeKey);
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
     let rows: asset.AssetMap[];
     try {

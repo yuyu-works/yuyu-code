@@ -1,10 +1,10 @@
 // End-to-end HarmonyOS multi-instance isolation & zero-official-egress verification tests:
 // 1) Per-instance SecureAccountVault isolation (distinct paths, AssetStore aliases, AES-GCM AAD, purge)
-// 2) AccountSession switching + C1 self-hosted OIDC contract (exact 6 params, no refresh token,
+// 2) AccountSession switching + self-hosted OIDC contract (exact 6 params, no refresh token,
 //    15-min cap, /api/v1/me instanceId verification, 426 floor, cross-instance callback rejection)
 // 3) Per-instance DeviceCache & AccountAvatarCache isolation
 // 4) Zero outbound HTTP requests to official/public domains in AppUpdateStore, SiteIconStore,
-//    RelayRegionStore, and AccountState under private company instances
+//    RelayRegionStore, AccountComputers, ExternalLinkGuard, and AccountState under private company instances
 // 5) YuyuInstanceText copy hygiene (zero @yuyu/kit imports, zero forbidden internal jargon)
 
 import test from 'node:test';
@@ -19,7 +19,17 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { AccountAvatarCache } from '../main/ets/state/AccountAvatarCache.ts';
-import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
+import {
+  formatInstanceTemplate,
+  formatOfflineServerBody,
+  formatRelativeConnectedAgo,
+  resolveCompanyAccountPageState,
+  resolveCompanyServerStatus,
+  resolveFingerprintGroupsPerRow,
+  resolveStep3SignInView,
+  shouldStackDockButtons,
+  yuyuInstanceCopy,
+} from '../main/ets/yuyu/YuyuInstanceText.ts';
 
 const COMPANY_A_ID = '550e8400-e29b-41d4-a716-446655440010';
 const COMPANY_B_ID = '550e8400-e29b-41d4-a716-446655440020';
@@ -168,7 +178,7 @@ test('SecureAccountVault isolates files, AssetStore keys, and AES-GCM AAD per se
   assert.equal(vaultB.read(), '{"accessToken":"company-b-secret"}');
 });
 
-test('AccountSession switches cleanly between Official and self-hosted C1 instances without cross-reading', async () => {
+test('AccountSession switches cleanly between Official and self-hosted instances without cross-reading', async () => {
   let nowMs = 1_750_000_000_000;
   const vaults = {
     official: { value: null, read() { return this.value; }, write(v) { this.value = v; } },
@@ -217,7 +227,7 @@ test('AccountSession switches cleanly between Official and self-hosted C1 instan
   const companyAService = new kit.AccountService(
     makeTransport('companyA', (req) => {
       if (req.path === '/api/oauth/token') {
-        // C1 self-hosted returns access_token only (no refresh_token), test capping > 900s to 15 min
+        // Self-hosted returns access_token only (no refresh_token), test capping > 900s to 15 min
         return { status: 200, body: JSON.stringify({ access_token: 'corp-a-token', expires_in: 3600 }) };
       }
       if (req.path === '/api/v1/me') {
@@ -264,7 +274,7 @@ test('AccountSession switches cleanly between Official and self-hosted C1 instan
   assert.equal(session.state.mode, 'self-hosted');
   assert.equal(session.state.instanceId, COMPANY_A_ID);
 
-  // Self-hosted C1 OIDC start URL MUST emit exact 6 query parameters (no client_info, no lang)
+  // Self-hosted OIDC start URL MUST emit exact 6 query parameters (no client_info, no lang)
   await session.signIn(clientInfo, async (u) => { openedUrl = u; });
   const startUrl = new URL(openedUrl);
   assert.equal(startUrl.origin, COMPANY_A_ORIGIN);
@@ -602,7 +612,7 @@ function parseRawHttpRequest(bytes) {
   return { method, rawPath, headers, body: text.slice(split + 4) };
 }
 
-test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC PKCE sign-in, /api/v1/me, revoke, and cert rotation block', async (t) => {
+test('End-to-end in-memory fake company server: real X.509 TLS verify, OIDC PKCE sign-in, /api/v1/me, revoke, and cert rotation block', async (t) => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-fake-c1-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -800,7 +810,7 @@ test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC P
   assert.equal(session.state.reading.account.name, 'Lin Wei');
   assert.equal(session.state.reading.instanceId, COMPANY_A_ID);
 
-  // Verify email-shaped display names from /api/v1/me are rejected (#118 invariant)
+  // Verify email-shaped display names from /api/v1/me are rejected
   const emailNameService = new kit.AccountService(
     {
       async request() {
@@ -825,7 +835,7 @@ test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC P
   const emailMe = await emailNameService.me('tok', 'zh-CN');
   assert.equal(emailMe.account.name, null);
 
-  // Verify #117 callback error codes (group_not_allowed, provider_failed) propagate cleanly
+  // Verify callback error codes (group_not_allowed, provider_failed) propagate cleanly
   const errVault = { value: null, read() { return this.value; }, write(v) { this.value = v; } };
   const errSession = new kit.AccountSession(service, errVault, cryptoHelper, () => {}, () => Date.now());
   errSession.initialize();
@@ -855,8 +865,564 @@ test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC P
   assert.equal(session.state.error, 'expired');
   assert.deepEqual(revokedTokens, ['c1-access-token-xyz']);
 
-  // Re-opening the same company vault after leaving MUST stay signedOut (never stale signedIn)
+  // Re-opening the same company vault after leaving MUST stay signedOut with expired status (never stale signedIn)
   const reopened = new kit.AccountSession(service, scopedVault, cryptoHelper, () => {}, () => Date.now());
   reopened.initialize();
   assert.equal(reopened.state.status, 'signedOut');
+  assert.equal(reopened.state.error, 'expired');
+});
+
+test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switchInstance and removeCompanyServer', async (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-revoke-e2e-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { VaultClass } = createSecureVaultClass();
+  const pinnedRequests = [];
+  const probeQueue = [];
+  let prefsMap = new Map();
+
+  const acctSrc = readFileSync(new URL('../main/ets/state/AccountState.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const acctBindings = {
+    AccountService: kit.AccountService,
+    AccountSession: kit.AccountSession,
+    AccountError: kit.AccountError,
+    ACCOUNT_ORIGIN: kit.ACCOUNT_ORIGIN,
+    yuyuSiteUrl: kit.yuyuSiteUrl,
+    yuyuShownName: kit.yuyuShownName,
+    YUYU_HOST: kit.YUYU_HOST,
+    YUYU_CONTACT_EMAIL: kit.YUYU_CONTACT_EMAIL,
+    SecureAccountVault: VaultClass,
+    DaemonRequests: class {},
+    DaemonRequestStore: class { initialize() {} },
+    getAppVersionName: () => '0.1.21',
+    deviceInfo: { marketName: 'Phone', osFullName: '6.1', abiList: 'arm64' },
+    i18n: { System: { getSystemLanguage: () => 'zh-Hans' } },
+    loadAppearancePrefs: () => ({ language: 'zh-CN' }),
+    AppStorage: { setOrCreate() {} },
+    currentCryptoPrimitives: () => ({ randomBytes, sha256: async (b) => createHash('sha256').update(b).digest() }),
+    encodeBase64Url: (b) => Buffer.from(b).toString('base64url'),
+    utf8Encode: (t) => Buffer.from(t),
+    hilog: { error() {} },
+    http: {
+      RequestMethod: { GET: 'GET', POST: 'POST', DELETE: 'DELETE' },
+      HttpDataType: { STRING: 'STRING' },
+      createHttp: () => ({
+        request: async () => ({ responseCode: 200, result: '{}' }),
+        destroy() {},
+      }),
+    },
+  };
+  const acctMod = new Function(
+    ...Object.keys(acctBindings),
+    stripTypeScriptTypes(acctSrc) +
+      '\nreturn { accountSession, initializeAccount, applyAccountInstanceBinding, leaveActiveSelfHostedAccount, isActiveAccountSelfHosted };',
+  )(...Object.values(acctBindings));
+
+  const instSrc = readFileSync(new URL('../main/ets/state/InstanceStore.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  let ownRelayGate = () => true;
+  const instBindings = {
+    ...kit,
+    TEAM_INSTANCES: true,
+    preferences: {
+      getPreferencesSync: () => ({
+        getSync: (k, def) => (prefsMap.has(k) ? prefsMap.get(k) : def),
+        putSync: (k, v) => { prefsMap.set(k, v); },
+        flush: async () => {},
+      }),
+    },
+    fileIo: { accessSync: fs.existsSync },
+    pinnedInstanceHttpRequest: async (origin, cert, method, path, headers, body) => {
+      pinnedRequests.push({ origin, fp: cert.fingerprintSha256, method, path, body });
+      if (path === '/api/oauth/token') {
+        return { status: 200, body: JSON.stringify({ access_token: `tok-${pinnedRequests.length}`, expires_in: 900 }), headers: {} };
+      }
+      if (path === '/api/v1/me') {
+        return {
+          status: 200,
+          body: JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-1', instanceAdmin: false, name: 'Lin' } }),
+          headers: {},
+        };
+      }
+      if (path === '/api/oauth/revoke') {
+        return { status: 204, body: '', headers: {} };
+      }
+      return { status: 404, body: '{}', headers: {} };
+    },
+    probeInstanceServer: async (origin) => {
+      if (probeQueue.length > 0) return probeQueue.shift()(origin);
+      return { ok: false, error: 'network', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
+    },
+    accountAvatarStore: { setUrlAllowed() {}, onInstanceSwitched() {} },
+    resetAccountComputersForInstanceSwitch: () => {},
+    setOfficialDiscoveryAllowed: () => {},
+    setOwnRelayAllowed: (fn) => { ownRelayGate = fn; },
+    applyAccountInstanceBinding: acctMod.applyAccountInstanceBinding,
+    leaveActiveSelfHostedAccount: acctMod.leaveActiveSelfHostedAccount,
+    SecureAccountVault: VaultClass,
+    appUpdateStore: { setUpdateCheckAllowed() {}, resetForInstanceSwitch() {} },
+    getAppVersionName: () => '0.1.21',
+    botAvatarImageStore: { clearMemory() {} },
+    purgeInstanceCache: () => {},
+    setDeviceCacheScope: () => {},
+    LiveHost: { purgeScopeHosts: async () => {} },
+    setHostStorageScope: () => {},
+    unmanagedPolicyResult: () => ({ kind: 'unmanaged', policy: null, reason: '' }),
+    validManagedPolicyResult: (policy) => ({ kind: 'valid', policy, reason: '' }),
+    ownRelayDiscoveryStore: { switchScope() {}, purgeScope: async () => {} },
+    relayRegions: { setOfficialRelayAllowed() {}, setOwnRelayAllowed() {}, accountChanged() {}, onInstanceSwitched() {} },
+    siteIcons: { setExternalFetchAllowed() {}, clear() {} },
+    AppStorage: { setOrCreate() {} },
+  };
+  const { InstanceStore } = new Function(
+    ...Object.keys(instBindings),
+    stripTypeScriptTypes(instSrc) + '\nreturn { InstanceStore };',
+  )(...Object.values(instBindings));
+
+  const store = new InstanceStore();
+  // Initialize InstanceStore BEFORE initializeAccount (mirroring EntryAbility order) — must NOT emit transient 'storage' error!
+  store.initialize({}, dir, null);
+  assert.notEqual(acctMod.accountSession.state.error, 'storage', 'init before initializeAccount must not emit transient storage error');
+  acctMod.initializeAccount(dir);
+
+  const certA = await kit.inspectCertificateDer(generateSelfSignedDer(dir, 'storeA', 'yuyu.shanque.example'));
+  const docA = kit.parseInstanceDiscovery(JSON.stringify({
+    schemaVersion: 1,
+    instanceId: COMPANY_A_ID,
+    mode: 'self-hosted',
+    name: 'Shanque Corp',
+    identityProviders: [{ type: 'oidc', issuer: 'https://sso.shanque.example', start: '/api/auth/oidc/start' }],
+    endpoints: { account: COMPANY_A_ORIGIN, token: '/api/oauth/token', revoke: '/api/oauth/revoke', me: '/api/v1/me' },
+    minimumClientVersion: '0.1.20',
+    modules: ['account'],
+    egress: 'internal',
+    recovery: 'company-optional',
+    policy: { policyVersion: 1, allowedRelayOrigins: ['https://relay.shanque.example'] },
+  }), COMPANY_A_ORIGIN);
+  assert.equal(docA.ok, true);
+
+  probeQueue.push(() => ({
+    ok: true, error: '', httpStatus: 200, certificate: certA, trustedBySystem: false, discovery: docA.document,
+  }));
+  const probed = await store.probeCompanyServer(COMPANY_A_ORIGIN);
+  assert.equal(probed.ok, true);
+  const confirmed = store.confirmAndSelectCompanyServer(probed, certA.fingerprintSha256);
+  assert.equal(confirmed.ok, true);
+  assert.equal(ownRelayGate('https://relay.shanque.example'), true);
+  assert.equal(ownRelayGate('https://other-relay.example'), false);
+
+  // Sign in to Company A
+  const signInCompanyA = async () => {
+    let startUrl = '';
+    await acctMod.accountSession.signIn(clientInfo, async (u) => { startUrl = u; });
+    const state = new URL(startUrl).searchParams.get('state');
+    assert.equal(await acctMod.accountSession.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${state}&code=ok-code`), true);
+    assert.equal(acctMod.accountSession.state.status, 'signedIn');
+  };
+
+  await signInCompanyA();
+  // 1. Switch to Official -> Company A MUST receive POST /api/oauth/revoke!
+  const sw = store.switchInstance(kit.OFFICIAL_INSTANCE_ID);
+  assert.equal(sw.ok, true);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const revokesAfterSwitch = pinnedRequests.filter((r) => r.origin === COMPANY_A_ORIGIN && r.path === '/api/oauth/revoke');
+  assert.equal(revokesAfterSwitch.length, 1, 'switchInstance MUST deliver POST /api/oauth/revoke to departing company server');
+
+  // Switching back to Company A shows expired state (never fake signedIn)
+  assert.equal(store.switchInstance(confirmed.record.id).ok, true);
+  assert.equal(acctMod.accountSession.state.status, 'signedOut');
+  assert.equal(acctMod.accountSession.state.error, 'expired');
+
+  // 2. Sign in again, then switch Company A -> Company B -> revoke goes ONLY to A (never B!)
+  const certB = await kit.inspectCertificateDer(generateSelfSignedDer(dir, 'storeB', 'yuyu.other.example'));
+  const docB = kit.parseInstanceDiscovery(JSON.stringify({
+    schemaVersion: 1,
+    instanceId: COMPANY_B_ID,
+    mode: 'self-hosted',
+    name: 'Other Corp',
+    identityProviders: [{ type: 'oidc', issuer: 'https://sso.other.example', start: '/api/auth/oidc/start' }],
+    endpoints: { account: COMPANY_B_ORIGIN, token: '/api/oauth/token', revoke: '/api/oauth/revoke', me: '/api/v1/me' },
+    minimumClientVersion: '0.1.20',
+    modules: ['account'],
+    egress: 'internal',
+    recovery: 'members-only',
+  }), COMPANY_B_ORIGIN);
+  assert.equal(docB.ok, true);
+  probeQueue.push(() => ({
+    ok: true, error: '', httpStatus: 200, certificate: certB, trustedBySystem: false, discovery: docB.document,
+  }));
+  const probedB = await store.probeCompanyServer(COMPANY_B_ORIGIN);
+  assert.equal(probedB.ok, true);
+  await signInCompanyA();
+  const confirmedB = store.confirmAndSelectCompanyServer(probedB, certB.fingerprintSha256);
+  assert.equal(confirmedB.ok, true);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(
+    pinnedRequests.filter((r) => r.origin === COMPANY_A_ORIGIN && r.path === '/api/oauth/revoke').length,
+    2,
+    'switching Company A -> Company B MUST send revoke to Company A',
+  );
+  assert.equal(
+    pinnedRequests.filter((r) => r.origin === COMPANY_B_ORIGIN && r.path === '/api/oauth/revoke').length,
+    0,
+    'switching Company A -> Company B MUST NEVER send A revoke to Company B',
+  );
+
+  // 3. Switch back to A, sign in, then removeCompanyServer -> Company A MUST receive POST /api/oauth/revoke!
+  assert.equal(store.switchInstance(confirmed.record.id).ok, true);
+  await signInCompanyA();
+  const removed = await store.removeCompanyServer(confirmed.record.id);
+  assert.equal(removed, true);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const revokesAfterRemove = pinnedRequests.filter((r) => r.origin === COMPANY_A_ORIGIN && r.path === '/api/oauth/revoke');
+  assert.equal(revokesAfterRemove.length, 3, 'removeCompanyServer MUST deliver POST /api/oauth/revoke to removed company server');
+
+  // 4. probeCompanyServer preserves origin_mismatch, timeout, server_error, invalid_config, and fresh-device managed lock
+  probeQueue.push(() => ({ ok: false, error: 'origin_mismatch', httpStatus: 200, certificate: certA, trustedBySystem: true, discovery: null }));
+  assert.equal((await store.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'origin_mismatch');
+  probeQueue.push(() => ({ ok: false, error: 'timeout', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null }));
+  assert.equal((await store.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'timeout');
+  probeQueue.push(() => ({ ok: false, error: 'server_error', httpStatus: 503, certificate: certA, trustedBySystem: true, discovery: null }));
+  assert.equal((await store.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'server_error');
+  assert.equal((await store.probeCompanyServer('{"url":"bad"}')).error, 'invalid_config');
+
+  // 5. Cold-start managed lock on fresh device + legacy official vault -> stays locked out of Official (zero public egress)
+  fs.writeFileSync(join(dir, 'account-v1.sealed'), 'legacy-official-vault');
+  const managedStore = new InstanceStore();
+  managedStore.initialize({}, dir, {
+    kind: 'valid',
+    policy: {
+      lockedToInstanceId: null,
+      lockedInstanceOrigin: COMPANY_A_ORIGIN,
+    },
+    reason: '',
+  });
+  assert.equal(managedStore.isManagedLocked(), true);
+  assert.equal(managedStore.activePolicy().allowOfficialAccount, false);
+  assert.equal(managedStore.activePolicy().allowOfficialRelay, false);
+  assert.equal(managedStore.activePolicy().allowPublicUpdateCheck, false);
+  assert.equal((await managedStore.probeCompanyServer(COMPANY_B_ORIGIN)).error, 'managed_locked');
+
+  // 6. Corrupted read-only managed config fails closed on cold start (zero public egress, blocks probe/switch)
+  const corruptedStore = new InstanceStore();
+  corruptedStore.initialize({}, dir, { kind: 'corrupted', policy: null, reason: 'invalid_managed_policy' });
+  assert.equal(corruptedStore.isManagedCorrupted(), true);
+  assert.equal(corruptedStore.activePolicy().policyBlocked, true);
+  assert.equal(corruptedStore.activePolicy().allowOfficialAccount, false);
+  assert.equal(corruptedStore.activePolicy().allowPublicUpdateCheck, false);
+  assert.equal((await corruptedStore.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'managed_locked');
+
+  // 7. Corrupted stored registry on cold start with legacy official vault -> enters recovery lock (zero public egress)
+  prefsMap = new Map([['registryJson', '{"version":1,"activeId":"inst_missing","instances":[]}'], ['serverChosen', true]]);
+  const recoveryStore = new InstanceStore();
+  recoveryStore.initialize({}, dir, null);
+  assert.equal(recoveryStore.isRegistryRecoveryPending(), true);
+  assert.equal(recoveryStore.activePolicy().policyBlocked, true);
+  assert.equal(recoveryStore.activePolicy().allowOfficialRelay, false);
+  assert.equal(recoveryStore.activePolicy().allowPublicUpdateCheck, false);
+  // Explicit user selection of Official clears recovery lock
+  assert.equal(recoveryStore.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(recoveryStore.isRegistryRecoveryPending(), false);
+  assert.equal(recoveryStore.activePolicy().allowPublicUpdateCheck, true);
+});
+
+test('Zero unguarded openLink calls remain in UI pages/components and AccountComputers enforces own_relay policy', async () => {
+  // 1. Static guard: every openLink call outside AccountState.ets & ExternalLinkGuard.ets must go through openGuardedExternalLink
+  const scanDir = (relDir) => {
+    const abs = new URL(relDir, import.meta.url);
+    const entries = fs.readdirSync(abs, { withFileTypes: true });
+    const violations = [];
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith('.ets')) continue;
+      const content = fs.readFileSync(new URL(e.name, abs), 'utf8');
+      if (/\.openLink\s*\(/.test(content)) {
+        violations.push(`${relDir}${e.name}`);
+      }
+    }
+    return violations;
+  };
+  assert.deepEqual(scanDir('../main/ets/components/'), [], 'components must use openGuardedExternalLink instead of raw openLink');
+  assert.deepEqual(scanDir('../main/ets/pages/'), [], 'pages must use openGuardedExternalLink instead of raw openLink');
+
+  // 2. Runtime guard: AccountComputers skips own_relay origins rejected by allowedRelayOrigins policy
+  const fetchedOrigins = [];
+  const compSrc = readFileSync(new URL('../main/ets/state/AccountComputers.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const compBindings = {
+    ...kit,
+    http: {
+      RequestMethod: { GET: 'GET' },
+      HttpDataType: { STRING: 'STRING' },
+      createHttp: () => ({
+        request: async (url) => {
+          fetchedOrigins.push(url);
+          return { responseCode: 200, result: JSON.stringify({ hosts: [] }) };
+        },
+        destroy() {},
+      }),
+    },
+    pinnedHttpGet: async (origin) => {
+      fetchedOrigins.push(origin);
+      return { status: 200, body: JSON.stringify({ hosts: [] }), headers: {} };
+    },
+    accountSession: { state: { status: 'signedOut', reading: null }, sessionGeneration: 1 },
+    ownRelayDiscoveryStore: {
+      listEntries: () => [
+        { id: 'r1', url: 'https://allowed-relay.corp.example', label: 'Allowed', name: 'Allowed', pin: '', pinned: false, keyTail: '1234', addedAt: 1 },
+        { id: 'r2', url: 'https://blocked-relay.corp.example', label: 'Blocked', name: 'Blocked', pin: '', pinned: false, keyTail: '5678', addedAt: 2 },
+      ],
+      getSummary: () => ({ configured: false, url: '', label: '', pin: '', pinned: false, keyTail: '' }),
+      loadAccessKeyFor: async () => 'own-key-secret',
+    },
+    relayRegions: { relayOn: false, discoveryEndpoints: () => [], officialPinOf: () => undefined },
+    AppStorage: { get: () => undefined, setOrCreate() {} },
+  };
+  const compMod = new Function(
+    ...Object.keys(compBindings),
+    stripTypeScriptTypes(compSrc) + '\nreturn { setOwnRelayAllowed, refreshOwnRelayComputers };',
+  )(...Object.values(compBindings));
+
+  compMod.setOwnRelayAllowed((origin) => origin === 'https://allowed-relay.corp.example');
+  await compMod.refreshOwnRelayComputers([]);
+  assert.deepEqual(fetchedOrigins, ['https://allowed-relay.corp.example/v1/hosts']);
+
+  // 3. Runtime guard: ExternalLinkGuard blocks public URLs (never calls openLink) and opens blocked-link sheet
+  const openedLinks = [];
+  const blockedSheetUrls = [];
+  const guardSrc = readFileSync(new URL('../main/ets/state/ExternalLinkGuard.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const companyPolicy = kit.evaluateInstancePolicy(
+    kit.buildCompanyInstanceRecord(
+      kit.parseInstanceDiscovery(JSON.stringify({
+        schemaVersion: 1,
+        instanceId: COMPANY_A_ID,
+        mode: 'self-hosted',
+        name: 'Shanque Corp',
+        identityProviders: [{ type: 'oidc', issuer: 'https://sso.shanque.example', start: '/api/auth/oidc/start' }],
+        endpoints: { account: COMPANY_A_ORIGIN, token: '/api/oauth/token', revoke: '/api/oauth/revoke', me: '/api/v1/me' },
+        minimumClientVersion: '0.1.20',
+        modules: ['account'],
+        egress: 'internal',
+        recovery: 'company-optional',
+      }), COMPANY_A_ORIGIN).document,
+      {
+        fingerprintSha256: 'a'.repeat(64),
+        spkiPin: 'B'.repeat(43),
+        issuer: 'Shanque CA',
+        subject: 'yuyu.shanque.example',
+        sans: ['yuyu.shanque.example'],
+        notBeforeMs: 1_700_000_000_000,
+        notAfterMs: 1_900_000_000_000,
+        trustMode: 'pinned',
+        trustedAtMs: 1_750_000_000_000,
+        verifiedOutOfBand: true,
+      },
+      1_750_000_000_000,
+    ),
+    '0.1.21',
+    1_750_000_000_000,
+  );
+  const guardMod = new Function(
+    'pasteboard', 'i18n', 'askBlockedPublicLink', 'showAppToast', 'loadAppearancePrefs', 'instanceStore', 'yuyuInstanceCopy',
+    stripTypeScriptTypes(guardSrc) + '\nreturn { openGuardedExternalLink };',
+  )(
+    { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}), MIMETYPE_TEXT_PLAIN: 'text/plain' },
+    { System: { getSystemLanguage: () => 'zh-CN' } },
+    (url) => { blockedSheetUrls.push(url); return true; },
+    () => {},
+    () => ({ language: 'zh-CN' }),
+    {
+      isUrlAllowed: (url, ctx) => kit.isOutboundUrlAllowed(url, ctx, companyPolicy).allowed,
+      activePolicy: () => companyPolicy,
+    },
+    yuyuInstanceCopy,
+  );
+  const fakeCtx = { openLink: async (u) => { openedLinks.push(u); } };
+  assert.equal(guardMod.openGuardedExternalLink(fakeCtx, 'https://code.anzhiyu.com/docs/relay/', 'zh-CN'), false);
+  assert.equal(guardMod.openGuardedExternalLink(fakeCtx, 'https://github.com/yuyu-works/yuyu-code', 'en'), false);
+  assert.equal(guardMod.openGuardedExternalLink(fakeCtx, `${COMPANY_A_ORIGIN}/help`, 'zh-CN'), true);
+  assert.equal(guardMod.openGuardedExternalLink(fakeCtx, 'https://sso.shanque.example/reset', 'zh-CN'), true);
+  assert.deepEqual(blockedSheetUrls, ['https://code.anzhiyu.com/docs/relay/', 'https://github.com/yuyu-works/yuyu-code']);
+  assert.deepEqual(openedLinks, [`${COMPANY_A_ORIGIN}/help`, 'https://sso.shanque.example/reset']);
+});
+
+test('sanitizeSelfHostedDisplayName checks @ before 100-char truncation', async () => {
+  const longEmail = `${'a'.repeat(105)}@corp.example`;
+  const svc = new kit.AccountService(
+    {
+      async request() {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            instanceId: COMPANY_A_ID,
+            account: { id: 'emp-long', instanceAdmin: false, name: longEmail },
+          }),
+        };
+      },
+    },
+    () => Date.now(),
+    {
+      mode: 'self-hosted',
+      instanceId: COMPANY_A_ID,
+      origin: COMPANY_A_ORIGIN,
+      oidcStartPath: '/api/auth/oidc/start',
+      tokenPath: '/api/oauth/token',
+      revokePath: '/api/oauth/revoke',
+      mePath: '/api/v1/me',
+      minimumClientVersion: '0.1.20',
+    },
+  );
+  const reading = await svc.me('tok', 'zh-CN');
+  assert.equal(reading.account.name, null, 'email longer than 100 chars must be rejected, not truncated to 100 a-chars');
+});
+
+test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerprint/dock helpers cover all review states', () => {
+  // Blocker 3: live status resolution for ComputerPickerSheet & InstanceServerPage
+  const signedInStatus = resolveCompanyServerStatus({
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    deviceOffline: false, isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+  }, 'zh-CN');
+  assert.equal(signedInStatus.text, yuyuInstanceCopy('zh-CN').serverStatusNoTeams);
+  assert.equal(signedInStatus.isAlert, false);
+
+  const expiredStatus = resolveCompanyServerStatus({
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    deviceOffline: false, isActive: true, accountStatus: 'signedOut', accountError: 'expired', hostDisplay: 'yuyu.shanque.example',
+  }, 'en');
+  assert.equal(expiredStatus.text, yuyuInstanceCopy('en').serverStatusSignInExpired);
+  assert.equal(expiredStatus.isAlert, true);
+
+  const disabledStatus = resolveCompanyServerStatus({
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    deviceOffline: false, isActive: true, accountStatus: 'signedOut', accountError: 'account_disabled', hostDisplay: 'yuyu.shanque.example',
+  }, 'en');
+  assert.equal(disabledStatus.text, yuyuInstanceCopy('en').serverStatusAccountDisabled);
+  assert.equal(disabledStatus.isAlert, true);
+
+  const offlineStatus = resolveCompanyServerStatus({
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+  }, 'zh-CN');
+  assert.equal(offlineStatus.text, yuyuInstanceCopy('zh-CN').serverStatusOffline);
+  assert.equal(offlineStatus.isAlert, true);
+
+  const now = 1_800_000_000_000;
+  const offlineWithAgoZh = resolveCompanyServerStatus({
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+    lastConnectedAtMs: now - 2 * 60 * 60 * 1000, nowMs: now,
+  }, 'zh-CN');
+  assert.equal(offlineWithAgoZh.text, '连不上 · 2 小时前');
+  const offlineWithAgoEn = resolveCompanyServerStatus({
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+    lastConnectedAtMs: now - 2 * 60 * 60 * 1000, nowMs: now,
+  }, 'en');
+  assert.equal(offlineWithAgoEn.text, 'Can’t connect · 2 hr ago');
+
+  // Relative offline body & CJK-ASCII spacing helper
+  assert.equal(formatRelativeConnectedAgo(now - 10_000, now, 'zh-CN'), '刚刚');
+  assert.equal(formatRelativeConnectedAgo(now - 5 * 60_000, now, 'en'), '5 min ago');
+  assert.match(formatOfflineServerBody(now - 2 * 60 * 60 * 1000, now, 'zh-CN'), /^上次连上是 2 小时前。.*不会改走公网/);
+  assert.match(formatOfflineServerBody(now - 2 * 60 * 60 * 1000, now, 'en'), /^Last connected 2 hr ago\. .*public internet/);
+  assert.equal(formatInstanceTemplate('{server}的证书过期了', 'server', '山雀内网'), '山雀内网的证书过期了');
+  assert.equal(formatInstanceTemplate('{server}的证书过期了', 'server', 'yuyu.shanque.example'), 'yuyu.shanque.example 的证书过期了');
+  assert.equal(formatInstanceTemplate('连不上{server}', 'server', 'yuyu.shanque.example'), '连不上 yuyu.shanque.example');
+  assert.equal(formatInstanceTemplate('你在{server}的账号停用了', 'server', 'Shanque'), '你在 Shanque 的账号停用了');
+
+  // AccountPage hides Sign Out button and renders clear status when not signed in
+  const acctSignedOut = resolveCompanyAccountPageState({
+    serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    accountStatus: 'signedOut', accountError: '', hasProfile: false,
+    minimumVersion: '0.1.20', currentVersion: '0.1.21',
+  }, 'zh-CN');
+  assert.equal(acctSignedOut.showSignOutButton, false);
+  assert.equal(acctSignedOut.primaryActionKind, 'signIn');
+
+  const acctDisabled = resolveCompanyAccountPageState({
+    serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    accountStatus: 'signedOut', accountError: 'account_disabled', hasProfile: false,
+    minimumVersion: '0.1.20', currentVersion: '0.1.21',
+  }, 'zh-CN');
+  assert.equal(acctDisabled.showSignOutButton, false);
+  assert.equal(acctDisabled.primaryActionKind, 'none');
+  assert.equal(acctDisabled.tone, 'danger');
+
+  const acctSignedIn = resolveCompanyAccountPageState({
+    serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
+    accountStatus: 'signedIn', accountError: '', hasProfile: true,
+    minimumVersion: '0.1.20', currentVersion: '0.1.21',
+  }, 'zh-CN');
+  assert.equal(acctSignedIn.showSignOutButton, true);
+
+  // Blocker 7: Step 3 maps access_denied (signedOut + empty error after sign-in launched) to neutral cancelled state, NEVER green success
+  const cancelledStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: '', signInTimedOut: false, signInAttempted: true,
+    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
+  }, 'zh-CN');
+  assert.equal(cancelledStep3.iconKind, 'neutral');
+  assert.equal(cancelledStep3.title, yuyuInstanceCopy('zh-CN').signInCancelledTitle);
+  assert.equal(cancelledStep3.secondaryAction, 'backToVerify');
+
+  const disabledStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: 'account_disabled', signInTimedOut: false, signInAttempted: true,
+    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
+  }, 'zh-CN');
+  assert.equal(disabledStep3.primaryAction, 'backToMyComputer');
+  assert.equal(disabledStep3.iconKind, 'danger');
+
+  const disabledManagedStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: 'account_disabled', signInTimedOut: false, signInAttempted: true,
+    managedLocked: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
+  }, 'zh-CN');
+  assert.equal(disabledManagedStep3.primaryAction, 'done');
+
+  const providerErrStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: 'provider_failed', signInTimedOut: false, signInAttempted: true,
+    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
+  }, 'zh-CN');
+  assert.equal(providerErrStep3.title, yuyuInstanceCopy('zh-CN').signInFailedTitle);
+
+  const timeoutStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: '', signInTimedOut: true, signInAttempted: true,
+    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
+  }, 'zh-CN');
+  assert.equal(timeoutStep3.title, yuyuInstanceCopy('zh-CN').signInTimedOutTitle);
+  assert.equal(timeoutStep3.iconKind, 'warning');
+
+  const browserErrStep3 = resolveStep3SignInView({
+    accountStatus: 'signedOut', accountError: 'browser', signInTimedOut: false, signInAttempted: true,
+    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: true, fallbackErrorMessage: '',
+  }, 'en');
+  assert.equal(browserErrStep3.showCopyUrlButton, true);
+
+  // Suggestion 1: 600-750 vp foldable stays 4 groups/row; 320 vp stacks dock buttons
+  assert.equal(resolveFingerprintGroupsPerRow(320, 2), 4);
+  assert.equal(resolveFingerprintGroupsPerRow(390, 2), 4);
+  assert.equal(resolveFingerprintGroupsPerRow(540, 2), 8);
+  assert.equal(resolveFingerprintGroupsPerRow(600, 2), 4);
+  assert.equal(resolveFingerprintGroupsPerRow(750, 2), 4);
+  assert.equal(resolveFingerprintGroupsPerRow(820, 2), 8);
+  assert.equal(resolveFingerprintGroupsPerRow(900, 3), 4);
+  assert.equal(shouldStackDockButtons(320, 2), true);
+  assert.equal(shouldStackDockButtons(360, 2), true);
+  assert.equal(shouldStackDockButtons(390, 2), false);
+  assert.equal(shouldStackDockButtons(390, 4), true);
 });

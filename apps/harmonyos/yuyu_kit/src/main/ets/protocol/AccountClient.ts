@@ -157,7 +157,7 @@ interface SelfHostedMeAccount {
   name?: string | null;
 }
 
-function sanitizeSelfHostedDisplayName(raw: string | null | undefined): string | null {
+export function sanitizeSelfHostedDisplayName(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') {
     return null;
   }
@@ -171,15 +171,13 @@ function sanitizeSelfHostedDisplayName(raw: string | null | undefined): string |
       continue;
     }
     out += raw.charAt(i);
-    if (out.length >= 100) {
-      break;
-    }
   }
   const trimmed = out.trim();
+  // Check for email-shaped '@' BEFORE truncating to 100 chars.
   if (trimmed.length === 0 || trimmed.includes('@')) {
     return null;
   }
-  return trimmed;
+  return trimmed.slice(0, 100).trim();
 }
 
 interface SelfHostedMeResponse {
@@ -460,7 +458,7 @@ export class AccountService {
       if (isClientVersionBelowMinimum(stableVersion, this.instance.minimumClientVersion)) {
         throw new AccountError('client_upgrade_required', '', 426);
       }
-      // Exact 6 query parameters enforced by cloud C1 GET /api/auth/oidc/start.
+      // Exact 6 query parameters expected by self-hosted GET /api/auth/oidc/start.
       const fields: Record<string, string> = {
         client_id: ACCOUNT_CLIENT_ID,
         client_version: stableVersion,
@@ -830,6 +828,7 @@ interface SavedAccount {
   accessExpiresAt?: number;
   instanceId?: string;
   origin?: string;
+  expiredOnLeave?: boolean;
 }
 
 export interface AccountViewState {
@@ -843,6 +842,8 @@ export interface AccountViewState {
   instanceId?: string;
   mode?: InstanceMode;
   accessExpiresAt?: number;
+  /** Populated ONLY when launching the system browser fails (`error === 'browser'`) for copy-link fallback. */
+  lastSignInUrl?: string;
 }
 
 export function initialAccountState(): AccountViewState {
@@ -898,6 +899,7 @@ export class AccountSession {
   private exchanging: Promise<AccountRelayToken | null> | null = null;
   private checking: Promise<void> | null = null;
   private language: string = 'en';
+  private failedBrowserUrl: string = '';
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
     changed: (state: AccountViewState) => void, now: () => number = Date.now) {
@@ -918,6 +920,7 @@ export class AccountSession {
     this.relay = null;
     this.dirty = false;
     this.initialized = false;
+    this.failedBrowserUrl = '';
     return this.initialize();
   }
 
@@ -968,6 +971,11 @@ export class AccountSession {
         if (hasSignedIn) {
           this.access = { accessToken: accessTok, refreshToken: '', expiresAt: accessExp };
         }
+        if (!hasSignedIn && saved.expiredOnLeave === true && saved.pending === null) {
+          this.initialized = true;
+          this.publish('expired');
+          return true;
+        }
       } else {
         if ((saved.reading !== null && !validAccount(saved.reading)) ||
           (saved.refreshToken.length > 0) !== (saved.reading !== null)) {
@@ -997,7 +1005,9 @@ export class AccountSession {
       return;
     }
     const generation = this.advanceGeneration();
+    this.failedBrowserUrl = '';
     this.publish('', true, true);
+    let launchedUrl = '';
     try {
       const verifier = this.crypto.randomToken(32);
       const state = this.crypto.randomToken(24);
@@ -1007,12 +1017,14 @@ export class AccountSession {
       }
       const cfg = this.service.instanceConfig();
       const signInTarget = this.service.signInUrl(challenge, state, client, this.language);
+      launchedUrl = signInTarget;
       const pending: PendingSignIn = { verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000 };
       if (cfg.mode === 'self-hosted') {
         pending.instanceId = cfg.instanceId;
         pending.origin = cfg.origin;
       }
       this.saved.pending = pending;
+      this.saved.expiredOnLeave = undefined;
       this.persist();
       this.publish();
       try {
@@ -1025,8 +1037,10 @@ export class AccountSession {
       }
     } catch (error) {
       if (generation === this.generation) {
+        const code = this.errorCode(error as Error, true);
         if (this.cancel()) {
-          this.publish(this.errorCode(error as Error, true));
+          this.failedBrowserUrl = code === 'browser' ? launchedUrl : '';
+          this.publish(code);
         }
       }
     }
@@ -1048,6 +1062,7 @@ export class AccountSession {
     this.access = null;
     this.relay = null;
     this.dirty = false;
+    this.failedBrowserUrl = '';
     this.publish();
     return true;
   }
@@ -1157,8 +1172,11 @@ export class AccountSession {
     this.relay = null;
     this.dirty = false;
     if (hadSession) {
+      const cleared: SavedAccount = token.length > 0
+        ? { refreshToken: '', reading: null, pending: null, expiredOnLeave: true }
+        : emptyAccount();
       try {
-        this.vault.write(JSON.stringify(emptyAccount()));
+        this.vault.write(JSON.stringify(cleared));
       } catch {
         // Best-effort clear of scoped company vault on leave.
       }
@@ -1627,6 +1645,11 @@ export class AccountSession {
       if (status === 'signedIn' && this.access !== null) {
         next.accessExpiresAt = this.access.expiresAt;
       }
+    }
+    if (error === 'browser' && this.failedBrowserUrl.length > 0) {
+      next.lastSignInUrl = this.failedBrowserUrl;
+    } else if (error !== 'browser') {
+      this.failedBrowserUrl = '';
     }
     if (status === 'signedIn') {
       next.relayGroups = cfg.mode === 'self-hosted' ? [] : this.relayGroups;

@@ -3,7 +3,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { connection, http, socket, webSocket } from '@kit.NetworkKit';
+import { connection, socket, webSocket } from '@kit.NetworkKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { HostClosedError } from '../protocol/RelayDial';
@@ -11,10 +11,16 @@ import type { RdGrant } from '../protocol/RdCatalog';
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
 import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
 import { buildPinnedGetRequest, buildPinnedHttpRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
-import { certificateMatchesHostname, evaluateCertificateValidity, inspectCertificateDer, verifyObservedCertificateAgainstTrust } from '../yuyu/CertificateVerification';
+import { inspectCertificateDer, verifyObservedCertificateAgainstTrust } from '../yuyu/CertificateVerification';
 import type { CertificateRuntimeMatchFail, ParsedCertificate, TrustedCertificateRecord } from '../yuyu/CertificateVerification';
-import { INSTANCE_DISCOVERY_PATH, parseInstanceDiscovery } from '../yuyu/InstanceModels';
-import type { DiscoveryParseError, DiscoveryParseFail, DiscoveryParseOk, InstanceDiscoveryDocument } from '../yuyu/InstanceModels';
+import { executeSingleConnectionInstanceProbe } from '../yuyu/InstanceProbe';
+import type {
+  InstanceProbeConnector,
+  InstanceProbeError,
+  InstanceProbeResult,
+  SingleConnectionHttpAnswer,
+  SingleConnectionTlsSession,
+} from '../yuyu/InstanceProbe';
 import { concatBytes, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { CancelSignal, DirectDialOptions, FrameTransport, RdDialOptions, RdTransport, RelayDialOptions, TransportDialer } from './Transport';
@@ -178,8 +184,16 @@ class PinnedSocket {
     }
   }
 
-  /** Connects over TLS without sending HTTP payload and returns the peer leaf DER certificate. */
-  async connectForInspection(target: PinnedTarget, timeoutMs: number): Promise<Uint8Array> {
+  /**
+   * Connects over TLS without sending HTTP payload and returns the peer leaf DER certificate.
+   * When `skipRemoteValidation` is false, HarmonyOS validates the certificate chain against the
+   * system CA store on this same TLS socket.
+   */
+  async connectForInspection(
+    target: PinnedTarget,
+    timeoutMs: number,
+    skipRemoteValidation: boolean = true,
+  ): Promise<Uint8Array> {
     const tls = this.tls;
     const address = await socketAddress(target.host, target.port);
     if (this.closed) throw new Error('pinned TLS closed');
@@ -203,7 +217,7 @@ class PinnedSocket {
       address,
       secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
       ALPNProtocols: ['http/1.1'],
-      skipRemoteValidation: true,
+      skipRemoteValidation,
       timeout: timeoutMs,
     };
     await tls.connect(connectOptions);
@@ -369,26 +383,6 @@ export class PinnedCertificateError extends Error {
   }
 }
 
-export type InstanceProbeError =
-  | 'invalid_origin'
-  | 'network'
-  | 'invalid_certificate'
-  | 'hostname_mismatch'
-  | 'expired'
-  | 'not_yet_valid'
-  | 'redirect_refused'
-  | 'http_error'
-  | DiscoveryParseError;
-
-export interface InstanceProbeResult {
-  ok: boolean;
-  error: InstanceProbeError | '';
-  httpStatus: number;
-  certificate: ParsedCertificate | null;
-  trustedBySystem: boolean;
-  discovery: InstanceDiscoveryDocument | null;
-}
-
 async function readHttpResponseFromStream(stream: PinnedSocket): Promise<PinnedHttpResponse> {
   let buffer = new Uint8Array(0);
   for (;;) {
@@ -449,109 +443,85 @@ async function readHttpResponseFromStream(stream: PinnedSocket): Promise<PinnedH
   }
 }
 
+function createSingleConnectionSession(
+  stream: PinnedSocket,
+  target: PinnedTarget,
+  leafCertificateDer: Uint8Array,
+  verifiedBySystemCa: boolean,
+  timeoutMs: number,
+): SingleConnectionTlsSession {
+  return {
+    leafCertificateDer,
+    verifiedBySystemCa,
+    sendGet: async (path: string, headers: Record<string, string>): Promise<SingleConnectionHttpAnswer> => {
+      return await stream.withDeadline(timeoutMs, async (): Promise<SingleConnectionHttpAnswer> => {
+        const reqBytes = buildPinnedHttpRequest(target, 'GET', path, headers);
+        await stream.write(reqBytes);
+        const resp = await readHttpResponseFromStream(stream);
+        return { status: resp.status, body: resp.body };
+      });
+    },
+    close: (): void => {
+      stream.close();
+    },
+  };
+}
+
+class HarmonyInstanceProbeConnector implements InstanceProbeConnector {
+  async connectSystemVerified(
+    target: PinnedTarget,
+    timeoutMs: number,
+  ): Promise<SingleConnectionTlsSession | null> {
+    const stream = new PinnedSocket();
+    try {
+      const der = await stream.withDeadline(
+        timeoutMs,
+        (): Promise<Uint8Array> => stream.connectForInspection(target, timeoutMs, false),
+      );
+      return createSingleConnectionSession(stream, target, der, true, timeoutMs);
+    } catch (err) {
+      stream.close();
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (msg.includes('timed out') || msg.includes('timeout')) {
+        throw err as Error;
+      }
+      // System CA validation failed (e.g. self-signed or private internal CA); fall back to manual inspection.
+      return null;
+    }
+  }
+
+  async connectUnverified(target: PinnedTarget, timeoutMs: number): Promise<SingleConnectionTlsSession> {
+    const stream = new PinnedSocket();
+    try {
+      const der = await stream.withDeadline(
+        timeoutMs,
+        (): Promise<Uint8Array> => stream.connectForInspection(target, timeoutMs, true),
+      );
+      return createSingleConnectionSession(stream, target, der, false, timeoutMs);
+    } catch (err) {
+      stream.close();
+      throw err as Error;
+    }
+  }
+}
+
 /**
- * Unauthenticated company server probe:
- * 1) Inspects leaf X.509 DER certificate over TLS before sending any HTTP bytes.
- * 2) Hard-rejects invalid DER, hostname mismatch, expired, or not-yet-valid certificates without
- *    sending any HTTP request.
- * 3) Checks system CA trust via @kit.NetworkKit http (remoteValidation: 'system', maxRedirects: 0).
- * 4) If self-signed / private CA, fetches GET /api/v1/instance over the same inspected TLS socket.
- * 5) Strictly validates the same-origin discovery document; never sends credentials or follows redirects.
+ * Unauthenticated single-connection company server probe:
+ * - Binds system CA validation, peer leaf X.509 certificate, and GET /api/v1/instance discovery
+ *   strictly to ONE TLS connection (never splitting trust and discovery across two connections).
+ * - Hard-rejects invalid DER, hostname mismatch, expired, or not-yet-valid certificates before
+ *   sending any HTTP bytes, and never sends credentials or follows redirects.
  */
 export async function probeInstanceServer(
   origin: string,
   timeoutMs: number = 12000,
 ): Promise<InstanceProbeResult> {
-  const target = pinnedTarget(origin);
-  if (target === null) {
-    return { ok: false, error: 'invalid_origin', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
-  }
-  const stream = new PinnedSocket();
-  let cert: ParsedCertificate | null = null;
-  try {
-    return await stream.withDeadline(timeoutMs, async (): Promise<InstanceProbeResult> => {
-      let der: Uint8Array;
-      try {
-        der = await stream.connectForInspection(target, timeoutMs);
-      } catch {
-        return { ok: false, error: 'network', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
-      }
-      cert = await inspectCertificateDer(der);
-      if (cert === null) {
-        return { ok: false, error: 'invalid_certificate', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
-      }
-      const nowMs = Date.now();
-      if (!certificateMatchesHostname(cert, target.host)) {
-        return { ok: false, error: 'hostname_mismatch', httpStatus: 0, certificate: cert, trustedBySystem: false, discovery: null };
-      }
-      const validity = evaluateCertificateValidity(cert, nowMs);
-      if (validity !== 'valid') {
-        return { ok: false, error: validity, httpStatus: 0, certificate: cert, trustedBySystem: false, discovery: null };
-      }
-
-      // Check whether the system/company CA store already validates this origin (no credentials, no redirects).
-      let trustedBySystem = false;
-      let status = 0;
-      let body = '';
-      const acceptHeaders: Record<string, string> = { 'Accept': 'application/json' };
-      const sysReq = http.createHttp();
-      try {
-        const sysOptions: http.HttpRequestOptions = {
-          method: http.RequestMethod.GET,
-          header: acceptHeaders,
-          expectDataType: http.HttpDataType.STRING,
-          usingCache: false,
-          maxRedirects: 0,
-          maxLimit: 64 * 1024,
-          connectTimeout: timeoutMs,
-          readTimeout: timeoutMs,
-          remoteValidation: 'system',
-          sniHostName: target.host,
-        };
-        const sysResp = await sysReq.request(origin + INSTANCE_DISCOVERY_PATH, sysOptions);
-        trustedBySystem = true;
-        status = sysResp.responseCode;
-        body = typeof sysResp.result === 'string' ? sysResp.result : '';
-      } catch {
-        trustedBySystem = false;
-      } finally {
-        sysReq.destroy();
-      }
-
-      if (!trustedBySystem) {
-        const reqBytes = buildPinnedHttpRequest(target, 'GET', INSTANCE_DISCOVERY_PATH, acceptHeaders);
-        await stream.write(reqBytes);
-        const resp = await readHttpResponseFromStream(stream);
-        status = resp.status;
-        body = resp.body;
-      }
-
-      if (status >= 300 && status < 400) {
-        return { ok: false, error: 'redirect_refused', httpStatus: status, certificate: cert, trustedBySystem, discovery: null };
-      }
-      if (status !== 200) {
-        return { ok: false, error: 'http_error', httpStatus: status, certificate: cert, trustedBySystem, discovery: null };
-      }
-      const parsed = parseInstanceDiscovery(body, origin);
-      if (parsed.ok === false) {
-        const fail = parsed as DiscoveryParseFail;
-        return { ok: false, error: fail.error, httpStatus: status, certificate: cert, trustedBySystem, discovery: null };
-      }
-      const okDoc = parsed as DiscoveryParseOk;
-      return {
-        ok: true,
-        error: '',
-        httpStatus: status,
-        certificate: cert,
-        trustedBySystem,
-        discovery: okDoc.document,
-      };
-    });
-  } catch {
-    return { ok: false, error: 'network', httpStatus: 0, certificate: cert, trustedBySystem: false, discovery: null };
-  } finally {
-    stream.close();
-  }
+  return await executeSingleConnectionInstanceProbe(
+    origin,
+    new HarmonyInstanceProbeConnector(),
+    timeoutMs,
+    Date.now(),
+  );
 }
 
 /**

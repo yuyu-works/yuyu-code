@@ -74,6 +74,7 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
@@ -666,7 +667,7 @@ export struct RequestDock {
             if (opt !== undefined && permissionAllows(opt.kind) && (perm.elicitation?.url?.length ?? 0) > 0) {
               try {
                 const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                void ctx.openLink(perm.elicitation!.url!, { appLinkingOnly: false }).catch(() => {});
+                openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
               } catch { /* ignore */ }
             }
             await this.store.resolvePermission(this.sessionId, perm.requestId, actionId);

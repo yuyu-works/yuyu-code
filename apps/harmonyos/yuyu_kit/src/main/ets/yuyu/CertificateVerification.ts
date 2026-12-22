@@ -14,7 +14,7 @@ export type CertificateHardBlockReason =
   | 'expired'
   | 'not_yet_valid'
   | 'managed_certificate_mismatch';
-export type FingerprintInputStatus = 'empty' | 'incomplete' | 'matched' | 'mismatched';
+export type FingerprintInputStatus = 'empty' | 'incomplete' | 'invalid' | 'matched' | 'mismatched';
 export type InstanceTrustMode = 'system' | 'pinned';
 
 export interface ParsedCertificate {
@@ -591,62 +591,155 @@ export function formatFingerprintLines(hex64: string): string[] {
 }
 
 /**
- * Strips whitespace, colons, hyphens, and optional `sha256:` / `SHA-256:` prefix from user-entered
- * IT fingerprint text. Returns a 64-char lowercase hex string iff valid, otherwise null.
+ * Formats a 64-char SHA-256 hex fingerprint into 16 space-separated groups of four
+ * (single string for input display so users can compare group-by-group by eye).
  */
-export function normalizeFingerprintInput(raw: string): string | null {
-  let trimmed = raw.trim().toLowerCase();
-  if (trimmed.startsWith('sha256:')) {
-    trimmed = trimmed.slice(7);
-  } else if (trimmed.startsWith('sha-256:')) {
-    trimmed = trimmed.slice(8);
+export function formatFingerprintGroupsText(hex64: string): string {
+  const clean = hex64.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(clean)) {
+    return clean;
   }
-  let stripped = '';
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed.charAt(i);
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ':' || ch === '-') {
+  const groups: string[] = [];
+  for (let i = 0; i < 64; i += 4) {
+    groups.push(clean.slice(i, i + 4));
+  }
+  return groups.join(' ');
+}
+
+function stripFingerprintLabel(text: string): string {
+  let s = text.trim();
+  // Strip common labels such as "SHA256 Fingerprint=", "SHA-256:", "Fingerprint=", "sha256=".
+  const labelMatch = /^(?:sha-?256(?:\s+fingerprint)?|fingerprint)\s*[:=]\s*/i.exec(s);
+  if (labelMatch !== null) {
+    s = s.slice(labelMatch[0].length).trim();
+  }
+  return s;
+}
+
+function stripFingerprintSeparators(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ':' || ch === '-' || ch === '_') {
       continue;
     }
-    stripped += ch;
+    out += ch;
   }
+  return out;
+}
+
+/**
+ * Strips whitespace, colons, hyphens, and common `SHA256 Fingerprint=` / `SHA-256:` prefixes from
+ * a plain fingerprint string. Returns a 64-char lowercase hex string iff valid, otherwise null.
+ */
+export function normalizeFingerprintInput(raw: string): string | null {
+  const withoutLabel = stripFingerprintLabel(raw).toLowerCase();
+  const stripped = stripFingerprintSeparators(withoutLabel);
   if (!SHA256_HEX_RE.test(stripped)) {
     return null;
   }
   return stripped;
 }
 
+/**
+ * Extracts a 64-char lowercase SHA-256 hex fingerprint from user-pasted or scanned IT text:
+ * supports plain hex, space/colon/hyphen groups, `SHA256 Fingerprint=...` / `SHA-256:...` output,
+ * JSON setup payloads (`{"fingerprint":"..."}`), `yuyu://` query payloads when explicitly pasted
+ * into the IT verification field, or multi-line IT ticket text containing a labeled fingerprint.
+ * Never auto-trusts: caller still compares the extracted fingerprint against the server leaf cert.
+ */
+export function extractFingerprintFromUserInput(raw: string): string | null {
+  const direct = normalizeFingerprintInput(raw);
+  if (direct !== null) {
+    return direct;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  // 1. JSON setup object pasted or scanned from IT
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, Object>;
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const keys: string[] = ['fingerprint', 'sha256', 'certificateSha256', 'certFingerprint', 'fingerprintSha256'];
+        for (let i = 0; i < keys.length; i++) {
+          const val = parsed[keys[i]];
+          if (typeof val === 'string') {
+            const norm = normalizeFingerprintInput(val);
+            if (norm !== null) {
+              return norm;
+            }
+          }
+        }
+      }
+    } catch {
+      // Not valid JSON; continue to other extractors.
+    }
+  }
+  // 2. Query-string payload explicitly scanned/pasted into the fingerprint box
+  const qIdx = trimmed.indexOf('?');
+  if (qIdx >= 0 && trimmed.indexOf('=') > qIdx) {
+    const pairs = trimmed.slice(qIdx + 1).split('&');
+    for (let i = 0; i < pairs.length; i++) {
+      const eq = pairs[i].indexOf('=');
+      if (eq < 1) continue;
+      try {
+        const k = decodeURIComponent(pairs[i].slice(0, eq)).trim().toLowerCase();
+        if (k === 'fingerprint' || k === 'sha256' || k === 'certfingerprint' || k === 'certificatesha256') {
+          const v = decodeURIComponent(pairs[i].slice(eq + 1).replace(/\+/g, ' '));
+          const norm = normalizeFingerprintInput(v);
+          if (norm !== null) {
+            return norm;
+          }
+        }
+      } catch {
+        // Ignore malformed percent-encoding.
+      }
+    }
+  }
+  // 3. Multi-line text (e.g. OpenSSL x509 output or IT ticket snippet)
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const normLine = normalizeFingerprintInput(lines[i]);
+    if (normLine !== null) {
+      return normLine;
+    }
+    const eqIdx = lines[i].indexOf('=');
+    if (eqIdx >= 0) {
+      const normAfterEq = normalizeFingerprintInput(lines[i].slice(eqIdx + 1));
+      if (normAfterEq !== null) {
+        return normAfterEq;
+      }
+    }
+  }
+  // 4. Embedded 64-hex token with optional colons/spaces/hyphens between hex pairs or quads
+  const embedded = /(?:^|[^0-9a-fA-F])((?:[0-9a-fA-F]{2}[:\-\s]?){31}[0-9a-fA-F]{2})(?:$|[^0-9a-fA-F])/.exec(trimmed);
+  if (embedded !== null) {
+    return normalizeFingerprintInput(embedded[1]);
+  }
+  return null;
+}
+
 /** Classifies raw user input in the IT fingerprint verification box. */
 export function classifyFingerprintInput(raw: string, expectedHex64: string): FingerprintInputStatus {
-  let trimmed = raw.trim().toLowerCase();
+  const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return 'empty';
   }
-  if (trimmed.startsWith('sha256:')) {
-    trimmed = trimmed.slice(7);
-  } else if (trimmed.startsWith('sha-256:')) {
-    trimmed = trimmed.slice(8);
+  const extracted = extractFingerprintFromUserInput(trimmed);
+  if (extracted !== null) {
+    return constantTimeHexEqual(extracted, expectedHex64.trim().toLowerCase()) ? 'matched' : 'mismatched';
   }
-  let stripped = '';
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed.charAt(i);
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ':' || ch === '-') {
-      continue;
-    }
-    stripped += ch;
-  }
+  const withoutLabel = stripFingerprintLabel(trimmed).toLowerCase();
+  const stripped = stripFingerprintSeparators(withoutLabel);
   if (stripped.length === 0) {
     return 'empty';
   }
-  if (!HEX_ONLY_RE.test(stripped)) {
-    return 'mismatched';
+  if (!HEX_ONLY_RE.test(stripped) || stripped.length > 64) {
+    return 'invalid';
   }
-  if (stripped.length < 64) {
-    return 'incomplete';
-  }
-  if (stripped.length > 64) {
-    return 'mismatched';
-  }
-  return constantTimeHexEqual(stripped, expectedHex64.trim().toLowerCase()) ? 'matched' : 'mismatched';
+  return 'incomplete';
 }
 
 /** Constant-time equality over lowercase hex strings. */
@@ -759,16 +852,18 @@ export function evaluateCertificateTrust(input: CertificateEvaluationInput): Cer
   const hostnameValid = certificateMatchesHostname(input.certificate, input.hostname);
   const validityStatus = evaluateCertificateValidity(input.certificate, input.nowMs);
   let hardBlockReason: CertificateHardBlockReason = 'none';
-  const lockedFp = input.lockedCertificateSha256 !== undefined && input.lockedCertificateSha256 !== null
-    ? normalizeFingerprintInput(input.lockedCertificateSha256)
-    : null;
+  const rawLockedFp = input.lockedCertificateSha256 !== undefined && input.lockedCertificateSha256 !== null
+    ? input.lockedCertificateSha256.trim()
+    : '';
+  const hasLockedFp = rawLockedFp.length > 0;
+  const lockedFp = hasLockedFp ? normalizeFingerprintInput(rawLockedFp) : null;
   if (!hostnameValid) {
     hardBlockReason = 'hostname_mismatch';
   } else if (validityStatus === 'expired') {
     hardBlockReason = 'expired';
   } else if (validityStatus === 'not_yet_valid') {
     hardBlockReason = 'not_yet_valid';
-  } else if (lockedFp !== null && !constantTimeHexEqual(input.certificate.fingerprintSha256, lockedFp)) {
+  } else if (hasLockedFp && (lockedFp === null || !constantTimeHexEqual(input.certificate.fingerprintSha256, lockedFp))) {
     hardBlockReason = 'managed_certificate_mismatch';
   }
   const hardBlocked = hardBlockReason !== 'none';

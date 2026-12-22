@@ -8,7 +8,10 @@ import {
   constantTimeHexEqual,
   evaluateCertificateTrust,
   evaluateCertificateValidity,
+  executeSingleConnectionInstanceProbe,
+  extractFingerprintFromUserInput,
   formatCertificateDate,
+  formatFingerprintGroupsText,
   formatFingerprintLines,
   inspectCertificateDer,
   normalizeFingerprintInput,
@@ -168,14 +171,31 @@ test('X.509 DER parser extracts SHA-256 fingerprint, SPKI pin, issuer, UTCTime/G
   assert.equal(parseX509CertificateDer(Uint8Array.from([0x30, 0x02, 0x01]), '0'.repeat(64), 'A'.repeat(43)), null);
 });
 
-test('fingerprint input normalization, classification, and constant-time equality work across formats', () => {
+test('fingerprint input normalization, extraction, classification, and constant-time equality work across formats', () => {
   const hex = '0123456789abcdef'.repeat(4);
+  const otherHex = 'fedcba9876543210'.repeat(4);
   const formatted = hex.toUpperCase().match(/.{4}/g).join(':');
+  const opensslFmt = `SHA256 Fingerprint=${hex.toUpperCase().match(/.{2}/g).join(':')}`;
+  const jsonSetup = JSON.stringify({ url: 'https://yuyu.shanque.example', fingerprint: formatted });
+  const qrPayload = `yuyu://server?url=https%3A%2F%2Fyuyu.shanque.example&fingerprint=${encodeURIComponent(formatted)}`;
+
   assert.equal(normalizeFingerprintInput(`  ${formatted}  `), hex);
+  assert.equal(normalizeFingerprintInput(opensslFmt), hex);
+  assert.equal(extractFingerprintFromUserInput(opensslFmt), hex);
+  assert.equal(extractFingerprintFromUserInput(jsonSetup), hex);
+  assert.equal(extractFingerprintFromUserInput(qrPayload), hex);
+  assert.equal(extractFingerprintFromUserInput('{"foo":"bar"}'), null);
+  assert.equal(formatFingerprintGroupsText(hex), hex.match(/.{4}/g).join(' '));
+
   assert.equal(classifyFingerprintInput('', hex), 'empty');
   assert.equal(classifyFingerprintInput('0123abcd', hex), 'incomplete');
-  assert.equal(classifyFingerprintInput('zzzz', hex), 'mismatched');
+  assert.equal(classifyFingerprintInput('zzzz', hex), 'invalid');
+  assert.equal(classifyFingerprintInput('{"foo":"bar"}', hex), 'invalid');
   assert.equal(classifyFingerprintInput(formatted, hex), 'matched');
+  assert.equal(classifyFingerprintInput(opensslFmt, hex), 'matched');
+  assert.equal(classifyFingerprintInput(jsonSetup, hex), 'matched');
+  assert.equal(classifyFingerprintInput(qrPayload, hex), 'matched');
+  assert.equal(classifyFingerprintInput(otherHex, hex), 'mismatched');
   assert.equal(constantTimeHexEqual(hex, hex), true);
   assert.equal(constantTimeHexEqual(hex, hex.slice(0, 63) + '0'), false);
 });
@@ -334,4 +354,130 @@ test('runtime verifyObservedCertificateAgainstTrust rejects any fingerprint, SPK
   assert.equal(managedMismatch.hardBlocked, true);
   assert.equal(managedMismatch.hardBlockReason, 'managed_certificate_mismatch');
   assert.equal(managedMismatch.canConfirmTrust, false);
+
+  // Non-empty malformed managed certificate fingerprint MUST fail closed (never treated as unset)
+  const malformedManaged = evaluateCertificateTrust({
+    certificate: certA,
+    hostname: 'yuyu.shanque.example',
+    nowMs: NOW_VALID,
+    trustedBySystem: true,
+    previous: null,
+    userEnteredFingerprint: certA.fingerprintSha256,
+    lockedCertificateSha256: 'not-a-valid-sha256-pin',
+  });
+  assert.equal(malformedManaged.hardBlocked, true);
+  assert.equal(malformedManaged.hardBlockReason, 'managed_certificate_mismatch');
+  assert.equal(malformedManaged.canConfirmTrust, false);
+});
+
+test('executeSingleConnectionInstanceProbe binds system trust, leaf certificate, and discovery strictly to one TLS connection', async () => {
+  const derA = buildTestCertDer({ spkiSeed: 61 });
+  const derB = buildTestCertDer({ spkiSeed: 62 });
+  const derWrongHost = buildTestCertDer({ dnsSans: ['other.corp.example'], spkiSeed: 63 });
+  const discoveryBody = JSON.stringify({
+    schemaVersion: 1,
+    instanceId: '550e8400-e29b-41d4-a716-446655440061',
+    mode: 'self-hosted',
+    name: 'Shanque Corp',
+    identityProviders: [{ type: 'oidc', issuer: 'https://sso.shanque.example', start: '/api/auth/oidc/start' }],
+    endpoints: { account: ORIGIN, token: '/api/oauth/token', revoke: '/api/oauth/revoke', me: '/api/v1/me' },
+    minimumClientVersion: '0.1.20',
+    modules: ['account'],
+    egress: 'internal',
+    recovery: 'company-optional',
+  });
+
+  // 1. Same leaf on single system-verified connection -> trustedBySystem === true, discovery from same session
+  let closedCount = 0;
+  const sysResult = await executeSingleConnectionInstanceProbe(ORIGIN, {
+    async connectSystemVerified() {
+      return {
+        leafCertificateDer: derA,
+        verifiedBySystemCa: true,
+        async sendGet(path) {
+          assert.equal(path, '/api/v1/instance');
+          return { status: 200, body: discoveryBody };
+        },
+        close() { closedCount++; },
+      };
+    },
+    async connectUnverified() {
+      assert.fail('must not open a second connection when system-verified connection succeeded');
+    },
+  }, 5000, NOW_VALID);
+  assert.equal(sysResult.ok, true);
+  assert.equal(sysResult.trustedBySystem, true);
+  assert.equal(sysResult.certificate.fingerprintSha256, createHash('sha256').update(derA).digest('hex'));
+  assert.equal(closedCount, 1);
+
+  // 2. System CA validation fails (e.g. different backend / self-signed leaf B) -> single unverified connection
+  //    returns leaf B with trustedBySystem === false (NEVER claims system trust or mixes leaf A with discovery B)
+  const fallbackResult = await executeSingleConnectionInstanceProbe(ORIGIN, {
+    async connectSystemVerified() {
+      return null;
+    },
+    async connectUnverified() {
+      return {
+        leafCertificateDer: derB,
+        verifiedBySystemCa: false,
+        async sendGet() {
+          return { status: 200, body: discoveryBody };
+        },
+        close() {},
+      };
+    },
+  }, 5000, NOW_VALID);
+  assert.equal(fallbackResult.ok, true);
+  assert.equal(fallbackResult.trustedBySystem, false);
+  assert.equal(fallbackResult.certificate.fingerprintSha256, createHash('sha256').update(derB).digest('hex'));
+  const evalFallback = evaluateCertificateTrust({
+    certificate: fallbackResult.certificate,
+    hostname: 'yuyu.shanque.example',
+    nowMs: NOW_VALID,
+    trustedBySystem: fallbackResult.trustedBySystem,
+    previous: null,
+    userEnteredFingerprint: '',
+  });
+  assert.equal(evalFallback.requiresOutOfBandFingerprint, true);
+  assert.equal(evalFallback.canConfirmTrust, false);
+
+  // 3. Hostname mismatch on inspected leaf MUST reject BEFORE sending any HTTP bytes
+  let getSent = 0;
+  const badHostResult = await executeSingleConnectionInstanceProbe(ORIGIN, {
+    async connectSystemVerified() { return null; },
+    async connectUnverified() {
+      return {
+        leafCertificateDer: derWrongHost,
+        verifiedBySystemCa: false,
+        async sendGet() {
+          getSent++;
+          return { status: 200, body: discoveryBody };
+        },
+        close() {},
+      };
+    },
+  }, 5000, NOW_VALID);
+  assert.equal(badHostResult.ok, false);
+  assert.equal(badHostResult.error, 'hostname_mismatch');
+  assert.equal(getSent, 0);
+
+  // 4. 5xx status maps to server_error; timeout maps to timeout
+  const serverErr = await executeSingleConnectionInstanceProbe(ORIGIN, {
+    async connectSystemVerified() { return null; },
+    async connectUnverified() {
+      return {
+        leafCertificateDer: derB,
+        verifiedBySystemCa: false,
+        async sendGet() { return { status: 503, body: 'unavailable' }; },
+        close() {},
+      };
+    },
+  }, 5000, NOW_VALID);
+  assert.equal(serverErr.error, 'server_error');
+
+  const timedOut = await executeSingleConnectionInstanceProbe(ORIGIN, {
+    async connectSystemVerified() { throw new Error('pinned relay timed out'); },
+    async connectUnverified() { assert.fail('must not retry after deadline timeout'); },
+  }, 5000, NOW_VALID);
+  assert.equal(timedOut.error, 'timeout');
 });

@@ -1,4 +1,4 @@
-// Server switcher & management page for Team Edition (y1-journeys.md v1).
+// Server switcher & management page for multi-instance servers.
 // Uses the protected built-in palette. Switching never shows an ephemeral toast; status lives on
 // each server's second line instead of badge clutter. Removal confirmation states clear impact.
 
@@ -25,7 +25,12 @@ import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import {
+  CompanyServerStatusDisplay,
+  formatInstanceTemplate,
+  resolveCompanyServerStatus,
+  yuyuInstanceCopy,
+} from '../yuyu/YuyuInstanceText';
 import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
 @Component
@@ -68,44 +73,28 @@ export struct InstanceServerPage {
     return alert !== null && alert.recordId === record.id;
   }
 
-  private companyStatusLine(record: SavedInstanceRecord): string {
-    const c = this.copy();
-    if (this.hasCertAlertFor(record)) {
-      return c.serverStatusCertChanged;
-    }
+  private statusFor(record: SavedInstanceRecord): CompanyServerStatusDisplay {
     const policy = instanceStore.policyForInstance(record);
-    if (policy.clientUpgradeRequired) {
-      return c.serverStatusUpgradeRequired;
-    }
-    if (policy.policyBlocked) {
-      return c.serverStatusSettingsPaused;
-    }
-    if (this.hostNetwork.length === 0) {
-      return c.serverStatusDeviceOffline;
-    }
-    if (record.id === this.instanceState.activeId) {
-      if (this.account.error === 'account_disabled') {
-        return c.serverStatusAccountDisabled;
-      }
-      if (this.account.error === 'expired' || this.account.error === 'invalid_token') {
-        return c.serverStatusSignInExpired;
-      }
-      if (this.account.status === 'signedIn') {
-        return c.serverStatusNoTeams;
-      }
-      return c.serverStatusSignedOut;
-    }
-    return displayHostOfOrigin(record.origin);
+    return resolveCompanyServerStatus({
+      hasCertAlert: this.hasCertAlertFor(record),
+      clientUpgradeRequired: policy.clientUpgradeRequired,
+      policyBlocked: policy.policyBlocked,
+      deviceOffline: this.hostNetwork.length === 0,
+      serverReachability: record.id === this.instanceState.activeId ? this.instanceState.serverReachability : 'unknown',
+      isActive: record.id === this.instanceState.activeId,
+      accountStatus: this.account.status,
+      accountError: this.account.error,
+      hostDisplay: displayHostOfOrigin(record.origin),
+      lastConnectedAtMs: record.lastCheckedAtMs,
+      nowMs: Date.now(),
+    }, this.strings.language);
   }
 
-  private statusLineIsAlert(record: SavedInstanceRecord): boolean {
-    if (this.hasCertAlertFor(record)) {
-      return true;
+  private activeCompanyServer(): SavedInstanceRecord | null {
+    if (this.instanceState.activeId === OFFICIAL_INSTANCE_ID) {
+      return null;
     }
-    const policy = instanceStore.policyForInstance(record);
-    return policy.policyBlocked ||
-      (record.id === this.instanceState.activeId &&
-        (this.account.error === 'account_disabled' || this.account.error === 'expired'));
+    return this.instanceState.activeInstance;
   }
 
   private handleSelect(record: SavedInstanceRecord): void {
@@ -120,7 +109,7 @@ export struct InstanceServerPage {
     if (!result.ok) {
       return;
     }
-    // Per y1-journeys §1 & Appendix A: no "Switched" toast; header and list selection show the result.
+    // No ephemeral "Switched" toast; header and list selection show the active server.
     this.onSwitched();
   }
 
@@ -137,14 +126,14 @@ export struct InstanceServerPage {
         },
         secondaryButton: {
           value: c.serverRemoveConfirm,
-          fontColor: this.palette().dangerStrong,
+          fontColor: this.palette().danger,
           action: (): void => {
             void instanceStore.removeCompanyServer(record.id);
           },
         },
       });
     } catch {
-      void instanceStore.removeCompanyServer(record.id);
+      // Never remove a server if the confirmation dialog could not be presented.
     }
   }
 
@@ -215,15 +204,15 @@ export struct InstanceServerPage {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
           YuyuIcon({
-            icon: this.hasCertAlertFor(record) ? 'alert' : 'shield-check',
+            icon: this.statusFor(record).icon,
             iconSize: 19,
-            tint: this.hasCertAlertFor(record) ? this.palette().dangerStrong : this.palette().ink,
+            tint: this.statusFor(record).isAlert ? this.palette().danger : this.palette().ink,
           });
         }
         .width(40)
         .height(40)
         .borderRadius(11)
-        .backgroundColor(this.hasCertAlertFor(record) ? this.palette().dangerTint : this.palette().subtle)
+        .backgroundColor(this.statusFor(record).isAlert ? this.palette().dangerTint : this.palette().subtle)
         .accessibilityLevel('no');
 
         Column({ space: 2 }) {
@@ -234,9 +223,9 @@ export struct InstanceServerPage {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
 
-          Text(this.companyStatusLine(record))
+          Text(this.statusFor(record).text)
             .fontSize(this.ts(13))
-            .fontColor(this.statusLineIsAlert(record) ? this.palette().dangerStrong : this.palette().ink3)
+            .fontColor(this.statusFor(record).isAlert ? this.palette().danger : this.palette().ink3)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
 
@@ -249,7 +238,7 @@ export struct InstanceServerPage {
               ),
             )
               .fontSize(this.ts(12))
-              .fontColor(this.palette().faint)
+              .fontColor(this.palette().ink3)
               .maxLines(1);
           }
         }
@@ -287,22 +276,6 @@ export struct InstanceServerPage {
         });
 
         Blank();
-
-        if (!this.instanceState.managedLocked) {
-          Button({ type: ButtonType.Normal }) {
-            Text(this.copy().serverRemoveAction)
-              .fontSize(this.ts(13))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().dangerStrong);
-          }
-          .height(32)
-          .padding({ left: 10, right: 10 })
-          .borderRadius(9)
-          .backgroundColor(this.palette().dangerTint)
-          .onClick((): void => {
-            this.confirmRemove(record);
-          });
-        }
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
@@ -400,6 +373,22 @@ export struct InstanceServerPage {
                 onTap: (): void => this.onOpenAddServer(),
               })
                 .margin({ top: 4 });
+
+              if (this.activeCompanyServer() !== null || this.companyInstances().length === 1) {
+                YuyuButton({
+                  text: this.copy().serverRemoveAction,
+                  buttonStyle: 'danger',
+                  palette: this.palette(),
+                  textSizeIndex: this.store.textSizeIndex,
+                  onTap: (): void => {
+                    const target = this.activeCompanyServer() ?? this.companyInstances()[0];
+                    if (target !== undefined && target !== null) {
+                      this.confirmRemove(target);
+                    }
+                  },
+                })
+                  .margin({ top: 8 });
+              }
             }
           }
         }

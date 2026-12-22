@@ -76,7 +76,17 @@ import { ConnectionSettings } from './ConnectionSettings';
 import { InstanceServerPage } from './InstanceServerPage';
 import { InstanceCertVerifyPage } from './InstanceServerVerifyPage';
 import { SecuritySettings } from './SecuritySettings';
-import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
+import {
+  emptyInstanceSnapshot,
+  emptyInstanceVerifyTarget,
+  INSTANCE_STATE_KEY,
+  INSTANCE_VERIFY_TARGET_KEY,
+  instanceStore,
+  InstanceVerifyTarget,
+  InstanceViewSnapshot,
+  setInstanceVerifyTarget,
+} from '../state/InstanceStore';
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { BOTTOM_INSET_KEY, SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
@@ -438,9 +448,7 @@ export struct SettingsPage {
   @State expandedFaqId: string = 'offline';
   @State diagCopied: boolean = false;
   @State reinstallingBrokenTheme: boolean = false;
-  @State verifyOrigin: string = '';
-  @State verifyAutoProbe: boolean = false;
-  @State verifyIsReverify: boolean = false;
+  @StorageLink(INSTANCE_VERIFY_TARGET_KEY) verifyTarget: InstanceVerifyTarget = emptyInstanceVerifyTarget();
 
   aboutToAppear(): void {
     themeStore.initialize();
@@ -596,11 +604,33 @@ export struct SettingsPage {
   }
 
   private openExternal(url: string): void {
-    if (!instanceStore.isUrlAllowed(url, 'external_link')) {
-      return;
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    openGuardedExternalLink(ctx, url, this.strings.language);
+  }
+
+  private resolvedVerifyOrigin(): string {
+    if (this.verifyTarget.origin.length > 0) {
+      return this.verifyTarget.origin;
     }
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    void ctx.openLink(url).catch(() => {});
+    if (this.instanceState.policy.isPrivateInstance &&
+      (this.instanceState.certAlert !== null || this.instanceState.policy.policyBlocked)) {
+      return this.instanceState.certAlert?.origin ?? this.instanceState.activeInstance.origin;
+    }
+    return '';
+  }
+
+  private resolvedVerifyAutoProbe(): boolean {
+    if (this.verifyTarget.origin.length > 0) {
+      return this.verifyTarget.autoProbe;
+    }
+    return this.resolvedVerifyOrigin().length > 0;
+  }
+
+  private resolvedVerifyIsReverify(): boolean {
+    if (this.verifyTarget.origin.length > 0) {
+      return this.verifyTarget.isReverify;
+    }
+    return this.resolvedVerifyOrigin().length > 0;
   }
 
   // The factory model name, the fallback shown in the field and to paired computers.
@@ -772,11 +802,14 @@ export struct SettingsPage {
         store: this.store,
         isDark: this.isDark,
         strings: this.strings,
-        initialOrigin: this.verifyOrigin,
-        autoProbe: this.verifyAutoProbe,
-        isReverify: this.verifyIsReverify,
+        initialOrigin: this.resolvedVerifyOrigin(),
+        autoProbe: this.resolvedVerifyAutoProbe(),
+        isReverify: this.resolvedVerifyIsReverify(),
         onBack: (): void => {
           this.subPage = 'server';
+        },
+        onOpenUpdates: (): void => {
+          this.subPage = 'about';
         },
         onTrusted: (_record: SavedInstanceRecord, shouldSignIn: boolean): void => {
           this.subPage = 'none';
@@ -843,6 +876,10 @@ export struct SettingsPage {
                 this.subPage = 'none';
               }
             },
+            onOpenVerifyCert: (origin: string, isReverify: boolean): void => {
+              setInstanceVerifyTarget(origin, true, isReverify);
+              this.subPage = 'certVerify';
+            },
           });
         } else if (TEAM_INSTANCES && this.effectiveSubPage() === 'server') {
           InstanceServerPage({
@@ -850,15 +887,11 @@ export struct SettingsPage {
             isDark: this.isDark,
             strings: this.strings,
             onOpenAddServer: (): void => {
-              this.verifyOrigin = '';
-              this.verifyAutoProbe = false;
-              this.verifyIsReverify = false;
+              setInstanceVerifyTarget('', false, false);
               this.subPage = 'certVerify';
             },
             onOpenVerifyCert: (origin: string, isReverify: boolean): void => {
-              this.verifyOrigin = origin;
-              this.verifyAutoProbe = true;
-              this.verifyIsReverify = isReverify;
+              setInstanceVerifyTarget(origin, true, isReverify);
               this.subPage = 'certVerify';
             },
             onSwitched: (): void => {
@@ -2335,7 +2368,7 @@ export struct SettingsPage {
               this.instanceState.policy.isPrivateInstance
                 ? (this.instanceState.certAlert !== null
                   ? yuyuInstanceCopy(this.strings.language).serverStatusCertChanged
-                  : (this.instanceState.policy.clientUpgradeRequired
+                  : (this.instanceState.policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required'
                     ? yuyuInstanceCopy(this.strings.language).serverStatusUpgradeRequired
                     : (this.instanceState.policy.policyBlocked
                       ? yuyuInstanceCopy(this.strings.language).serverStatusSettingsPaused
@@ -2343,9 +2376,13 @@ export struct SettingsPage {
                         ? yuyuInstanceCopy(this.strings.language).signInBrowserTitle
                         : (this.account.error === 'account_disabled'
                           ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyDisabledTitle, 'server', this.instanceState.activeInstance.name)
-                          : (this.account.error === 'expired' || this.account.error === 'invalid_token'
-                            ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyExpiredTitle, 'server', this.instanceState.activeInstance.name)
-                            : yuyuInstanceCopy(this.strings.language).accountCompanySignInPrompt))))))
+                          : (this.account.error === 'group_not_allowed'
+                            ? yuyuInstanceCopy(this.strings.language).accountCompanyGroupNotAllowedTitle
+                            : (this.account.error === 'provider_failed' || this.account.error === 'service'
+                              ? yuyuInstanceCopy(this.strings.language).signInFailedTitle
+                              : (this.account.error === 'expired' || this.account.error === 'invalid_token'
+                                ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyExpiredTitle, 'server', this.instanceState.activeInstance.name)
+                                : yuyuInstanceCopy(this.strings.language).accountCompanySignInPrompt))))))))
                 : this.strings.youSignInBody,
             )
               .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2353,8 +2390,14 @@ export struct SettingsPage {
               .fontColor(
                 this.instanceState.certAlert !== null || this.instanceState.policy.policyBlocked ||
                   (this.instanceState.policy.isPrivateInstance &&
-                    (this.account.error === 'account_disabled' || this.account.error === 'expired' || this.account.error === 'invalid_token'))
-                  ? this.palette.dangerStrong
+                    (this.account.error === 'account_disabled' ||
+                      this.account.error === 'group_not_allowed' ||
+                      this.account.error === 'provider_failed' ||
+                      this.account.error === 'service' ||
+                      this.account.error === 'client_upgrade_required' ||
+                      this.account.error === 'expired' ||
+                      this.account.error === 'invalid_token'))
+                  ? this.palette.danger
                   : this.palette.ink3,
               );
           }
@@ -2416,9 +2459,7 @@ export struct SettingsPage {
       .onClick(() => {
         if (this.instanceState.policy.isPrivateInstance &&
           (this.instanceState.certAlert !== null || this.instanceState.policy.policyBlocked)) {
-          this.verifyOrigin = this.instanceState.activeInstance.origin;
-          this.verifyAutoProbe = true;
-          this.verifyIsReverify = true;
+          setInstanceVerifyTarget(this.instanceState.activeInstance.origin, true, true);
           this.subPage = 'certVerify';
           return;
         }

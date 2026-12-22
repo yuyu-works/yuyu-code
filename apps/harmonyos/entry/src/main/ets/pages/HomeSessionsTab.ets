@@ -13,8 +13,11 @@
 
 import { common } from '@kit.AbilityKit';
 import {
+  AccountViewState,
   HOME_BOTS_COLLAPSED_KEY,
   HOME_TREE_ROWS_SHOWN,
+  OFFICIAL_INSTANCE_ID,
+  TEAM_INSTANCES,
   buildHomeGroups,
   buildHomeProjectsSnapshot,
   computeHomeProjectReorder,
@@ -23,6 +26,7 @@ import {
   homeNodeUnseen,
   homeProjectFoldKey,
   homeTreeProjectMeta,
+  initialAccountState,
   limitHomeTreeRows,
   orderProjectTreeNodes,
   resolveHomeShowBots,
@@ -48,8 +52,18 @@ import type {
   SessionSummary,
   TaskSummary,
 } from '@yuyu/kit';
-import { accountSession } from '../state/AccountState';
+import { HOST_NETWORK_KEY } from '../entryability/EntryAbility';
+import { ACCOUNT_STATE_KEY, accountSession, refreshAccount, signInAccount } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
+import { getAppVersionName } from '../state/AppVersion';
+import {
+  emptyInstanceSnapshot,
+  INSTANCE_STATE_KEY,
+  instanceStore,
+  InstanceViewSnapshot,
+} from '../state/InstanceStore';
+import { formatInstanceTemplate, formatOfflineServerBody, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -1752,28 +1766,365 @@ export struct HomeSessionsTab {
     .height('100%');
   }
 
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
+  @StorageProp(HOST_NETWORK_KEY) hostNetwork: string = '';
+  @State private recheckingCompanyServer: boolean = false;
+  onOpenVerifyCert: (origin: string) => void = () => {};
+  onOpenUpdates: () => void = () => {};
+
+  private instanceCopy(): YuyuInstanceCopy {
+    return yuyuInstanceCopy(this.strings.language);
+  }
+
+  private async handleRecheckCompanyServer(): Promise<void> {
+    if (this.recheckingCompanyServer) {
+      return;
+    }
+    this.recheckingCompanyServer = true;
+    try {
+      await instanceStore.recheckActiveCompanyServer();
+      await refreshAccount(this.strings.language === 'zh-CN' ? 'zh-CN' : 'en');
+    } finally {
+      this.recheckingCompanyServer = false;
+    }
+  }
+
+  private handleBackToMyComputer(): void {
+    if (this.instanceState.managedLocked) {
+      return;
+    }
+    instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+  }
+
   @Builder
-  private EmptyWorkspace() {
-    Column({ space: 12 }) {
-      Text(projectStrings(this.lang()).noComputersTitle)
-        .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink);
-      Text(projectStrings(this.lang()).noComputersBody)
-        .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-        .fontColor(this.palette.ink3)
-        .textAlign(TextAlign.Center)
-        .width('86%');
-      YuyuButton({
-        text: this.strings.addComputer,
-        palette: this.palette,
-        textSizeIndex: this.store.textSizeIndex,
-        onTap: (): void => this.onAddComputer(),
-      });
+  private CompanyServerHomeView() {
+    Column({ space: 14 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        YuyuIcon({
+          icon: (this.instanceState.certAlert !== null ||
+            this.instanceState.policy.policyBlocked ||
+            this.hostNetwork.length === 0 ||
+            this.instanceState.serverReachability === 'offline' ||
+            this.instanceState.serverReachability === 'server_error' ||
+            this.account.error === 'account_disabled' ||
+            this.account.error === 'group_not_allowed' ||
+            this.account.error === 'expired' ||
+            this.account.error === 'invalid_token')
+            ? 'alert'
+            : 'shield-check',
+          iconSize: 24,
+          tint: (this.instanceState.certAlert !== null ||
+            this.account.error === 'account_disabled' ||
+            this.account.error === 'group_not_allowed' ||
+            this.instanceState.serverReachability === 'offline' ||
+            this.instanceState.serverReachability === 'server_error')
+            ? this.palette.danger
+            : (this.instanceState.policy.policyBlocked ||
+              this.account.error === 'expired' ||
+              this.account.error === 'invalid_token'
+              ? this.palette.warning
+              : this.palette.control),
+        });
+      }
+      .width(48)
+      .height(48)
+      .borderRadius(14)
+      .backgroundColor(
+        (this.instanceState.certAlert !== null ||
+          this.account.error === 'account_disabled' ||
+          this.account.error === 'group_not_allowed' ||
+          this.instanceState.serverReachability === 'offline' ||
+          this.instanceState.serverReachability === 'server_error')
+          ? this.palette.dangerTint
+          : (this.instanceState.policy.policyBlocked ||
+            this.account.error === 'expired' ||
+            this.account.error === 'invalid_token'
+            ? this.palette.warningTint
+            : this.palette.controlTint),
+      );
+
+      if (this.instanceState.certAlert !== null) {
+        Text(formatInstanceTemplate(this.instanceCopy().problemCertChangedTitle, 'server', this.instanceState.activeInstance.name))
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().problemCertChangedBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.instanceCopy().serverVerifyCertAction,
+          buttonStyle: 'primary',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => this.onOpenVerifyCert(this.instanceState.activeInstance.origin),
+        });
+      } else if (this.instanceState.policy.clientUpgradeRequired || this.account.error === 'client_upgrade_required') {
+        Text(this.instanceCopy().problemUpgradeTitle)
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(
+          formatInstanceTemplate(
+            formatInstanceTemplate(
+              formatInstanceTemplate(this.instanceCopy().problemUpgradeBody, 'server', this.instanceState.activeInstance.name),
+              'minimum',
+              this.instanceState.policy.minimumClientVersion,
+            ),
+            'current',
+            getAppVersionName(),
+          ),
+        )
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.instanceState.managedLocked
+            ? this.instanceCopy().actionCheckAgain
+            : this.instanceCopy().actionCheckUpdates,
+          buttonStyle: 'primary',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            if (this.instanceState.managedLocked) {
+              void this.handleRecheckCompanyServer();
+            } else {
+              this.onOpenUpdates();
+            }
+          },
+        });
+      } else if (this.instanceState.policy.policyBlocked) {
+        Text(formatInstanceTemplate(this.instanceCopy().problemSettingsPausedTitle, 'server', this.instanceState.activeInstance.name))
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().problemSettingsPausedBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.recheckingCompanyServer ? this.instanceCopy().actionConnecting : this.instanceCopy().actionCheckAgain,
+          buttonStyle: 'primary',
+          enabledState: !this.recheckingCompanyServer,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            void this.handleRecheckCompanyServer();
+          },
+        });
+      } else if (this.hostNetwork.length === 0 || this.instanceState.serverReachability === 'offline') {
+        Text(formatInstanceTemplate(this.instanceCopy().problemOfflineServerTitle, 'server', this.instanceState.activeInstance.name))
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(
+          formatOfflineServerBody(
+            this.instanceState.activeInstance.lastCheckedAtMs,
+            Date.now(),
+            this.lang(),
+          ),
+        )
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().problemOfflineKeepsTrying)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.recheckingCompanyServer ? this.instanceCopy().actionConnecting : this.instanceCopy().actionTryAgain,
+          buttonStyle: 'primary',
+          enabledState: !this.recheckingCompanyServer,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            void this.handleRecheckCompanyServer();
+          },
+        });
+      } else if (this.instanceState.serverReachability === 'server_error') {
+        Text(formatInstanceTemplate(this.instanceCopy().problemServerErrorTitle, 'server', this.instanceState.activeInstance.name))
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().problemServerErrorBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.recheckingCompanyServer ? this.instanceCopy().actionConnecting : this.instanceCopy().actionTryAgain,
+          buttonStyle: 'primary',
+          enabledState: !this.recheckingCompanyServer,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            void this.handleRecheckCompanyServer();
+          },
+        });
+      } else if (this.account.error === 'account_disabled') {
+        Text(formatInstanceTemplate(this.instanceCopy().accountCompanyDisabledTitle, 'server', this.instanceState.activeInstance.name))
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().accountCompanyDisabledBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+      } else if (this.account.error === 'group_not_allowed') {
+        Text(this.instanceCopy().accountCompanyGroupNotAllowedTitle)
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().accountCompanyGroupNotAllowedBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.instanceCopy().actionTryAgain,
+          buttonStyle: 'primary',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+            void signInAccount(ctx, this.strings.language === 'zh-CN' ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+          },
+        });
+      } else if (this.account.error === 'expired' || this.account.error === 'invalid_token') {
+        Text(formatInstanceTemplate(this.instanceCopy().accountCompanyExpiredTitle, 'server', this.instanceState.activeInstance.name))
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().accountCompanyExpiredBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.instanceCopy().accountCompanySignInButton,
+          buttonStyle: 'primary',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+            void signInAccount(ctx, this.strings.language === 'zh-CN' ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+          },
+        });
+      } else if (this.account.status !== 'signedIn') {
+        Text(this.instanceCopy().serverStatusSignedOut)
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().accountCompanySignInPrompt)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        YuyuButton({
+          text: this.account.status === 'signingIn'
+            ? this.instanceCopy().serverCancel
+            : this.instanceCopy().accountCompanySignInButton,
+          buttonStyle: this.account.status === 'signingIn' ? 'subtle' : 'primary',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            if (this.account.status === 'signingIn') {
+              accountSession.cancel();
+            } else {
+              const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+              void signInAccount(ctx, this.strings.language === 'zh-CN' ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+            }
+          },
+        });
+      } else {
+        Text(this.instanceCopy().companyHomeEmptyTitle)
+          .fontSize(scaledFont(18, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+        Text(this.instanceCopy().companyHomeEmptyBody)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .lineHeight(scaledFont(20, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+        if (!this.instanceState.managedLocked) {
+          Text(this.instanceCopy().companyHomeEmptyNote)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .lineHeight(scaledFont(18, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .textAlign(TextAlign.Center);
+        }
+      }
+
+      if (!this.instanceState.managedLocked) {
+        YuyuButton({
+          text: this.instanceCopy().actionBackToMyComputer,
+          buttonStyle: (this.account.status === 'signedIn' &&
+            this.instanceState.certAlert === null &&
+            !this.instanceState.policy.policyBlocked &&
+            this.hostNetwork.length > 0 &&
+            this.instanceState.serverReachability !== 'offline' &&
+            this.instanceState.serverReachability !== 'server_error') ||
+            this.account.error === 'account_disabled'
+            ? 'primary'
+            : 'subtle',
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => this.handleBackToMyComputer(),
+        });
+      }
     }
     .width('100%')
-    .padding({ left: 24, right: 24, top: 44, bottom: 44 })
+    .constraintSize({ maxWidth: 460 })
+    .padding({ left: 24, right: 24, top: 36, bottom: 44 })
     .alignItems(HorizontalAlign.Center);
+  }
+
+  @Builder
+  private EmptyWorkspace() {
+    if (TEAM_INSTANCES && this.instanceState.policy.isPrivateInstance) {
+      Column() {
+        this.CompanyServerHomeView();
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center);
+    } else {
+      Column({ space: 12 }) {
+        Text(projectStrings(this.lang()).noComputersTitle)
+          .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(projectStrings(this.lang()).noComputersBody)
+          .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .textAlign(TextAlign.Center)
+          .width('86%');
+        YuyuButton({
+          text: this.strings.addComputer,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => this.onAddComputer(),
+        });
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 44, bottom: 44 })
+      .alignItems(HorizontalAlign.Center);
+    }
   }
 
   @Builder

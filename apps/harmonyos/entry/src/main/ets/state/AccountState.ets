@@ -26,6 +26,7 @@ export const SIGN_OUT_CONFIRM_COLOR: string = '#D92D20';
 
 export interface AccountInstanceBinding {
   scopeKey: string;
+  filesDir?: string;
   config: AccountInstanceConfig;
   isOutboundAllowed: (url: string, context: 'account_api' | 'oidc_browser') => boolean;
   pinnedRequest?: (
@@ -40,8 +41,14 @@ let activeAccountBinding: AccountInstanceBinding | null = null;
 let initializedAccountFilesDir: string = '';
 
 class HarmonyAccountTransport implements AccountTransport {
+  private readonly boundBinding: AccountInstanceBinding | null;
+
+  constructor(binding: AccountInstanceBinding | null = null) {
+    this.boundBinding = binding;
+  }
+
   async request(path: string, method: string, headers: Record<string, string>, body: string): Promise<AccountResponse> {
-    const binding = activeAccountBinding;
+    const binding = this.boundBinding !== null ? this.boundBinding : activeAccountBinding;
     const origin = binding !== null ? binding.config.origin : ACCOUNT_ORIGIN;
     if (binding !== null && !binding.isOutboundAllowed(origin + path, 'account_api')) {
       throw new AccountError('policy_blocked');
@@ -118,11 +125,18 @@ export const daemonRequests: DaemonRequests = new DaemonRequests(
 
 export function applyAccountInstanceBinding(binding: AccountInstanceBinding): void {
   activeAccountBinding = binding;
+  if (initializedAccountFilesDir.length === 0 && binding.filesDir !== undefined && binding.filesDir.length > 0) {
+    initializedAccountFilesDir = binding.filesDir;
+  }
   const scopedVault = new SecureAccountVault();
   if (initializedAccountFilesDir.length > 0) {
     scopedVault.initialize(initializedAccountFilesDir, binding.scopeKey);
   }
-  const service = new AccountService(accountTransport, (): number => Date.now(), binding.config);
+  const service = new AccountService(
+    new HarmonyAccountTransport(binding),
+    (): number => Date.now(),
+    binding.config,
+  );
   accountSession.setLanguage(accountLanguage());
   accountSession.reconfigure(service, scopedVault);
 }
@@ -143,12 +157,20 @@ export function leaveActiveSelfHostedAccount(): void {
 }
 
 export function initializeAccount(filesDir: string): void {
+  const alreadyBoundSameDir = initializedAccountFilesDir === filesDir && activeAccountBinding !== null;
   initializedAccountFilesDir = filesDir;
   daemonRequestStore.initialize(filesDir);
   if (activeAccountBinding !== null) {
+    if (alreadyBoundSameDir) {
+      return;
+    }
     const scopedVault = new SecureAccountVault();
     scopedVault.initialize(filesDir, activeAccountBinding.scopeKey);
-    const service = new AccountService(accountTransport, (): number => Date.now(), activeAccountBinding.config);
+    const service = new AccountService(
+      new HarmonyAccountTransport(activeAccountBinding),
+      (): number => Date.now(),
+      activeAccountBinding.config,
+    );
     accountSession.setLanguage(accountLanguage());
     accountSession.reconfigure(service, scopedVault);
     return;

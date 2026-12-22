@@ -26,6 +26,7 @@ import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/Appeara
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
 import { initializeInstanceStore } from '../state/InstanceStore';
+import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
@@ -98,7 +99,7 @@ export default class EntryAbility extends UIAbility {
     this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
     initializeOwnRelayDiscovery(this.context);
-    initializeInstanceStore(this.context, this.context.filesDir);
+    initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
     observeAccountState((state: AccountViewState): void => {

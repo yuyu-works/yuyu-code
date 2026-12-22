@@ -11,8 +11,6 @@ export {
   probeInstanceServer,
 } from './src/main/ets/transport/HarmonyTransport';
 export type {
-  InstanceProbeError,
-  InstanceProbeResult,
   PinnedCertificateFailureReason,
   PinnedHttpResponse,
 } from './src/main/ets/transport/HarmonyTransport';

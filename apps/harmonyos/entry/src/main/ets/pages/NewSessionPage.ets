@@ -13,6 +13,7 @@
 //   and camera/photo/file attachments.
 
 import { common } from '@kit.AbilityKit';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type {
   ArtifactSummary,
   BoundModelProvider,
@@ -829,7 +830,7 @@ export struct NewSessionPage {
     this.store.markStarOpened();
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      void ctx.openLink('https://github.com/yuyu-works/yuyu-code').catch(() => {});
+      openGuardedExternalLink(ctx, 'https://github.com/yuyu-works/yuyu-code', this.strings.language);
     } catch {
       // Ignore browser open failure.
     }

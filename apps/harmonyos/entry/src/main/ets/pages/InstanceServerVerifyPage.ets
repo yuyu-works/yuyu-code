@@ -1,14 +1,16 @@
-// Full-page Add Company Server & Certificate Verification flow (y1-journeys.md v1, D-29):
+// Full-page Add Company Server & Certificate Verification flow:
 // - Step 1 ("address"): Enter company server address (or paste setup text / scan QR)
 // - Step 2 ("verify"): Read-only server summary ("Change" returns to Step 1), full-page certificate
-//   check (4 groups/row on phones, 8 groups/row on tablets, mismatch diff highlighting on cert
-//   change, zero bypass checkbox), policy cards ("Internet use · Off", "Who can recover · Members
-//   only / Each team decides"), collapsed-by-default "Details", sticky bottom dock.
-// - Step 3 ("signInNotice"): Clear HarmonyOS sign-in notice per y1-journeys §12 (plus optional
-//   try-in-browser action once cloud allows yuyu-harmonyos).
-// - Full-page problem states (§6): cert changed, hostname mismatch, expired, not valid yet,
-//   upgrade required (426), company settings paused, missing safety feature, different server.
+//   verification (4 groups/row on phones & narrow split columns, 8 groups/row on wide displays,
+//   aligned diff highlighting on certificate change, zero bypass checkbox), policy summary cards,
+//   collapsed-by-default "Details", sticky bottom dock, and calm unchanged re-check view.
+// - Step 3 ("signInNotice"): Browser sign-in waiting, 60-second delayed troubleshooting help,
+//   10-minute timeout, copy-address fallback, cancellation, and callback error states.
+// - Full-page problem states: certificate changed, hostname mismatch, expired, not valid yet,
+//   upgrade required, company settings paused, missing safety feature, different server,
+//   offline re-check, and 5xx server error.
 
+import { accessibility } from '@kit.AccessibilityKit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -16,12 +18,18 @@ import {
   CertificateEvaluationResult,
   displayHostOfOrigin,
   evaluateCertificateTrust,
+  extractFingerprintFromUserInput,
+  findOidcProvider,
   formatCertificateDate,
+  formatFingerprintGroupsText,
   formatFingerprintLines,
   initialAccountState,
+  OFFICIAL_INSTANCE_ID,
+  parseCompanyServerInput,
   ParsedCertificate,
   SavedInstanceRecord,
   TrustedCertificateRecord,
+  YUYU_BUNDLE_NAME,
 } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY, HOST_NETWORK_KEY, TOP_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -54,11 +62,28 @@ import {
   fingerprintGroupRows,
   fingerprintHexGroups,
   formatInstanceTemplate,
+  formatOfflineServerBody,
+  resolveFingerprintGroupsPerRow,
+  resolveStep3SignInView,
+  shouldStackDockButtons,
+  Step3PrimaryAction,
+  Step3SecondaryAction,
+  Step3SignInViewModel,
   yuyuInstanceCopy,
 } from '../yuyu/YuyuInstanceText';
 import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
 type VerifyFlowStep = 'address' | 'verify' | 'signInNotice';
+
+let activeCertVerifyBackHandler: (() => boolean) | null = null;
+
+/** Dispatches a system back gesture to the currently visible certificate verification page (one step at a time). */
+export function handleActiveCertVerifyBackPress(): boolean {
+  if (activeCertVerifyBackHandler !== null) {
+    return activeCertVerifyBackHandler();
+  }
+  return false;
+}
 
 @Component
 export struct InstanceCertVerifyPage {
@@ -76,24 +101,41 @@ export struct InstanceCertVerifyPage {
   @Prop isReverify: boolean = false;
   @Prop applyTopInset: boolean = false;
   onBack: () => void = () => {};
+  onOpenUpdates: () => void = () => {};
   onTrusted: (record: SavedInstanceRecord, shouldSignIn: boolean) => void = () => {};
 
   @State private step: VerifyFlowStep = 'address';
   @State private addressInput: string = '';
   @State private itFingerprintInput: string = '';
+  @State private itFingerprintSource: 'typed' | 'pasted' | 'scanned' = 'typed';
+  @State private fingerprintValidationSettled: boolean = false;
   @State private probing: boolean = false;
   @State private slowConnecting: boolean = false;
   @State private probeResult: CompanyServerProbeOutcome | null = null;
+  @State private alreadyAddedRecord: SavedInstanceRecord | null = null;
   @State private trustedRecord: SavedInstanceRecord | null = null;
   @State private detailsExpanded: boolean = false;
   @State private noFingerprintExpanded: boolean = false;
   @State private browserErrorExpanded: boolean = false;
+  @State private showBrowserHelp: boolean = false;
+  @State private signInAttempted: boolean = false;
+  @State private signInTimedOut: boolean = false;
   @State private confirming: boolean = false;
   @State private inlineAddressError: string = '';
+  @State private confirmError: string = '';
   @State private cameraDeniedNote: boolean = false;
   private slowTimer: number = -1;
+  private browserHelpTimer: number = -1;
+  private signInTimeoutTimer: number = -1;
+  private fingerprintValidateTimer: number = -1;
+  private lastAnnouncedFingerprintStatus: string = '';
+  private readonly backHandler = (): boolean => {
+    this.handleStepBack();
+    return true;
+  };
 
   aboutToAppear(): void {
+    activeCertVerifyBackHandler = this.backHandler;
     const alert = this.matchingCertAlert();
     if (this.initialOrigin.trim().length > 0) {
       this.addressInput = this.initialOrigin.trim();
@@ -106,12 +148,74 @@ export struct InstanceCertVerifyPage {
   }
 
   aboutToDisappear(): void {
+    if (activeCertVerifyBackHandler === this.backHandler) {
+      activeCertVerifyBackHandler = null;
+    }
     this.clearSlowTimer();
+    this.clearSignInTimers();
+    this.clearFingerprintValidateTimer();
+  }
+
+  private clearFingerprintValidateTimer(): void {
+    if (this.fingerprintValidateTimer !== -1) {
+      clearTimeout(this.fingerprintValidateTimer);
+      this.fingerprintValidateTimer = -1;
+    }
+  }
+
+  private scheduleFingerprintValidation(): void {
+    this.clearFingerprintValidateTimer();
+    this.fingerprintValidationSettled = false;
+    this.fingerprintValidateTimer = setTimeout((): void => {
+      this.fingerprintValidateTimer = -1;
+      this.fingerprintValidationSettled = true;
+      this.announceFingerprintMatchIfChanged();
+    }, 650);
+  }
+
+  private announceFingerprintMatchIfChanged(): void {
+    const evalRes = this.liveEvaluation();
+    if (evalRes === null) {
+      return;
+    }
+    const label = this.itMatchPillLabel(evalRes);
+    const key = `${evalRes.userFingerprintStatus}:${label}`;
+    if (label.length === 0 || key === this.lastAnnouncedFingerprintStatus) {
+      return;
+    }
+    this.lastAnnouncedFingerprintStatus = key;
+    try {
+      const eventInfo: accessibility.EventInfo = new accessibility.EventInfo(
+        'announceForAccessibilityNotInterrupt',
+        YUYU_BUNDLE_NAME,
+        'common',
+      );
+      eventInfo.textAnnouncedForAccessibility = label;
+      void accessibility.sendAccessibilityEvent(eventInfo).catch((): void => {});
+    } catch {
+      // Accessibility service may be unavailable outside a device runtime.
+    }
   }
 
   private onAccountChanged(): void {
-    if (this.step === 'signInNotice' && this.account.status === 'signedIn' && this.trustedRecord !== null) {
+    if (this.step !== 'signInNotice') {
+      return;
+    }
+    if (this.account.status === 'signedIn' && this.trustedRecord !== null) {
+      this.clearSignInTimers();
       this.onTrusted(this.trustedRecord, false);
+      return;
+    }
+    // User cancelled on the company sign-in page (access_denied): return quietly to verify with no banner.
+    if (this.signInAttempted && !this.signInTimedOut &&
+      this.account.status === 'signedOut' && this.account.error === '') {
+      this.clearSignInTimers();
+      this.signInAttempted = false;
+      this.step = 'verify';
+      return;
+    }
+    if (this.account.status !== 'signingIn') {
+      this.clearSignInTimers();
     }
   }
 
@@ -122,10 +226,37 @@ export struct InstanceCertVerifyPage {
     return this.currentServerHost();
   }
 
+  private clearSignInTimers(): void {
+    if (this.browserHelpTimer !== -1) {
+      clearTimeout(this.browserHelpTimer);
+      this.browserHelpTimer = -1;
+    }
+    if (this.signInTimeoutTimer !== -1) {
+      clearTimeout(this.signInTimeoutTimer);
+      this.signInTimeoutTimer = -1;
+    }
+  }
+
   private async launchCompanySignIn(): Promise<void> {
     if (this.account.status === 'signingIn') {
       accountSession.cancel();
     }
+    this.clearSignInTimers();
+    this.signInAttempted = true;
+    this.signInTimedOut = false;
+    this.showBrowserHelp = false;
+    this.browserErrorExpanded = false;
+    this.browserHelpTimer = setTimeout((): void => {
+      if (this.step === 'signInNotice' && this.account.status === 'signingIn') {
+        this.showBrowserHelp = true;
+      }
+    }, 60 * 1000);
+    this.signInTimeoutTimer = setTimeout((): void => {
+      if (this.step === 'signInNotice' && this.account.status === 'signingIn') {
+        accountSession.cancel();
+        this.signInTimedOut = true;
+      }
+    }, 10 * 60 * 1000);
     const lang = this.strings.language === 'zh-CN' ? 'zh-CN' : 'en';
     await signInAccount(this.getUIContext().getHostContext(), lang, this.store.chosenDeviceName);
   }
@@ -168,7 +299,11 @@ export struct InstanceCertVerifyPage {
   }
 
   private fingerprintGroupsPerRow(): number {
-    return this.windowWidthVp >= 540 && this.store.textSizeIndex < 3 ? 8 : 4;
+    return resolveFingerprintGroupsPerRow(this.windowWidthVp, this.store.textSizeIndex);
+  }
+
+  private shouldStackDock(): boolean {
+    return shouldStackDockButtons(this.windowWidthVp, this.store.textSizeIndex);
   }
 
   private isOffline(): boolean {
@@ -250,8 +385,37 @@ export struct InstanceCertVerifyPage {
     return alert !== null && alert.reason === 'certificate_changed';
   }
 
+  private isUnchangedReverify(): boolean {
+    if (!this.isReverify || this.probeResult === null || !this.probeResult.ok) {
+      return false;
+    }
+    const evalRes = this.liveEvaluation();
+    return evalRes !== null && !evalRes.hardBlocked && evalRes.changeStatus === 'unchanged' &&
+      this.probeResult.policy?.policyBlocked !== true;
+  }
+
+  private headerTitle(): string {
+    const c = this.copy();
+    if (this.step === 'signInNotice') {
+      return c.signInPageTitle;
+    }
+    if (this.isCertChanged()) {
+      return c.certChangedPageTitle;
+    }
+    if (this.isReverify) {
+      return c.reverifyTitle;
+    }
+    return c.addServerPageTitle;
+  }
+
   private headerSubtitle(): string {
     const c = this.copy();
+    if (this.step === 'signInNotice') {
+      return this.currentServerName();
+    }
+    if (this.isReverify && !this.isCertChanged()) {
+      return this.currentServerName();
+    }
     if (this.step === 'address') {
       return c.statusNotConnected;
     }
@@ -287,8 +451,14 @@ export struct InstanceCertVerifyPage {
     if (evalRes !== null && evalRes.hardBlocked) {
       return true;
     }
-    if (this.probeResult !== null && this.probeResult.error === 'instance_id_changed') {
-      return true;
+    if (this.probeResult !== null) {
+      const err = this.probeResult.error;
+      if (err === 'instance_id_changed' || err === 'server_error' || err === 'invalid_certificate') {
+        return true;
+      }
+      if (this.isReverify && (err === 'network' || err === 'timeout' || err === 'origin_mismatch')) {
+        return true;
+      }
     }
     if (this.probeResult?.policy !== null && this.probeResult?.policy !== undefined && this.probeResult.policy.policyBlocked) {
       return true;
@@ -298,18 +468,34 @@ export struct InstanceCertVerifyPage {
 
   private handleStepBack(): void {
     if (this.step === 'signInNotice') {
-      if (this.trustedRecord !== null) {
-        this.onTrusted(this.trustedRecord, false);
-      } else {
-        this.onBack();
+      if (this.account.status === 'signingIn') {
+        accountSession.cancel();
       }
+      this.clearSignInTimers();
+      this.signInTimedOut = false;
+      this.step = 'verify';
       return;
     }
     if (this.step === 'verify' && !this.isReverify) {
+      this.confirmError = '';
       this.step = 'address';
       return;
     }
     this.onBack();
+  }
+
+  private applyPastedOrScannedAddress(raw: string): boolean {
+    const parsed = parseCompanyServerInput(raw);
+    if (parsed.badConfig) {
+      this.inlineAddressError = this.copy().errorBadConfigText;
+      this.alreadyAddedRecord = null;
+      return false;
+    }
+    this.addressInput = parsed.originRaw.length > 0 ? parsed.originRaw : raw.trim();
+    this.inlineAddressError = '';
+    this.alreadyAddedRecord = null;
+    this.cameraDeniedNote = false;
+    return true;
   }
 
   private async pasteIntoAddress(): Promise<void> {
@@ -321,11 +507,48 @@ export struct InstanceCertVerifyPage {
         this.inlineAddressError = this.copy().errorClipboardEmpty;
         return;
       }
-      this.addressInput = text;
-      this.inlineAddressError = '';
-      this.cameraDeniedNote = false;
+      this.applyPastedOrScannedAddress(text);
     } catch {
       this.inlineAddressError = this.copy().errorClipboardEmpty;
+    }
+  }
+
+  private applyPastedOrScannedFingerprint(raw: string, source: 'pasted' | 'scanned'): void {
+    this.clearFingerprintValidateTimer();
+    const extracted = extractFingerprintFromUserInput(raw);
+    if (extracted !== null) {
+      this.itFingerprintInput = formatFingerprintGroupsText(extracted);
+      this.itFingerprintSource = source;
+    } else {
+      this.itFingerprintInput = raw.trim();
+      this.itFingerprintSource = 'typed';
+    }
+    this.fingerprintValidationSettled = true;
+    this.confirmError = '';
+    this.announceFingerprintMatchIfChanged();
+  }
+
+  private async rePasteFingerprint(): Promise<void> {
+    const previous = this.itFingerprintInput;
+    this.itFingerprintInput = '';
+    this.itFingerprintSource = 'typed';
+    this.fingerprintValidationSettled = false;
+    this.lastAnnouncedFingerprintStatus = '';
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = await board.getData();
+      const text = (data.getPrimaryText() ?? '').trim();
+      if (text.length === 0) {
+        return;
+      }
+      const extracted = extractFingerprintFromUserInput(text);
+      const formatted = extracted !== null ? formatFingerprintGroupsText(extracted) : text;
+      if (formatted === previous) {
+        return;
+      }
+      this.applyPastedOrScannedFingerprint(text, 'pasted');
+    } catch {
+      // Leave the field open for manual typing or QR scanning.
     }
   }
 
@@ -338,7 +561,7 @@ export struct InstanceCertVerifyPage {
         showAppToast(this.copy().errorClipboardEmpty);
         return;
       }
-      this.itFingerprintInput = text;
+      this.applyPastedOrScannedFingerprint(text, 'pasted');
     } catch {
       showAppToast(this.copy().errorClipboardEmpty);
     }
@@ -349,9 +572,9 @@ export struct InstanceCertVerifyPage {
     const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
     const outcome = await scanRawQrDetailed(ctx);
     if (outcome.status === 'ok' && outcome.rawValue.length > 0) {
-      this.addressInput = outcome.rawValue;
-      this.inlineAddressError = '';
-      void this.runProbe();
+      if (this.applyPastedOrScannedAddress(outcome.rawValue)) {
+        void this.runProbe();
+      }
     } else if (outcome.status === 'permission_denied') {
       this.cameraDeniedNote = true;
     } else if (outcome.status === 'unavailable' || outcome.status === 'error') {
@@ -363,10 +586,25 @@ export struct InstanceCertVerifyPage {
     const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
     const outcome = await scanRawQrDetailed(ctx);
     if (outcome.status === 'ok' && outcome.rawValue.length > 0) {
-      this.itFingerprintInput = outcome.rawValue;
+      this.applyPastedOrScannedFingerprint(outcome.rawValue, 'scanned');
     } else if (outcome.status === 'permission_denied') {
       showAppToast(this.copy().errorCameraPermission);
     }
+  }
+
+  private shouldEnterVerifyStep(outcome: CompanyServerProbeOutcome): boolean {
+    if (outcome.ok) {
+      return true;
+    }
+    const err = outcome.error;
+    if (err === 'hostname_mismatch' || err === 'expired' || err === 'not_yet_valid' ||
+      err === 'invalid_certificate' || err === 'instance_id_changed' || err === 'server_error') {
+      return true;
+    }
+    if (this.isReverify && (err === 'network' || err === 'timeout' || err === 'origin_mismatch')) {
+      return true;
+    }
+    return false;
   }
 
   private async runProbe(): Promise<void> {
@@ -374,15 +612,21 @@ export struct InstanceCertVerifyPage {
       return;
     }
     this.inlineAddressError = '';
+    this.confirmError = '';
+    this.alreadyAddedRecord = null;
     this.cameraDeniedNote = false;
     const trimmed = this.addressInput.trim();
     if (trimmed.length === 0) {
       this.inlineAddressError = this.copy().errorNotUrl;
       return;
     }
+    const isStayingOnVerify = this.step === 'verify';
     this.probing = true;
     this.slowConnecting = false;
-    this.probeResult = null;
+    // Keep the current verification / problem screen visible while "Try again" runs so the page never blanks.
+    if (!isStayingOnVerify) {
+      this.probeResult = null;
+    }
     this.clearSlowTimer();
     this.slowTimer = setTimeout((): void => {
       if (this.probing) {
@@ -392,7 +636,16 @@ export struct InstanceCertVerifyPage {
     try {
       const outcome = await instanceStore.probeCompanyServer(trimmed, Date.now());
       this.probeResult = outcome;
-      if (outcome.ok || outcome.certificate !== null || outcome.error === 'instance_id_changed') {
+      // Already-added healthy server on Step 1 -> stay on Step 1 and offer "Open {server}" directly.
+      if (outcome.ok && outcome.existing !== null && !this.isReverify &&
+        outcome.trust !== null && outcome.trust.changeStatus === 'unchanged' &&
+        !outcome.trust.hardBlocked && outcome.policy?.policyBlocked !== true) {
+        this.alreadyAddedRecord = outcome.existing;
+        this.inlineAddressError = formatInstanceTemplate(this.copy().errorAlreadyAdded, 'server', outcome.existing.name);
+        this.step = 'address';
+        return;
+      }
+      if (this.shouldEnterVerifyStep(outcome)) {
         this.step = 'verify';
       } else {
         this.step = 'address';
@@ -408,7 +661,12 @@ export struct InstanceCertVerifyPage {
   private formatAddressError(code: string, origin: string): string {
     const c = this.copy();
     const host = displayHostOfOrigin(origin.length > 0 ? origin : this.addressInput.trim());
+    const shownHost = host.length > 0 ? host : this.addressInput.trim();
     switch (code) {
+      case 'invalid_config':
+        return c.errorBadConfigText;
+      case 'has_path_or_query':
+        return c.errorHasPath;
       case 'not_https':
         return c.errorHttpNotAllowed;
       case 'official_domain':
@@ -417,10 +675,16 @@ export struct InstanceCertVerifyPage {
         return c.errorManagedLock;
       case 'redirect_refused':
         return c.errorRedirectRefused;
+      case 'origin_mismatch':
+        return c.errorAddressMismatch;
+      case 'timeout':
+        return this.isOffline()
+          ? c.errorDeviceOffline
+          : formatInstanceTemplate(c.errorTimedOutHost, 'host', shownHost);
       case 'network':
         return this.isOffline()
           ? c.errorDeviceOffline
-          : formatInstanceTemplate(c.errorUnreachableHost, 'host', host.length > 0 ? host : this.addressInput.trim());
+          : formatInstanceTemplate(c.errorUnreachableHost, 'host', shownHost);
       case 'http_error':
       case 'discovery_invalid':
         return c.errorNotCompanyServer;
@@ -456,6 +720,21 @@ export struct InstanceCertVerifyPage {
     }
   }
 
+  private copySignInAddress(): void {
+    const url = this.account.lastSignInUrl ?? '';
+    if (url.length === 0) {
+      return;
+    }
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
+      void board.setData(data);
+      showAppToast(this.copy().actionCopied);
+    } catch {
+      // Ignore pasteboard unavailability.
+    }
+  }
+
   private toggleDetails(): void {
     const next = !this.detailsExpanded;
     if (this.store.reduceMotion) {
@@ -484,11 +763,64 @@ export struct InstanceCertVerifyPage {
     });
   }
 
+  private handleOpenAlreadyAdded(): void {
+    if (this.alreadyAddedRecord === null) {
+      return;
+    }
+    const target = this.alreadyAddedRecord;
+    const res = instanceStore.switchInstance(target.id);
+    if (res.ok) {
+      this.onTrusted(target, false);
+    } else {
+      this.inlineAddressError = this.copy().errorManagedLock;
+    }
+  }
+
+  private confirmRemoveDifferentServer(): void {
+    const target = this.probeResult?.existing;
+    if (target === null || target === undefined || this.instanceState.managedLocked) {
+      return;
+    }
+    const c = this.copy();
+    try {
+      this.getUIContext().showAlertDialog({
+        title: formatInstanceTemplate(c.serverRemoveDialogTitle, 'server', target.name),
+        message: c.serverRemoveDialogMessage,
+        autoCancel: true,
+        primaryButton: {
+          value: c.serverCancel,
+          action: (): void => {},
+        },
+        secondaryButton: {
+          value: c.serverRemoveConfirm,
+          fontColor: this.palette().danger,
+          action: (): void => {
+            void instanceStore.removeCompanyServer(target.id).then((removed: boolean): void => {
+              if (removed) {
+                this.onBack();
+              }
+            });
+          },
+        },
+      });
+    } catch {
+      // Never remove a server if the confirmation dialog cannot be presented.
+    }
+  }
+
+  private handleUnchangedDone(): void {
+    if (this.probeResult !== null) {
+      instanceStore.acknowledgeUnchangedCertificate(this.probeResult, Date.now());
+    }
+    this.onBack();
+  }
+
   private handleConfirm(): void {
     if (!this.canTapPrimaryConfirm() || this.probeResult === null) {
       return;
     }
     this.confirming = true;
+    this.confirmError = '';
     try {
       const wasCertChanged = this.isCertChanged();
       const result = instanceStore.confirmAndSelectCompanyServer(
@@ -497,15 +829,15 @@ export struct InstanceCertVerifyPage {
         Date.now(),
       );
       if (!result.ok || result.record === null) {
-        this.inlineAddressError = this.copy().errorNotCompanyServer;
+        this.confirmError = result.error === 'managed_locked' || result.error === 'managed_policy_corrupted'
+          ? this.copy().errorManagedLock
+          : this.copy().errorNotCompanyServer;
         return;
       }
       this.trustedRecord = result.record;
       if (this.isReverify || wasCertChanged) {
         this.onTrusted(result.record, false);
       } else {
-        // Per y1-journeys §4: enter Step 3 browser sign-in flow immediately after trusting the server.
-        this.browserErrorExpanded = false;
         this.step = 'signInNotice';
         void this.launchCompanySignIn();
       }
@@ -524,6 +856,14 @@ export struct InstanceCertVerifyPage {
     return cert.subjectCommonName.length > 0 ? cert.subjectCommonName : this.currentServerHost();
   }
 
+  private oidcIssuerOf(outcome: CompanyServerProbeOutcome): string {
+    if (outcome.discovery === null) {
+      return '';
+    }
+    const oidc = findOidcProvider(outcome.discovery);
+    return oidc !== null ? oidc.issuer : '';
+  }
+
   private itMatchPillLabel(evalRes: CertificateEvaluationResult): string {
     const c = this.copy();
     switch (evalRes.userFingerprintStatus) {
@@ -531,9 +871,11 @@ export struct InstanceCertVerifyPage {
         return c.certMatchOk;
       case 'mismatched':
         return c.certMatchMismatch;
-      case 'incomplete':
-        return c.certMatchInvalid;
+      case 'invalid':
+        // Wait until the user pauses typing or blurs the input before showing "Invalid format".
+        return this.fingerprintValidationSettled ? c.certMatchInvalid : '';
       default:
+        // Never flash "Invalid format" while the user is still typing partial hex ('incomplete').
         return '';
     }
   }
@@ -542,9 +884,9 @@ export struct InstanceCertVerifyPage {
     const p = this.palette();
     switch (evalRes.userFingerprintStatus) {
       case 'matched':
-        return p.ok;
+        return p.success;
       case 'mismatched':
-        return p.dangerStrong;
+        return p.danger;
       default:
         return p.warning;
     }
@@ -562,6 +904,75 @@ export struct InstanceCertVerifyPage {
     }
   }
 
+  private step3Model(): Step3SignInViewModel {
+    return resolveStep3SignInView({
+      accountStatus: this.account.status,
+      accountError: this.account.error,
+      signInTimedOut: this.signInTimedOut,
+      signInAttempted: this.signInAttempted,
+      managedLocked: this.instanceState.managedLocked,
+      serverName: this.currentServerName(),
+      loginHost: this.signInHostDisplay(),
+      minimumVersion: this.trustedRecord?.minimumClientVersion ?? '0.0.0',
+      currentVersion: getAppVersionName(),
+      hasBrowserUrl: (this.account.lastSignInUrl ?? '').length > 0,
+      fallbackErrorMessage: accountMessage(this.account, this.strings.language === 'zh-CN'),
+    }, this.strings.language);
+  }
+
+  private runStep3PrimaryAction(action: Step3PrimaryAction): void {
+    if (action === 'openAgain' || action === 'tryAgain') {
+      void this.launchCompanySignIn();
+    } else if (action === 'copyUrl') {
+      this.copySignInAddress();
+    } else if (action === 'checkUpdates') {
+      this.clearSignInTimers();
+      this.onOpenUpdates();
+    } else if (action === 'backToMyComputer') {
+      this.clearSignInTimers();
+      if (!this.instanceState.managedLocked) {
+        instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+      }
+      this.onBack();
+    } else if (action === 'done') {
+      this.clearSignInTimers();
+      if (this.trustedRecord !== null) {
+        this.onTrusted(this.trustedRecord, false);
+      } else {
+        this.onBack();
+      }
+    }
+  }
+
+  private runStep3SecondaryAction(action: Step3SecondaryAction): void {
+    if (action === 'backToVerify') {
+      if (this.account.status === 'signingIn') {
+        accountSession.cancel();
+      }
+      this.clearSignInTimers();
+      this.signInTimedOut = false;
+      this.step = 'verify';
+    } else if (action === 'tryAgain') {
+      void this.launchCompanySignIn();
+    } else if (action === 'notNow' || action === 'done') {
+      if (this.account.status === 'signingIn') {
+        accountSession.cancel();
+      }
+      this.clearSignInTimers();
+      if (this.trustedRecord !== null) {
+        this.onTrusted(this.trustedRecord, false);
+      } else {
+        this.onBack();
+      }
+    } else if (action === 'backToMyComputer') {
+      this.clearSignInTimers();
+      if (!this.instanceState.managedLocked) {
+        instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+      }
+      this.onBack();
+    }
+  }
+
   @Builder
   private Pill(label: string, fg: string, bg: string) {
     Text(label)
@@ -571,7 +982,8 @@ export struct InstanceCertVerifyPage {
       .padding({ left: 9, right: 9, top: 3, bottom: 3 })
       .borderRadius(999)
       .backgroundColor(bg)
-      .maxLines(1);
+      .maxLines(1)
+      .accessibilityText(label);
   }
 
   @Builder
@@ -594,7 +1006,7 @@ export struct InstanceCertVerifyPage {
                 .fontColor(
                   compareAgainstHex.length > 0 &&
                     fingerprintHexGroups(compareAgainstHex)[rowIdx * this.fingerprintGroupsPerRow() + colIdx] !== group
-                    ? this.palette().dangerStrong
+                    ? this.palette().danger
                     : (muted ? this.palette().ink2 : this.palette().ink),
                 );
             }, (group: string, colIdx: number): string => `${rowIdx}-${colIdx}-${group}`);
@@ -636,6 +1048,7 @@ export struct InstanceCertVerifyPage {
           text: this.addressInput,
           placeholder: this.copy().addressFieldPlaceholder,
         })
+          .type(InputType.URL)
           .width('100%')
           .height(44)
           .fontSize(this.ts(14.5))
@@ -645,11 +1058,13 @@ export struct InstanceCertVerifyPage {
           .backgroundColor(this.palette().subtle)
           .borderRadius(11)
           .padding({ left: 12, right: 12 })
+          .defaultFocus(true)
           .enabled(!this.probing)
           .enterKeyType(EnterKeyType.Next)
           .onChange((val: string): void => {
             this.addressInput = val;
             this.inlineAddressError = '';
+            this.alreadyAddedRecord = null;
             this.cameraDeniedNote = false;
           })
           .onSubmit((): void => {
@@ -668,7 +1083,7 @@ export struct InstanceCertVerifyPage {
           Text(this.inlineAddressError)
             .fontSize(this.ts(13.5))
             .lineHeight(this.ts(19.5))
-            .fontColor(this.palette().dangerStrong)
+            .fontColor(this.alreadyAddedRecord !== null ? this.palette().ink : this.palette().danger)
             .width('100%');
         }
 
@@ -755,7 +1170,7 @@ export struct InstanceCertVerifyPage {
       .backgroundColor(this.palette().card)
       .border({ width: 0.5, color: this.palette().line });
 
-      // Layout-matched loading skeleton (y1-journeys §2)
+      // Layout-matched loading skeleton while connecting
       if (this.probing) {
         Column({ space: 10 }) {
           Row({ space: 10 }) {
@@ -801,7 +1216,63 @@ export struct InstanceCertVerifyPage {
     .width('100%');
   }
 
-  // ---------- Step 2: Full-Page Problem Screens (§6) ----------
+  // ---------- Step 2: Unchanged Re-check View ----------
+
+  @Builder
+  private UnchangedReverifyView(cert: ParsedCertificate, outcome: CompanyServerProbeOutcome) {
+    Column({ space: 14 }) {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'shield-check', iconSize: 22, tint: this.palette().success });
+          Text(this.copy().certUnchangedTitle)
+            .fontSize(this.ts(17))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().ink)
+            .layoutWeight(1);
+          this.Pill(this.copy().certMatchOk, this.palette().success, this.palette().successTint);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+
+        Text(
+          formatInstanceTemplate(
+            formatInstanceTemplate(
+              this.copy().certUnchangedBody,
+              'checked',
+              formatCertificateDate(
+                this.previousTrustedCert()?.trustedAtMs ?? Date.now(),
+                this.strings.language === 'zh-CN',
+              ),
+            ),
+            'expiry',
+            formatCertificateDate(cert.notAfterMs, this.strings.language === 'zh-CN'),
+          ),
+        )
+          .fontSize(this.ts(14))
+          .lineHeight(this.ts(20))
+          .fontColor(this.palette().ink2)
+          .width('100%');
+
+        Divider().color(this.palette().lineSubtle).strokeWidth(0.5);
+
+        Text(this.copy().certFingerprintFromServer)
+          .fontSize(this.ts(12.5))
+          .fontColor(this.palette().ink3)
+          .width('100%');
+        this.FingerprintBlock(cert.fingerprintSha256, '', false);
+      }
+      .width('100%')
+      .padding(16)
+      .borderRadius(16)
+      .backgroundColor(this.palette().card)
+      .border({ width: 0.5, color: this.palette().line });
+
+      this.DetailsDisclosure(cert, outcome);
+    }
+    .width('100%');
+  }
+
+  // ---------- Step 2: Full-Page Problem Screens ----------
 
   @Builder
   private FullPageProblemView() {
@@ -809,17 +1280,52 @@ export struct InstanceCertVerifyPage {
       if (this.probeResult !== null && this.probeResult.error === 'instance_id_changed') {
         this.ProblemCard(
           'alert',
-          this.palette().dangerStrong,
+          this.palette().danger,
           this.palette().dangerTint,
           this.palette().dangerBorder,
           formatInstanceTemplate(this.copy().problemDifferentServerTitle, 'host', this.currentServerHost()),
           this.copy().problemDifferentServerBody,
           '',
         );
+      } else if (this.probeResult !== null && this.probeResult.error === 'server_error') {
+        this.ProblemCard(
+          'alert',
+          this.palette().danger,
+          this.palette().dangerTint,
+          this.palette().dangerBorder,
+          formatInstanceTemplate(this.copy().problemServerErrorTitle, 'server', this.currentServerName()),
+          this.copy().problemServerErrorBody,
+          '',
+        );
+      } else if (this.isReverify && this.probeResult !== null &&
+        (this.probeResult.error === 'network' || this.probeResult.error === 'timeout')) {
+        this.ProblemCard(
+          'alert',
+          this.palette().danger,
+          this.palette().dangerTint,
+          this.palette().dangerBorder,
+          formatInstanceTemplate(this.copy().problemOfflineServerTitle, 'server', this.currentServerName()),
+          formatOfflineServerBody(
+            this.probeResult.existing?.lastCheckedAtMs ?? 0,
+            Date.now(),
+            this.strings.language,
+          ),
+          this.copy().problemOfflineKeepsTrying,
+        );
+      } else if (this.isReverify && this.probeResult !== null && this.probeResult.error === 'origin_mismatch') {
+        this.ProblemCard(
+          'alert',
+          this.palette().danger,
+          this.palette().dangerTint,
+          this.palette().dangerBorder,
+          formatInstanceTemplate(this.copy().problemDifferentServerTitle, 'host', this.currentServerHost()),
+          this.copy().errorAddressMismatch,
+          '',
+        );
       } else if (this.liveEvaluation() !== null && this.liveEvaluation()!.hardBlockReason === 'managed_certificate_mismatch') {
         this.ProblemCard(
           'x-circle',
-          this.palette().dangerStrong,
+          this.palette().danger,
           this.palette().dangerTint,
           this.palette().dangerBorder,
           formatInstanceTemplate(this.copy().problemCertChangedTitle, 'server', this.currentServerName()),
@@ -829,7 +1335,7 @@ export struct InstanceCertVerifyPage {
       } else if (this.liveEvaluation() !== null && !this.liveEvaluation()!.hostnameValid && this.activeCertificate() !== null) {
         this.ProblemCard(
           'x-circle',
-          this.palette().dangerStrong,
+          this.palette().danger,
           this.palette().dangerTint,
           this.palette().dangerBorder,
           this.copy().problemHostMismatchTitle,
@@ -843,7 +1349,7 @@ export struct InstanceCertVerifyPage {
       } else if (this.liveEvaluation() !== null && this.liveEvaluation()!.validityStatus === 'expired' && this.activeCertificate() !== null) {
         this.ProblemCard(
           'x-circle',
-          this.palette().dangerStrong,
+          this.palette().danger,
           this.palette().dangerTint,
           this.palette().dangerBorder,
           formatInstanceTemplate(this.copy().problemCertExpiredTitle, 'server', this.currentServerName()),
@@ -857,7 +1363,7 @@ export struct InstanceCertVerifyPage {
       } else if (this.liveEvaluation() !== null && this.liveEvaluation()!.validityStatus === 'not_yet_valid') {
         this.ProblemCard(
           'x-circle',
-          this.palette().dangerStrong,
+          this.palette().danger,
           this.palette().dangerTint,
           this.palette().dangerBorder,
           formatInstanceTemplate(this.copy().problemCertNotValidYetTitle, 'server', this.currentServerName()),
@@ -880,7 +1386,7 @@ export struct InstanceCertVerifyPage {
             'current',
             getAppVersionName(),
           ),
-          this.copy().problemUpgradeCompanyManaged,
+          this.instanceState.managedLocked ? this.copy().problemUpgradeCompanyManaged : '',
         );
       } else if (this.probeResult?.policy?.policyBlockReasons.includes('policy_unsupported_capability') === true) {
         this.ProblemCard(
@@ -904,13 +1410,97 @@ export struct InstanceCertVerifyPage {
         );
       }
 
-      if (this.activeCertificate() !== null && this.probeResult !== null) {
-        this.DetailsDisclosure(this.activeCertificate()!, this.probeResult);
-      }
-
-      Row({ space: 10 }) {
-        if (!this.isReverify) {
-          Column() {
+      // Context-specific primary action first, then collapsed Details below
+      if (this.probeResult !== null && this.probeResult.error === 'instance_id_changed') {
+        Column({ space: 10 }) {
+          if (!this.instanceState.managedLocked && this.probeResult.existing !== null) {
+            YuyuButton({
+              text: this.copy().serverRemoveAction,
+              buttonStyle: 'danger',
+              palette: this.palette(),
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => {
+                this.confirmRemoveDifferentServer();
+              },
+            });
+          }
+          YuyuButton({
+            text: this.copy().actionNotNow,
+            buttonStyle: 'subtle',
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => this.onBack(),
+          });
+        }
+        .width('100%');
+      } else if (this.liveEvaluation() !== null && !this.liveEvaluation()!.hostnameValid && !this.isReverify) {
+        Column({ space: 10 }) {
+          YuyuButton({
+            text: this.copy().addressChangeAction,
+            buttonStyle: 'primary',
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              this.step = 'address';
+            },
+          });
+          YuyuButton({
+            text: this.probing ? this.copy().actionConnecting : this.copy().actionTryAgain,
+            buttonStyle: 'subtle',
+            enabledState: !this.probing,
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              void this.runProbe();
+            },
+          });
+        }
+        .width('100%');
+      } else if (this.probeResult?.policy?.clientUpgradeRequired === true ||
+        this.probeResult?.policy?.policyBlockReasons.includes('policy_unsupported_capability') === true) {
+        Column({ space: 10 }) {
+          YuyuButton({
+            text: this.instanceState.managedLocked
+              ? (this.instanceState.policy.allowOfficialAccount
+                ? this.copy().actionBackToMyComputer
+                : (this.probing ? this.copy().actionConnecting : this.copy().actionCheckAgain))
+              : this.copy().actionCheckUpdates,
+            buttonStyle: 'primary',
+            enabledState: !this.probing,
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              if (this.instanceState.managedLocked) {
+                if (this.instanceState.policy.allowOfficialAccount) {
+                  instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+                  this.onBack();
+                } else {
+                  void this.runProbe();
+                }
+              } else {
+                this.onOpenUpdates();
+              }
+            },
+          });
+        }
+        .width('100%');
+      } else {
+        Column({ space: 10 }) {
+          YuyuButton({
+            text: this.probing
+              ? this.copy().actionConnecting
+              : (this.probeResult?.policy?.policyBlocked === true
+                ? this.copy().actionCheckAgain
+                : this.copy().actionTryAgain),
+            buttonStyle: 'primary',
+            enabledState: !this.probing,
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              void this.runProbe();
+            },
+          });
+          if (!this.isReverify) {
             YuyuButton({
               text: this.copy().addressChangeAction,
               buttonStyle: 'subtle',
@@ -920,25 +1510,25 @@ export struct InstanceCertVerifyPage {
                 this.step = 'address';
               },
             });
+          } else if (!this.instanceState.managedLocked) {
+            YuyuButton({
+              text: this.copy().actionBackToMyComputer,
+              buttonStyle: 'subtle',
+              palette: this.palette(),
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => {
+                instanceStore.switchInstance(OFFICIAL_INSTANCE_ID);
+                this.onBack();
+              },
+            });
           }
-          .layoutWeight(1);
         }
-        Column() {
-          YuyuButton({
-            text: this.probeResult?.policy?.policyBlocked === true
-              ? this.copy().actionCheckAgain
-              : this.copy().actionTryAgain,
-            buttonStyle: 'primary',
-            palette: this.palette(),
-            textSizeIndex: this.store.textSizeIndex,
-            onTap: (): void => {
-              void this.runProbe();
-            },
-          });
-        }
-        .layoutWeight(1);
+        .width('100%');
       }
-      .width('100%');
+
+      if (this.activeCertificate() !== null && this.probeResult !== null) {
+        this.DetailsDisclosure(this.activeCertificate()!, this.probeResult);
+      }
 
       YuyuButton({
         text: this.copy().actionCopyDetails,
@@ -999,7 +1589,7 @@ export struct InstanceCertVerifyPage {
     .accessibilityGroup(true);
   }
 
-  // ---------- Step 2: Certificate Changed View (§6, zero bypass checkbox, aligned diff) ----------
+  // ---------- Step 2: Certificate Changed View (aligned diff, zero bypass checkbox) ----------
 
   @Builder
   private CertificateChangedView(
@@ -1010,11 +1600,11 @@ export struct InstanceCertVerifyPage {
     Column({ space: 14 }) {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
-          YuyuIcon({ icon: 'alert', iconSize: 20, tint: this.palette().dangerStrong });
+          YuyuIcon({ icon: 'alert', iconSize: 20, tint: this.palette().danger });
           Text(formatInstanceTemplate(this.copy().problemCertChangedTitle, 'server', this.currentServerName()))
             .fontSize(this.ts(17))
             .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().dangerStrong)
+            .fontColor(this.palette().danger)
             .layoutWeight(1);
         }
         .width('100%')
@@ -1054,7 +1644,7 @@ export struct InstanceCertVerifyPage {
           Text(this.copy().problemCertNowLabel)
             .fontSize(this.ts(12.5))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().dangerStrong)
+            .fontColor(this.palette().danger)
             .width('100%');
           this.FingerprintBlock(current.fingerprintSha256, previous.fingerprintSha256, false);
         }
@@ -1089,7 +1679,7 @@ export struct InstanceCertVerifyPage {
     .width('100%');
   }
 
-  // ---------- Step 2: Normal Verification Cards (§3) ----------
+  // ---------- Step 2: Normal Verification Cards ----------
 
   @Builder
   private ServerSummaryCard(outcome: CompanyServerProbeOutcome) {
@@ -1123,6 +1713,7 @@ export struct InstanceCertVerifyPage {
               .fontColor(this.palette().control)
               .padding({ left: 8, right: 4, top: 6, bottom: 6 })
               .onClick((): void => {
+                this.confirmError = '';
                 this.step = 'address';
               });
           }
@@ -1133,7 +1724,7 @@ export struct InstanceCertVerifyPage {
 
         if (outcome.discovery !== null) {
           Divider().color(this.palette().lineSubtle).strokeWidth(0.5).margin({ left: 14 });
-          // Company (server name only; UUID lives inside Details)
+          // Company (server name only; ID lives inside Details)
           Row({ space: 10 }) {
             Text(this.copy().serverCompanyLabel)
               .fontSize(this.ts(13.5))
@@ -1151,15 +1742,15 @@ export struct InstanceCertVerifyPage {
           .alignItems(VerticalAlign.Center);
 
           Divider().color(this.palette().lineSubtle).strokeWidth(0.5).margin({ left: 14 });
-          // Sign-in method
+          // Sign-in method (uses findOidcProvider, never assumes index 0)
           Column({ space: 3 }) {
             Row({ space: 8 }) {
               Text(this.copy().serverSignInValue)
                 .fontSize(this.ts(14.5))
                 .fontColor(this.palette().ink)
                 .layoutWeight(1);
-              if (outcome.discovery.identityProviders.length > 0) {
-                Text(displayHostOfOrigin(outcome.discovery.identityProviders[0].issuer))
+              if (this.oidcIssuerOf(outcome).length > 0) {
+                Text(displayHostOfOrigin(this.oidcIssuerOf(outcome)))
                   .fontSize(this.ts(12.5))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette().ink3)
@@ -1205,60 +1796,107 @@ export struct InstanceCertVerifyPage {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      Row({ space: 8 }) {
-        TextInput({
-          text: this.itFingerprintInput,
-          placeholder: this.copy().certItFingerprintPlaceholder,
-        })
-          .layoutWeight(1)
-          .height(42)
-          .fontSize(this.ts(13.5))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette().ink)
-          .placeholderColor(this.palette().faint)
-          .backgroundColor(this.palette().subtle)
-          .borderRadius(10)
-          .padding({ left: 10, right: 10 })
-          .onChange((val: string): void => {
-            this.itFingerprintInput = val;
-          });
-
-        Button({ type: ButtonType.Normal }) {
-          Text(this.copy().actionPaste)
+      if (this.itFingerprintSource !== 'typed' &&
+        (evalRes.userFingerprintStatus === 'matched' || evalRes.userFingerprintStatus === 'mismatched')) {
+        this.FingerprintBlock(
+          this.itFingerprintInput,
+          evalRes.userFingerprintStatus === 'mismatched' ? (this.activeCertificate()?.fingerprintSha256 ?? '') : '',
+          false,
+        );
+        Row({ space: 8 }) {
+          Text(
+            this.itFingerprintSource === 'scanned'
+              ? this.copy().certSourceScanned
+              : this.copy().certSourcePasted,
+          )
+            .fontSize(this.ts(12.5))
+            .fontColor(this.palette().ink3)
+            .layoutWeight(1);
+          Text(this.copy().actionPasteAgain)
             .fontSize(this.ts(13))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().ink);
+            .fontColor(this.palette().control)
+            .padding({ left: 6, top: 4, bottom: 4 })
+            .onClick((): void => {
+              void this.rePasteFingerprint();
+            });
         }
-        .height(42)
-        .padding({ left: 11, right: 11 })
-        .borderRadius(10)
-        .backgroundColor(this.palette().subtle)
-        .onClick((): void => {
-          void this.pasteIntoFingerprint();
-        });
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+      } else {
+        Row({ space: 8 }) {
+          TextInput({
+            text: this.itFingerprintInput,
+            placeholder: this.copy().certItFingerprintPlaceholder,
+          })
+            .layoutWeight(1)
+            .height(42)
+            .fontSize(this.ts(13.5))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette().ink)
+            .placeholderColor(this.palette().faint)
+            .backgroundColor(this.palette().subtle)
+            .borderRadius(10)
+            .padding({ left: 10, right: 10 })
+            .defaultFocus(true)
+            .enterKeyType(EnterKeyType.Done)
+            .onChange((val: string): void => {
+              this.itFingerprintInput = val;
+              this.itFingerprintSource = 'typed';
+              this.confirmError = '';
+              this.scheduleFingerprintValidation();
+              this.announceFingerprintMatchIfChanged();
+            })
+            .onBlur((): void => {
+              this.clearFingerprintValidateTimer();
+              this.fingerprintValidationSettled = true;
+              this.announceFingerprintMatchIfChanged();
+            })
+            .onSubmit((): void => {
+              this.clearFingerprintValidateTimer();
+              this.fingerprintValidationSettled = true;
+              if (this.canTapPrimaryConfirm()) {
+                this.handleConfirm();
+              }
+            });
 
-        if (canScanQr()) {
           Button({ type: ButtonType.Normal }) {
-            YuyuIcon({ icon: 'scan', iconSize: 16, tint: this.palette().ink });
+            Text(this.copy().actionPaste)
+              .fontSize(this.ts(13))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().ink);
           }
-          .width(42)
           .height(42)
+          .padding({ left: 11, right: 11 })
           .borderRadius(10)
           .backgroundColor(this.palette().subtle)
-          .accessibilityText(this.copy().actionScanQr)
           .onClick((): void => {
-            void this.scanFingerprintQr();
+            void this.pasteIntoFingerprint();
           });
+
+          if (canScanQr()) {
+            Button({ type: ButtonType.Normal }) {
+              YuyuIcon({ icon: 'scan', iconSize: 16, tint: this.palette().ink });
+            }
+            .width(42)
+            .height(42)
+            .borderRadius(10)
+            .backgroundColor(this.palette().subtle)
+            .accessibilityText(this.copy().actionScanQr)
+            .onClick((): void => {
+              void this.scanFingerprintQr();
+            });
+          }
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
 
       if (evalRes.userFingerprintStatus === 'mismatched') {
         Text(this.copy().certMatchMismatchHint)
           .fontSize(this.ts(13))
           .lineHeight(this.ts(18.5))
-          .fontColor(this.palette().dangerStrong)
+          .fontColor(this.palette().danger)
           .width('100%');
       } else {
         Text(this.copy().certItFingerprintHelper)
@@ -1313,13 +1951,13 @@ export struct InstanceCertVerifyPage {
       if (evalRes.resultingTrustMode === 'system') {
         Column({ space: 8 }) {
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'shield-check', iconSize: 19, tint: this.palette().ok });
+            YuyuIcon({ icon: 'shield-check', iconSize: 19, tint: this.palette().success });
             Text(this.copy().certSystemTrustedTitle)
               .fontSize(this.ts(15))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().ink)
               .layoutWeight(1);
-            this.Pill(this.copy().certHostValidityOk, this.palette().ok, this.palette().successTint);
+            this.Pill(this.copy().certHostValidityOk, this.palette().success, this.palette().successTint);
           }
           .width('100%')
           .alignItems(VerticalAlign.Center);
@@ -1397,7 +2035,7 @@ export struct InstanceCertVerifyPage {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1);
 
-            this.Pill(this.copy().certHostValidityOk, this.palette().ok, this.palette().successTint);
+            this.Pill(this.copy().certHostValidityOk, this.palette().success, this.palette().successTint);
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -1460,7 +2098,7 @@ export struct InstanceCertVerifyPage {
         Text(teamDecides ? this.copy().policyRecoveryTeamDecides : this.copy().policyRecoveryMembersOnly)
           .fontSize(this.ts(14))
           .fontWeight(FontWeight.Bold)
-          .fontColor(teamDecides ? this.palette().warning : this.palette().ink);
+          .fontColor(this.palette().ink);
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
@@ -1497,8 +2135,8 @@ export struct InstanceCertVerifyPage {
     .alignItems(HorizontalAlign.Start)
     .padding(14)
     .borderRadius(16)
-    .backgroundColor(teamDecides ? this.palette().warningTint : this.palette().card)
-    .border({ width: teamDecides ? 1 : 0.5, color: teamDecides ? this.palette().warning : this.palette().line })
+    .backgroundColor(this.palette().card)
+    .border({ width: 0.5, color: this.palette().line })
     .accessibilityGroup(true);
   }
 
@@ -1541,8 +2179,8 @@ export struct InstanceCertVerifyPage {
             true,
           );
           if (outcome.discovery !== null) {
-            if (outcome.discovery.identityProviders.length > 0) {
-              this.DetailRow(this.copy().detailSignInServiceLabel, outcome.discovery.identityProviders[0].issuer, true);
+            if (this.oidcIssuerOf(outcome).length > 0) {
+              this.DetailRow(this.copy().detailSignInServiceLabel, this.oidcIssuerOf(outcome), true);
             }
             this.DetailRow(this.copy().detailMinVersionLabel, outcome.discovery.minimumClientVersion, true);
           }
@@ -1584,13 +2222,13 @@ export struct InstanceCertVerifyPage {
     .alignItems(HorizontalAlign.Start);
   }
 
-  // ---------- Step 3: Browser Sign-in (§4) ----------
+  // ---------- Step 3: Browser Sign-in ----------
 
   @Builder
   private Step3SignInNoticeView() {
     Column({ space: 16 }) {
       Column({ space: 12 }) {
-        if (this.account.status === 'signingIn') {
+        if (this.step3Model().iconKind === 'dots') {
           TurnDots({
             phase: 'fetch',
             color: this.palette().control,
@@ -1600,84 +2238,73 @@ export struct InstanceCertVerifyPage {
         } else {
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({
-              icon: this.account.error.length > 0 ? 'alert' : 'shield-check',
+              icon: this.step3Model().iconKind === 'neutral' ? 'info' : 'alert',
               iconSize: 24,
-              tint: this.account.error.length > 0 ? this.palette().dangerStrong : this.palette().ok,
+              tint: this.step3Model().iconKind === 'danger'
+                ? this.palette().danger
+                : (this.step3Model().iconKind === 'warning' ? this.palette().warning : this.palette().ink2),
             });
           }
           .width(48)
           .height(48)
           .borderRadius(24)
-          .backgroundColor(this.account.error.length > 0 ? this.palette().dangerTint : this.palette().successTint);
+          .backgroundColor(
+            this.step3Model().iconKind === 'danger'
+              ? this.palette().dangerTint
+              : (this.step3Model().iconKind === 'warning' ? this.palette().warningTint : this.palette().subtle),
+          );
         }
 
-        Text(
-          this.account.error === 'account_disabled'
-            ? formatInstanceTemplate(this.copy().accountCompanyDisabledTitle, 'server', this.currentServerName())
-            : (this.account.error === 'group_not_allowed'
-              ? formatInstanceTemplate(this.copy().accountCompanyGroupNotAllowedTitle, 'server', this.currentServerName())
-              : (this.account.error === 'client_upgrade_required'
-                ? this.copy().problemUpgradeTitle
-                : this.copy().signInBrowserTitle)),
-        )
+        Text(this.step3Model().title)
           .fontSize(this.ts(18))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().ink)
           .textAlign(TextAlign.Center);
 
-        Text(
-          this.account.error === 'account_disabled'
-            ? this.copy().accountCompanyDisabledBody
-            : (this.account.error === 'group_not_allowed'
-              ? this.copy().accountCompanyGroupNotAllowedBody
-              : (this.account.error === 'provider_failed'
-                ? this.copy().accountCompanyProviderFailedBody
-                : (this.account.error === 'client_upgrade_required'
-                  ? formatInstanceTemplate(
-                    formatInstanceTemplate(
-                      formatInstanceTemplate(this.copy().problemUpgradeBody, 'server', this.currentServerName()),
-                      'minimum',
-                      this.trustedRecord?.minimumClientVersion ?? '0.0.0',
-                    ),
-                    'current',
-                    getAppVersionName(),
-                  )
-                  : (this.account.error.length > 0
-                    ? accountMessage(this.account, this.strings.language === 'zh-CN')
-                    : formatInstanceTemplate(this.copy().signInBrowserBody, 'login', this.signInHostDisplay()))))),
-        )
+        Text(this.step3Model().body)
           .fontSize(this.ts(14.5))
           .lineHeight(this.ts(21))
-          .fontColor(this.account.error.length > 0 ? this.palette().dangerStrong : this.palette().ink2)
+          .fontColor(this.palette().ink2)
           .textAlign(TextAlign.Center);
 
-        Column({ space: 6 }) {
-          Row({ space: 4 }) {
-            Text(this.copy().signInBrowserErrorToggle)
-              .fontSize(this.ts(13))
-              .fontColor(this.palette().control);
-            YuyuIcon({
-              icon: this.browserErrorExpanded ? 'chevron-up' : 'chevron-down',
-              iconSize: 12,
-              tint: this.palette().control,
-            });
-          }
-          .padding({ top: 4, bottom: 2 })
-          .onClick((): void => {
-            this.toggleBrowserErrorHelp();
-          });
-
-          if (this.browserErrorExpanded) {
-            Text(this.copy().signInBrowserErrorHelp)
-              .fontSize(this.ts(13))
-              .lineHeight(this.ts(18.5))
-              .fontColor(this.palette().ink2)
-              .textAlign(TextAlign.Center)
-              .width('100%');
-          }
+        if (this.step3Model().reassuranceNote.length > 0) {
+          Text(this.step3Model().reassuranceNote)
+            .fontSize(this.ts(13))
+            .lineHeight(this.ts(19))
+            .fontColor(this.palette().ink3)
+            .textAlign(TextAlign.Center);
         }
-        .width('100%')
-        .alignItems(HorizontalAlign.Center);
+
+        // Delayed 60-second troubleshooting disclosure while waiting on browser sign-in
+        if (this.step3Model().allowBrowserHelpToggle && this.showBrowserHelp) {
+          Column({ space: 6 }) {
+            Row({ space: 4 }) {
+              Text(this.copy().signInBrowserErrorToggle)
+                .fontSize(this.ts(13))
+                .fontColor(this.palette().control);
+              YuyuIcon({
+                icon: this.browserErrorExpanded ? 'chevron-up' : 'chevron-down',
+                iconSize: 12,
+                tint: this.palette().control,
+              });
+            }
+            .padding({ top: 4, bottom: 2 })
+            .onClick((): void => {
+              this.toggleBrowserErrorHelp();
+            });
+
+            if (this.browserErrorExpanded) {
+              Text(this.copy().signInBrowserErrorHelp)
+                .fontSize(this.ts(13))
+                .lineHeight(this.ts(18.5))
+                .fontColor(this.palette().ink2)
+                .textAlign(TextAlign.Center)
+                .width('100%');
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center);
+        }
       }
       .width('100%')
       .padding(20)
@@ -1687,43 +2314,92 @@ export struct InstanceCertVerifyPage {
       .alignItems(HorizontalAlign.Center);
 
       YuyuButton({
-        text: this.account.status === 'signingIn'
-          ? this.copy().signInOpenBrowserAgain
-          : this.copy().actionTryAgain,
-        buttonStyle: 'primary',
+        text: this.step3Model().primaryLabel,
+        buttonStyle: this.step3Model().primaryIsSecondaryStyle ? 'subtle' : 'primary',
         palette: this.palette(),
         textSizeIndex: this.store.textSizeIndex,
         onTap: (): void => {
-          void this.launchCompanySignIn();
+          this.runStep3PrimaryAction(this.step3Model().primaryAction);
         },
       });
 
-      YuyuButton({
-        text: this.account.status === 'signingIn' ? this.copy().serverCancel : this.copy().actionDone,
-        buttonStyle: 'subtle',
-        palette: this.palette(),
-        textSizeIndex: this.store.textSizeIndex,
-        onTap: (): void => {
-          if (this.account.status === 'signingIn') {
-            accountSession.cancel();
-          }
-          if (this.trustedRecord !== null) {
-            this.onTrusted(this.trustedRecord, false);
-          } else {
-            this.onBack();
-          }
-        },
-      });
+      if (this.step3Model().secondaryAction !== 'none') {
+        YuyuButton({
+          text: this.step3Model().secondaryLabel,
+          buttonStyle: 'subtle',
+          palette: this.palette(),
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            this.runStep3SecondaryAction(this.step3Model().secondaryAction);
+          },
+        });
+      }
     }
     .width('100%')
     .padding({ top: 12 });
   }
 
+  @Builder
+  private DockButtons(
+    secondaryLabel: string,
+    onSecondary: () => void,
+    primaryLabel: string,
+    primaryEnabled: boolean,
+    onPrimary: () => void,
+  ) {
+    if (this.shouldStackDock()) {
+      Column({ space: 8 }) {
+        YuyuButton({
+          text: primaryLabel,
+          buttonStyle: 'primary',
+          palette: this.palette(),
+          enabledState: primaryEnabled,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: onPrimary,
+        });
+        YuyuButton({
+          text: secondaryLabel,
+          buttonStyle: 'subtle',
+          palette: this.palette(),
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: onSecondary,
+        });
+      }
+      .width('100%');
+    } else {
+      Row({ space: 10 }) {
+        Column() {
+          YuyuButton({
+            text: secondaryLabel,
+            buttonStyle: 'subtle',
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: onSecondary,
+          });
+        }
+        .layoutWeight(1);
+
+        Column() {
+          YuyuButton({
+            text: primaryLabel,
+            buttonStyle: 'primary',
+            palette: this.palette(),
+            enabledState: primaryEnabled,
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: onPrimary,
+          });
+        }
+        .layoutWeight(2);
+      }
+      .width('100%');
+    }
+  }
+
   build() {
     Column({ space: 0 }) {
       PageTitleBar({
-        title: this.isCertChanged() ? this.copy().certChangedPageTitle : this.copy().addServerPageTitle,
-        subtitle: this.step === 'signInNotice' ? '' : this.headerSubtitle(),
+        title: this.headerTitle(),
+        subtitle: this.headerSubtitle(),
         backLabel: this.strings.back,
         palette: this.palette(),
         isDark: this.isDark,
@@ -1741,6 +2417,8 @@ export struct InstanceCertVerifyPage {
             this.Step3SignInNoticeView();
           } else if (this.isFullPageProblem()) {
             this.FullPageProblemView();
+          } else if (this.isUnchangedReverify() && this.activeCertificate() !== null && this.probeResult !== null) {
+            this.UnchangedReverifyView(this.activeCertificate()!, this.probeResult);
           } else if (this.isCertChanged() && this.previousTrustedCert() !== null &&
             this.activeCertificate() !== null && this.liveEvaluation() !== null) {
             this.CertificateChangedView(this.previousTrustedCert()!, this.activeCertificate()!, this.liveEvaluation()!);
@@ -1785,7 +2463,7 @@ export struct InstanceCertVerifyPage {
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring);
 
-      // Sticky bottom dock (Step 1 or Step 2 non-problem)
+      // Sticky bottom dock
       if (this.step === 'address') {
         Column({ space: 10 }) {
           Text(this.copy().step1DockNote)
@@ -1794,37 +2472,41 @@ export struct InstanceCertVerifyPage {
             .textAlign(TextAlign.Center)
             .width('100%');
 
-          Row({ space: 10 }) {
-            Column() {
-              YuyuButton({
-                text: this.copy().serverCancel,
-                buttonStyle: 'subtle',
-                palette: this.palette(),
-                textSizeIndex: this.store.textSizeIndex,
-                onTap: (): void => this.onBack(),
-              });
-            }
-            .layoutWeight(1);
-
-            Column() {
-              YuyuButton({
-                text: this.probing
-                  ? this.copy().actionConnecting
-                  : (this.inlineAddressError.length > 0 && this.probeResult?.error === 'network'
-                    ? this.copy().actionTryAgain
-                    : this.copy().actionNext),
-                buttonStyle: 'primary',
-                palette: this.palette(),
-                enabledState: !this.probing && this.addressInput.trim().length > 0,
-                textSizeIndex: this.store.textSizeIndex,
-                onTap: (): void => {
-                  void this.runProbe();
-                },
-              });
-            }
-            .layoutWeight(2);
-          }
-          .width('100%');
+          this.DockButtons(
+            this.copy().serverCancel,
+            (): void => this.onBack(),
+            this.probing
+              ? this.copy().actionConnecting
+              : (this.alreadyAddedRecord !== null
+                ? formatInstanceTemplate(this.copy().actionOpenServer, 'server', this.alreadyAddedRecord.name)
+                : (this.inlineAddressError.length > 0 &&
+                  (this.probeResult?.error === 'network' || this.probeResult?.error === 'timeout')
+                  ? this.copy().actionTryAgain
+                  : this.copy().actionNext)),
+            !this.probing && this.addressInput.trim().length > 0,
+            (): void => {
+              if (this.alreadyAddedRecord !== null) {
+                this.handleOpenAlreadyAdded();
+              } else {
+                void this.runProbe();
+              }
+            },
+          );
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: this.isWideLayout() ? 860 : 560 })
+        .padding({ left: 16, right: 16, top: 12, bottom: 16 + this.bottomInset })
+        .backgroundColor(this.palette().card)
+        .border({ width: { top: 0.5 }, color: this.palette().line });
+      } else if (this.step === 'verify' && this.isUnchangedReverify()) {
+        Column({ space: 10 }) {
+          YuyuButton({
+            text: this.copy().actionDone,
+            buttonStyle: 'primary',
+            palette: this.palette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => this.handleUnchangedDone(),
+          });
         }
         .width('100%')
         .constraintSize({ maxWidth: this.isWideLayout() ? 860 : 560 })
@@ -1833,39 +2515,30 @@ export struct InstanceCertVerifyPage {
         .border({ width: { top: 0.5 }, color: this.palette().line });
       } else if (this.step === 'verify' && !this.isFullPageProblem() && this.activeCertificate() !== null) {
         Column({ space: 10 }) {
-          Text(this.copy().dockReassuranceNote)
-            .fontSize(this.ts(12.5))
-            .fontColor(this.palette().ink3)
-            .textAlign(TextAlign.Center)
-            .width('100%');
-
-          Row({ space: 10 }) {
-            Column() {
-              YuyuButton({
-                text: this.isCertChanged() ? this.copy().actionNotNow : this.copy().serverCancel,
-                buttonStyle: 'subtle',
-                palette: this.palette(),
-                textSizeIndex: this.store.textSizeIndex,
-                onTap: (): void => this.onBack(),
-              });
-            }
-            .layoutWeight(1);
-
-            Column() {
-              YuyuButton({
-                text: this.isCertChanged() || this.isReverify
-                  ? this.copy().dockPrimaryTrustNewCert
-                  : this.copy().dockPrimaryTrustAndSignIn,
-                buttonStyle: 'primary',
-                palette: this.palette(),
-                enabledState: this.canTapPrimaryConfirm(),
-                textSizeIndex: this.store.textSizeIndex,
-                onTap: (): void => this.handleConfirm(),
-              });
-            }
-            .layoutWeight(2);
+          if (this.confirmError.length > 0) {
+            Text(this.confirmError)
+              .fontSize(this.ts(13))
+              .lineHeight(this.ts(18.5))
+              .fontColor(this.palette().danger)
+              .textAlign(TextAlign.Center)
+              .width('100%');
+          } else {
+            Text(this.copy().dockReassuranceNote)
+              .fontSize(this.ts(12.5))
+              .fontColor(this.palette().ink3)
+              .textAlign(TextAlign.Center)
+              .width('100%');
           }
-          .width('100%');
+
+          this.DockButtons(
+            this.isCertChanged() ? this.copy().actionNotNow : this.copy().serverCancel,
+            (): void => this.onBack(),
+            this.isCertChanged() || this.isReverify
+              ? this.copy().dockPrimaryTrustNewCert
+              : this.copy().dockPrimaryTrustAndSignIn,
+            this.canTapPrimaryConfirm(),
+            (): void => this.handleConfirm(),
+          );
         }
         .width('100%')
         .constraintSize({ maxWidth: this.isWideLayout() ? 860 : 560 })

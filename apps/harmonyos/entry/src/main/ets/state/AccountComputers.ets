@@ -21,9 +21,14 @@ let publishedAccount: string | undefined;
 let publishedSession: number | undefined;
 let publishedOwnSignature: string = '';
 let officialDiscoveryAllowed: () => boolean = (): boolean => true;
+let ownRelayAllowed: (origin: string) => boolean = (): boolean => true;
 
 export function setOfficialDiscoveryAllowed(predicate: () => boolean): void {
   officialDiscoveryAllowed = predicate;
+}
+
+export function setOwnRelayAllowed(predicate: (origin: string) => boolean): void {
+  ownRelayAllowed = predicate;
 }
 
 export function resetAccountComputersForInstanceSwitch(): void {
@@ -248,6 +253,9 @@ async function fetchOwnRelayHosts(
   if (isOwnRelayOfficialHost(origin)) {
     return null;
   }
+  if (!ownRelayAllowed(origin)) {
+    return null;
+  }
   if (parsed.protocol === 'http:' && !isOwnRelayLoopbackHost(parsed.hostname)) {
     return null;
   }
@@ -357,6 +365,9 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
 
   const answers: SingleOwnDiscoveryResult[] = await Promise.all(
     entries.map(async (entry: OwnRelayDiscoveryEntry): Promise<SingleOwnDiscoveryResult> => {
+      if (!ownRelayAllowed(entry.url)) {
+        return { entry, status: 'unreachable', hosts: [] };
+      }
       const accessKey = await ownRelayDiscoveryStore.loadAccessKeyFor(entry.id);
       if (accessKey === null || accessKey.length === 0) {
         return { entry, status: 'keyRefused', hosts: [] };

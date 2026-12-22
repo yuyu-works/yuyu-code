@@ -842,36 +842,18 @@ export struct WelcomeView {
             false,
           );
 
-          // Company self-hosted server entry (behind TEAM_INSTANCES default-off feature flag)
+          // Company server link row below the two main cards (behind TEAM_INSTANCES default-off gate)
           if (TEAM_INSTANCES) {
-            Row({ space: 12 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'shield-check', iconSize: 19, tint: this.palette.ink });
-              }
-              .width(38)
-              .height(38)
-              .borderRadius(11)
-              .backgroundColor(this.palette.subtle);
-
-              Column({ space: 2 }) {
-                Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle)
-                  .fontSize(this.ts(15.5))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink);
-                Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerSubtitle)
-                  .fontSize(this.ts(13))
-                  .fontColor(this.palette.ink3);
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
-
-              YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+            Row({ space: 6 }) {
+              Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle)
+                .fontSize(this.ts(13.5))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3);
+              YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 });
             }
             .width('100%')
-            .padding(14)
-            .backgroundColor(this.palette.card)
-            .borderRadius(16)
-            .border({ width: 0.5, color: this.palette.line })
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 10, bottom: 6 })
             .accessibilityGroup(true)
             .onClick((): void => {
               this.onOpenAddCompanyServer();

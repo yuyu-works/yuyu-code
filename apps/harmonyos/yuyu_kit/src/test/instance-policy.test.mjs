@@ -7,6 +7,7 @@ import {
   isOfficialOrPublicFallbackHost,
   isOutboundUrlAllowed,
   parseInstanceDiscovery,
+  parseManagedDevicePolicyJson,
 } from '../main/ets/index.ts';
 
 const NOW_MS = Date.parse('2026-12-22T00:00:00Z');
@@ -233,7 +234,7 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   assert.equal(mismatchedPin.policyBlocked, true);
   assert.ok(mismatchedPin.policyBlockReasons.includes('certificate_changed'));
 
-  // Shared #603 capability names and external_link origin allowlist (company origin + OIDC issuer only)
+  // Shared policy capability names and external_link origin allowlist (company origin + OIDC issuer only)
   const withSharedCaps = makeCompanyRecord({
     policy: {
       policyVersion: 2,
@@ -246,4 +247,46 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   assert.equal(isOutboundUrlAllowed('https://login.shanque.example/help', 'external_link', sharedEval).allowed, true);
   assert.equal(isOutboundUrlAllowed('https://gravatar.com/avatar/123', 'external_link', sharedEval).allowed, false);
   assert.equal(isOutboundUrlAllowed('https://public-unrelated.example/', 'external_link', sharedEval).allowed, false);
+
+  // Blocked policy (cert mismatch, malformed managed fingerprint, corrupted MDM, registry recovery) blocks account_api & oidc_browser too
+  assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/v1/me`, 'account_api', mismatchedPin).allowed, false);
+  assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/auth/oidc/start`, 'oidc_browser', mismatchedPin).allowed, false);
+
+  const malformedFpPolicy = evaluateInstancePolicy(company, '0.1.21', NOW_MS, {
+    localOverride: {
+      lockedToInstanceId: company.id,
+      lockedCertificateSha256: 'not-valid-hex',
+    },
+  });
+  assert.equal(malformedFpPolicy.policyBlocked, true);
+  assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/v1/me`, 'account_api', malformedFpPolicy).allowed, false);
+  assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/auth/oidc/start`, 'oidc_browser', malformedFpPolicy).allowed, false);
+
+  const recoveryPolicy = evaluateInstancePolicy(official, '0.1.21', NOW_MS, {
+    registryRecoveryPending: true,
+  });
+  assert.equal(recoveryPolicy.policyBlocked, true);
+  assert.equal(recoveryPolicy.allowOfficialAccount, false);
+  assert.equal(recoveryPolicy.allowOfficialRelay, false);
+  assert.equal(recoveryPolicy.allowPublicUpdateCheck, false);
+  assert.equal(isOutboundUrlAllowed('https://code.anzhiyu.com/api/v1/me', 'account_api', recoveryPolicy).allowed, false);
+  assert.equal(isOutboundUrlAllowed('https://yuyu-code-download.anzhiyu.com/harmonyos/latest.json', 'update_check', recoveryPolicy).allowed, false);
+
+  // Strict read-only managed policy JSON parsing
+  assert.equal(parseManagedDevicePolicyJson('not-json'), null);
+  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 2 })), null);
+  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1, lockedCertificateSha256: 'bad' })), null);
+  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1, lockedInstanceOrigin: 'http://insecure.example' })), null);
+  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1, allowPublicUpdates: 'no' })), null);
+  const validMdm = parseManagedDevicePolicyJson(JSON.stringify({
+    schemaVersion: 1,
+    policyVersion: 2,
+    lockedInstanceOrigin: COMPANY_ORIGIN,
+    lockedCertificateSha256: 'a'.repeat(64),
+    disallowPersonalSpace: true,
+  }));
+  assert.ok(validMdm !== null);
+  assert.equal(validMdm.lockedInstanceOrigin, COMPANY_ORIGIN);
+  assert.equal(validMdm.lockedCertificateSha256, 'a'.repeat(64));
+  assert.equal(validMdm.allowPersonalMode, false);
 });

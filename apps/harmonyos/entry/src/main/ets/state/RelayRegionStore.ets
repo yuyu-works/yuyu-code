@@ -203,6 +203,7 @@ class RelayRegionStore {
   relayOn: boolean = true;
   officialOnly: boolean = false;
   private officialRelayAllowed: (() => boolean) | null = null;
+  private ownRelayAllowed: ((origin: string) => boolean) | null = null;
   private readonly rdListeners: Set<() => void> = new Set();
   private readonly rd: RdGrantStore = new RdGrantStore({
     account: (): string => this.rdAccount(),
@@ -720,8 +721,10 @@ class RelayRegionStore {
       return null;
     }
     const routePref = effectiveHostRelayPreference(routePreference ?? this.hostRoutePreferences.get(hostId));
-    const owns = hostOwnRelays(resolvedRelay, RELAY_URL);
-    const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(resolvedRelay, RELAY_URL);
+    const rawOwns = hostOwnRelays(resolvedRelay, RELAY_URL);
+    const owns = rawOwns.filter((ep: OwnRelayEndpoint): boolean => this.isOwnRelayOriginPermitted(ep.url));
+    const fallbackOwn = ownRelayEndpoint(resolvedRelay, RELAY_URL);
+    const own = owns.length > 0 ? owns[0] : (fallbackOwn !== null && this.isOwnRelayOriginPermitted(fallbackOwn.url) ? fallbackOwn : null);
     if (routePref.startsWith('prefer:own:')) {
       const targetOrigin = routePref.slice('prefer:own:'.length);
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === targetOrigin);
@@ -999,6 +1002,16 @@ class RelayRegionStore {
     this.publish();
   }
 
+  /** Registers an origin allowlist gate for self-hosted/own relays (discovery, ping, and dialing). */
+  setOwnRelayAllowed(predicate: ((origin: string) => boolean) | null): void {
+    this.ownRelayAllowed = predicate;
+    this.publish();
+  }
+
+  private isOwnRelayOriginPermitted(origin: string): boolean {
+    return this.ownRelayAllowed === null || this.ownRelayAllowed(origin);
+  }
+
   /** Resets per-host relay registrations and measurements when switching server instances. */
   onInstanceSwitched(): void {
     this.legsByHost.clear();
@@ -1218,8 +1231,10 @@ class RelayRegionStore {
   ): string[] {
     const relayOwns = hostOwnRelays(relay, RELAY_URL);
     const liveOwns = this.hostOwns.get(relay.id);
-    const owns: OwnRelayEndpoint[] = relayOwns.length > 0 ? relayOwns : this.liveOwnEndpointsForRelayId(relay.id);
-    const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(relay, RELAY_URL);
+    const candidateOwns: OwnRelayEndpoint[] = relayOwns.length > 0 ? relayOwns : this.liveOwnEndpointsForRelayId(relay.id);
+    const owns: OwnRelayEndpoint[] = candidateOwns.filter((ep: OwnRelayEndpoint): boolean => this.isOwnRelayOriginPermitted(ep.url));
+    const fallbackOwn = ownRelayEndpoint(relay, RELAY_URL);
+    const own = owns.length > 0 ? owns[0] : (fallbackOwn !== null && this.isOwnRelayOriginPermitted(fallbackOwn.url) ? fallbackOwn : null);
     const hostOwn = this.hostOwn.get(relay.id);
     const hostGroups = relay.groups ?? this.hostGroups.get(relay.id);
     const hostPolicy = relay.policy ?? this.hostPolicies.get(relay.id);
@@ -2253,11 +2268,11 @@ class RelayRegionStore {
   }
 
   private canMeasure(target: RelayMeasureTarget): boolean {
-    return this.foreground && (target.own || (
+    return this.foreground && ((target.own && this.isOwnRelayOriginPermitted(target.origin)) || (!target.own && (
       this.officialActive() &&
       isCloudRelayGroupAllowed(this.cloudRelayGroup(target.origin)) &&
       this.officialPinOf(target.origin) === target.pin
-    ));
+    )));
   }
 
   private recordMeasurement(target: RelayMeasureTarget, rtt: number | null, at: number): void {

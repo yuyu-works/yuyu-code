@@ -7,6 +7,7 @@ import type { InstanceTrustMode, TrustedCertificateRecord } from './CertificateV
 
 export const OFFICIAL_INSTANCE_ID: string = 'official';
 export const OFFICIAL_INSTANCE_ORIGIN: string = YUYU_SITE;
+export const MAX_SAVED_COMPANY_INSTANCES: number = 31;
 export const INSTANCE_DISCOVERY_PATH: string = '/api/v1/instance';
 export const DEFAULT_TOKEN_PATH: string = '/api/oauth/token';
 export const DEFAULT_REVOKE_PATH: string = '/api/oauth/revoke';
@@ -86,6 +87,7 @@ export interface SavedInstanceRecord {
 export interface InstanceRegistrySnapshot {
   activeId: string;
   managedInstanceId: string | null;
+  managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
 }
 
@@ -116,6 +118,7 @@ export interface ParsedServerInput {
   suggestedFingerprint: string;
   suggestedName: string;
   fromDeepLink: boolean;
+  badConfig: boolean;
 }
 
 export type DiscoveryParseError =
@@ -131,6 +134,7 @@ export type DiscoveryParseError =
   | 'invalid_modules'
   | 'invalid_egress'
   | 'invalid_recovery'
+  | 'invalid_policy'
   | 'hosted_company_recovery_forbidden';
 
 export interface DiscoveryParseOk {
@@ -153,7 +157,20 @@ export interface UpsertInstanceOk {
 
 export interface UpsertInstanceFail {
   ok: false;
-  error: 'invalid_record' | 'instance_id_changed';
+  error: 'invalid_record' | 'instance_id_changed' | 'managed_locked' | 'limit_reached';
+}
+
+export type RegistryRestoreError =
+  | ''
+  | 'invalid_json'
+  | 'unsupported_version'
+  | 'active_instance_lost'
+  | 'corrupted_records';
+
+export interface RegistryRestoreResult {
+  ok: boolean;
+  error: RegistryRestoreError;
+  lostActiveId: string;
 }
 
 export type UpsertInstanceResult = UpsertInstanceOk | UpsertInstanceFail;
@@ -168,6 +185,7 @@ interface SerializedInstanceRegistry {
   version: number;
   activeId: string;
   managedInstanceId: string | null;
+  managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
 }
 
@@ -284,10 +302,13 @@ function isValidHttpsOriginInternal(raw: string): CanonicalOriginOk | null {
   return { ok: true, origin, host, port };
 }
 
+const EXPLICIT_SCHEME_RE: RegExp = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 /**
  * Validates and canonicalizes a user-entered company server origin:
- * - Strictly requires `https://`
- * - Rejects credentials (`@`), non-root paths, query strings, fragments, and control chars
+ * - Rejects plaintext/non-HTTPS schemes (`http://`, `ftp://`, etc.) with `'not_https'`
+ * - Defaults bare dotted hostnames / IP literals (e.g. `yuyu.shanque.example[:8443]`) to `https://`
+ * - Rejects non-URLs, credentials (`@`), non-root paths, query strings, fragments, and control chars
  * - Lowercases hostname and strips explicit `:443` and single trailing `/`
  * - Rejects official Yuyu Code and upstream service domains
  */
@@ -296,17 +317,43 @@ export function canonicalizeCompanyServerOrigin(raw: string): CanonicalOriginRes
   if (trimmed.length === 0) {
     return { ok: false, error: 'empty' };
   }
-  if (hasControlChars(trimmed) || trimmed.includes(' ')) {
-    return { ok: false, error: 'invalid_url' };
+  if (hasControlChars(trimmed) || trimmed.includes(' ') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    // Allow bracketed IPv6 bare host like `[fd00::1]:9443`, reject JSON/arrays.
+    if (!(trimmed.startsWith('[') && trimmed.includes(']'))) {
+      return { ok: false, error: 'invalid_url' };
+    }
   }
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('http://')) {
-    return { ok: false, error: 'not_https' };
+  let candidate = trimmed;
+  if (EXPLICIT_SCHEME_RE.test(trimmed)) {
+    if (!lower.startsWith('https://')) {
+      return { ok: false, error: 'not_https' };
+    }
+  } else {
+    // Bare hostname or IP literal without explicit scheme: require a dot or bracketed IPv6
+    // so non-URL strings like "not-a-url" report invalid_url instead of not_https.
+    if (trimmed.includes('://')) {
+      return { ok: false, error: 'invalid_url' };
+    }
+    const bareCandidate = `https://${trimmed}`;
+    let bareRest = trimmed;
+    if (bareRest.endsWith('/')) {
+      bareRest = bareRest.slice(0, bareRest.length - 1);
+    }
+    const firstSepIdx = bareRest.search(/[/?#]/);
+    const bareAuthority = firstSepIdx >= 0 ? bareRest.slice(0, firstSepIdx) : bareRest;
+    const hostOnly = bareAuthority.includes('@')
+      ? bareAuthority.slice(bareAuthority.lastIndexOf('@') + 1)
+      : bareAuthority;
+    const looksLikeBracketIpv6 = hostOnly.startsWith('[') && hostOnly.includes(']');
+    const looksLikeDottedHost = !looksLikeBracketIpv6 && hostOnly.includes('.') &&
+      !hostOnly.startsWith('.') && !hostOnly.endsWith('.');
+    if (!looksLikeBracketIpv6 && !looksLikeDottedHost) {
+      return { ok: false, error: 'invalid_url' };
+    }
+    candidate = bareCandidate;
   }
-  if (!lower.startsWith('https://')) {
-    return { ok: false, error: 'not_https' };
-  }
-  let rest = trimmed.slice(8);
+  let rest = candidate.slice(8);
   if (rest.endsWith('/')) {
     rest = rest.slice(0, rest.length - 1);
   }
@@ -316,7 +363,7 @@ export function canonicalizeCompanyServerOrigin(raw: string): CanonicalOriginRes
   if (rest.includes('/') || rest.includes('?') || rest.includes('#')) {
     return { ok: false, error: 'has_path_or_query' };
   }
-  const parsed = isValidHttpsOriginInternal(trimmed);
+  const parsed = isValidHttpsOriginInternal(candidate);
   if (parsed === null) {
     return { ok: false, error: 'invalid_url' };
   }
@@ -334,30 +381,35 @@ export function canonicalizeCompanyServerOrigin(raw: string): CanonicalOriginRes
  */
 export function parseCompanyServerInput(raw: string): ParsedServerInput {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, Object>;
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const urlVal = typeof parsed['origin'] === 'string' ? (parsed['origin'] as string)
-          : (typeof parsed['url'] === 'string' ? (parsed['url'] as string)
-            : (typeof parsed['server'] === 'string' ? (parsed['server'] as string) : ''));
-        const fpVal = typeof parsed['fingerprint'] === 'string' ? (parsed['fingerprint'] as string)
-          : (typeof parsed['sha256'] === 'string' ? (parsed['sha256'] as string)
-            : (typeof parsed['certificateSha256'] === 'string' ? (parsed['certificateSha256'] as string)
-              : (typeof parsed['certFingerprint'] === 'string' ? (parsed['certFingerprint'] as string) : '')));
-        const nameVal = typeof parsed['name'] === 'string' ? (parsed['name'] as string) : '';
-        if (urlVal.trim().length > 0) {
-          return {
-            originRaw: urlVal.trim(),
-            suggestedFingerprint: fpVal.trim(),
-            suggestedName: cleanDisplayText(nameVal, 100),
-            fromDeepLink: false,
-          };
+  if (trimmed.startsWith('{')) {
+    if (trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, Object>;
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const urlVal = typeof parsed['origin'] === 'string' ? (parsed['origin'] as string)
+            : (typeof parsed['url'] === 'string' ? (parsed['url'] as string)
+              : (typeof parsed['server'] === 'string' ? (parsed['server'] as string) : ''));
+          const fpVal = typeof parsed['fingerprint'] === 'string' ? (parsed['fingerprint'] as string)
+            : (typeof parsed['sha256'] === 'string' ? (parsed['sha256'] as string)
+              : (typeof parsed['certificateSha256'] === 'string' ? (parsed['certificateSha256'] as string)
+                : (typeof parsed['certFingerprint'] === 'string' ? (parsed['certFingerprint'] as string) : '')));
+          const nameVal = typeof parsed['name'] === 'string' ? (parsed['name'] as string) : '';
+          const cleanUrl = urlVal.trim();
+          if (cleanUrl.length > 0 && canonicalizeCompanyServerOrigin(cleanUrl).ok) {
+            return {
+              originRaw: cleanUrl,
+              suggestedFingerprint: fpVal.trim(),
+              suggestedName: cleanDisplayText(nameVal, 100),
+              fromDeepLink: false,
+              badConfig: false,
+            };
+          }
         }
+      } catch {
+        // Malformed JSON config text.
       }
-    } catch {
-      // Fall through to plain text parsing.
     }
+    return { originRaw: '', suggestedFingerprint: '', suggestedName: '', fromDeepLink: false, badConfig: true };
   }
   const lower = trimmed.toLowerCase();
   if (lower.startsWith('yuyu://server?') || lower.startsWith('yuyu://server/add?') || lower.startsWith('yuyu://instance?')) {
@@ -378,9 +430,15 @@ export function parseCompanyServerInput(raw: string): ParsedServerInput {
         // Ignore malformed parameter encoding.
       }
     }
-    return { originRaw, suggestedFingerprint: '', suggestedName, fromDeepLink: true };
+    return {
+      originRaw,
+      suggestedFingerprint: '',
+      suggestedName,
+      fromDeepLink: true,
+      badConfig: originRaw.length === 0,
+    };
   }
-  return { originRaw: trimmed, suggestedFingerprint: '', suggestedName: '', fromDeepLink: false };
+  return { originRaw: trimmed, suggestedFingerprint: '', suggestedName: '', fromDeepLink: false, badConfig: false };
 }
 
 function isValidHttpsIssuerUrl(raw: string): boolean {
@@ -500,7 +558,7 @@ export function displayHostOfOrigin(origin: string): string {
 }
 
 /**
- * Strictly parses `GET /api/v1/instance` matching cloud C1 (`docs/instances.md`):
+ * Strictly parses `GET /api/v1/instance` discovery responses:
  * - schemaVersion === 1
  * - lowercase UUID instanceId
  * - endpoints.account MUST exactly equal `expectedOrigin`
@@ -617,8 +675,7 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
     return { ok: false, error: 'invalid_providers' };
   }
 
-  // Optional extended server policy block (aligned with shared/instances #603 field names).
-  const policyObj = asObj(root['policy']);
+  // Optional extended server policy block (strict fail-closed).
   let effectiveMinVersion = minVersion;
   let policyVersion = 1;
   let policyExpiresAtMs: number | null = null;
@@ -632,27 +689,73 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
   let allowedRelayOrigins: string[] = [];
   let requiredCapabilities: string[] = [];
 
-  if (policyObj !== null) {
+  if (root['policy'] !== undefined) {
+    const policyObj = asObj(root['policy'] as Object | null | undefined);
+    if (policyObj === null) {
+      return { ok: false, error: 'invalid_policy' };
+    }
     const rawVer = policyObj['policyVersion'] !== undefined ? policyObj['policyVersion'] : policyObj['version'];
-    if (typeof rawVer === 'number' && Number.isSafeInteger(rawVer) && rawVer >= 1) {
-      policyVersion = rawVer;
+    if (typeof rawVer !== 'number' || !Number.isSafeInteger(rawVer) || rawVer < 1) {
+      return { ok: false, error: 'invalid_policy' };
     }
-    const policyMinRaw = typeof policyObj['minimumClientVersion'] === 'string'
-      ? (policyObj['minimumClientVersion'] as string).trim()
-      : '';
-    if (policyMinRaw.length > 0 && isValidStableVersion(policyMinRaw) &&
-      compareStableVersion(policyMinRaw, effectiveMinVersion) > 0) {
-      effectiveMinVersion = policyMinRaw;
-    }
-    const rawExp = policyObj['expiresAt'];
-    if (typeof rawExp === 'number' && Number.isFinite(rawExp) && rawExp > 0) {
-      policyExpiresAtMs = Math.floor(rawExp);
-    } else if (typeof rawExp === 'string' && rawExp.trim().length > 0) {
-      const parsedExp = Date.parse(rawExp.trim());
-      if (Number.isFinite(parsedExp) && parsedExp > 0) {
-        policyExpiresAtMs = Math.floor(parsedExp);
+    policyVersion = rawVer;
+
+    if (policyObj['minimumClientVersion'] !== undefined) {
+      if (typeof policyObj['minimumClientVersion'] !== 'string') {
+        return { ok: false, error: 'invalid_policy' };
+      }
+      const policyMinRaw = (policyObj['minimumClientVersion'] as string).trim();
+      if (!isValidStableVersion(policyMinRaw)) {
+        return { ok: false, error: 'invalid_policy' };
+      }
+      if (compareStableVersion(policyMinRaw, effectiveMinVersion) > 0) {
+        effectiveMinVersion = policyMinRaw;
       }
     }
+
+    if (policyObj['expiresAt'] !== undefined) {
+      const rawExp = policyObj['expiresAt'];
+      if (typeof rawExp === 'number') {
+        if (!Number.isFinite(rawExp) || rawExp <= 0) {
+          return { ok: false, error: 'invalid_policy' };
+        }
+        policyExpiresAtMs = Math.floor(rawExp);
+      } else if (typeof rawExp === 'string') {
+        const expTrimmed = (rawExp as string).trim();
+        const parsedExp = expTrimmed.length > 0 ? Date.parse(expTrimmed) : NaN;
+        if (!Number.isFinite(parsedExp) || parsedExp <= 0) {
+          return { ok: false, error: 'invalid_policy' };
+        }
+        policyExpiresAtMs = Math.floor(parsedExp);
+      } else {
+        return { ok: false, error: 'invalid_policy' };
+      }
+    }
+
+    const strictBoolKeys: string[] = [
+      'allowPublicEgress',
+      'allowOfficialRelay',
+      'allowOfficialMarketplace',
+      'allowPublicMarketplace',
+      'allowPublicUpdates',
+      'allowPublicUpdateCheck',
+      'allowExternalAvatars',
+      'allowSiteIcons',
+      'allowExternalSiteIcons',
+      'allowVendorPush',
+      'disallowPersonalSpace',
+      'allowPersonalMode',
+      'allowCloudSync',
+      'allowPublicSharing',
+      'allowNativePluginDownloads',
+    ];
+    for (let i = 0; i < strictBoolKeys.length; i++) {
+      const val = policyObj[strictBoolKeys[i]];
+      if (val !== undefined && typeof val !== 'boolean') {
+        return { ok: false, error: 'invalid_policy' };
+      }
+    }
+
     const allowPublicEgress = readOptionalBool(policyObj, 'allowPublicEgress');
     allowOfficialRelay = readOptionalBool(policyObj, 'allowOfficialRelay');
     allowPublicMarketplace = readOptionalBool(policyObj, 'allowOfficialMarketplace') ??
@@ -675,8 +778,61 @@ export function parseInstanceDiscovery(jsonText: string, expectedOrigin: string)
       allowExternalSiteIcons = false;
       allowVendorPush = false;
     }
-    allowedRelayOrigins = readStringArray(policyObj['allowedRelayOrigins'], 32);
-    requiredCapabilities = readStringArray(policyObj['requiredCapabilities'], 32);
+
+    if (policyObj['allowedRelayOrigins'] !== undefined) {
+      const rawRelays = policyObj['allowedRelayOrigins'];
+      if (!Array.isArray(rawRelays) || rawRelays.length > 64) {
+        return { ok: false, error: 'invalid_policy' };
+      }
+      const parsedRelays: string[] = [];
+      for (let i = 0; i < rawRelays.length; i++) {
+        if (typeof rawRelays[i] !== 'string') {
+          return { ok: false, error: 'invalid_policy' };
+        }
+        const parsedOrigin = isValidHttpsOriginInternal(rawRelays[i] as string);
+        if (parsedOrigin === null) {
+          return { ok: false, error: 'invalid_policy' };
+        }
+        if (!parsedRelays.includes(parsedOrigin.origin)) {
+          parsedRelays.push(parsedOrigin.origin);
+        }
+      }
+      allowedRelayOrigins = parsedRelays;
+    }
+
+    if (policyObj['requiredCapabilities'] !== undefined) {
+      const rawCaps = policyObj['requiredCapabilities'];
+      if (!Array.isArray(rawCaps) || rawCaps.length > 64) {
+        return { ok: false, error: 'invalid_policy' };
+      }
+      const parsedCaps: string[] = [];
+      for (let i = 0; i < rawCaps.length; i++) {
+        if (typeof rawCaps[i] !== 'string') {
+          return { ok: false, error: 'invalid_policy' };
+        }
+        const cap = (rawCaps[i] as string).trim();
+        if (cap.length === 0 || cap.length > 64 || hasControlChars(cap)) {
+          return { ok: false, error: 'invalid_policy' };
+        }
+        if (!parsedCaps.includes(cap)) {
+          parsedCaps.push(cap);
+        }
+      }
+      requiredCapabilities = parsedCaps;
+    }
+
+    if (policyObj['retentionDays'] !== undefined) {
+      const retObj = asObj(policyObj['retentionDays'] as Object | null | undefined);
+      if (retObj === null) {
+        return { ok: false, error: 'invalid_policy' };
+      }
+      const tasks = retObj['tasks'];
+      const audit = retObj['audit'];
+      if (typeof tasks !== 'number' || !Number.isSafeInteger(tasks) || tasks < 1 ||
+        typeof audit !== 'number' || !Number.isSafeInteger(audit) || audit < 1) {
+        return { ok: false, error: 'invalid_policy' };
+      }
+    }
   }
 
   const policy: InstancePolicyDocument = {
@@ -921,6 +1077,7 @@ export class InstanceRegistry {
   private instances: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
   private activeId: string = OFFICIAL_INSTANCE_ID;
   private managedInstanceId: string | null = null;
+  private managedOrigin: string | null = null;
 
   constructor(initial?: InstanceRegistrySnapshot) {
     if (initial !== undefined) {
@@ -936,6 +1093,7 @@ export class InstanceRegistry {
     return {
       activeId: this.activeId,
       managedInstanceId: this.managedInstanceId,
+      managedOrigin: this.managedOrigin,
       instances: list,
     };
   }
@@ -976,17 +1134,74 @@ export class InstanceRegistry {
   }
 
   isManagedLocked(): boolean {
-    return this.managedInstanceId !== null && this.findById(this.managedInstanceId) !== null;
+    return this.managedInstanceId !== null || this.managedOrigin !== null;
+  }
+
+  managedLockedOrigin(): string | null {
+    if (this.managedOrigin !== null) {
+      return this.managedOrigin;
+    }
+    if (this.managedInstanceId !== null) {
+      const target = this.findById(this.managedInstanceId);
+      if (target !== null) {
+        return target.origin;
+      }
+    }
+    return null;
+  }
+
+  private matchesManagedLock(record: SavedInstanceRecord): boolean {
+    if (!this.isManagedLocked()) {
+      return true;
+    }
+    if (record.mode !== 'self-hosted') {
+      return false;
+    }
+    if (this.managedOrigin !== null && record.origin.toLowerCase() !== this.managedOrigin.toLowerCase()) {
+      return false;
+    }
+    if (this.managedInstanceId !== null &&
+      record.id !== this.managedInstanceId &&
+      record.instanceId !== this.managedInstanceId) {
+      return false;
+    }
+    return true;
+  }
+
+  canSelect(id: string): boolean {
+    const target = this.findById(id);
+    if (target === null) {
+      return false;
+    }
+    return !this.isManagedLocked() || this.matchesManagedLock(target);
+  }
+
+  canRemove(id: string): boolean {
+    if (id === OFFICIAL_INSTANCE_ID) {
+      return false;
+    }
+    const target = this.findById(id);
+    if (target === null) {
+      return false;
+    }
+    if (this.isManagedLocked() && this.matchesManagedLock(target)) {
+      return false;
+    }
+    return true;
   }
 
   /**
    * Registers a user-verified company server (or updates an existing entry with the SAME origin
-   * and SAME instanceId after explicit certificate confirmation). Rejects silent instanceId swap.
+   * and SAME instanceId after explicit certificate confirmation). Rejects silent instanceId swap
+   * and rejects non-designated origins when device is managed-locked.
    */
   upsertCompanyInstance(record: SavedInstanceRecord): UpsertInstanceResult {
     if (record.id === OFFICIAL_INSTANCE_ID || record.mode !== 'self-hosted' || record.certificate === null ||
       !UUID_RE.test(record.instanceId)) {
       return { ok: false, error: 'invalid_record' };
+    }
+    if (this.isManagedLocked() && !this.matchesManagedLock(record)) {
+      return { ok: false, error: 'managed_locked' };
     }
     let existingByOriginIdx = -1;
     for (let i = 0; i < this.instances.length; i++) {
@@ -1007,6 +1222,9 @@ export class InstanceRegistry {
       this.instances[existingByOriginIdx] = updated;
       return { ok: true, record: cloneInstanceRecord(updated), replacedExisting: true };
     }
+    if (this.instances.length - 1 >= MAX_SAVED_COMPANY_INSTANCES) {
+      return { ok: false, error: 'limit_reached' };
+    }
     const added = cloneInstanceRecord(record);
     this.instances.push(added);
     return { ok: true, record: cloneInstanceRecord(added), replacedExisting: false };
@@ -1026,7 +1244,7 @@ export class InstanceRegistry {
         nextScope: storageScopeKeyForInstance(previous),
       };
     }
-    if (this.isManagedLocked() && target.id !== this.managedInstanceId) {
+    if (this.isManagedLocked() && !this.matchesManagedLock(target)) {
       return {
         ok: false,
         error: 'managed_locked',
@@ -1059,7 +1277,7 @@ export class InstanceRegistry {
 
   /** Removes a saved company server; switches back to Official if it was active. */
   remove(id: string): RemoveInstanceResult {
-    if (id === OFFICIAL_INSTANCE_ID || (this.managedInstanceId !== null && id === this.managedInstanceId)) {
+    if (!this.canRemove(id)) {
       return { removed: false, removedScope: '', transition: null };
     }
     const target = this.findById(id);
@@ -1094,18 +1312,51 @@ export class InstanceRegistry {
     return { removed: true, removedScope, transition: null };
   }
 
-  /** Locks this device to a specific managed company instance (cannot switch to Official). */
-  setManagedLock(instanceId: string | null): boolean {
-    if (instanceId === null) {
+  /**
+   * Locks this device to a specific managed company instance or origin (cannot switch to Official
+   * or add any other server). Works on fresh devices even before the server is saved locally.
+   */
+  setManagedLock(instanceId: string | null, lockedOrigin: string | null = null): boolean {
+    const cleanId = instanceId !== null ? instanceId.trim() : '';
+    const cleanOriginRaw = lockedOrigin !== null ? lockedOrigin.trim() : '';
+    if (cleanId.length === 0 && cleanOriginRaw.length === 0) {
       this.managedInstanceId = null;
+      this.managedOrigin = null;
       return true;
     }
-    const target = this.findById(instanceId);
-    if (target === null || target.mode !== 'self-hosted') {
+    if (cleanId === OFFICIAL_INSTANCE_ID) {
       return false;
     }
-    this.managedInstanceId = target.id;
-    this.activeId = target.id;
+    let canonicalOrigin: string | null = null;
+    if (cleanOriginRaw.length > 0) {
+      const parsed = canonicalizeCompanyServerOrigin(cleanOriginRaw);
+      if (parsed.ok === false) {
+        return false;
+      }
+      canonicalOrigin = (parsed as CanonicalOriginOk).origin;
+    }
+    let matched: SavedInstanceRecord | null = null;
+    if (cleanId.length > 0) {
+      matched = this.findById(cleanId);
+      if (matched === null) {
+        for (let i = 0; i < this.instances.length; i++) {
+          if (this.instances[i].instanceId === cleanId) {
+            matched = cloneInstanceRecord(this.instances[i]);
+            break;
+          }
+        }
+      }
+    } else if (canonicalOrigin !== null) {
+      matched = this.findByOrigin(canonicalOrigin);
+    }
+    if (matched !== null && matched.mode !== 'self-hosted') {
+      return false;
+    }
+    this.managedInstanceId = matched !== null ? matched.id : (cleanId.length > 0 ? cleanId : null);
+    this.managedOrigin = canonicalOrigin !== null ? canonicalOrigin : (matched !== null ? matched.origin : null);
+    if (matched !== null) {
+      this.activeId = matched.id;
+    }
     return true;
   }
 
@@ -1114,42 +1365,102 @@ export class InstanceRegistry {
       version: 1,
       activeId: this.activeId,
       managedInstanceId: this.managedInstanceId,
+      managedOrigin: this.managedOrigin,
       instances: this.instances,
     };
     return JSON.stringify(payload);
   }
 
   restoreFromJson(raw: string): boolean {
+    return this.restoreFromJsonDetailed(raw).ok;
+  }
+
+  /**
+   * Restores persisted instances with strict validation and unified capacity limits.
+   * Prioritizes preserving active and managed company records; NEVER silently falls back to
+   * Official Hosted when the previously active company record is missing, dropped, or corrupted.
+   */
+  restoreFromJsonDetailed(raw: string): RegistryRestoreResult {
+    let parsed: Record<string, Object>;
     try {
-      const parsed = JSON.parse(raw) as Record<string, Object>;
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || parsed['version'] !== 1) {
-        return false;
+      const val = JSON.parse(raw) as Object;
+      const obj = asObj(val);
+      if (obj === null) {
+        return { ok: false, error: 'invalid_json', lostActiveId: '' };
       }
-      const listRaw = parsed['instances'];
-      if (!Array.isArray(listRaw)) {
-        return false;
-      }
-      const loaded: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
-      for (let i = 0; i < listRaw.length && loaded.length < 32; i++) {
-        const rec = parseStoredInstanceRecord(listRaw[i] as Object);
-        if (rec === null || rec.id === OFFICIAL_INSTANCE_ID) {
-          continue;
-        }
-        if (!loaded.some((item: SavedInstanceRecord): boolean => item.id === rec.id || item.origin === rec.origin)) {
-          loaded.push(rec);
-        }
-      }
-      const rawActive = typeof parsed['activeId'] === 'string' ? (parsed['activeId'] as string) : OFFICIAL_INSTANCE_ID;
-      const rawManaged = typeof parsed['managedInstanceId'] === 'string' ? (parsed['managedInstanceId'] as string) : null;
-      this.restoreSnapshot({
-        activeId: rawActive,
-        managedInstanceId: rawManaged,
-        instances: loaded,
-      });
-      return true;
+      parsed = obj;
     } catch {
-      return false;
+      return { ok: false, error: 'invalid_json', lostActiveId: '' };
     }
+    if (parsed['version'] !== 1) {
+      return { ok: false, error: 'unsupported_version', lostActiveId: '' };
+    }
+    const listRaw = parsed['instances'];
+    if (!Array.isArray(listRaw)) {
+      return { ok: false, error: 'corrupted_records', lostActiveId: '' };
+    }
+    const rawActive = typeof parsed['activeId'] === 'string' ? (parsed['activeId'] as string).trim() : '';
+    const rawManaged = typeof parsed['managedInstanceId'] === 'string'
+      ? (parsed['managedInstanceId'] as string).trim() : null;
+    const rawManagedOrigin = typeof parsed['managedOrigin'] === 'string'
+      ? (parsed['managedOrigin'] as string).trim() : null;
+
+    const validCompanies: SavedInstanceRecord[] = [];
+    let droppedCorrupted = 0;
+    for (let i = 0; i < listRaw.length; i++) {
+      const rec = parseStoredInstanceRecord(listRaw[i] as Object);
+      if (rec === null) {
+        droppedCorrupted++;
+        continue;
+      }
+      if (rec.id === OFFICIAL_INSTANCE_ID) {
+        continue;
+      }
+      if (!validCompanies.some((item: SavedInstanceRecord): boolean => item.id === rec.id || item.origin === rec.origin)) {
+        validCompanies.push(rec);
+      }
+    }
+
+    // Enforce unified cap while prioritizing activeId and managedInstanceId so they are never evicted.
+    const prioritized: SavedInstanceRecord[] = [];
+    const pushIfRoom = (rec: SavedInstanceRecord): void => {
+      if (prioritized.length >= MAX_SAVED_COMPANY_INSTANCES) {
+        return;
+      }
+      if (!prioritized.some((item: SavedInstanceRecord): boolean => item.id === rec.id)) {
+        prioritized.push(rec);
+      }
+    };
+    for (let i = 0; i < validCompanies.length; i++) {
+      const item = validCompanies[i];
+      if (item.id === rawActive ||
+        (rawManaged !== null && (item.id === rawManaged || item.instanceId === rawManaged)) ||
+        (rawManagedOrigin !== null && item.origin.toLowerCase() === rawManagedOrigin.toLowerCase())) {
+        pushIfRoom(item);
+      }
+    }
+    for (let i = 0; i < validCompanies.length; i++) {
+      pushIfRoom(validCompanies[i]);
+    }
+
+    const loaded: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
+    for (let i = 0; i < prioritized.length; i++) {
+      loaded.push(prioritized[i]);
+    }
+    this.restoreSnapshot({
+      activeId: rawActive.length > 0 ? rawActive : OFFICIAL_INSTANCE_ID,
+      managedInstanceId: rawManaged && rawManaged.length > 0 ? rawManaged : null,
+      managedOrigin: rawManagedOrigin && rawManagedOrigin.length > 0 ? rawManagedOrigin : null,
+      instances: loaded,
+    });
+
+    if (rawActive.length > 0 && rawActive !== OFFICIAL_INSTANCE_ID && this.activeId !== rawActive) {
+      return { ok: false, error: 'active_instance_lost', lostActiveId: rawActive };
+    }
+    if (droppedCorrupted > 0 && rawActive !== OFFICIAL_INSTANCE_ID) {
+      return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+    }
+    return { ok: true, error: '', lostActiveId: '' };
   }
 
   private restoreSnapshot(snap: InstanceRegistrySnapshot): void {
@@ -1164,11 +1475,29 @@ export class InstanceRegistry {
       }
     }
     this.instances = next;
-    const managedValid = snap.managedInstanceId !== null &&
-      this.instances.some((item: SavedInstanceRecord): boolean => item.id === snap.managedInstanceId && item.mode === 'self-hosted');
-    this.managedInstanceId = managedValid ? snap.managedInstanceId : null;
-    if (this.managedInstanceId !== null) {
-      this.activeId = this.managedInstanceId;
+    let restoredOrigin: string | null = null;
+    if (snap.managedOrigin !== undefined && snap.managedOrigin !== null && snap.managedOrigin.trim().length > 0) {
+      const check = canonicalizeCompanyServerOrigin(snap.managedOrigin);
+      if (check.ok) {
+        restoredOrigin = (check as CanonicalOriginOk).origin;
+      }
+    }
+    const managedMatch = snap.managedInstanceId !== null
+      ? this.instances.find((item: SavedInstanceRecord): boolean =>
+        (item.id === snap.managedInstanceId || item.instanceId === snap.managedInstanceId) &&
+        item.mode === 'self-hosted')
+      : (restoredOrigin !== null
+        ? this.instances.find((item: SavedInstanceRecord): boolean =>
+          item.origin === restoredOrigin && item.mode === 'self-hosted')
+        : undefined);
+    this.managedInstanceId = managedMatch !== undefined
+      ? managedMatch.id
+      : (snap.managedInstanceId !== null && snap.managedInstanceId !== OFFICIAL_INSTANCE_ID && restoredOrigin !== null
+        ? snap.managedInstanceId
+        : null);
+    this.managedOrigin = restoredOrigin !== null ? restoredOrigin : (managedMatch !== undefined ? managedMatch.origin : null);
+    if (managedMatch !== undefined) {
+      this.activeId = managedMatch.id;
     } else if (this.instances.some((item: SavedInstanceRecord): boolean => item.id === snap.activeId)) {
       this.activeId = snap.activeId;
     } else {

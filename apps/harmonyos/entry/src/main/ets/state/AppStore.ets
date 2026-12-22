@@ -619,7 +619,7 @@ import {
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
-import { LiveHost } from './LiveHost';
+import { currentHostStorageScope, LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
 import type { AppLanguage } from '../theme/Strings';
@@ -882,6 +882,9 @@ export class AppStore {
   relayUrl: string = RELAY_URL;
 
   hosts: HostSummary[] = [];
+  /** Non-secret summaries of personal computers (shown in switcher while on a company server). */
+  personalHosts: HostSummary[] = [];
+  pendingOfficialHostId: string | null = null;
   sessions: SessionSummary[] = [];
   subSessions: SessionSummary[] = [];
   archivedSessions: SessionSummary[] = [];
@@ -7527,6 +7530,10 @@ export class AppStore {
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
   handleInstanceSwitched(nextCache: DeviceCache | null): void {
+    const switchingToPrivate = currentHostStorageScope() !== 'official';
+    if (switchingToPrivate && this.hosts.length > 0) {
+      this.personalHosts = this.hosts.slice();
+    }
     this.closeConnections();
     this.savedHosts.clear();
     this.hosts = [];
@@ -7579,7 +7586,39 @@ export class AppStore {
       : undefined;
     this.deviceCache = nextCache;
     void this.restoreHosts();
+    if (switchingToPrivate && this.personalHosts.length === 0) {
+      void this.loadPersonalHostSummaries();
+    }
     void this.refreshDevices();
+  }
+
+  private async loadPersonalHostSummaries(): Promise<void> {
+    try {
+      const saved = await LiveHost.loadScopeHosts('official');
+      const summaries: HostSummary[] = [];
+      for (let i = 0; i < saved.length; i++) {
+        const h = saved[i];
+        const platform = h.platform === 'win32'
+          ? 'win32'
+          : (h.platform === 'linux' ? 'linux' : 'darwin');
+        summaries.push({
+          id: h.id,
+          name: h.name,
+          platform,
+          version: h.version,
+          connection: 'offline',
+          signal: 'offline',
+          latencyMs: null,
+          addresses: [],
+          activeSessions: 0,
+          needsYouCount: 0,
+          pairedAt: 0,
+        });
+      }
+      this.personalHosts = summaries;
+    } catch {
+      // Non-fatal: switcher still offers Official service / Back to my computer.
+    }
   }
 
   // Only lists the host sent are saved, never restored copies with events on top. Copies are read
@@ -10019,6 +10058,16 @@ export class AppStore {
         this.showHost(host, 'connecting');
         this.restoreCachedLists(host.id);
         void this.reconnect(host.id);
+      }
+      // Apply pending personal computer selection after switching back from a company server.
+      if (currentHostStorageScope() === 'official') {
+        this.personalHosts = this.hosts.slice();
+        if (this.pendingOfficialHostId !== null && this.savedHosts.has(this.pendingOfficialHostId)) {
+          this.selectedHostId = this.pendingOfficialHostId;
+          this.pendingOfficialHostId = null;
+        }
+      } else if (this.personalHosts.length === 0) {
+        void this.loadPersonalHostSummaries();
       }
       // Clear persisted host filter if that computer is no longer paired.
       if (this.selectedHostId !== null && !this.savedHosts.has(this.selectedHostId)) {
