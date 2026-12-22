@@ -110,8 +110,8 @@ Platform `1` remains the default for packages with only the original fields. To 
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
-offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. No release
-includes this trial yet.
+offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. The manifest
+arrived in 0.2.5, profiles in 0.2.6, and pages and jobs in 0.2.7.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
