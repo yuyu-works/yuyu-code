@@ -238,8 +238,8 @@ function paramShapes(text, body, builders) {
     const set = [...body.matchAll(new RegExp(`\\bconst ${text}\\b[^=;{]*=\\s*(?=\\w)`, 'g'))].at(-1);
     return set ? paramShapes(withoutCast(split(body.slice(set.index + set[0].length), ';')[0]), '', builders) : null;
   }
-  const choice = /^[^?]+\?\s([^:]+):([^:]+)$/.exec(text);
-  const [left, right] = choice ? choice.slice(1).map((part) => paramShapes(part.trim(), body, builders)) : [];
+  const [, choices = '', ...more] = split(text, '?');
+  const [left, right] = more.length > 0 ? [] : split(choices, ':').map((part) => paramShapes(part, body, builders));
   return left && right ? [...left, ...right] : null;
 }
 

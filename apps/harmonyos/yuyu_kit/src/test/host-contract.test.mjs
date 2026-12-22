@@ -126,7 +126,7 @@ export function build(id: string, before?: number): Object {
     return this.request('files.open', params as Object);
   }`), [[undefined]]);
   assert.deepEqual(check(`rpc('files.open', byId ? { id } : { line: 1 })`),
-    [[undefined, 'sends unknown line, never sends required id']]);
+    [[undefined, 'never sends required path']]);
   assert.deepEqual(check(`rpc('files.open', { ...(id ? { id } : {}) })`), [['may omit required id']]);
   assert.deepEqual(check(`rpc('files.list', null); rpc('files.list', handedIn(1));`), [[undefined], null]);
 });
