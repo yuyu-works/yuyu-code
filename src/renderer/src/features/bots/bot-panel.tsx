@@ -130,6 +130,7 @@ import {
 import { refreshBotMemory } from './bot-memory-store'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import {
+  useAskedHere,
   useBotOpenChatSummaries,
   useBotRunningWorkflowTasks,
   useBotTaskExtras,
@@ -158,6 +159,7 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+import { openBotChat } from './open-bot-chat'
 import { formatPersonalActionError } from './personal-agent'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
@@ -331,6 +333,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
+  const askedHere = useAskedHere(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
   const needsYou = useMemo(
     () =>
@@ -340,8 +343,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         channels,
         sessionsById: chatSummaries,
         workflowTasks,
+        askedHere,
       }),
-    [bot, channels, chatSummaries, requests, workflowTasks],
+    [askedHere, bot, channels, chatSummaries, requests, workflowTasks],
   )
 
   useEffect(() => {
@@ -943,7 +947,13 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
       const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || !sessionId) return
+      if (!sessionId) return
+      if (!chat) {
+        if (request.escalatedSessionId) {
+          openBotChat(bot.id, sessionId, request.escalatedEntryId ?? null)
+        }
+        return
+      }
       void revealBotRequest(sessionId, request)
       showChat(bot.id, chat.id)
     },

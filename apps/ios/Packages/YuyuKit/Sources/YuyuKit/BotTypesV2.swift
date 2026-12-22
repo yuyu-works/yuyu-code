@@ -1972,6 +1972,8 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var workHostId: String?
   public var workHostName: String?
   public var toolTitle: String
+  /// For a title that Kettu wrote, for `shownToolTitle` to say.
+  public var toolTitleTemplate: HostMessage?
   public var toolKind: ToolEntry.Kind
   public var locations: [ToolEntry.Location]
   public var rawInput: String?
@@ -2008,7 +2010,8 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       question: nil,
       planVersion: permission?.plan != nil ? 1 : nil,
       structured: nil,
-      elicitation: askedElicitation
+      elicitation: askedElicitation,
+      titleTemplate: toolTitleTemplate
     )
   }
 
@@ -2045,6 +2048,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     workHostId = try c.decodeIfPresent(String.self, forKey: .workHostId)
     workHostName = try c.decodeIfPresent(String.self, forKey: .workHostName)
     toolTitle = try c.decodeIfPresent(String.self, forKey: .toolTitle) ?? ""
+    toolTitleTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .toolTitleTemplate)
     toolKind = try c.decodeIfPresent(ToolEntry.Kind.self, forKey: .toolKind) ?? .other
     locations = try c.decodeIfPresent([ToolEntry.Location].self, forKey: .locations) ?? []
     rawInput = try c.decodeIfPresent(String.self, forKey: .rawInput)

@@ -32,6 +32,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import type { HandoffReply } from './bot-handoff-reply'
 import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
@@ -910,6 +911,8 @@ export interface FromHandoff {
   title: string
   status: 'completed' | 'failed'
   result: string | null
+  /** The words in `result` that the user may send on; only for jobs of the Personal Agent. */
+  replySuggestion?: HandoffReply
   tookMs: number
   files?: FromHandoffFile[]
   deliverables?: BotDeliverable[]
@@ -937,6 +940,14 @@ function parseFromHandoffFile(value: unknown): FromHandoffFile | undefined {
   return { name: raw.name, path: raw.path, bytes }
 }
 
+function parseHandoffReply(value: unknown): HandoffReply | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { label, text, rest } = value as Record<string, unknown>
+  return typeof label === 'string' && typeof text === 'string' && typeof rest === 'string' && text
+    ? { label, text, rest }
+    : undefined
+}
+
 function parseFromHandoff(value: unknown): FromHandoff | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
@@ -957,6 +968,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
         .slice(0, FROM_HANDOFF_MAX_FILES)
     : []
   const deliverables = normalizeBotDeliverables(raw.deliverables)
+  const replySuggestion = parseHandoffReply(raw.replySuggestion)
   return {
     id: raw.id,
     botId: raw.botId,
@@ -965,6 +977,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
     title: raw.title,
     status: raw.status,
     result: typeof raw.result === 'string' ? raw.result : null,
+    ...(replySuggestion ? { replySuggestion } : {}),
     tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
     ...(files.length > 0 ? { files } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
@@ -2533,7 +2546,8 @@ export interface BotDispatchEntry {
 
 /**
  * Escalated work-session request (permission, question, plan review, or elicitation) shown inside
- * the owning Bot's main chat so the user answers there and Kettu forwards the answer back.
+ * the owning Bot's main chat so the user answers there and Kettu forwards the answer back. A job
+ * the assistant handed out asks in the assistant's chat instead.
  */
 export interface BotWorkRequestEntry {
   kind: 'bot_work_request'
@@ -2554,6 +2568,8 @@ export interface BotWorkRequestEntry {
   permission: PendingPermission | null
   permissionResult: ToolEntry['permissionResult']
   reason?: string
+  /** The Bot whose job asks, when that is not the chat's own Bot. */
+  askedBy?: { botId: string; botName: string }
   after: string | null
 }
 
@@ -4773,6 +4789,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.permissionResult === 'withdrawn' ||
           isRecord(value.permissionResult)) &&
         (value.reason === undefined || typeof value.reason === 'string') &&
+        (value.askedBy === undefined ||
+          (isRecord(value.askedBy) &&
+            typeof value.askedBy.botId === 'string' &&
+            typeof value.askedBy.botName === 'string')) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_handoff':

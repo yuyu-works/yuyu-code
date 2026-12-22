@@ -550,8 +550,8 @@ struct BotTasksView: View {
 
         if let delivery = req.delivery {
           deliveryMiniLine(delivery)
-        } else if let waitTitle = req.waitingTitle, !waitTitle.isEmpty {
-          Text(verbatim: YuyuBrand.toolTitle(waitTitle))
+        } else if let waitTitle = req.shownWaitingTitle {
+          Text(verbatim: waitTitle)
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.att)
             .lineLimit(1)
@@ -959,7 +959,7 @@ struct BotTaskDetailView: View {
               Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
                 .font(Typography.scaled(18, .semibold, relativeTo: .headline))
                 .foregroundStyle(Palette.ink)
-              if let summary = req.summary, !summary.isEmpty {
+              if let summary = req.shownSummary, !summary.isEmpty {
                 Text(verbatim: summary)
                   .font(Typography.scaled(14, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink2)
