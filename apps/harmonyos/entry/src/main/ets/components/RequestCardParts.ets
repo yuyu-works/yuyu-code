@@ -1,7 +1,7 @@
 // Shared visual building blocks for in-session request cards and settled lines,
 // ported from Kettu for iOS CardParts.swift.
 
-import { formatCountdown } from '@yuyu/kit';
+import { formatCountdown, permissionRuleText } from '@yuyu/kit';
 import type { PermissionOption } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -13,7 +13,8 @@ import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
-  return resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
+  return permissionRuleText(opt.ruleMeta, lang) ??
+    resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
 }
 
 export function planOptionLabel(opt: PermissionOption, lang: AppLanguage): string {

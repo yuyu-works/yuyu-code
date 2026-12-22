@@ -2,6 +2,8 @@
 // mirroring Kettu for iOS (ThreadEntry.swift, ThreadRequests.swift, SessionMcp.swift,
 // WorkflowSuggestion.swift, GenUiTypes.swift).
 
+import type { HostMessage } from '../yuyu/HostMessage';
+
 export interface FromDevice {
   id: string;
   name: string;
@@ -1592,6 +1594,7 @@ export interface StepCheckLine {
   check: string;
   ok: boolean;
   detail?: string;
+  detailMessage?: HostMessage;
 }
 
 export interface StepCheckPickItem {

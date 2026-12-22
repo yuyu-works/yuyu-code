@@ -464,7 +464,7 @@ fun WorkflowDetailScreen(
                                                 Spacer(Modifier.height(6.dp))
                                             }
                                             Text(text = p.at, style = YuyuType.code, color = colors.dangerStrong)
-                                            Text(text = p.message, style = YuyuType.facts, color = colors.ink2)
+                                            Text(text = p.shownMessage, style = YuyuType.facts, color = colors.ink2)
                                         }
                                     }
                                 }

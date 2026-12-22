@@ -679,6 +679,7 @@ test('LiveSessions.answerExtensionChange sends exact RPC params and handles host
     sessionId: 'session-1',
     entryId: 'ext-1',
     decision: 'confirm',
+    locale: 'en',
   });
 
   // Simulate host returning already_answered error
@@ -704,6 +705,7 @@ test('LiveSessions.answerExtensionChange sends exact RPC params and handles host
     sessionId: 'session-1',
     entryId: 'ext-1',
     decision: 'decline',
+    locale: 'en',
   });
 
   // Simulate host returning transient error

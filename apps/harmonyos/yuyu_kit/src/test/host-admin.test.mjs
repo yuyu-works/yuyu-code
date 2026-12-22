@@ -35,7 +35,6 @@ import {
   offeredNotificationKinds,
   ownRelayKeyTail,
   ownRelayUrlProblem,
-  parseCompactInput,
   parseOwnRelayDiscoveryLink,
   parseOwnRelayLink,
   pickPluginText,
@@ -199,8 +198,6 @@ test('HostAdminModels validates diagnostics, own relay, cloudflare, plugins, com
 
   assert.equal(isCloudflareToken('valid_cf_token_123'), true);
   assert.equal(isCloudflareToken('bad token with spaces'), false);
-  assert.equal(parseCompactInput('75%'), 75);
-  assert.equal(parseCompactInput('5%'), undefined);
 
   assert.equal(pickPluginText({ 'zh-CN': '中文', en: 'English' }, 'Own', 'zh-CN'), '中文');
   assert.equal(pickPluginText({ zh: '简称' }, 'Own', 'zh-CN'), '简称');

@@ -245,6 +245,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       effort: strMap(har.effort),
     },
     addedAgents,
+    disabledAgents: Array.isArray(o.disabledAgents) ? strArray(o.disabledAgents) : undefined,
     proxy: {
       mode: str(proxy.mode) || 'system',
       url: str(proxy.url),
@@ -334,6 +335,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.sessionTitles !== undefined) g.sessionTitles = patch.general.sessionTitles;
     out.general = g;
   }
+  if (patch.disabledAgents !== undefined) out.disabledAgents = patch.disabledAgents;
   if (patch.proxy !== undefined) {
     const p: WireObject = {};
     if (patch.proxy.mode !== undefined) p.mode = patch.proxy.mode;

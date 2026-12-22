@@ -39,6 +39,7 @@ import {
 } from '@renderer/features/bots/bot-tasks'
 import {
   canMovePersonalRequestLocal,
+  expiredJobReason,
   formatPersonalActionError,
   normalizeReassignProjectPath,
 } from '@renderer/features/bots/personal-agent'
@@ -403,7 +404,7 @@ export function PersonalWorkTicket({
   }
 
   const waitHours = request ? expiryHoursLeft(request, now) : null
-  const failText = request?.error ? botErrorOneLine(request.error) : null
+  const failText = request ? botErrorOneLine(request) : null
   const destName = reassignedTo
     ? (byId[reassignedTo.botId]?.name ?? reassignedTo.botName ?? '')
     : ''
@@ -585,7 +586,8 @@ export function PersonalWorkTicket({
         {tone === 'expired' && request && (
           <div className="kpa-ticket__foot">
             <span className="kpa-ticket__foot-text">
-              {t('yuyu:personalAgent.ticket.expiredNote', { host: targetHostName })}
+              {expiredJobReason(request, targetHostName) ??
+                t('yuyu:personalAgent.ticket.status.expired')}
             </span>
             <span className="kpa-ticket__foot-acts">
               <Button
@@ -733,7 +735,9 @@ export function PersonalHandoffTicket({
     ? place
     : [place, targetHostName].filter(Boolean).join(' · ')
   const handoffId = liveHandoff?.id ?? explicitHandoffId ?? undefined
-  const canReassign = Boolean(handoffId && !reassignedTo && tone !== 'reassigned')
+  const canReassign = Boolean(
+    handoffId && !reassignedTo && tone !== 'reassigned' && tone !== 'cancelled',
+  )
 
   // Check whether the thread already shows a separate HandoffResultCard paired specifically to
   // THIS ticket entry so deliverables and failure footers are never rendered twice.
@@ -850,8 +854,7 @@ export function PersonalHandoffTicket({
   }
 
   const waitHours = linkedRequest ? expiryHoursLeft(linkedRequest, now) : null
-  const failText =
-    (linkedRequest?.error ? botErrorOneLine(linkedRequest.error) : null) ?? entry.summary ?? null
+  const failText = (linkedRequest ? botErrorOneLine(linkedRequest) : null) ?? entry.summary ?? null
   const destName = reassignedTo
     ? (byId[reassignedTo.botId]?.name ?? reassignedTo.botName ?? '')
     : ''
@@ -994,9 +997,8 @@ export function PersonalHandoffTicket({
         {showExpiredFooter && (
           <div className="kpa-ticket__foot">
             <span className="kpa-ticket__foot-text">
-              {targetHostName
-                ? t('yuyu:personalAgent.ticket.expiredNote', { host: targetHostName })
-                : t('yuyu:personalAgent.ticket.status.expired')}
+              {expiredJobReason(linkedRequest, targetHostName) ??
+                t('yuyu:personalAgent.ticket.status.expired')}
             </span>
             <span className="kpa-ticket__foot-acts">
               {canReassign && (

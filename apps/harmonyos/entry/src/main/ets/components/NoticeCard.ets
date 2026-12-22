@@ -94,7 +94,7 @@ export struct NoticeCard {
   }
 
   private displayedTitle(): string {
-    const raw = noticeTitleOf(this.entry);
+    const raw = noticeTitleOf(this.entry, this.lang);
     if (raw.length === 0) return '';
     return localizeTurnFailedTitle(
       raw,
@@ -107,10 +107,10 @@ export struct NoticeCard {
 
   private copyDetails(): void {
     const title = this.displayedTitle();
-    const description = noticeDescriptionOf(this.entry);
+    const description = noticeDescriptionOf(this.entry, this.lang);
     const content = title.length > 0 && description.length > 0
       ? `${title}\n${description}`
-      : (title.length > 0 ? title : formatNoticeCopyText(this.entry));
+      : (title.length > 0 ? title : formatNoticeCopyText(this.entry, this.lang));
     if (content.length === 0) return;
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, content);
@@ -154,10 +154,10 @@ export struct NoticeCard {
               .width('100%');
           }
         }
-        if (noticeDescriptionOf(this.entry).length > 0) {
-          if (containsArtifactLink(noticeDescriptionOf(this.entry))) {
+        if (noticeDescriptionOf(this.entry, this.lang).length > 0) {
+          if (containsArtifactLink(noticeDescriptionOf(this.entry, this.lang))) {
             MarkdownText({
-              blocks: parseMarkdown(noticeDescriptionOf(this.entry)),
+              blocks: parseMarkdown(noticeDescriptionOf(this.entry, this.lang)),
               palette: this.palette,
               language: this.lang,
               textSizeIndex: this.textSizeIndex,
@@ -166,7 +166,7 @@ export struct NoticeCard {
               onOpenArtifactLink: this.onOpenArtifactLink,
             });
           } else {
-            Text(noticeDescriptionOf(this.entry))
+            Text(noticeDescriptionOf(this.entry, this.lang))
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2)
               .lineHeight(scaledFont(19, this.textSizeIndex))

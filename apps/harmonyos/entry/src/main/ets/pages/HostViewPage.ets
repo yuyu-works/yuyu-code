@@ -53,6 +53,7 @@ import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
+import { AgentSwitch } from '../components/AgentSettingsControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { ProjectIconMark } from '../components/ProjectIconMark';
@@ -761,13 +762,10 @@ export struct HostViewPage {
                         .onClick((): void => this.onOpenAgent(agent.id));
 
                         if (this.online()) {
-                          Toggle({ type: ToggleType.Switch, isOn: agent.enabled })
-                            .selectedColor(this.palette.switchOn)
-                            .onChange((isOn: boolean): void => {
-                              if (isOn !== agent.enabled) {
-                                void this.store.setHostAgentEnabled(this.hostId, agent.id, isOn);
-                              }
-                            });
+                          AgentSwitch({
+                            store: this.store, hostId: this.hostId, agentId: agent.id, agentName: agent.name,
+                            on: agent.enabled, palette: this.palette, language: this.strings.language,
+                          });
                         }
                       }
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })

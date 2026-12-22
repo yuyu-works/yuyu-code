@@ -470,7 +470,7 @@ export function rpcFailureWords(
   computerName?: string,
 ): string {
   if (error instanceof HostCallError) {
-    return formatRpcFailure(error.code, error.reason, error.message, language, fallback, computerName);
+    return formatRpcFailure(error.code, error.reason, error.textIn(language), language, fallback, computerName);
   }
   if (error instanceof Error) {
     return formatRpcFailure(
