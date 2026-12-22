@@ -952,15 +952,8 @@ function ProviderDetailBody({
         presetBalanceReader={preset?.balance?.reader ?? null}
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
-          await actions.updateProvider(provider.id, patch)
-          void actions
-            .test({
-              providerId: provider.id,
-              ...(patch.balanceSpec !== undefined ? { balanceSpec: patch.balanceSpec } : {}),
-              ...(patch.quotaSpec !== undefined ? { quotaSpec: patch.quotaSpec } : {}),
-            })
-            .then(() => actions.refresh())
-            .catch(() => {})
+          const updated = await actions.updateProvider(provider.id, patch)
+          void testSavedProvider(actions, updated).catch(() => {})
         }}
       />
 

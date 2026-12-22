@@ -37,13 +37,14 @@ import {
   applyProviderModelUpsert,
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
-import type {
-  ModelProvider,
-  ProviderImportInput,
-  ProviderImportResult,
-  ProviderModel,
-  ProviderProtocol,
-  ProviderSyncModelsResult,
+import {
+  testSavedProvider,
+  type ModelProvider,
+  type ProviderImportInput,
+  type ProviderImportResult,
+  type ProviderModel,
+  type ProviderProtocol,
+  type ProviderSyncModelsResult,
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -1053,13 +1054,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             },
           )
           if (mountedRef.current) toast(t('providers.toast.providerAdded'))
-          void providerActions
-            .test({
-              providerId: added.id,
-              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
-            })
-            .then(() => providerActions.refresh())
-            .catch(() => {})
+          void testSavedProvider(providerActions, added).catch(() => {})
           return added
         }}
       />
