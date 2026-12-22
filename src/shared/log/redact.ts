@@ -28,7 +28,7 @@ const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,64}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
 // matched with its closing quote, as in JSON. A value never starts an object or array, whose own
 // names are checked one by one, so masked JSON still parses.
 const NAMED_SECRET =
-  /\b([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)([^\s"'&,;{}[\]]+)/gi
+  /((?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)([^\s"'&,;{}[\]]+)/gi
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
 

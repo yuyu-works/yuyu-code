@@ -40,6 +40,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { optionName } from '@renderer/lib/host-words'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -348,7 +349,7 @@ export function PermissionEntry({
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
     if (alike === 1 && option.kind === 'allow_once') return t('permission.card.allowOnce')
     if (alike === 1 && option.kind === 'allow_always') return t('permission.card.allowAlways')
-    return plainName(option.name)
+    return plainName(optionName(option))
   }
   // An agent may spell out everything an always answer allows, which the button shows on hover so
   // it keeps one line.
@@ -361,7 +362,7 @@ export function PermissionEntry({
     ) {
       return option.description
     }
-    const name = plainName(option.name)
+    const name = plainName(optionName(option))
     return name === allowWords(s) ? option.description : name
   }
 
@@ -555,7 +556,7 @@ export function PermissionEntry({
                   ? t('permission.card.allowBotMcp')
                   : option.id === KETTU_ALLOW_SESSION_OPTION_ID
                     ? t('permission.card.allowSession')
-                    : plainName(option.name)}
+                    : plainName(optionName(option))}
               </button>
             ))}
             trailingActions={rest.map((s) => (

@@ -36,6 +36,7 @@ import type {
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { ComputerWindowState, ComputerWindowStream } from '../state/ComputerWindowStream';
 import { HostCallError } from '../state/HostSessions';
+import type { HostSessions } from '../state/HostSessions';
 import type { HostWireEvent } from '../state/LiveSessions';
 import {
   buildComputerUseTogglePatch,
@@ -68,6 +69,15 @@ import {
   computerLiveUiStrings,
 } from '../yuyu/YuyuComputerLiveText';
 import type { ComputerLiveUiStrings } from '../yuyu/YuyuComputerLiveText';
+import { ComputerUseWatch, unreadComputerUse } from '../yuyu/YuyuComputerUse';
+import type { ComputerUseReading } from '../yuyu/YuyuComputerUse';
+import {
+  computerHandBackDoneText,
+  computerHandBackFailedText,
+  computerStopDoneText,
+  computerStopFailedText,
+  computerUseLine,
+} from '../yuyu/YuyuComputerUseText';
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
@@ -955,6 +965,7 @@ export struct ComputerLiveView {
 @Component
 export struct ComputerUsePage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('followUse') foreground: boolean = true;
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop palette: ThemePalette;
@@ -969,9 +980,28 @@ export struct ComputerUsePage {
   @State olderHost: boolean = false;
   @State busyControl: boolean = false;
   @State toggleBusy: boolean = false;
+  @State use: ComputerUseReading = unreadComputerUse();
+  private shown: boolean = false;
+  private useWatch: ComputerUseWatch = new ComputerUseWatch(
+    (): HostSessions => this.store.requireHostClient(this.hostId),
+    (): boolean => !this.liveMode && this.support() === 'supported' && this.cuaSettings().enabled,
+    (reading: ComputerUseReading): void => { this.use = reading; },
+  );
 
   aboutToAppear(): void {
+    this.shown = true;
     void this.load();
+  }
+
+  aboutToDisappear(): void {
+    this.shown = false;
+    this.followUse();
+  }
+
+  /** Keeps up with who uses the computer while the page is in front. */
+  private followUse(): void {
+    if (this.shown && this.foreground) this.useWatch.watch();
+    else this.useWatch.unwatch();
   }
 
   private async load(): Promise<void> {
@@ -989,6 +1019,7 @@ export struct ComputerUsePage {
       }
     } finally {
       this.loading = false;
+      this.followUse();
     }
   }
 
@@ -1053,10 +1084,10 @@ export struct ComputerUsePage {
     if (this.busyControl) return;
     this.busyControl = true;
     try {
-      await this.store.computerHandBack(this.hostId);
-      showAppToast(hostAdminStrings(this.strings.language).computerUseHandBack, '', undefined, 'check-circle');
-    } catch {
-      // Ignore if no active session.
+      const handedBack = await this.useWatch.handBack();
+      showAppToast(computerHandBackDoneText(handedBack, this.strings.language), '', undefined, 'check-circle');
+    } catch (err) {
+      showAppToast(computerHandBackFailedText(err, this.strings.language));
     } finally {
       this.busyControl = false;
     }
@@ -1072,6 +1103,7 @@ export struct ComputerUsePage {
       showAppToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.toggleBusy = false;
+      this.followUse();
     }
   }
 
@@ -1079,10 +1111,10 @@ export struct ComputerUsePage {
     if (this.busyControl) return;
     this.busyControl = true;
     try {
-      await this.store.computerStop(this.hostId);
-      showAppToast(hostAdminStrings(this.strings.language).computerUseEmergencyStop, '', undefined, 'stop-circle');
-    } catch {
-      // Ignore if no active session.
+      const stopped = await this.useWatch.stop();
+      showAppToast(computerStopDoneText(stopped, this.strings.language), '', undefined, 'stop-circle');
+    } catch (err) {
+      showAppToast(computerStopFailedText(err, this.strings.language));
     } finally {
       this.busyControl = false;
     }
@@ -1354,19 +1386,27 @@ export struct ComputerUsePage {
                   Button(hostAdminStrings(this.strings.language).computerUseHandBack)
                     .height(42).borderRadius(12).layoutWeight(1)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink).backgroundColor(this.palette.card)
+                    .fontColor(this.use.canHandBack ? this.palette.ink : this.palette.disabled)
+                    .backgroundColor(this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
-                    .enabled(!this.busyControl)
+                    .enabled(this.use.canHandBack && !this.busyControl)
                     .onClick((): void => { void this.triggerHandBack(); });
 
                   Button(hostAdminStrings(this.strings.language).computerUseEmergencyStop)
                     .height(42).borderRadius(12).layoutWeight(1)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
-                    .enabled(!this.busyControl)
+                    .fontColor('#FFFFFF')
+                    .backgroundColor(this.use.canStop ? this.palette.dangerStrong : this.palette.disabled)
+                    .enabled(this.use.canStop && !this.busyControl)
                     .onClick((): void => { void this.triggerStop(); });
                 }
                 .width('100%');
+
+                Text(computerUseLine(this.use, this.strings.language))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4, right: 4 })
+                  .width('100%');
               }
               .alignItems(HorizontalAlign.Start)
               .width('100%');

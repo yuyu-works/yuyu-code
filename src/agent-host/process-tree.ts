@@ -38,6 +38,8 @@ export interface TreeRoot extends ProcessId {
    * recorded descendant that later detached into its own group or session is not reaped.
    */
   pgid?: number
+  /** Doubao's, whose clients share a service that is not stopped with it (`doubao-service.ts`). */
+  doubao?: true
 }
 
 export interface TreeOptions {

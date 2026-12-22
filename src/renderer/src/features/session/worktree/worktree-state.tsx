@@ -13,6 +13,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage, host } from '@renderer/lib/host'
+import { hostWords } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { StateDetailText, StateRow, TrayButton } from '../tray-state'
 import { TurnDots } from '../turn-dots'
@@ -163,7 +164,9 @@ function SetupFailedRow({
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const output = useSetupLog(sessionId, open, false)
-  const detail = failure?.message ? lastLines(failure.message, FAILURE_LINES) : ''
+  const detail = failure?.message
+    ? lastLines(hostWords(failure.message, failure.reason), FAILURE_LINES)
+    : ''
   const title = t('worktree.failedTitle')
   const note = failure ? failureText(t, failure) : t('worktree.failedWaits')
 

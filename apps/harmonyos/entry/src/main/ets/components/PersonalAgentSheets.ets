@@ -339,7 +339,7 @@ struct BotReassignSheet {
     } catch (error) {
       const failed = errorOf(error as Object);
       if (failed instanceof HostCallError &&
-        readBotRefusal(failed.code, failed.reason, failed.sentence)?.kind === 'already_reassigned') {
+        readBotRefusal(failed.code, failed.reason, failed.hostText)?.kind === 'already_reassigned') {
         void this.store.refreshBots(this.job.hostId);
         this.store.showToast(this.copy().reassignElsewhereToast);
         this.onClose();

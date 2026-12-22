@@ -162,6 +162,20 @@ test('legacy input requires live control and ignores stale takeover replies afte
   assert.equal(f.sent('releaseAll').length, 1);
 });
 
+test('the name of the controlling device goes away when that device leaves', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  const status = activeController => f.emit('status', { status: { ...ready, activeController } });
+  status(null);
+  assert.equal(f.state.control, true);
+  f.emit('modeChanged', { mode: 'view', activeController: { viewerId: 'other', deviceName: 'Tablet' } });
+  assert.equal(f.state.owner, 'Tablet');
+  status(null);
+  assert.deepEqual([f.state.owner, f.state.control], ['', false]);
+});
+
 test('older plugins receive key ups in reverse order before display selection and stale frames stay hidden', async t => {
   const f = fixture(t, 'direct', '1.1.0');
   await f.start();

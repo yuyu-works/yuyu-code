@@ -170,7 +170,7 @@ export function botActionErrorWords(
   computer?: string,
 ): string {
   return error instanceof HostCallError
-    ? botActionErrorText(error.code, error.reason, error.sentence, target, fallback, language, computer)
+    ? botActionErrorText(error.code, error.reason, error.hostText, target, fallback, language, computer)
     : failureWords(undefined, undefined, error.message, fallback, language, computer);
 }
 
