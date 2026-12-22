@@ -167,7 +167,14 @@ function OpenEye({
       <span className="ym-part ym-white" style={{ clipPath: `url(#${clip})` }}>
         <span
           className="ym-part ym-pupil"
-          style={{ '--pr': span(view, r * 0.28 * EYE) } as CSSProperties}
+          style={
+            {
+              '--pr': span(view, r * 0.28 * EYE),
+              // From where it rests to the middle of the eye.
+              '--mx': span(view, (x - p.x - dx) * EYE),
+              '--my': span(view, (y - p.y - dy) * EYE),
+            } as CSSProperties
+          }
         >
           <svg viewBox={box}>
             <g transform={`${around(x, y, EYE)} translate(${f(dx)} ${f(dy)})`}>

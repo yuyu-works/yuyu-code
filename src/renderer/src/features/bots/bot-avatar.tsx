@@ -14,6 +14,7 @@ import {
 } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useFigureCues, type Scene } from './yuyu/cues'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
@@ -81,9 +82,11 @@ function useFigureState(
   botId: string | undefined,
   status: BotStatus | undefined,
   unread: boolean,
+  scene: Scene | null,
 ): FigureState {
   const [seen, setSeen] = useState({ botId, status })
   const [done, setDone] = useState(false)
+  const [spoiled, setSpoiled] = useState(false)
   if (seen.botId !== botId || seen.status !== status) {
     setSeen({ botId, status })
     setDone(seen.botId === botId && seen.status === 'running' && status === 'idle')
@@ -93,6 +96,21 @@ function useFigureState(
     const timer = window.setTimeout(() => setDone(false), DONE_MS)
     return () => window.clearTimeout(timer)
   }, [done])
+  // A turn that failed or was cut short is no reason for it. Word of that comes a moment before the
+  // status or after it.
+  if (done && spoiled) setDone(false)
+  useEffect(
+    () =>
+      scene?.listen((cue) => {
+        if (cue === 'failed' || cue === 'stopped') setSpoiled(true)
+      }),
+    [scene],
+  )
+  useEffect(() => {
+    if (!spoiled) return
+    const timer = window.setTimeout(() => setSpoiled(false), DONE_MS)
+    return () => window.clearTimeout(timer)
+  }, [spoiled])
   if (done) return 'done'
   if (unread && (status === 'idle' || status === undefined)) return 'unread'
   return FIGURE_STATE[status ?? 'idle'] ?? 'idle'
@@ -127,6 +145,8 @@ export interface BotAvatarProps {
    * leaves the clicks and the keys to the button.
    */
   interactive?: boolean | 'in-button'
+  /** On a Bot's own page: what the avatar follows there, such as the user typing and sending. */
+  scene?: Scene | null
   className?: string
 }
 
@@ -143,6 +163,7 @@ export function BotAvatar({
   unread,
   surface = 'app',
   interactive = false,
+  scene = null,
   className,
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
@@ -169,7 +190,7 @@ export function BotAvatar({
   const hasUnread = useBotsStore(
     (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
   )
-  const figureState = useFigureState(botId, status, hasUnread)
+  const figureState = useFigureState(botId, status, hasUnread, scene)
   const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
   // Older hosts still send the ids from before these presets.
@@ -190,14 +211,13 @@ export function BotAvatar({
     enabled: preset !== null && size >= 20,
     quiet,
   })
-  // Not every page passes the avatar its Bot's status, and one at work must not doze off.
-  const atWork = useBotsStore(
-    (s) => !!interactive && !!botId && (s.byId[botId]?.status ?? 'idle') !== 'idle',
-  )
+  const on = live && !!interactive
+  const dozes = figureState === 'idle' || figureState === 'unread'
+  useFigureCues(actor, { on, scene, state: figureState, dozes, size })
   const touch = useFigureTouch(actor, {
-    on: live && !!interactive,
+    on,
     inButton: interactive === 'in-button',
-    dozes: figureState === 'idle' && !atWork,
+    dozes,
     mood,
     set,
     preset: preset ?? 'fox',

@@ -227,12 +227,14 @@ import { BotMemoryDocPage } from './bot-memory-doc'
 import { useBotChannels } from './bot-page-model'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
+import { botScene } from './bot-scene'
 import { useBotColumnCounts } from './bot-task-extras'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
 import { partitionAutoRoutePeers, useIsPersonalBot } from './personal-agent'
+import type { Scene } from './yuyu/cues'
 import './bot-pages.css'
 import './personal-agent.css'
 
@@ -286,6 +288,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const chats = useMemo(() => (bot ? botChats(bot) : []), [bot])
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
   const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
+  const chatId = chat?.id ?? null
   const chatSessionId = chat?.sessionId ?? null
   const mainSessionId = bot?.mainSessionId ?? null
   const hasChatSummary = useSessionsStore((s) =>
@@ -328,6 +331,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     chatColRef.current = node
     setChatColEl(node)
   }, [])
+  const scene = useMemo(
+    () =>
+      chatColEl && chatId
+        ? botScene({ botId, chatId, sessionId: chatSessionId, page: chatColEl })
+        : null,
+    [botId, chatId, chatSessionId, chatColEl],
+  )
   const slotRef = useRef<HTMLDivElement>(null)
   const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
   const dockedOpen = useBotPanelStore((s) => !s.closed[botId])
@@ -704,6 +714,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const topBar = (
     <BotTopBar
       bot={bot}
+      scene={scene}
       chatSessionId={chatSessionId}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
@@ -795,6 +806,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         <BotEmptyComposer
           key={`${bot.id}:${chat.id}`}
           bot={bot}
+          scene={scene}
           chat={chat}
           soleEmpty={openChats.length <= 1 && chat.sessionId === null}
           offline={offline}
@@ -909,6 +921,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                 />
                 <BotProfileColumn
                   bot={bot}
+                  scene={scene}
                   hostName={hostName}
                   offlineHost={offline ? hostName : null}
                   floating={false}
@@ -938,6 +951,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             >
               <BotProfileColumn
                 bot={bot}
+                scene={scene}
                 hostName={hostName}
                 offlineHost={offline ? hostName : null}
                 floating
@@ -960,6 +974,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
  */
 export function BotTopBar({
   bot,
+  scene = null,
   chatSessionId = null,
   browserOpen = false,
   onToggleBrowser,
@@ -975,6 +990,7 @@ export function BotTopBar({
   historyTrigger = null,
 }: {
   bot: BotView
+  scene?: Scene | null
   chatSessionId?: string | null
   browserOpen?: boolean
   onToggleBrowser?: () => void
@@ -1023,6 +1039,7 @@ export function BotTopBar({
             botId={bot.id}
             size={22}
             status={bot.status}
+            scene={scene}
           />
           <h1 className="kbw-ident__name">{bot.name}</h1>
           {isPersonal && (
@@ -2244,6 +2261,7 @@ function ChatMenuTitle({ chat }: { chat: BotChat }) {
  */
 export function BotEmptyComposer({
   bot,
+  scene = null,
   chat,
   soleEmpty,
   offline = false,
@@ -2251,6 +2269,7 @@ export function BotEmptyComposer({
   hostId = null,
 }: {
   bot: BotView
+  scene?: Scene | null
   chat?: BotChat
   /** 仅存在单一未启动对话时展示居中的 Bot 欢迎页；多对话场景下展示顶部提示+底部停靠输入框。 */
   soleEmpty?: boolean
@@ -2724,6 +2743,7 @@ export function BotEmptyComposer({
               size={56}
               status={bot.status}
               interactive
+              scene={scene}
             />
             <h2 className="kbw-hero__title">{bot.name}</h2>
             {description && <p className="kbw-hero__desc">{description}</p>}

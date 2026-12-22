@@ -1,5 +1,7 @@
 // In-app events between parts of the interface that do not share a store.
 
+import type { UserContent } from '@shared/thread'
+
 export type AppEvent =
   | { kind: 'focus-composer'; sessionId?: string | null; paneId?: string | null }
   | { kind: 'focus-browser-address'; sessionId: string } // Mod+L typed in a session's browser page
@@ -30,6 +32,8 @@ export type AppEvent =
   | { kind: 'command-into-composer'; sessionId: string; name: string; skill?: boolean } // a sent command or skill, clicked
   // Sends what the session's composer holds, comments included, in the pane `paneId` or any.
   | { kind: 'send-composer'; sessionId: string; paneId: string | null }
+  // The user sent `content` to a session; its request is about to go.
+  | { kind: 'message-sent'; sessionId: string; content: readonly UserContent[] }
   // Scrolls the thread to the passage a comment in the composer is on.
   | { kind: 'reveal-comment'; sessionId: string; paneId: string | null; commentId: string }
   // Scrolls the thread to a quoted passage and briefly highlights it.
@@ -46,6 +50,8 @@ export type AppEvent =
   | { kind: 'reveal-entry'; sessionId: string; entryId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
+  // The user edited the text in its composer, and left it `empty` or not.
+  | { kind: 'draft-edited'; draft: string; empty: boolean }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
   | { kind: 'stash-prompt' } // Alt+Shift+S: stash focused draft or toggle its composer's stash tray
