@@ -1,0 +1,311 @@
+// Thread notice card with Retry, Resume, Switch agent, Retry with backup, View usage,
+// and Copy details actions, aligned with Desktop, iOS EntryViews.swift, and Android NoticeCard.
+
+import { pasteboard } from '@kit.BasicServicesKit';
+import {
+  containsArtifactLink,
+  formatNoticeCopyText,
+  hasAnyNoticeAction,
+  noticeDescriptionOf,
+  noticeTitleOf,
+  parseMarkdown,
+  resolveNoticePresentation,
+} from '@yuyu/kit';
+import type { NoticeCardActions, NoticePresentation, NoticePrimaryAction, ThreadEntry } from '@yuyu/kit';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import { scaledFont } from '../theme/Typography';
+import {
+  noticeCopiedText,
+  noticeCopyDetailsText,
+  noticeResumeText,
+  noticeRetryingText,
+  noticeRetryText,
+  noticeRetryWithBackupText,
+  noticeSwitchAgentText,
+  noticeViewUsageText,
+} from '../yuyu/YuyuSessionRecoveryText';
+import { localizeTurnFailedTitle } from '../yuyu/YuyuServerCopy';
+import { MarkdownText } from './MarkdownText';
+import { YuyuIcon } from './YuyuIcon';
+
+@Component
+export struct NoticeCard {
+  @Prop entry: ThreadEntry;
+  @Prop actions: NoticeCardActions | undefined = undefined;
+  @Prop actionBusy: boolean = false;
+  @Prop canSwitchAgent: boolean = false;
+  @Prop backupName: string = '';
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+  @Prop isDark: boolean = false;
+  onOpenLocalLink?: (rawTarget: string) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
+  onRetry: () => void = () => {};
+  onResume: () => void = () => {};
+  onSwitchAgent: () => void = () => {};
+  onRetryWithBackup: () => void = () => {};
+  onViewUsage: () => void = () => {};
+
+  @State private copied: boolean = false;
+  private copiedTimer: number = -1;
+
+  aboutToDisappear(): void {
+    clearTimeout(this.copiedTimer);
+  }
+
+  private presentation(): NoticePresentation {
+    return resolveNoticePresentation(this.entry);
+  }
+
+  private cardBg(): string {
+    const tone = this.presentation().tone;
+    if (tone === 'error') return this.palette.dangerTint;
+    if (tone === 'warning') return this.palette.warningTint;
+    return this.palette.subtle;
+  }
+
+  private cardBorder(): string {
+    return this.presentation().tone === 'error' ? this.palette.dangerBorder : this.palette.line;
+  }
+
+  private accentColor(): string {
+    const tone = this.presentation().tone;
+    if (tone === 'error') return this.palette.dangerStrong;
+    if (tone === 'warning') return this.palette.warning;
+    return this.palette.ink2;
+  }
+
+  private primaryAction(): NoticePrimaryAction {
+    return this.actions?.primaryAction ?? null;
+  }
+
+  private allowAgentSwitch(): boolean {
+    return this.actions?.allowAgentSwitch === true;
+  }
+
+  private showUsageAction(): boolean {
+    return this.actions?.showUsageAction === true;
+  }
+
+  private showCopyDetails(): boolean {
+    return this.actions?.showCopyDetails === true;
+  }
+
+  private displayedTitle(): string {
+    const raw = noticeTitleOf(this.entry);
+    if (raw.length === 0) return '';
+    return localizeTurnFailedTitle(
+      raw,
+      this.entry.severity,
+      this.entry.noticeCause,
+      this.entry.noticeAfter,
+      this.lang,
+    );
+  }
+
+  private copyDetails(): void {
+    const title = this.displayedTitle();
+    const description = noticeDescriptionOf(this.entry);
+    const content = title.length > 0 && description.length > 0
+      ? `${title}\n${description}`
+      : (title.length > 0 ? title : formatNoticeCopyText(this.entry));
+    if (content.length === 0) return;
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, content);
+      void pasteboard.getSystemPasteboard().setData(data).then((): void => {
+        this.copied = true;
+        clearTimeout(this.copiedTimer);
+        this.copiedTimer = setTimeout((): void => { this.copied = false; }, 1800);
+      }).catch((): void => {});
+    } catch {
+      // Clipboard unavailable.
+    }
+  }
+
+  build() {
+    Row({ space: 10 }) {
+      YuyuIcon({
+        icon: this.presentation().icon,
+        iconSize: 17,
+        tint: this.accentColor(),
+      })
+        .margin({ top: 2 });
+
+      Column({ space: 4 }) {
+        if (this.displayedTitle().length > 0) {
+          if (containsArtifactLink(this.displayedTitle())) {
+            MarkdownText({
+              blocks: parseMarkdown(this.displayedTitle()),
+              palette: this.palette,
+              language: this.lang,
+              textSizeIndex: this.textSizeIndex,
+              isDark: this.isDark,
+              onOpenLocalLink: this.onOpenLocalLink,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          } else {
+            Text(this.displayedTitle())
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.presentation().tone === 'error' ? this.palette.dangerStrong : this.palette.threadInk)
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%');
+          }
+        }
+        if (noticeDescriptionOf(this.entry).length > 0) {
+          if (containsArtifactLink(noticeDescriptionOf(this.entry))) {
+            MarkdownText({
+              blocks: parseMarkdown(noticeDescriptionOf(this.entry)),
+              palette: this.palette,
+              language: this.lang,
+              textSizeIndex: this.textSizeIndex,
+              isDark: this.isDark,
+              onOpenLocalLink: this.onOpenLocalLink,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          } else {
+            Text(noticeDescriptionOf(this.entry))
+              .fontSize(scaledFont(13.5, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .lineHeight(scaledFont(19, this.textSizeIndex))
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%');
+          }
+        }
+
+        if (hasAnyNoticeAction(this.actions)) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            if (this.primaryAction() === 'retry') {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.ink });
+                  Text(this.actionBusy ? noticeRetryingText(this.lang) : noticeRetryText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .enabled(!this.actionBusy)
+              .opacity(this.actionBusy ? 0.55 : 1)
+              .onClick((): void => this.onRetry());
+            } else if (this.primaryAction() === 'resume') {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: 'play', iconSize: 13, tint: this.palette.ink });
+                  Text(noticeResumeText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .enabled(!this.actionBusy)
+              .opacity(this.actionBusy ? 0.55 : 1)
+              .onClick((): void => this.onResume());
+            }
+
+            if (this.allowAgentSwitch() && this.canSwitchAgent) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: 'swap', iconSize: 13, tint: this.palette.ink });
+                  Text(noticeSwitchAgentText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .enabled(!this.actionBusy)
+              .opacity(this.actionBusy ? 0.55 : 1)
+              .onClick((): void => this.onSwitchAgent());
+            }
+
+            if (this.allowAgentSwitch() && this.backupName.length > 0) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.primaryInk });
+                  Text(noticeRetryWithBackupText(this.lang, this.backupName))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.primaryBg)
+              .enabled(!this.actionBusy)
+              .opacity(this.actionBusy ? 0.55 : 1)
+              .onClick((): void => this.onRetryWithBackup());
+            }
+
+            if (this.showUsageAction()) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: 'usage', iconSize: 13, tint: this.palette.ink });
+                  Text(noticeViewUsageText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .onClick((): void => this.onViewUsage());
+            }
+
+            if (this.showCopyDetails()) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: this.copied ? 'check' : 'copy', iconSize: 13, tint: this.palette.ink2 });
+                  Text(this.copied ? noticeCopiedText(this.lang) : noticeCopyDetailsText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink2);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ top: 6 })
+              .borderRadius(9)
+              .backgroundColor(Color.Transparent)
+              .onClick((): void => this.copyDetails());
+            }
+          }
+          .width('100%');
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(this.cardBg())
+    .border({ width: 0.5, color: this.cardBorder() });
+  }
+}
