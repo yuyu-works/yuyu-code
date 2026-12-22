@@ -37,9 +37,11 @@ struct BotChatView: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.tabletWorkbench) private var tabletWorkbench
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var currentChatId: String
+  @State private var emptyChatPokeToken = 0
   /// Tracks a chat ID that has already been observed with a live session so only remotely deleted
   /// populated chats passively fall back to `defaultChat`, never a newly started empty chat.
   @State private var seenPopulatedChatId: String?
@@ -832,6 +834,17 @@ struct BotChatView: View {
       VStack(spacing: 0) {
         statusBannerOverlay(bot)
         Spacer(minLength: 36)
+        let canPokeEmptyAvatar: Bool = {
+          guard host.state.isConnected, case .preset = bot.avatar else { return false }
+          return BotAvatarMotionPolicy(
+            size: 64,
+            surface: .hero,
+            interactive: true,
+            reduceMotion: reduceMotion,
+            isVisible: true,
+            isAppActive: scenePhase == .active
+          ).allowsInteraction
+        }()
         BotAvatarView(
           avatar: bot.avatar,
           size: 64,
@@ -841,7 +854,10 @@ struct BotChatView: View {
           host: host,
           botId: bot.id,
           fallbackName: bot.name,
-          ground: Palette.app
+          ground: Palette.app,
+          surface: .hero,
+          interactive: true,
+          pokeTrigger: emptyChatPokeToken
         )
         .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
 
@@ -865,6 +881,12 @@ struct BotChatView: View {
             }
           }
         }
+        .accessibilityElement(children: .combine)
+        .modifier(
+          BotPokeAccessibilityActionModifier(enabled: canPokeEmptyAvatar) {
+            emptyChatPokeToken &+= 1
+          }
+        )
         .padding(.horizontal, 24)
         .padding(.top, 14)
 
@@ -1882,7 +1904,8 @@ struct BotNavTitleView: View {
           host: context.host,
           botId: context.bot.id,
           fallbackName: context.bot.name,
-          ground: Palette.app
+          ground: Palette.app,
+          surface: .hero
         )
         VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 3.5) {

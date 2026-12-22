@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // MARK: - Bot A·V Profile Header (Desktop 12-08 Layout)
 
@@ -12,7 +12,23 @@ struct BotAVProfileHeader: View {
   let activeCount: Int
   var compact: Bool = false
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var voiceOverPokeToken = 0
+
   private var online: Bool { host.state.isConnected }
+
+  private var canExposeVoiceOverPoke: Bool {
+    guard online, case .preset = bot.avatar else { return false }
+    return BotAvatarMotionPolicy(
+      size: Double(compact ? 54 : 64),
+      surface: .hero,
+      interactive: true,
+      reduceMotion: reduceMotion,
+      isVisible: true,
+      isAppActive: scenePhase == .active
+    ).allowsInteraction
+  }
 
   var body: some View {
     let sentence = BotDisplay.roleFirstSentence(for: bot)
@@ -27,7 +43,10 @@ struct BotAVProfileHeader: View {
         host: host,
         botId: bot.id,
         fallbackName: bot.name,
-        ground: Palette.app
+        ground: Palette.app,
+        surface: .hero,
+        interactive: true,
+        pokeTrigger: voiceOverPokeToken
       )
       .saturation(bot.paused ? 0 : 1)
       .opacity(bot.paused || !online ? 0.78 : 1)
@@ -67,6 +86,12 @@ struct BotAVProfileHeader: View {
     .padding(.horizontal, 16)
     .padding(.top, compact ? 6 : 10)
     .padding(.bottom, compact ? 6 : 10)
+    .accessibilityElement(children: .combine)
+    .modifier(
+      BotPokeAccessibilityActionModifier(enabled: canExposeVoiceOverPoke) {
+        voiceOverPokeToken &+= 1
+      }
+    )
   }
 
   private var statusLine: some View {

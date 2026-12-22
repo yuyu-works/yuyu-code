@@ -31,6 +31,9 @@ import {
 import { YuyuIcon } from './YuyuIcon';
 import { RequestWaitingFooter } from './RequestCardParts';
 import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 interface RoutineDiffRow {
   key: string;
@@ -402,21 +405,46 @@ export struct RoutineChangeCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop answersInDock: boolean = false;
-  @State busy: boolean = false;
   @State errorText: string = '';
+  @State private pendingRev: number = 0;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   onOpenRoutine?: (hostId: string, routineId: string) => void;
 
-  private async submit(decision: RoutineChangeDecision): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
+  aboutToDisappear(): void {
+    this.pending.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending('routine');
+  }
+
+  private isKeySpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
+  }
+
+  private submit(decision: RoutineChangeDecision): void {
+    if (this.isBusy()) return;
     this.errorText = '';
-    try {
-      await this.store.answerRoutineChange(this.sessionId, this.entry.id, decision);
-    } catch (e) {
-      this.errorText = (e as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    void this.pending.run(
+      decision,
+      async (): Promise<void> => {
+        await this.store.answerRoutineChange(this.sessionId, this.entry.id, decision);
+      },
+      {
+        groupKey: 'routine',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.errorText = msg;
+          showAppToast(msg, '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private confirmButtonColor(): string {
@@ -478,22 +506,28 @@ export struct RoutineChangeCard {
         if (!this.answersInDock) {
           Row({ space: 8 }) {
             Button({ type: ButtonType.Normal }) {
-              Text(routineCopy(this.lang).rcDecline)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
+              Row({ space: 5 }) {
+                if (this.isKeySpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(routineCopy(this.lang).rcDecline)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+              }
             }
             .height(36)
             .layoutWeight(1)
             .borderRadius(10)
             .backgroundColor(this.palette.subtle)
-            .enabled(!this.busy)
-            .onClick((): void => { void this.submit('decline'); });
+            .enabled(!this.isBusy())
+            .opacity(!this.isBusy() || this.isKeySpinning('decline') ? 1 : 0.55)
+            .onClick((): void => this.submit('decline'));
 
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
-                if (this.busy) {
-                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                if (this.isKeySpinning('confirm')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                 }
                 Text(routineChangeConfirmLabel(this.entry.action, this.lang))
                   .fontSize(13)
@@ -505,8 +539,9 @@ export struct RoutineChangeCard {
             .layoutWeight(1.4)
             .borderRadius(10)
             .backgroundColor(this.confirmButtonColor())
-            .enabled(!this.busy)
-            .onClick((): void => { void this.submit('confirm'); });
+            .enabled(!this.isBusy())
+            .opacity(!this.isBusy() || this.isKeySpinning('confirm') ? 1 : 0.55)
+            .onClick((): void => this.submit('confirm'));
           }
           .width('100%');
         } else {

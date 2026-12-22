@@ -13,24 +13,9 @@ export type Patch =
   | { path: string; tint: 'paper' }
 
 export interface GeoRig {
-  /** Shoulders [left x, left y, right x, right y]; none where the arms are part of the body. */
-  shoulders: readonly [number, number, number, number] | null
-  /** Feet [left x, right x, y, radius]. */
-  feet: readonly [number, number, number, number] | null
-  /** Where a hat sits [x, y, width, tilt]. */
-  hat: readonly [number, number, number, number]
-  /** Headphones [center x, ear y, half width, top y]. */
-  phones: readonly [number, number, number, number]
-  /** A bow tie [x, y, width]. */
-  neck: readonly [number, number, number]
-  /** A laptop [center x, top, width]. */
-  laptop: readonly [number, number, number]
-  /** Where a speech bubble or a "z" floats. */
-  pop: readonly [number, number]
-  armWidth?: number
   patches?: readonly Patch[]
   extras?: 'cactus' | 'cheeks'
-  body: Box
+  /** Where the mouth sits; none on the three without a mouth of their own. */
   mouth: Box | null
   pupils: readonly Box[]
 }
@@ -39,28 +24,12 @@ const SNOW = 'M0 0H512V136Q478 160 446 140T382 146T318 140T254 150T190 140T126 1
 
 export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
   fox: {
-    shoulders: [98, 330, 414, 330],
-    feet: [186, 326, 452, 54],
-    hat: [246, 72, 161, -8],
-    phones: [256, 250, 216, 34],
-    neck: [262, 436, 135],
-    laptop: [262, 392, 196],
-    pop: [440, 70],
     patches: [{ ellipse: [212, 384, 134, 76], tint: 0.42 }],
-    body: [48.5, 48, 414.6, 416],
     mouth: [153, 319.2, 110.1, 68.6],
     pupils: [[283.3, 93, 121.4, 121]],
   },
   penguin: {
-    shoulders: [100, 330, 408, 330],
-    feet: [192, 320, 458, 52],
-    hat: [234, 94, 151, -10],
-    phones: [250, 205, 140, 62],
-    neck: [245, 398, 125],
-    laptop: [254, 384, 196],
-    pop: [444, 96],
     patches: [{ ellipse: [254, 410, 120, 74], tint: 0.66 }],
-    body: [66.5, 22, 377, 446],
     mouth: [223.1, 309.7, 44.1, 55.1],
     pupils: [
       [134.5, 167, 57, 83],
@@ -68,15 +37,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   turtle: {
-    shoulders: null,
-    feet: [212, 304, 462, 44],
-    hat: [258, 92, 146, 0],
-    phones: [258, 132, 106, 62],
-    neck: [258, 412, 120],
-    laptop: [258, 388, 180],
-    pop: [424, 76],
     extras: 'cactus',
-    body: [40.5, 42.5, 432, 422.5],
     mouth: [242.2, 333.6, 29.9, 44.1],
     pupils: [
       [192.5, 239, 51, 51],
@@ -84,15 +45,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   bear: {
-    shoulders: [84, 335, 424, 335],
-    feet: [182, 330, 426, 52],
-    hat: [256, 88, 146, 0],
-    phones: [260, 236, 208, 56],
-    neck: [256, 438, 125],
-    laptop: [256, 392, 190],
-    pop: [446, 84],
     extras: 'cheeks',
-    body: [45.2, 59.1, 419.9, 380.5],
     mouth: [165.3, 290.5, 178.9, 110.6],
     pupils: [
       [167, 154, 62, 57],
@@ -100,15 +53,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   bat: {
-    shoulders: [100, 335, 412, 335],
-    feet: [180, 332, 446, 54],
-    hat: [256, 170, 151, 0],
-    phones: [256, 262, 194, 140],
-    neck: [256, 452, 125],
-    laptop: [256, 398, 200],
-    pop: [470, 136],
     patches: [{ rect: [0, 0, 512, 118], tint: 0.42 }],
-    body: [47.5, 42.9, 417.2, 404.6],
     mouth: [182.8, 354.5, 147.4, 64.5],
     pupils: [
       [178, 238, 68, 70],
@@ -116,15 +61,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   lamb: {
-    shoulders: [80, 385, 434, 385],
-    feet: [176, 336, 452, 56],
-    hat: [256, 80, 112, 0],
-    phones: [256, 300, 186, 24],
-    neck: [256, 430, 135],
-    laptop: [256, 398, 210],
-    pop: [430, 124],
     patches: [{ path: SNOW, tint: 'paper' }],
-    body: [26.9, 37.7, 458.7, 412.8],
     mouth: null,
     pupils: [
       [142.5, 280.5, 81, 81],
@@ -132,32 +69,16 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   owl: {
-    shoulders: [100, 300, 412, 300],
-    feet: [202, 310, 452, 48],
-    hat: [256, 78, 146, 0],
-    phones: [256, 254, 220, 38],
-    neck: [256, 394, 125],
-    laptop: [256, 372, 190],
-    pop: [452, 84],
     patches: [{ circle: [256, 254, 140], tint: 0.4 }],
-    body: [45.6, 48.2, 420.6, 414.6],
     mouth: null,
     pupils: [[205.5, 272.5, 101, 99]],
   },
   snail: {
-    shoulders: [142, 300, 358, 300],
-    feet: null,
-    hat: [182, 54, 104, -10],
-    phones: [246, 232, 142, 150],
-    neck: [250, 386, 120],
-    laptop: [236, 362, 170],
-    pop: [462, 92],
     patches: [
       { circle: [318, 404, 26], tint: 0.36 },
       { circle: [196, 446, 17], tint: 0.36 },
       { circle: [364, 330, 15], tint: 0.36 },
     ],
-    body: [108.6, 26, 304.8, 459.2],
     mouth: [165.2, 242, 168.9, 103.3],
     pupils: [
       [178, 69.5, 53, 53],
@@ -165,16 +86,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   elephant: {
-    shoulders: [62, 300, 450, 300],
-    feet: [150, 362, 390, 52],
-    hat: [256, 142, 161, 0],
-    phones: [256, 255, 240, 110],
-    neck: [256, 352, 120],
-    laptop: [256, 326, 220],
-    pop: [470, 84],
-    armWidth: 40,
     patches: [{ rect: [0, 0, 512, 170], tint: 0.28 }],
-    body: [27, 121, 457.1, 268],
     mouth: null,
     pupils: [
       [114.5, 224.5, 60, 60],
@@ -183,18 +95,10 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   rabbit: {
-    shoulders: [86, 365, 426, 365],
-    feet: [182, 330, 454, 54],
-    hat: [334, 62, 117, 14],
-    phones: [256, 300, 222, 178],
-    neck: [260, 432, 130],
-    laptop: [258, 384, 200],
-    pop: [462, 96],
     patches: [
       { ellipse: [176, 138, 30, 68], tint: 0.5 },
       { ellipse: [334, 138, 30, 68], tint: 0.5 },
     ],
-    body: [48.5, 40.5, 416, 412],
     mouth: [208.7, 356.8, 102.6, 39.7],
     pupils: [
       [196, 231, 66, 72],
@@ -202,15 +106,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   lion: {
-    shoulders: [118, 335, 398, 335],
-    feet: [200, 316, 430, 48],
-    hat: [262, 106, 146, 6],
-    phones: [250, 240, 198, 76],
-    neck: [258, 392, 120],
-    laptop: [256, 362, 180],
-    pop: [452, 74],
     patches: [{ circle: [258, 268, 152], tint: 0.34 }],
-    body: [31.8, 54.5, 444.8, 404.5],
     mouth: [239, 300.2, 42.1, 53.4],
     pupils: [
       [193.6, 174.9, 47.9, 59.3],
@@ -218,15 +114,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   whale: {
-    shoulders: [96, 335, 412, 335],
-    feet: [196, 318, 456, 52],
-    hat: [236, 110, 146, -24],
-    phones: [252, 252, 192, 72],
-    neck: [250, 452, 117],
-    laptop: [250, 392, 190],
-    pop: [478, 140],
     patches: [{ ellipse: [256, 480, 176, 72], tint: 0.5 }],
-    body: [62, 34.5, 382, 428.5],
     mouth: [167.7, 318.2, 147.3, 104.8],
     pupils: [
       [122, 187.5, 65, 67],

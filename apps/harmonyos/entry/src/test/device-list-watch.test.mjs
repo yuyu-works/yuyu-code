@@ -89,6 +89,7 @@ test('AppStore coordinates ref-counted device list watch across devices.restarte
   store.clients.set('h1', {
     wire,
     close() { wire.reset(); },
+    setConnected() {},
     cancelCalls() {},
     async call(req) {
       if (req.method === 'devices.watchList' || req.method === 'devices.unwatchList') {

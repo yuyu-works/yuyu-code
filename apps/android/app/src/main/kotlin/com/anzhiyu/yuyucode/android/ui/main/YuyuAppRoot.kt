@@ -1243,6 +1243,7 @@ private fun UserAvatarButton(
                 avatarUrl = profile?.avatarUrl,
                 size = visualSize,
                 modifier = Modifier.indication(interactionSource = interactionSource, indication = indication),
+                accountId = profile?.id,
             )
         }
     }

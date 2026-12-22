@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { CancelController } from '../main/ets/transport/Transport.ts';
 import { currentCryptoPrimitives } from '../main/ets/crypto/Primitives.ts';
 import { encodeBase64Url } from '../main/ets/crypto/BaseEncoding.ts';
@@ -43,7 +44,10 @@ async function fixture() {
       onClose(fn) { notifyClose = fn; record.disconnect = code => fn(code, ''); },
       close() { record.closed = true; notifyClose?.(0, ''); },
       async send(frame) {
-        if (channel) return channel.receive(frame);
+        if (channel) {
+          if (record.blockWrites) await record.blockWrites;
+          return channel.receive(frame);
+        }
         if (name === 'silent') return;
         await handshake.readMessage(frame);
         assert.deepEqual(handshake.remoteStaticKey, options.deviceKey.publicKey);
@@ -52,6 +56,10 @@ async function fixture() {
           write(bytes) { deliver(bytes); },
           end() {},
           message(message) {
+            if (message.kind === 'bytes') {
+              record.messages.push({ type: 'bytes', stream: message.stream });
+              return;
+            }
             record.messages.push(message.value);
             if (name === 'rd' && message.value.type === 'lane.open') {
               return channel.send({ kind: 'json', value: {
@@ -63,12 +71,118 @@ async function fixture() {
             }
           },
         });
+        record.send = value => channel.send({ kind: 'json', value });
+        record.write = stream => channel.send({ kind: 'bytes', stream, data: Uint8Array.of(1) });
         deliver(reply);
       },
     };
   }
   return { options, socket, opened };
 }
+
+async function until(predicate) {
+  for (let i = 0; i < 1000; i++) {
+    if (predicate()) return;
+    await delay(1);
+  }
+  assert.fail('Timed out waiting for a data lane message');
+}
+
+async function desktopLane(t, route = 'direct') {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+  const { options, socket, opened } = await fixture();
+  if (route === 'direct') {
+    options.host.addresses = [address('one.invalid')];
+    options.dialer.dialDirect = () => socket('rd');
+  } else {
+    options.openPeer = () => socket('rd');
+  }
+  const lane = await ClientDataLane.dial(options);
+  t.after(() => lane.close());
+  assert.equal(lane.route, route);
+  const open = channel => lane.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel }, {});
+  const control = await open('rd/control');
+  const video = await open('rd/video');
+  return { lane, host: opened[0], control, video };
+}
+
+for (const route of ['direct', 'p2p']) {
+  test(`a quiet ${route} desktop survives ten minutes with heartbeat replies alone`, async t => {
+    const { lane, host } = await desktopLane(t, route);
+    for (let i = 1; i <= 60; i++) {
+      t.mock.timers.tick(10000);
+      await until(() => host.messages.filter(m => m.type === 'ping').length === i);
+      await host.send({ type: 'ping' });
+      await until(() => host.messages.filter(m => m.type === 'pong').length === i);
+    }
+    assert.equal(lane.closed, false);
+  });
+}
+
+test('a data lane heartbeat queued behind a write gets its full reply window', async t => {
+  const { lane, host, control } = await desktopLane(t);
+  const gate = Promise.withResolvers();
+  host.blockWrites = gate.promise;
+  const pending = control.write(Uint8Array.of(1));
+  pending.catch(() => {});
+  t.mock.timers.tick(10000);
+  t.mock.timers.tick(6000);
+  assert.equal(host.messages.some(m => m.type === 'ping'), false);
+  assert.equal(lane.closed, false);
+  gate.resolve();
+  await pending;
+  await until(() => host.messages.at(-1).type === 'ping');
+  t.mock.timers.tick(4999);
+  assert.equal(lane.closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(lane.closed, true);
+});
+
+test('inbound data during a data lane heartbeat write supersedes its timeout', async t => {
+  const { lane, host, control } = await desktopLane(t);
+  const gate = Promise.withResolvers();
+  host.blockWrites = gate.promise;
+  t.mock.timers.tick(10000);
+  const received = Promise.withResolvers();
+  control.onData(received.resolve);
+  await host.write(control.id);
+  await received.promise;
+  gate.resolve();
+  await until(() => host.messages.at(-1).type === 'ping');
+  t.mock.timers.tick(9999);
+  assert.equal(lane.closed, false);
+  t.mock.timers.tick(1);
+  await until(() => host.messages.filter(m => m.type === 'ping').length === 2);
+  t.mock.timers.tick(5000);
+  assert.equal(lane.closed, true);
+});
+
+test('a stalled data lane heartbeat write cannot keep a silent lane open forever', async t => {
+  const { lane, host } = await desktopLane(t);
+  host.blockWrites = new Promise(() => {});
+  t.mock.timers.tick(10000);
+  t.mock.timers.tick(9999);
+  assert.equal(lane.closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(lane.closed, true);
+});
+
+test('a data lane pong goes ahead of queued stream writes', async t => {
+  const { host, control, video } = await desktopLane(t);
+  const gate = Promise.withResolvers();
+  host.blockWrites = gate.promise;
+  const first = control.write(Uint8Array.of(1));
+  const second = video.write(Uint8Array.of(2));
+  const received = Promise.withResolvers();
+  control.onData(received.resolve);
+  await host.send({ type: 'ping' });
+  await host.write(control.id);
+  await received.promise;
+  gate.resolve();
+  await Promise.all([first, second]);
+  await until(() => host.messages.some(m => m.type === 'pong'));
+  assert.deepEqual(host.messages.slice(-3).map(m => m.type), ['bytes', 'pong', 'bytes']);
+});
 
 test('direct race waits for authenticated IK, greets only the winner and closes late sockets', async t => {
   const { options, socket, opened } = await fixture();
