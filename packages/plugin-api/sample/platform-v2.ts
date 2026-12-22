@@ -1,4 +1,4 @@
-import type { PlatformSecret, PluginManifestV2 } from '../v2'
+import type { PlatformSecret, PluginManifestV2, PluginPageData } from '../v2'
 
 export const manifest = {
   $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
@@ -21,3 +21,19 @@ export const local: PlatformSecret = { ...secret, sync: false }
 export const implicit: PlatformSecret = secret
 // @ts-expect-error An injected credential cannot sync.
 export const synced: PlatformSecret = { ...secret, sync: true }
+
+export const studioPage: PluginPageData = {
+  body: [
+    {
+      type: 'imageComposer',
+      id: 'prompt',
+      maxLength: 8000,
+      submit: { action: 'generate', label: 'Generate' },
+    },
+    {
+      type: 'ideaCards',
+      target: 'prompt',
+      items: [{ id: 'i1', label: 'Warm light', prompt: 'A glass bottle on warm stone' }],
+    },
+  ],
+}

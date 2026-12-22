@@ -1,0 +1,187 @@
+{
+  "sidebar": {
+    "plugins": "插件",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "hideInMore": "隐藏到「更多」",
+    "showEntry": "在侧栏显示「{{name}}」"
+  },
+  "header": {
+    "manage": "管理",
+    "refresh": "刷新",
+    "retry": "重试"
+  },
+  "nav": {
+    "backTo": "返回 {{target}}",
+    "session": "会话",
+    "marketplace": "插件设置",
+    "pluginClosed": "「{{name}}」已停用或移除，已返回上一页。"
+  },
+  "aside": {
+    "label": "参数与表单"
+  },
+  "source": {
+    "market": "市场",
+    "marketBy": "市场 · @{{publisher}}",
+    "github": "GitHub",
+    "local": "本地",
+    "localFull": "本地目录"
+  },
+  "field": {
+    "secret": "这像是密钥或访问令牌，不要填在这里。请删掉，到「管理」里的插件设置中填写。"
+  },
+  "composer": {
+    "placeholder": "描述你想生成的画面"
+  },
+  "options": {
+    "title": "设置",
+    "open": "设置：{{summary}}"
+  },
+  "profile": {
+    "open": "服务：{{service}}",
+    "none": "未选择服务",
+    "usable": "可以用",
+    "noneUsable": "暂无可用服务",
+    "unusable": "现在用不了",
+    "default": "默认",
+    "manage": "管理服务…"
+  },
+  "summary": {
+    "count_one": "{{count}} 张",
+    "count_other": "{{count}} 张",
+    "refs_one": "{{count}} 张参考图",
+    "refs_other": "{{count}} 张参考图",
+    "maybeCost": "可能收费"
+  },
+  "media": {
+    "add": "添加参考图",
+    "list_one": "已选 {{count}} 张参考图",
+    "list_other": "已选 {{count}} 张参考图",
+    "item": "第 {{place}} 张参考图，共 {{count}} 张",
+    "remove": "移除第 {{place}} 张",
+    "earlier": "将第 {{place}} 张前移",
+    "later": "将第 {{place}} 张后移",
+    "over_one": "当前服务最多支持 {{max}} 张参考图（超出 {{count}} 张）。",
+    "over_other": "当前服务最多支持 {{max}} 张参考图（超出 {{count}} 张）。",
+    "removeExtra_one": "移掉多的 {{count}} 张",
+    "removeExtra_other": "移掉多的 {{count}} 张"
+  },
+  "ideas": {
+    "title": "不知道写什么？点一张，用它的提示词开始",
+    "use": "用这句"
+  },
+  "grid": {
+    "batchCount_one": "同批 {{count}} 张",
+    "batchCount_other": "同批 {{count}} 张",
+    "openItem": "查看作品",
+    "thumbnailMissing": "原图还在，打开时重建",
+    "originalMissing": "原图找不到了",
+    "spaceNearLimit": "图库空间已用 {{used}} / {{limit}}",
+    "loadMore": "加载更多"
+  },
+  "viewer": {
+    "info": "详情",
+    "prompt": "提示词",
+    "params": "参数",
+    "service": "服务",
+    "time": "时间",
+    "source": "来源",
+    "prev": "上一张",
+    "next": "下一张",
+    "zoom": "放大",
+    "fit": "适应窗口",
+    "zoomIn": "放大查看",
+    "zoomOut": "恢复原尺寸"
+  },
+  "job": {
+    "awaitingConsent": "等你确认",
+    "declined": "已拒绝",
+    "expired": "已过期",
+    "queued": "排队中",
+    "submitting": "正在提交",
+    "running": "正在画",
+    "downloading": "正在取图",
+    "succeeded": "已完成",
+    "partial": "部分完成",
+    "failed": "失败",
+    "cancelled": "已停止",
+    "unknown": "结果待确认"
+  },
+  "cell": {
+    "waiting": "确认后开始",
+    "queued": "排队中",
+    "running": "正在画",
+    "ready": "已完成",
+    "failed": "生成失败",
+    "blocked": "被服务商拦下",
+    "stopped": "已停止",
+    "missing": "没取回来",
+    "unknown": "结果待确认"
+  },
+  "action": {
+    "changed": "页面内容已变动，正在刷新最新状态。"
+  },
+  "empty": {
+    "title": "这个页面还没有内容",
+    "description": "插件还没有返回可显示的内容。可以刷新重试，或打开「管理」查看插件设置。"
+  },
+  "permissions": {
+    "pages": {
+      "name": "在侧栏显示它自己的页面",
+      "description": "在左侧栏添加入口，并在鱼鱼 Code 里打开插件页面。"
+    },
+    "filesPick": {
+      "name": "读取你挑选的文件",
+      "description": "仅在你通过文件选择器选中后，读取你挑出的文件。"
+    },
+    "library": {
+      "name": "保存作品到插件图库",
+      "description": "将生成的图片或文件存放在插件自己的图库里并展示。"
+    },
+    "profilesUse": {
+      "name": "使用你配置的服务",
+      "description": "通过你为这个插件配置好的接口服务发送请求。"
+    },
+    "jobsSubmit": {
+      "name": "提交后台任务",
+      "description": "发起生成等可能耗时或产生费用的后台任务。"
+    },
+    "mediaExport": {
+      "name": "导出媒体文件",
+      "description": "将生成的图片或文件导出保存到你指定的位置。"
+    },
+    "sessionsAttach": {
+      "name": "将内容附到会话中",
+      "description": "把插件页面里的内容附到你的对话会话中。"
+    }
+  },
+  "error": {
+    "not_found": "这个页面不可用",
+    "disabled": "插件多次崩溃，已被停用",
+    "crashed": "插件被停下了",
+    "timeout": "插件响应太慢",
+    "unavailable": "当前连接暂不支持打开插件页面",
+    "failed": "这个页面没能加载出来",
+    "invalid": "这个页面的内容无法显示",
+    "gone": "页面已关闭或插件已更新",
+    "stale": "页面状态已过期"
+  },
+  "errorDescription": {
+    "not_found": "这个页面可能已被移除或改名，可以在「管理」中查看插件。",
+    "disabled": "前往「管理」，将这个插件关掉再重新打开，即可重新启动。",
+    "crashed": "它用时或内存超出了限制。重试会重新启动它。",
+    "timeout": "可以重试，或在「管理」中查看插件状态。",
+    "unavailable": "插件页面目前只能在这台电脑上打开。",
+    "failed": "插件加载这个页面时出了错。你可以重试，或把这个问题告诉插件作者。",
+    "invalid": "插件返回了当前无法显示的内容。你可以把这个问题告诉插件作者。",
+    "gone": "重试以重新加载这个页面的最新内容。",
+    "stale": "重试以刷新这个页面的最新状态。"
+  },
+  "errorUi": {
+    "details": "查看技术详情",
+    "copyDetails": "复制详情",
+    "copiedDetails": "已复制详情",
+    "openManage": "前往管理",
+    "goBack": "返回"
+  }
+}
