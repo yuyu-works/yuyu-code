@@ -347,7 +347,8 @@ class AppModel(val context: Context) {
     val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
     val drafts = DraftStore(File(context.filesDir, "drafts"))
     val pendingBotShares = PendingBotShareStore(
-        FilePendingBotShareStorage(File(context.filesDir, "pending_bot_shares.json")),
+        storage = FilePendingBotShareStorage(File(context.filesDir, "pending_bot_shares.json")),
+        uncertainDeliveryMessage = YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
     )
     private val pendingBotShareDispatcher = PendingBotShareDispatcher(
         store = pendingBotShares,
@@ -364,6 +365,7 @@ class AppModel(val context: Context) {
         onFailed = { item, reason ->
             showToast(YuyuStrings.tf("Couldn't send to %@: %@", item.botName, reason))
         },
+        uncertainDeliveryMessage = YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
     )
     private val stagedBotDraftLock = Any()
     private val stagedBotDrafts = HashMap<String, StagedBotDraft>()
@@ -2068,6 +2070,7 @@ class AppModel(val context: Context) {
             onHostBotRemoved(item.hostId, item.botId)
             return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Bot not found"))
         }
+        var sendMainDispatched = false
         return try {
             val uploaded = mutableListOf<com.anzhiyu.yuyucode.kit.model.Attachment>()
             for (file in item.sharedFiles) {
@@ -2080,6 +2083,7 @@ class AppModel(val context: Context) {
                 if (trimmed.isNotEmpty()) add(UserContent.Text(trimmed))
                 uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
             }
+            sendMainDispatched = true
             val result = host.sendBotMain(
                 botId = item.botId,
                 text = trimmed,
@@ -2089,8 +2093,12 @@ class AppModel(val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (isTransientShareError(e, host.isOnline)) {
+            if (!sendMainDispatched && isTransientShareError(e, host.isOnline)) {
                 PendingBotShareDeliveryResult.RetryWhenOnline(e.message)
+            } else if (sendMainDispatched && isAmbiguousPostSendError(e, host.isOnline)) {
+                PendingBotShareDeliveryResult.PermanentFailure(
+                    YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+                )
             } else {
                 PendingBotShareDeliveryResult.PermanentFailure(
                     e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to send message"),

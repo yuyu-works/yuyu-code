@@ -77,23 +77,35 @@ class FilePendingBotShareStorage(private val file: File) : PendingBotShareStorag
     }
 }
 
+internal const val DEFAULT_UNCERTAIN_SHARE_ERROR: String =
+    "May have already been sent. Check the conversation before retrying."
+
 /**
  * Persistent local outbox for shares sent to a Personal Agent or Bot while its computer is offline.
  * All mutations flush atomically to [storage] before exposing the updated [items] state.
  */
 class PendingBotShareStore(
     private val storage: PendingBotShareStorage,
+    private val uncertainDeliveryMessage: String = DEFAULT_UNCERTAIN_SHARE_ERROR,
 ) {
     private val lock = Any()
     private val _items = MutableStateFlow(recoverOnLoad(storage.read()))
     val items: StateFlow<List<PendingBotShare>> = _items.asStateFlow()
 
+    /**
+     * Any item left in [PendingBotShareState.SENDING] across a process restart has an ambiguous
+     * outcome because `bots.sendMain` carries no idempotency key; recover it as [PendingBotShareState.FAILED]
+     * so reconnect never silently double-sends.
+     */
     private fun recoverOnLoad(raw: List<PendingBotShare>): List<PendingBotShare> {
         var changed = false
         val normalized = raw.map { item ->
             if (item.state == PendingBotShareState.SENDING) {
                 changed = true
-                item.copy(state = PendingBotShareState.QUEUED)
+                item.copy(
+                    state = PendingBotShareState.FAILED,
+                    lastError = item.lastError?.takeIf { it.isNotBlank() } ?: uncertainDeliveryMessage,
+                )
             } else {
                 item
             }
@@ -137,6 +149,18 @@ class PendingBotShareStore(
             storage.write(next)
             _items.value = next
             return removed
+        }
+    }
+
+    /** Removes [id] only when it is not actively [PendingBotShareState.SENDING]. */
+    fun removeIfNotSending(id: String): PendingBotShare? {
+        synchronized(lock) {
+            val target = _items.value.firstOrNull { it.id == id } ?: return null
+            if (target.state == PendingBotShareState.SENDING) return null
+            val next = _items.value.filterNot { it.id == id }
+            storage.write(next)
+            _items.value = next
+            return target
         }
     }
 
@@ -227,7 +251,9 @@ sealed class SubmitBotShareOutcome {
 }
 
 /**
- * Classifies whether a send error should keep the share queued for reconnect or mark it failed.
+ * Classifies whether a pre-send error (before `bots.sendMain` is dispatched) should keep the share
+ * queued for reconnect. Once `bots.sendMain` has been dispatched, ambiguous transport errors must
+ * NOT auto-retry because `bots.sendMain` has no client idempotency key.
  */
 internal fun isTransientShareError(error: Throwable, hostOnline: Boolean): Boolean {
     if (!hostOnline) return true
@@ -244,6 +270,14 @@ internal fun isTransientShareError(error: Throwable, hostOnline: Boolean): Boole
 }
 
 /**
+ * Classifies an error thrown after `bots.sendMain` was invoked: ambiguous transport/disconnect
+ * failures may already have reached the host and must surface as user-confirmed failure rather
+ * than silently auto-retrying.
+ */
+internal fun isAmbiguousPostSendError(error: Throwable, hostOnline: Boolean): Boolean =
+    isTransientShareError(error, hostOnline)
+
+/**
  * Serializes delivery of locally queued shares per host so reconnect bursts never double-send.
  */
 class PendingBotShareDispatcher(
@@ -254,14 +288,16 @@ class PendingBotShareDispatcher(
     private val onDelivered: (PendingBotShare, sessionId: String) -> Unit = { _, _ -> },
     private val onFailed: (PendingBotShare, reason: String) -> Unit = { _, _ -> },
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val uncertainDeliveryMessage: String = DEFAULT_UNCERTAIN_SHARE_ERROR,
 ) {
     private val hostMutexes = ConcurrentHashMap<String, Mutex>()
 
     private fun mutexFor(hostId: String): Mutex = hostMutexes.computeIfAbsent(hostId) { Mutex() }
 
     /**
-     * Submits a new share directly when online, or queues it in [store] when offline or if the
-     * connection drops mid-send so user content is never lost.
+     * Submits a new share directly when online, or queues it in [store] when offline. Enqueueing
+     * and immediate delivery happen inside the per-host mutex so a concurrent [flushHost] cannot
+     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline].
      */
     suspend fun submit(
         hostId: String,
@@ -272,7 +308,7 @@ class PendingBotShareDispatcher(
         sharedFiles: List<SharedFile>,
         accountId: String? = null,
         discardOnImmediateFailure: Boolean = false,
-    ): SubmitBotShareOutcome {
+    ): SubmitBotShareOutcome = mutexFor(hostId).withLock {
         val item = PendingBotShare(
             accountId = accountId,
             hostId = hostId,
@@ -286,20 +322,18 @@ class PendingBotShareDispatcher(
         )
         store.enqueue(item)
         if (!isHostOnline(hostId)) {
-            return SubmitBotShareOutcome.QueuedOffline(item)
+            return@withLock SubmitBotShareOutcome.QueuedOffline(item)
         }
-        return mutexFor(hostId).withLock {
-            when (val res = deliverOne(item.id)) {
-                is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
-                is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
-                is SingleOutcome.Failed -> {
-                    if (discardOnImmediateFailure) {
-                        store.remove(item.id)?.let { discardFiles(it.sharedFiles) }
-                    }
-                    SubmitBotShareOutcome.Failed(res.item, res.reason)
+        when (val res = deliverOne(item.id)) {
+            is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
+            is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
+            is SingleOutcome.Failed -> {
+                if (discardOnImmediateFailure) {
+                    store.remove(item.id)?.let { discardFiles(it.sharedFiles) }
                 }
-                SingleOutcome.Missing -> SubmitBotShareOutcome.QueuedOffline(item)
+                SubmitBotShareOutcome.Failed(res.item, res.reason)
             }
+            SingleOutcome.Missing -> SubmitBotShareOutcome.Failed(item, uncertainDeliveryMessage)
         }
     }
 
@@ -323,15 +357,17 @@ class PendingBotShareDispatcher(
         }
     }
 
-    /** Retries a single failed or queued pending share on user request. */
+    /** Retries a single failed or queued pending share on user request inside the per-host mutex. */
     suspend fun retry(id: String): SubmitBotShareOutcome? {
-        val existing = store.snapshot().firstOrNull { it.id == id } ?: return null
-        store.markQueued(id, error = null)
-        if (!isHostOnline(existing.hostId)) {
-            val queued = store.snapshot().firstOrNull { it.id == id } ?: existing
-            return SubmitBotShareOutcome.QueuedOffline(queued)
-        }
-        return mutexFor(existing.hostId).withLock {
+        val hostId = store.snapshot().firstOrNull { it.id == id }?.hostId ?: return null
+        return mutexFor(hostId).withLock {
+            val current = store.snapshot().firstOrNull { it.id == id } ?: return@withLock null
+            if (current.state == PendingBotShareState.SENDING) return@withLock null
+            store.markQueued(id, error = null)
+            if (!isHostOnline(hostId)) {
+                val queued = store.snapshot().firstOrNull { it.id == id } ?: current
+                return@withLock SubmitBotShareOutcome.QueuedOffline(queued)
+            }
             when (val res = deliverOne(id)) {
                 is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
                 is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
@@ -341,9 +377,9 @@ class PendingBotShareDispatcher(
         }
     }
 
-    /** Cancels a queued or failed pending share and deletes its cached shared files. */
+    /** Cancels a queued or failed pending share (refusing in-flight SENDING items) and deletes its files. */
     fun cancel(id: String): Boolean {
-        val removed = store.remove(id) ?: return false
+        val removed = store.removeIfNotSending(id) ?: return false
         discardFiles(removed.sharedFiles)
         return true
     }
@@ -384,14 +420,15 @@ class PendingBotShareDispatcher(
         val outcome = try {
             deliver(current)
         } catch (e: CancellationException) {
-            store.markQueued(id, error = null)
+            store.markFailed(id, error = uncertainDeliveryMessage)
             throw e
         } catch (e: Throwable) {
-            if (isTransientShareError(e, isHostOnline(current.hostId))) {
-                PendingBotShareDeliveryResult.RetryWhenOnline(e.message)
+            val reason = if (isAmbiguousPostSendError(e, isHostOnline(current.hostId))) {
+                uncertainDeliveryMessage
             } else {
-                PendingBotShareDeliveryResult.PermanentFailure(e.message?.takeIf { it.isNotBlank() } ?: "Send failed")
+                e.message?.takeIf { it.isNotBlank() } ?: "Send failed"
             }
+            PendingBotShareDeliveryResult.PermanentFailure(reason)
         }
         return when (outcome) {
             is PendingBotShareDeliveryResult.Sent -> {

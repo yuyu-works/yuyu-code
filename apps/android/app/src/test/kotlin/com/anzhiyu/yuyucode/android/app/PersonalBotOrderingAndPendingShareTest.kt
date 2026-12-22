@@ -99,14 +99,82 @@ class PersonalBotOrderingAndPendingShareTest {
             store1.markSending(queued.id)
             assertEquals(PendingBotShareState.SENDING, store1.snapshot().first().state)
 
-            // Simulate process restart: SENDING row recovers back to QUEUED so it will flush on reconnect.
+            // Simulate process restart: SENDING row recovers as FAILED (not QUEUED) so reconnect
+            // never silently double-sends when `bots.sendMain` has no idempotency key.
             val store2 = PendingBotShareStore(FilePendingBotShareStorage(file))
             assertEquals(1, store2.snapshot().size)
-            assertEquals(PendingBotShareState.QUEUED, store2.snapshot().first().state)
+            assertEquals(PendingBotShareState.FAILED, store2.snapshot().first().state)
             assertEquals("Quote for 200 units", store2.snapshot().first().text)
+            assertTrue(!store2.snapshot().first().lastError.isNullOrBlank())
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `prevents submit-flush race, blocks cancelling in-flight SENDING, and avoids auto-resending ambiguous errors`() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val startedFirst = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val discarded = mutableListOf<SharedFile>()
+        val sendAttempts = AtomicInteger(0)
+        val store = PendingBotShareStore(MemoryStorage())
+        val dispatcher = PendingBotShareDispatcher(
+            store = store,
+            isHostOnline = { true },
+            deliver = { item ->
+                val attempt = sendAttempts.incrementAndGet()
+                if (item.text == "first") {
+                    startedFirst.complete(Unit)
+                    gate.await()
+                }
+                if (item.text == "ambiguous-timeout") {
+                    throw com.anzhiyu.yuyucode.kit.core.HostRpcException("timeout", "Request timed out")
+                }
+                PendingBotShareDeliveryResult.Sent("sess-$attempt")
+            },
+            discardFiles = { discarded += it },
+            nowMs = { 20_000L },
+        )
+
+        // Pre-seed a QUEUED item and start flushHost holding the per-host mutex.
+        val firstFile = SharedFile("/files/first.png", "first.png", "image/png")
+        store.enqueue(
+            PendingBotShare(
+                id = "first-id",
+                hostId = "h1",
+                hostName = "Mac",
+                botId = "b1",
+                botName = "Bot",
+                text = "first",
+                sharedFiles = listOf(firstFile),
+                createdAtMs = 1_000L,
+            ),
+        )
+        val flushJob = async { dispatcher.flushHost("h1") }
+        startedFirst.await()
+
+        // While first-id is actively SENDING, cancel() MUST fail and keep its file intact.
+        assertFalse(dispatcher.cancel("first-id"))
+        assertTrue(discarded.isEmpty())
+
+        // Concurrent online submit() waits for the mutex instead of enqueueing outside the lock,
+        // so flushHost cannot steal it and cause a false QueuedOffline outcome.
+        val submitJob = async {
+            dispatcher.submit("h1", "Mac", "b1", "Bot", "second", emptyList())
+        }
+        delay(20)
+        gate.complete(Unit)
+        assertEquals(1, flushJob.await())
+        val submitOutcome = submitJob.await()
+        assertTrue(submitOutcome is SubmitBotShareOutcome.Sent)
+        assertEquals(2, sendAttempts.get())
+
+        // Ambiguous post-send timeout marks FAILED (not QUEUED) so subsequent flushHost never double-sends.
+        val timeoutOutcome = dispatcher.submit("h1", "Mac", "b1", "Bot", "ambiguous-timeout", emptyList())
+        assertTrue(timeoutOutcome is SubmitBotShareOutcome.Failed)
+        assertEquals(PendingBotShareState.FAILED, store.snapshot().single().state)
+        assertEquals(0, dispatcher.flushHost("h1"))
+        assertEquals(3, sendAttempts.get())
     }
 
     @Test

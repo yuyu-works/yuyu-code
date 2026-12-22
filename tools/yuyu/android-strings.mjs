@@ -655,6 +655,10 @@ function brandTable(source) {
       '%@ 当前离线，上线后自动交出去',
     ],
     ['Queued for %@. It will send once %@ is back online.', '已放进待发，%2$@ 上线后自动交给 %1$@'],
+    [
+      'May have already been sent. Check the conversation before retrying.',
+      '可能已发送，请确认对话后再重试。',
+    ],
     ['Sent to %@', '已交给 %@'],
     ["Couldn't send to %@: %@", '没交给 %1$@：%2$@'],
     ['Waiting for %@ to come online', '等待 %@ 上线后自动交给它'],
