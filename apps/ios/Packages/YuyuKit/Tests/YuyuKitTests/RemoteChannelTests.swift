@@ -1383,6 +1383,8 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let channel = setup.channel(timing: timing, connect: connect)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
+    // The ping that the connection begins with, which a silent host would not read.
+    try await waitFor { await setup.host.pings == 1 }
     await channel.setForeground(false)
     await setup.host.silence()
     try await Task.sleep(for: .milliseconds(80))
