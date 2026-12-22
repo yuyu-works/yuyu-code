@@ -56,6 +56,7 @@ export * from './crypto/TeamChain';
 export * from './crypto/TeamIdentity';
 export * from './crypto/TeamObject';
 export * from './crypto/TeamLocal';
+export * from './crypto/SessionProof';
 export * from './protocol/ProtocolTypes';
 export * from './protocol/Relay';
 export * from './protocol/RelayDial';
