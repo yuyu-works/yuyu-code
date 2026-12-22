@@ -22,10 +22,16 @@ import {
   useTeamDetail,
   useTeamsStore,
 } from '@renderer/stores/teams'
-import { goBack, openTeamProject, openTeamResources, useViewStore } from '@renderer/stores/view'
+import {
+  goBack,
+  openTeamDevices,
+  openTeamProject,
+  openTeamResources,
+  useViewStore,
+} from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
-import { useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import {
   Button,
   Head,
@@ -181,7 +187,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       try {
         const res = await api.prepareRecoveryCode(4)
         if (!res.ok || !res.data) {
-          setError(res.message ?? res.code)
+          setError(formatTeamError(t, res.ok ? 'service' : res.code))
           return
         }
         setPrepared(res.data)
@@ -210,7 +216,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             : {}),
         })
         if (!res.ok || !res.data) {
-          setError(res.message ?? res.code)
+          setError(formatTeamError(t, res.ok ? 'service' : res.code))
           return
         }
         await syncSingleTeam(detail.summary.instanceId, teamId)
@@ -345,15 +351,19 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const projectMembers = project.members
   const isLead = project.myRole === 'lead'
   const isOwnerLeaderless = project.leaderless && detail.summary.myRole === 'owner'
+  // Protocol §3.6.3 / §5.7: only project leads have write access to a project.
   const canManageProjectDesktop =
-    !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && (isLead || isTeamManager)
-  const canShrinkProjectMember = isLead || isTeamManager
+    !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && isLead
+  const canShrinkProjectMember = isLead
 
   const primaryRepo = project.repo
   const currentBinding = inspectedBinding ?? project.localBinding ?? null
   const activeProjectResources = detail.resources.filter(
     (r) =>
-      (r.projectId === project.projectId || r.scope === 'team') && r.active && r.withdrawn === null,
+      r.withdrawn === null &&
+      (r.activeProjectIds
+        ? r.activeProjectIds.includes(project.projectId)
+        : (r.projectId === project.projectId || r.scope === 'team') && r.active),
   )
 
   const handleRegisterRepo = async () => {
@@ -379,7 +389,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         ...(repoDefaultBranch.trim() ? { defaultBranch: repoDefaultBranch.trim() } : {}),
       })
       if (!res.ok) {
-        setError(res.message ?? res.code)
+        setError(formatTeamError(t, res.code))
         return
       }
       setRepoUrl('')
@@ -400,7 +410,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       if (!folder) return
       const res = await api.inspectLocalRepoFolder(teamId, project.projectId, folder)
       if (!res.ok || !res.data) {
-        setError(res.message ?? res.code)
+        setError(formatTeamError(t, res.ok ? 'service' : res.code))
         return
       }
       setInspectedBinding(res.data)
@@ -417,7 +427,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     try {
       const res = await api.bindLocalRepoFolder(teamId, project.projectId, folderPath)
       if (!res.ok) {
-        setError(res.message ?? res.code)
+        setError(formatTeamError(t, res.code))
         return
       }
       setInspectedBinding(null)
@@ -451,7 +461,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         accountId,
         role,
       })
-      if (!res.ok) setError(res.message ?? res.code)
+      if (!res.ok) setError(formatTeamError(t, res.code))
       else setAddAccountId('')
     } finally {
       setBusy(null)
@@ -465,7 +475,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.removeProjectMember(teamId, project.projectId, accountId)
-      if (!res.ok) setError(res.message ?? res.code)
+      if (!res.ok) setError(formatTeamError(t, res.code))
     } finally {
       setBusy(null)
     }
@@ -482,7 +492,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         setRotatePrepared(res.data)
         setRotateAnswers({})
       } else {
-        setError(res.message ?? res.code)
+        setError(formatTeamError(t, res.ok ? 'service' : res.code))
       }
       return
     }
@@ -495,7 +505,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       confirmedGroups: buildConfirmedGroups(rotatePrepared, rotateAnswers),
     })
     setBusy(null)
-    if (!res.ok) setError(res.message ?? res.code)
+    if (!res.ok) setError(formatTeamError(t, res.code))
     else {
       setRotatePrepared(null)
       setRotateAnswers({})
@@ -814,6 +824,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               </select>
               <select
                 className="yy-team-select"
+                aria-label={t('teamWorkspace.project.membersRoleLabel')}
                 value={addRole}
                 onChange={(e) => setAddRole(e.target.value as 'lead' | 'member')}
               >
@@ -831,50 +842,71 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           </div>
         )}
 
-        {projectMembers.map((pm) => {
-          const labelName = pm.displayName || pm.accountId.slice(0, 8)
-          return (
-            <TeamItem
-              key={pm.accountId}
-              mark={<TeamFace name={labelName} />}
-              name={labelName}
-              badge={
-                <Pill tone={pm.role === 'lead' ? 'primary' : 'neutral'}>
-                  {pm.role === 'lead'
-                    ? t('teamWorkspace.common.roleLead')
-                    : t('teamWorkspace.common.roleMember')}
-                </Pill>
-              }
-            >
-              <div className="yy-team-buttons">
-                {(canManageProjectDesktop || (isOwnerLeaderless && !isWebShrinkOnly)) && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy === `pm-role:${pm.accountId}`}
-                    onClick={() =>
-                      void handleSetMemberRole(pm.accountId, pm.role === 'lead' ? 'member' : 'lead')
-                    }
-                  >
+        {projectMembers.length === 0 ? (
+          <TeamLine title={t('teamWorkspace.project.membersEmpty')}>
+            {!isWebShrinkOnly && detail.summary.myRole === 'owner' && (
+              <Button size="sm" variant="secondary" onClick={() => openTeamDevices(teamId)}>
+                {t('teamWorkspace.project.membersEmptyRecoverBtn')}
+              </Button>
+            )}
+          </TeamLine>
+        ) : (
+          projectMembers.map((pm) => {
+            const labelName = pm.displayName || pm.accountId.slice(0, 8)
+            const isSelfMember = pm.accountId === detail.summary.myAccountId
+            const canToggleRole =
+              !isSelfMember &&
+              (canManageProjectDesktop ||
+                (isOwnerLeaderless &&
+                  !isWebShrinkOnly &&
+                  detail.summary.myDeviceStatus === 'approved' &&
+                  pm.role === 'member'))
+            return (
+              <TeamItem
+                key={pm.accountId}
+                mark={<TeamFace name={labelName} />}
+                name={labelName}
+                badge={
+                  <Pill tone={pm.role === 'lead' ? 'primary' : 'neutral'}>
                     {pm.role === 'lead'
-                      ? t('teamWorkspace.project.makeProjectMember')
-                      : t('teamWorkspace.project.makeLead')}
-                  </Button>
-                )}
-                {canShrinkProjectMember && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy === `pm-rem:${pm.accountId}`}
-                    onClick={() => void handleRemoveProjectMember(pm.accountId)}
-                  >
-                    {t('teamWorkspace.project.removeProjectMember')}
-                  </Button>
-                )}
-              </div>
-            </TeamItem>
-          )
-        })}
+                      ? t('teamWorkspace.common.roleLead')
+                      : t('teamWorkspace.common.roleMember')}
+                  </Pill>
+                }
+              >
+                <div className="yy-team-buttons">
+                  {canToggleRole && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy === `pm-role:${pm.accountId}`}
+                      onClick={() =>
+                        void handleSetMemberRole(
+                          pm.accountId,
+                          pm.role === 'lead' ? 'member' : 'lead',
+                        )
+                      }
+                    >
+                      {pm.role === 'lead'
+                        ? t('teamWorkspace.project.makeProjectMember')
+                        : t('teamWorkspace.project.makeLead')}
+                    </Button>
+                  )}
+                  {canShrinkProjectMember && !isSelfMember && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy === `pm-rem:${pm.accountId}`}
+                      onClick={() => void handleRemoveProjectMember(pm.accountId)}
+                    >
+                      {t('teamWorkspace.project.removeProjectMember')}
+                    </Button>
+                  )}
+                </div>
+              </TeamItem>
+            )
+          })
+        )}
       </TeamCard>
     </TeamPageLayout>
   )

@@ -22,7 +22,7 @@ import {
   useTeamsStore,
 } from '@renderer/stores/teams'
 import { openTeamDevices } from '@renderer/stores/view'
-import { useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { sasGroupsComplete } from './team-ui-model'
 import {
   Button,
@@ -49,7 +49,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const detail = useTeamDetail(teamId)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
-  const [inviteLabel, setInviteLabel] = useState('')
+  const [inviteTargetAccountId, setInviteTargetAccountId] = useState('')
   const [inviteProjectId, setInviteProjectId] = useState('')
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -86,8 +86,10 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     )
   }
 
-  const canManage = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
+  const isOwner = detail.summary.myRole === 'owner'
+  const canManage = isOwner || detail.summary.myRole === 'admin'
   const canEscalate = !isWebShrinkOnly && canManage && detail.summary.myDeviceStatus === 'approved'
+  const leadProjects = detail.projects.filter((p) => p.myRole === 'lead')
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -106,7 +108,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     setError(null)
     try {
       const res = await api.startSasChallenge(teamId, req.requestId)
-      if (!res.ok) setError(res.message ?? t('teamWorkspace.members.approveFailed'))
+      if (!res.ok) setError(formatTeamError(t, res.code))
     } finally {
       setBusyKey(null)
     }
@@ -133,7 +135,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           ? { confirmedSafetyCodeGroups: groups.map((g) => g.trim()) }
           : {}),
       })
-      if (!res.ok) setError(res.message ?? t('teamWorkspace.members.approveFailed'))
+      if (!res.ok) setError(formatTeamError(t, res.code))
     } finally {
       setBusyKey(null)
     }
@@ -142,18 +144,26 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const handleCreateInvite = async () => {
     const api = window.kettu?.teams
     if (!api || !canEscalate) return
+    const targetId = inviteTargetAccountId.trim().toLowerCase()
+    if (
+      targetId &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(targetId)
+    ) {
+      setError(formatTeamError(t, 'validation'))
+      return
+    }
     setBusyKey('invite-create')
     setError(null)
     try {
       const res = await api.createInvite({
         teamId,
-        ...(inviteLabel.trim() ? { targetLabel: inviteLabel.trim() } : {}),
+        ...(targetId ? { targetAccountId: targetId } : {}),
         ...(inviteProjectId ? { projectId: inviteProjectId } : {}),
       })
       if (!res.ok) {
-        setError(res.message ?? res.code)
+        setError(formatTeamError(t, res.code))
       } else {
-        setInviteLabel('')
+        setInviteTargetAccountId('')
         setInviteProjectId('')
       }
     } finally {
@@ -168,7 +178,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     setError(null)
     try {
       const res = await api.revokeInvite(teamId, inviteId)
-      if (!res.ok) setError(res.message ?? res.code)
+      if (!res.ok) setError(formatTeamError(t, res.code))
     } finally {
       setBusyKey(null)
     }
@@ -181,7 +191,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     setError(null)
     try {
       const res = await api.changeMemberRole(teamId, accountId, newRole)
-      if (!res.ok) setError(res.message ?? res.code)
+      if (!res.ok) setError(formatTeamError(t, res.code))
     } finally {
       setBusyKey(null)
     }
@@ -208,7 +218,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
             projectCount: res.projectIds?.length ?? 1,
           })
         } else {
-          setError(res.message ?? res.code)
+          setError(formatTeamError(t, res.code))
         }
         return
       }
@@ -302,6 +312,33 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       }
       wide
     >
+      {detail.companyRecoveryNotice && (
+        <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
+          <TeamIcon icon={Shield01Icon} size={16} />
+          <div className="yy-team-banner__content">
+            <b>{t('teamWorkspace.members.companyRecoveryNoticeTitle')}</b>
+            <span>
+              {t('teamWorkspace.members.companyRecoveryNoticeBody', {
+                from: detail.companyRecoveryNotice.fromOwnerName,
+                to: detail.companyRecoveryNotice.toOwnerName,
+              })}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {detail.summary.deviceResetNotices.map((notice) => (
+        <div key={notice.accountId} className="yy-team-banner mb-4" data-tone="warn" role="status">
+          <TeamIcon icon={SecurityCheckIcon} size={16} />
+          <div className="yy-team-banner__content">
+            <b>{t('teamWorkspace.members.deviceResetNoticeTitle', { name: notice.displayName })}</b>
+            <span>
+              {t('teamWorkspace.members.deviceResetNoticeBody', { name: notice.displayName })}
+            </span>
+          </div>
+        </div>
+      ))}
+
       {error && (
         <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
           <TeamIcon icon={Alert02Icon} size={16} />
@@ -313,21 +350,29 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
           <TeamIcon icon={Alert02Icon} size={16} />
           <div className="yy-team-banner__content">
-            <b>{t('teamWorkspace.members.lastLeadWarn', { count: lastLeadPrompt.projectCount })}</b>
+            <b>
+              {isOwner
+                ? t('teamWorkspace.members.lastLeadWarn', { count: lastLeadPrompt.projectCount })
+                : t('teamWorkspace.members.lastLeadAdminNote', {
+                    count: lastLeadPrompt.projectCount,
+                  })}
+            </b>
             <div className="yy-team-buttons mt-1">
-              <Button
-                size="sm"
-                onClick={() =>
-                  void handleRemoveOrSuspend(
-                    lastLeadPrompt.accountId,
-                    lastLeadPrompt.name,
-                    lastLeadPrompt.action,
-                    true,
-                  )
-                }
-              >
-                {t('teamWorkspace.members.forceRemove')}
-              </Button>
+              {isOwner && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void handleRemoveOrSuspend(
+                      lastLeadPrompt.accountId,
+                      lastLeadPrompt.name,
+                      lastLeadPrompt.action,
+                      true,
+                    )
+                  }
+                >
+                  {t('teamWorkspace.members.forceRemove')}
+                </Button>
+              )}
               <Button size="sm" variant="secondary" onClick={() => setLastLeadPrompt(null)}>
                 {t('teamWorkspace.common.cancel')}
               </Button>
@@ -465,7 +510,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                   </div>
                 )}
 
-                {canApproveThis && (req.approverChallengeSent || req.revealed) && (
+                {canApproveThis && req.approverChallengeSent && (
                   <div className="px-4 pb-3">
                     <p className="yy-team-inline-hint px-0 pb-2">
                       {t('teamWorkspace.members.sasPrompt')}
@@ -523,8 +568,8 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     className="yy-team-input"
                     aria-label={t('teamWorkspace.members.inviteEmailLabel')}
                     placeholder={t('teamWorkspace.members.inviteEmailPlaceholder')}
-                    value={inviteLabel}
-                    onChange={(e) => setInviteLabel(e.target.value)}
+                    value={inviteTargetAccountId}
+                    onChange={(e) => setInviteTargetAccountId(e.target.value)}
                   />
                   <select
                     className="yy-team-select"
@@ -533,7 +578,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     onChange={(e) => setInviteProjectId(e.target.value)}
                   >
                     <option value="">{t('teamWorkspace.members.inviteProjectNone')}</option>
-                    {detail.projects.map((p) => (
+                    {leadProjects.map((p) => (
                       <option key={p.projectId} value={p.projectId}>
                         {p.name ?? p.code}
                       </option>
@@ -589,6 +634,12 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                             <TeamMono>{inv.nativeLink}</TeamMono>
                           </span>
                         )}
+                        {inv.fourPartCode && (
+                          <span>
+                            {t('teamWorkspace.members.inviteNativeCode')}:{' '}
+                            <TeamMono>{inv.fourPartCode}</TeamMono>
+                          </span>
+                        )}
                         {inv.webLink && (
                           <span>
                             {t('teamWorkspace.members.inviteWebLink')}:{' '}
@@ -616,6 +667,17 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                             : t('teamWorkspace.common.copy')}
                         </Button>
                       )}
+                      {inv.fourPartCode && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void copyText(`c:${inv.inviteId}`, inv.fourPartCode!)}
+                        >
+                          {copiedId === `c:${inv.inviteId}`
+                            ? t('teamWorkspace.common.copied')
+                            : t('teamWorkspace.members.inviteCodeCopy')}
+                        </Button>
+                      )}
                       {inv.webLink && (
                         <Button
                           size="sm"
@@ -624,7 +686,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         >
                           {copiedId === `w:${inv.inviteId}`
                             ? t('teamWorkspace.common.copied')
-                            : 'Web'}
+                            : t('teamWorkspace.members.inviteWebLinkCopy')}
                         </Button>
                       )}
                       {(inv.status === 'open' || inv.status === 'pending') && (

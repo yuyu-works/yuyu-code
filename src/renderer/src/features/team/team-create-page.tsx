@@ -11,6 +11,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import type { PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
@@ -20,7 +21,7 @@ import { selectActiveTeam, syncAllTeams, useTeamsStore } from '@renderer/stores/
 import { goBack, openNewSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
-import { useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import {
   Button,
   Head,
@@ -61,7 +62,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     ) {
       list.push({
         id: OFFICIAL_INSTANCE_ID,
-        name: 'Yuyu Code',
+        name: PRODUCT_NAME,
         recovery: 'members-only',
       })
     }
@@ -133,7 +134,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     try {
       const res = await api.prepareRecoveryCode(3)
       if (!res.ok || !res.data) {
-        setError(res.message ?? t('teamWorkspace.create.errCreateFailed'))
+        setError(formatTeamError(t, res.ok ? 'service' : res.code))
         return
       }
       setPrepared(res.data)
@@ -170,7 +171,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         confirmedGroups: buildConfirmedGroups(prepared, answers),
       })
       if (!res.ok || !res.data) {
-        setError(res.message ?? t('teamWorkspace.create.errCreateFailed'))
+        setError(formatTeamError(t, res.ok ? 'service' : res.code))
         return
       }
       await syncAllTeams()

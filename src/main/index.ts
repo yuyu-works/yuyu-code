@@ -556,8 +556,11 @@ async function start(): Promise<void> {
       }
     },
     officialAccount: () => {
-      const signed = accountRef?.signedIn()
-      return signed ? { id: signed.id, name: signed.name } : null
+      const status = accountRef?.status()
+      if (status?.state === 'signed-in') {
+        return { id: status.account.id, name: status.account.name ?? status.account.email }
+      }
+      return null
     },
     officialFetch: (url, init) => {
       if (!accountFetchRef) return Promise.reject(new Error('Account transport is not ready'))

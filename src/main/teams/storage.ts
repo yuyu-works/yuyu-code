@@ -75,6 +75,7 @@ export interface StoredApproverChallenge {
 export interface StoredInviteSecret {
   secretVB64: string
   targetAccountId: string
+  projectId?: string
   nativeLink: string
   fourPartCode: string
   createdAt: number

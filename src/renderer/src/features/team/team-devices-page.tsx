@@ -27,7 +27,7 @@ import {
 } from '@renderer/stores/teams'
 import { openNewSession } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
-import { useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { buildConfirmedGroups, isYcrsShareInput, recoveryAnswersMatch } from './team-ui-model'
 import {
   Button,
@@ -207,26 +207,73 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               </div>
             </div>
           )}
+          {!isWebShrinkOnly && detail.summary.myDeviceStatus === 'keyring-unavailable' && (
+            <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
+              <TeamIcon icon={Alert02Icon} size={16} />
+              <div className="yy-team-banner__content">
+                <b>{t('teamWorkspace.common.keyringUnavailableTitle')}</b>
+                <span>{t('teamWorkspace.common.keyringUnavailableBody')}</span>
+              </div>
+            </div>
+          )}
+          {detail.companyRecoveryNotice && (
+            <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
+              <TeamIcon icon={Shield01Icon} size={16} />
+              <div className="yy-team-banner__content">
+                <b>{t('teamWorkspace.members.companyRecoveryNoticeTitle')}</b>
+                <span>
+                  {t('teamWorkspace.members.companyRecoveryNoticeBody', {
+                    from: detail.companyRecoveryNotice.fromOwnerName,
+                    to: detail.companyRecoveryNotice.toOwnerName,
+                  })}
+                </span>
+              </div>
+            </div>
+          )}
+          {detail.summary.deviceResetNotices.map((notice) => (
+            <div
+              key={notice.accountId}
+              className="yy-team-banner mb-4"
+              data-tone="warn"
+              role="status"
+            >
+              <TeamIcon icon={SecurityCheckIcon} size={16} />
+              <div className="yy-team-banner__content">
+                <b>
+                  {t('teamWorkspace.members.deviceResetNoticeTitle', { name: notice.displayName })}
+                </b>
+                <span>
+                  {t('teamWorkspace.members.deviceResetNoticeBody', { name: notice.displayName })}
+                </span>
+              </div>
+            </div>
+          ))}
           {isLocked && (
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
                 <b>{t('teamWorkspace.devices.lockedTitle')}</b>
-                <span>{t('teamWorkspace.devices.lockedBody')}</span>
+                <span>
+                  {isAlarm
+                    ? t('teamWorkspace.devices.lockedAlarmBody')
+                    : t('teamWorkspace.devices.lockedBody')}
+                </span>
                 <div className="yy-team-buttons mt-1">
-                  <Button
-                    size="sm"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void runAction('resync', async () => {
-                        const res = await window.kettu?.teams?.resyncScope(teamId)
-                        if (res && !res.ok) setError(res.message ?? res.code)
-                      })
-                    }
-                  >
-                    {t('teamWorkspace.devices.resyncBtn')}
-                  </Button>
-                  {!isWebShrinkOnly && isApproved && (
+                  {!isAlarm && (
+                    <Button
+                      size="sm"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void runAction('resync', async () => {
+                          const res = await window.kettu?.teams?.resyncScope(teamId)
+                          if (res && !res.ok) setError(formatTeamError(t, res.code))
+                        })
+                      }
+                    >
+                      {t('teamWorkspace.devices.resyncBtn')}
+                    </Button>
+                  )}
+                  {!isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -234,7 +281,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       onClick={() =>
                         void runAction('replay', async () => {
                           const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
-                          if (res && !res.ok) setError(res.message ?? res.code)
+                          if (res && !res.ok) setError(formatTeamError(t, res.code))
                         })
                       }
                     >
@@ -256,6 +303,23 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     server: detail.summary.instanceName,
                   })}
                 </span>
+                <span>
+                  {t('teamWorkspace.devices.method4RecoveryLabel')}:{' '}
+                  <b>
+                    {detail.summary.method4Confirmation.verifiedRecovery === 'company'
+                      ? t('teamWorkspace.create.recoveryCompanyTitle')
+                      : t('teamWorkspace.create.recoveryMembersTitle')}
+                  </b>
+                  {detail.summary.method4Confirmation.verifiedCompanyFingerprint && (
+                    <>
+                      {' · '}
+                      {t('teamWorkspace.devices.method4CompanyFpLabel')}:{' '}
+                      <TeamMono>
+                        {detail.summary.method4Confirmation.verifiedCompanyFingerprint}
+                      </TeamMono>
+                    </>
+                  )}
+                </span>
                 <div className="yy-team-buttons mt-1">
                   <Button
                     size="sm"
@@ -263,7 +327,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     onClick={() =>
                       void runAction('m4-accept', async () => {
                         const res = await window.kettu?.teams?.confirmMethod4Join(teamId, true)
-                        if (res && !res.ok) setError(res.message ?? res.code)
+                        if (res && !res.ok) setError(formatTeamError(t, res.code))
                       })
                     }
                   >
@@ -330,7 +394,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     teamId,
                     detail.summary.instanceId,
                   )
-                  if (res && !res.ok) setError(res.message ?? res.code)
+                  if (res && !res.ok) setError(formatTeamError(t, res.code))
                 })
               }
             >
@@ -343,7 +407,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           <>
             <div className="yy-team-qr-wrap">
               {qrSvg && (
-                <div className="yy-team-qr-box" aria-label="Device approval QR code">
+                <div className="yy-team-qr-box" aria-label={t('teamWorkspace.devices.qrAriaLabel')}>
                   <svg viewBox={`0 0 ${qrSvg.size} ${qrSvg.size}`} role="img">
                     <path d={qrSvg.path} fill="currentColor" />
                   </svg>
@@ -380,13 +444,26 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             ) : (
               <div className="px-4 pb-3">
                 <div className="yy-team-input-row">
-                  <input
-                    type="text"
-                    className="yy-team-input"
-                    placeholder={t('teamWorkspace.devices.approverDevicePlaceholder')}
-                    value={approverDeviceId || defaultApproverId}
-                    onChange={(e) => setApproverDeviceId(e.target.value)}
-                  />
+                  {detail.myPendingEnrollment.challenges.length > 0 ? (
+                    <select
+                      className="yy-team-select flex-1"
+                      aria-label={t('teamWorkspace.devices.approverSelectLabel')}
+                      value={approverDeviceId || defaultApproverId}
+                      onChange={(e) => setApproverDeviceId(e.target.value)}
+                    >
+                      {detail.myPendingEnrollment.challenges.map((c) => (
+                        <option key={c.approverDeviceId} value={c.approverDeviceId}>
+                          {(c.approverName ?? c.approverAccountId.slice(0, 8)) +
+                            ' · ' +
+                            c.approverFingerprint}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="yy-team-status-hero__sub flex-1">
+                      {t('teamWorkspace.devices.approverSelectEmpty')}
+                    </span>
+                  )}
                   <Button
                     size="sm"
                     disabled={busy !== null || !(approverDeviceId || defaultApproverId)}
@@ -400,7 +477,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         if (res?.ok && res.data) {
                           setRevealedSas(res.data.safetyCode)
                         } else if (res && !res.ok) {
-                          setError(res.message ?? res.code)
+                          setError(formatTeamError(t, res.code))
                         }
                       })
                     }
@@ -457,7 +534,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     onClick={() =>
                       void runAction(`revoke:${dev.deviceId}`, async () => {
                         const res = await window.kettu?.teams?.revokeDevice(teamId, dev.deviceId)
-                        if (res && !res.ok) setError(res.message ?? res.code)
+                        if (res && !res.ok) setError(formatTeamError(t, res.code))
                       })
                     }
                   >
@@ -489,7 +566,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               onClick={() =>
                 void runAction('rotate-keys', async () => {
                   const res = await window.kettu?.teams?.rotateScopeKeys(teamId)
-                  if (res && !res.ok) setError(res.message ?? res.code)
+                  if (res && !res.ok) setError(formatTeamError(t, res.code))
                 })
               }
             >
@@ -521,7 +598,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         setRotateYtrkDraft(res.data)
                         setRotateYtrkAnswers({})
                       } else if (res && !res.ok) {
-                        setError(res.message ?? res.code)
+                        setError(formatTeamError(t, res.code))
                       }
                     })
                   }
@@ -564,7 +641,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                           confirmedGroups: buildConfirmedGroups(rotateYtrkDraft, rotateYtrkAnswers),
                         })
                         if (res?.ok) setRotateYtrkDraft(null)
-                        else if (res && !res.ok) setError(res.message ?? res.code)
+                        else if (res && !res.ok) setError(formatTeamError(t, res.code))
                       })
                     }
                   >
@@ -599,7 +676,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                           setRecoverNewDraft(prep.data)
                           setRecoverNewAnswers({})
                         } else if (prep && !prep.ok) {
-                          setError(prep.message ?? prep.code)
+                          setError(formatTeamError(t, prep.code))
                         }
                         return
                       }
@@ -616,7 +693,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         setError(
                           res.code === 'offline_only'
                             ? t('teamWorkspace.devices.ycrsBlocked')
-                            : (res.message ?? res.code),
+                            : formatTeamError(t, res.code),
                         )
                       }
                     })
@@ -681,6 +758,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     <input
                       type="text"
                       className="yy-team-input max-w-none"
+                      aria-label={t('teamWorkspace.devices.recoverProjectCodeLabel')}
                       placeholder={t('teamWorkspace.devices.recoverProjectCode')}
                       value={recoverProjCode}
                       onChange={(e) => setRecoverProjCode(e.target.value)}
@@ -705,7 +783,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                             setRecoverProjCode('')
                             setInfoNotice(t('teamWorkspace.members.checklistDone'))
                           } else if (res && !res.ok) {
-                            setError(res.message ?? res.code)
+                            setError(formatTeamError(t, res.code))
                           }
                         })
                       }
@@ -762,7 +840,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                                 setTransferAcceptDraft(res.data)
                                 setTransferAcceptAnswers({})
                               } else if (res && !res.ok) {
-                                setError(res.message ?? res.code)
+                                setError(formatTeamError(t, res.code))
                               }
                             })
                           }
@@ -809,7 +887,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                                   ),
                                 })
                                 if (res?.ok) setTransferAcceptDraft(null)
-                                else if (res && !res.ok) setError(res.message ?? res.code)
+                                else if (res && !res.ok) setError(formatTeamError(t, res.code))
                               })
                             }
                           >
@@ -876,7 +954,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                               setTransferOldCode('')
                               setInfoNotice(t('teamWorkspace.members.checklistDone'))
                             } else if (res && !res.ok) {
-                              setError(res.message ?? res.code)
+                              setError(formatTeamError(t, res.code))
                             }
                           })
                         }

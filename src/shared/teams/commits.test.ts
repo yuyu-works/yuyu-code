@@ -5,6 +5,7 @@ import { openEnvelope } from '../team-crypto/envelope'
 import { decodeCode, recovery, recoveryCode } from '../team-crypto/identity'
 import { deviceID, generateDevice } from '../team-crypto/suite'
 import {
+  buildProjectAutoRekeyCommit,
   buildProjectEmptyRecoveryBatchCommit,
   buildProjectGenesisCommits,
   buildProjectMemberGrantOrRoleCommit,
@@ -400,7 +401,7 @@ describe('team v5.1 commit builders', () => {
     const extraMembers = new Map(projState.members)
     for (let i = 0; i < 64; i++) {
       const departedHex = Buffer.from(uuidToBytes(generateUuidV4())).toString('hex')
-      extraMembers.set(departedHex, 'member')
+      extraMembers.set(departedHex, { role: 1, since: 1, epoch: 1 })
     }
     projState = { ...projState, members: extraMembers }
     teamState = (
@@ -441,5 +442,84 @@ describe('team v5.1 commit builders', () => {
     expect(
       apply(batch1.nextState, { body: batch2.body, signature: batch2.signature }, teamState).epoch,
     ).toBe(2)
+  })
+
+  it('builds project automatic rekey commits with op 23, custodian op 25, op 27, and field 10 events', async () => {
+    const instanceId = generateUuidV4()
+    const teamId = generateUuidV4()
+    const ownerId = generateUuidV4()
+    const memberId = generateUuidV4()
+    const ownerDev = generateDevice()
+    const memberDev = generateDevice()
+
+    const teamGen = await buildTeamGenesisCommit({
+      instanceId,
+      teamId,
+      mode: 2,
+      recoveryMode: 1,
+      ownerAccountId: ownerId,
+      ownerDevice: ownerDev,
+      ownerDeviceKind: 1,
+      teamRecoverySeed: randomBytes(32),
+    })
+    let teamState = (
+      await buildTeamAddMemberAndDeviceCommit({
+        state: teamGen.nextState,
+        signer: ownerDev,
+        memberAccountId: memberId,
+        memberDevice: memberDev,
+        memberDeviceKind: 1,
+        method: 4,
+        requestId: generateUuidV4(),
+      })
+    ).nextState
+
+    const projId = generateUuidV4()
+    const yprk = randomBytes(32)
+    const projGen = await buildProjectGenesisCommits({
+      teamState,
+      projectId: projId,
+      creatorAccountId: ownerId,
+      signer: ownerDev,
+      metadataPayload: encodeProjectMetadata({ name: 'Rekey Project' }),
+      projectRecoverySeed: yprk,
+    })
+    const projWithMember = await buildProjectMemberGrantOrRoleCommit({
+      projectState: projGen.metadataState,
+      teamState,
+      signer: ownerDev,
+      accountId: memberId,
+      role: 'member',
+    })
+
+    // Remove member from team -> member auto-rekeys project with field 10 & op 23 + op 27.
+    teamState = (
+      await buildTeamRemoveMemberCommit({
+        state: teamState,
+        signer: ownerDev,
+        accountId: memberId,
+        reason: 'removed',
+      })
+    ).nextState
+    const taskId = generateUuidV4()
+    const rekeyed = await buildProjectAutoRekeyCommit({
+      projectState: projWithMember.nextState,
+      teamState,
+      signer: ownerDev,
+      removals: [{ accountId: memberId, reason: 'team-removed' }],
+      eventIds: [taskId],
+    })
+    expect(rekeyed.nextState.epoch).toBe(projWithMember.nextState.epoch + 1)
+    expect(rekeyed.nextState.members.size).toBe(1)
+    // Pure rotation-only task (e.g. wrap_limit / device_revoked) also passes with field 10.
+    const rotTaskId = generateUuidV4()
+    const rotatedOnly = await buildProjectAutoRekeyCommit({
+      projectState: rekeyed.nextState,
+      teamState,
+      signer: ownerDev,
+      removals: [],
+      eventIds: [rotTaskId],
+    })
+    expect(rotatedOnly.nextState.epoch).toBe(rekeyed.nextState.epoch + 1)
   })
 })

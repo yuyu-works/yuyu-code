@@ -1125,6 +1125,81 @@ export async function buildProjectMemberRevokeCommit(params: {
   return { body, signature, nextState, epochKey, envelopes }
 }
 
+/**
+ * Builds a project-level automatic rekey commit carrying field 10 (`eventIds`):
+ * emits `op 23` for each still-present removed account, auto-revokes an orphaned kind-4
+ * custodian (`op 25`), and always ends with `op 27` (`projectOpRotatePK`) + new envelopes.
+ */
+export async function buildProjectAutoRekeyCommit(params: {
+  projectState: State
+  teamState: State
+  signer: SigningDevice
+  removals: ReadonlyArray<{
+    accountId: string
+    reason: 'lead-revoked' | 'team-removed' | 'disabled' | 'erased'
+  }>
+  eventIds: readonly string[]
+  timeSec?: number
+}): Promise<BuiltRotatedCommitResult> {
+  const scope: Scope = {
+    instance: params.projectState.instance,
+    team: params.projectState.team,
+    project: params.projectState.project,
+  }
+  const removedHexes = new Set<string>()
+  const ops: Value[] = []
+  for (const r of params.removals) {
+    const targetBytes = uuidToBytes(r.accountId)
+    const targetHex = bytesToHex(targetBytes)
+    if (removedHexes.has(targetHex)) continue
+    if (!params.projectState.members.has(targetHex)) continue
+    removedHexes.add(targetHex)
+    ops.push(fields(23, targetBytes, PROJECT_REVOKE_REASON[r.reason]))
+    if (ops.length >= 62) break
+  }
+
+  const activeKind4 = [...params.projectState.devices.entries()].find(
+    ([, d]) => d.kind === 4 && !d.revoked,
+  )
+  const revokeKind4 = Boolean(
+    activeKind4 &&
+    (removedHexes.has(activeKind4[1].account) ||
+      !lead(params.projectState, params.teamState, activeKind4[1].account)),
+  )
+  if (revokeKind4 && activeKind4) {
+    ops.push(fields(25, hexToBytes(activeKind4[0])))
+  }
+
+  const nextEpoch = params.projectState.epoch + 1
+  const epochKey = randomBytes(32)
+  const recipients = computeNextRecipients(params.projectState, params.teamState, (draft) => {
+    for (const hexId of removedHexes) draft.members.delete(hexId)
+    if (revokeKind4 && activeKind4) {
+      draft.devices.set(activeKind4[0], { ...activeKind4[1], revoked: true })
+    }
+  })
+  ops.push(rotationOp(scope, nextEpoch, epochKey, recipients))
+
+  const bodyValue = buildCommitBody({
+    scope,
+    seq: params.projectState.head![0] + 1,
+    previous: params.projectState.head![1],
+    signerDeviceId: deviceID(params.signer),
+    ops,
+    teamHead: params.teamState.head,
+    eventIds: params.eventIds,
+    timeSec: params.timeSec,
+  })
+  const { body, signature, nextState } = signAndVerify(
+    params.projectState,
+    params.teamState,
+    bodyValue,
+    params.signer.seed,
+  )
+  const envelopes = await sealScopeEnvelopes(nextState, params.teamState, epochKey)
+  return { body, signature, nextState, epochKey, envelopes }
+}
+
 /** Adds or rotates a project recovery identity (kind 4) under a current project lead as custodian. */
 export async function buildProjectRecoveryAddOrRotateCommit(params: {
   projectState: State

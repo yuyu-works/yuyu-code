@@ -9,7 +9,7 @@ import {
   Tick02Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
-import { useTeamText, useTeamWorkspaceText, type TeamTranslate } from './team-i18n'
+import { formatTeamError, useTeamText, useTeamWorkspaceText, type TeamTranslate } from './team-i18n'
 import {
   OFFICIAL_INSTANCE_ID,
   parseNativeTeamInviteDeepLink,
@@ -18,6 +18,7 @@ import {
   type InvitePreviewResult,
   type TeamInvitePreview,
 } from '@shared/instances'
+import type { TeamErrorCode } from '@shared/teams'
 import { selectActiveTeam, syncAllTeams } from '@renderer/stores/teams'
 import {
   goBack,
@@ -86,12 +87,14 @@ type InviteFlowState =
   | {
       kind: 'error'
       code: InviteActionErrorCode
+      teamErrorCode?: TeamErrorCode
       origin?: string
       instanceId?: string
       minimumClientVersion?: string | null
     }
 
 function remainingLabel(expiresAt: string, t: TeamTranslate): string {
+  if (!expiresAt) return ''
   const deltaMs = Date.parse(expiresAt) - Date.now()
   if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
     return t('teamInstances.invite.expiredSoon')
@@ -100,6 +103,19 @@ function remainingLabel(expiresAt: string, t: TeamTranslate): string {
   if (hours >= 1) return t('teamInstances.invite.expiresInHours', { hours })
   const minutes = Math.max(1, Math.ceil(deltaMs / 60_000))
   return t('teamInstances.invite.expiresInMinutes', { minutes })
+}
+
+function mapTeamErrorToInviteError(code: TeamErrorCode): {
+  code: InviteActionErrorCode
+  teamErrorCode: TeamErrorCode
+} {
+  if (code === 'network') return { code: 'network', teamErrorCode: code }
+  if (code === 'unauthorized') return { code: 'forbidden', teamErrorCode: code }
+  if (code === 'not_found') return { code: 'expired', teamErrorCode: code }
+  if (code === 'invalid_code' || code === 'validation') {
+    return { code: 'invalid-link', teamErrorCode: code }
+  }
+  return { code: 'service', teamErrorCode: code }
 }
 
 export default function InvitePage({ initialLink }: InvitePageProps) {
@@ -198,8 +214,18 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
             })
             return
           }
-          if (!isHttps) {
-            setFlow({ kind: 'error', code: 'invalid-link' })
+          // Only fall through to instancesApi.previewInvite for HTTPS server/sign-in onboarding.
+          const needsOnboarding =
+            isHttps &&
+            !chainRes.ok &&
+            (chainRes.code === 'needs_server' || chainRes.code === 'needs_sign_in')
+          if (!needsOnboarding) {
+            const mapped = mapTeamErrorToInviteError(chainRes.ok ? 'service' : chainRes.code)
+            setFlow({
+              kind: 'error',
+              code: mapped.code,
+              teamErrorCode: mapped.teamErrorCode,
+            })
             return
           }
         }
@@ -308,6 +334,16 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
           openTeamDevices(joined.data.teamId)
           return
         }
+        // Never fall back to legacy claimInvite when chain verification or enrollment failed.
+        const mapped = mapTeamErrorToInviteError(joined.ok ? 'service' : joined.code)
+        setFlow({
+          kind: 'error',
+          code: mapped.code,
+          teamErrorCode: mapped.teamErrorCode,
+          origin: flow.preview.origin,
+          instanceId: flow.preview.instanceId,
+        })
+        return
       }
       if (!instancesApi) return
       const result = await instancesApi.claimInvite(link.trim())
@@ -483,6 +519,67 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
 
   const renderErrorHero = (err: Extract<InviteFlowState, { kind: 'error' }>) => {
     const host = err.origin ? (URL.parse(err.origin)?.host ?? err.origin) : ''
+    if (err.teamErrorCode === 'anchor_mismatch') {
+      return {
+        title: tw('teamWorkspace.inviteExtra.errAnchorMismatchTitle'),
+        body: tw('teamWorkspace.inviteExtra.errAnchorMismatchBody'),
+        primary: (
+          <Button size="md" onClick={leave}>
+            {t('teamInstances.common.close')}
+          </Button>
+        ),
+      }
+    }
+    if (err.teamErrorCode === 'chain_conflict' || err.teamErrorCode === 'scope_locked') {
+      return {
+        title: tw('teamWorkspace.inviteExtra.errChainConflictTitle'),
+        body: tw('teamWorkspace.inviteExtra.errChainConflictBody'),
+        primary: (
+          <Button size="md" onClick={leave}>
+            {t('teamInstances.common.close')}
+          </Button>
+        ),
+      }
+    }
+    if (err.teamErrorCode === 'keyring_unavailable') {
+      return {
+        title: tw('teamWorkspace.inviteExtra.errKeyringTitle'),
+        body: tw('teamWorkspace.inviteExtra.errKeyringBody'),
+        primary: (
+          <Button size="md" onClick={() => void loadPreview()}>
+            {t('teamInstances.common.retry')}
+          </Button>
+        ),
+      }
+    }
+    if (err.teamErrorCode === 'invalid_code' || err.teamErrorCode === 'validation') {
+      return {
+        title: tw('teamWorkspace.inviteExtra.errInvalidCodeTitle'),
+        body: tw('teamWorkspace.inviteExtra.errInvalidCodeBody'),
+        primary: (
+          <Button
+            size="md"
+            onClick={() => {
+              setFlow({ kind: 'empty' })
+              window.setTimeout(() => linkInputRef.current?.focus(), 0)
+            }}
+          >
+            {t('teamInstances.invite.pasteAgain')}
+          </Button>
+        ),
+      }
+    }
+    if (err.teamErrorCode && err.code === 'service') {
+      return {
+        title: t('teamInstances.invite.errServiceTitle'),
+        body: formatTeamError(tw, err.teamErrorCode),
+        primary: (
+          <Button size="md" onClick={() => void loadPreview()}>
+            {t('teamInstances.common.retry')}
+          </Button>
+        ),
+      }
+    }
     switch (err.code) {
       case 'invalid-link':
         return {
@@ -693,7 +790,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
                   value={explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID}
                   onChange={(e) => setExplicitServerId(e.target.value)}
                 >
-                  <option value={OFFICIAL_INSTANCE_ID}>Yuyu Code</option>
+                  <option value={OFFICIAL_INSTANCE_ID}>{PRODUCT_NAME}</option>
                   {(snapshot?.instances ?? []).map((inst) => (
                     <option key={inst.id} value={inst.id}>
                       {inst.name}

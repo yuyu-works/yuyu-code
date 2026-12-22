@@ -110,26 +110,99 @@ describe('WebTeamManager shrink-only enforcement', () => {
               {
                 id: teamId,
                 name: 'Pay Team',
-                ownerId: '00000000-0000-4000-8000-000000000001',
                 recovery: 'members-only',
+                policyVersion: 1,
                 role: 'owner',
-                memberStatus: 'active',
+                generation: 1,
               },
             ],
           }),
           { status: 200 },
         )
       }
-      return new Response(
-        JSON.stringify({ ok: true, members: [], invites: [], projects: [], devices: [] }),
-        {
-          status: 200,
-        },
-      )
+      if (url.pathname === `/api/v1/teams/${teamId}/members`) {
+        return new Response(
+          JSON.stringify({
+            members: [
+              {
+                accountId: '00000000-0000-4000-8000-000000000001',
+                role: 'owner',
+                status: 'active',
+              },
+              { accountId: memberId, role: 'member', status: 'active' },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.pathname === `/api/v1/teams/${teamId}/invites` && (init?.method ?? 'GET') === 'GET') {
+        return new Response(
+          JSON.stringify({
+            invites: [
+              {
+                id: inviteId,
+                inviterId: '00000000-0000-4000-8000-000000000001',
+                accountId: memberId,
+                projectId,
+                expiresAt: '2026-12-25T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.pathname === `/api/v1/teams/${teamId}/devices` && (init?.method ?? 'GET') === 'GET') {
+        return new Response(
+          JSON.stringify({
+            devices: [
+              {
+                deviceId,
+                accountId: memberId,
+                kind: 1,
+                signPk: 'AAAA',
+                kemPk: 'BBBB',
+                addedSeq: 1,
+                revokedSeq: null,
+                revokedAt: null,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.pathname === `/api/v1/teams/${teamId}/projects`) {
+        return new Response(
+          JSON.stringify({
+            projects: [{ id: projectId, code: 'PRJ-01', role: 'lead' }],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.pathname === `/api/v1/teams/${teamId}/projects/${projectId}/members`) {
+        return new Response(
+          JSON.stringify({
+            members: [
+              { accountId: '00000000-0000-4000-8000-000000000001', role: 'lead' },
+              { accountId: memberId, role: 'member' },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
     })
 
     const mgr = makeWebManager(fetcher as unknown as typeof fetch)
-    await mgr.syncAllTeams()
+    const snap = await mgr.syncAllTeams()
+    const detail = snap.byTeamId[teamId]!
+    expect(detail.devices).toHaveLength(1)
+    expect(detail.devices[0]!.deviceId).toBe(deviceId)
+    expect(detail.invites).toHaveLength(1)
+    expect(detail.invites[0]!.inviteId).toBe(inviteId)
+    expect(detail.projects).toHaveLength(1)
+    expect(detail.projects[0]!.myRole).toBe('lead')
+    expect(detail.projects[0]!.members).toHaveLength(2)
+    expect(detail.members.find((m) => m.accountId === memberId)?.deviceCount).toBe(1)
 
     const suspend = await mgr.removeOrSuspendMember({
       teamId,

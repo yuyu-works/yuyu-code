@@ -38,6 +38,8 @@ export type TeamErrorCode =
   | 'scope_locked'
   | 'device_limit'
   | 'validation'
+  | 'needs_server'
+  | 'needs_sign_in'
   | 'network'
   | 'service'
 
@@ -124,8 +126,10 @@ export interface TeamDeviceRecord {
 export interface TeamInviteRecord {
   inviteId: string
   teamId: string
+  inviterId?: string | null
   targetAccountId: string | null
   targetLabel: string | null
+  claimedBy?: string | null
   projectId: string | null
   projectName: string | null
   status: 'open' | 'pending' | 'claimed' | 'revoked' | 'expired'
@@ -298,8 +302,10 @@ export interface DecryptedResourceVersion {
   digestHex: string
   authorDeviceId: string
   createdAt: string
-  /** True only when pinned in the verified type-4 activation table and not withdrawn. */
+  /** True when pinned in the verified type-4 activation table (any project for team scope) and not withdrawn. */
   active: boolean
+  /** Project IDs whose verified type-4 activation table currently activates this version. */
+  activeProjectIds?: string[]
   withdrawn: TeamResourceWithdrawalInfo | null
   marked: boolean
 }

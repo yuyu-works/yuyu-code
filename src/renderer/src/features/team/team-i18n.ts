@@ -7,20 +7,29 @@
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import type enYuyu from '@shared/locales/en/yuyu.json'
+import type { TeamErrorCode } from '@shared/teams'
 import { i18n as appI18n } from '@renderer/lib/i18n'
 
 type TeamTree = (typeof enYuyu)['teamInstances']
 type TeamWorkspaceTree = (typeof enYuyu)['teamWorkspace']
 
+type StripPlural<K extends string> = K extends `${infer Base}_one` | `${infer Base}_other`
+  ? Base
+  : K
+
 export type TeamTextKey = {
   [Section in keyof TeamTree]: {
-    [Leaf in keyof TeamTree[Section]]: `teamInstances.${Section & string}.${Leaf & string}`
+    [
+      Leaf in keyof TeamTree[Section]
+    ]: `teamInstances.${Section & string}.${StripPlural<Leaf & string>}`
   }[keyof TeamTree[Section]]
 }[keyof TeamTree]
 
 export type TeamWorkspaceKey = {
   [Section in keyof TeamWorkspaceTree]: {
-    [Leaf in keyof TeamWorkspaceTree[Section]]: `teamWorkspace.${Section & string}.${Leaf & string}`
+    [
+      Leaf in keyof TeamWorkspaceTree[Section]
+    ]: `teamWorkspace.${Section & string}.${StripPlural<Leaf & string>}`
   }[keyof TeamWorkspaceTree[Section]]
 }[keyof TeamWorkspaceTree]
 
@@ -62,6 +71,54 @@ export function useTeamText(): {
     [t],
   )
   return { t: translate, i18n }
+}
+
+export function formatTeamError(
+  t: TeamWorkspaceTranslate,
+  code: TeamErrorCode | undefined,
+): string {
+  switch (code) {
+    case 'keyring_unavailable':
+      return t('teamWorkspace.errors.keyring_unavailable')
+    case 'desktop_only':
+      return t('teamWorkspace.errors.desktop_only')
+    case 'offline_only':
+      return t('teamWorkspace.errors.offline_only')
+    case 'unauthorized':
+      return t('teamWorkspace.errors.unauthorized')
+    case 'not_found':
+      return t('teamWorkspace.errors.not_found')
+    case 'chain_conflict':
+      return t('teamWorkspace.errors.chain_conflict')
+    case 'rekey_pending':
+      return t('teamWorkspace.errors.rekey_pending')
+    case 'restore_replay_mode':
+      return t('teamWorkspace.errors.restore_replay_mode')
+    case 'last_lead':
+      return t('teamWorkspace.errors.last_lead')
+    case 'invalid_code':
+      return t('teamWorkspace.errors.invalid_code')
+    case 'sas_mismatch':
+      return t('teamWorkspace.errors.sas_mismatch')
+    case 'anchor_mismatch':
+      return t('teamWorkspace.errors.anchor_mismatch')
+    case 'preview_mismatch':
+      return t('teamWorkspace.errors.preview_mismatch')
+    case 'scope_locked':
+      return t('teamWorkspace.errors.scope_locked')
+    case 'device_limit':
+      return t('teamWorkspace.errors.device_limit')
+    case 'validation':
+      return t('teamWorkspace.errors.validation')
+    case 'needs_server':
+      return t('teamWorkspace.errors.needs_server')
+    case 'needs_sign_in':
+      return t('teamWorkspace.errors.needs_sign_in')
+    case 'network':
+      return t('teamWorkspace.errors.network')
+    default:
+      return t('teamWorkspace.errors.service')
+  }
 }
 
 export function useTeamWorkspaceText(): {

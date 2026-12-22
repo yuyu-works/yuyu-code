@@ -8,16 +8,17 @@
 // remove project member, withdraw invite, revoke device) that enqueue server rekey tasks.
 
 import type {
-  InviteChainPreview,
-  LocalRepoBindingRecord,
-  LocalRepoCandidate,
-  PreparedRecoveryCode,
+  ProjectRole,
   TeamActionResult,
   TeamDetailSnapshot,
+  TeamDeviceKind,
+  TeamDeviceRecord,
   TeamInviteRecord,
   TeamMemberRecord,
   TeamPostRemovalChecklist,
+  TeamProjectMemberRecord,
   TeamProjectSummary,
+  TeamRole,
   TeamsApi,
   TeamsSnapshot,
   TeamSummary,
@@ -38,15 +39,23 @@ export interface WebTeamManagerOptions {
   changed?: (snapshot: TeamsSnapshot) => void
 }
 
+function webDeviceKindLabel(kind: unknown): TeamDeviceKind {
+  if (kind === 1) return 'computer'
+  if (kind === 2) return 'phone'
+  if (kind === 3) return 'team-recovery'
+  if (kind === 4) return 'project-recovery'
+  if (kind === 5) return 'company-recovery'
+  return 'computer'
+}
+
 function desktopOnly<T = never>(): Promise<TeamActionResult<T>> {
   return Promise.resolve({
     ok: false,
     code: 'desktop_only',
-    message: 'Complete this action on an approved computer or phone.',
   })
 }
 
-export class WebTeamManager implements Omit<TeamsApi, 'onChanged'> {
+export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> {
   private activeTeamId: string | null = null
   private details = new Map<string, TeamDetailSnapshot>()
   private listeners = new Set<(snapshot: TeamsSnapshot) => void>()
@@ -138,66 +147,109 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged'> {
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
     const ctx = this.options.resolveServer()
     if (!ctx) return { ok: false, code: 'unauthorized' }
-    const [membersRes, invitesRes, projectsRes] = await Promise.all([
+    const [membersRes, invitesRes, projectsRes, devicesRes] = await Promise.all([
       this.apiJson(ctx, 'GET', `/api/v1/teams/${teamId}/members`),
       this.apiJson(ctx, 'GET', `/api/v1/teams/${teamId}/invites`),
       this.apiJson(ctx, 'GET', `/api/v1/teams/${teamId}/projects`),
+      this.apiJson(ctx, 'GET', `/api/v1/teams/${teamId}/devices`),
     ])
 
-    const members: TeamMemberRecord[] = Array.isArray(membersRes.data.members)
-      ? (membersRes.data.members as Array<Record<string, unknown>>).map((m) => ({
-          accountId: String(m.accountId ?? ''),
-          displayName: String(m.displayName ?? m.accountId ?? ''),
-          role: (m.role === 'owner' || m.role === 'admin' ? m.role : 'member') as TeamRole,
-          status:
-            m.status === 'suspended'
-              ? 'suspended'
-              : m.status === 'pending'
-                ? 'pending-confirm'
-                : 'active',
-          deviceCount: typeof m.deviceCount === 'number' ? m.deviceCount : 0,
-          projectIds: [],
-          joinedAt: null,
-        }))
+    const memberNameById = new Map<string, string>()
+    const rawMembers = Array.isArray(membersRes.data.members)
+      ? (membersRes.data.members as Array<Record<string, unknown>>)
       : []
+    for (const m of rawMembers) {
+      const aid = String(m.accountId ?? '')
+      if (!aid) continue
+      const label =
+        typeof m.displayName === 'string' && m.displayName.trim()
+          ? m.displayName.trim()
+          : aid.slice(0, 8)
+      memberNameById.set(aid, label)
+    }
 
-    const invites: TeamInviteRecord[] = Array.isArray(invitesRes.data.invites)
-      ? (invitesRes.data.invites as Array<Record<string, unknown>>).map((inv) => ({
-          inviteId: String(inv.inviteId ?? ''),
-          teamId,
-          targetAccountId: typeof inv.targetAccountId === 'string' ? inv.targetAccountId : null,
-          targetLabel: null,
-          projectId: typeof inv.projectId === 'string' ? inv.projectId : null,
-          projectName: null,
-          status:
-            inv.status === 'pending' ||
-            inv.status === 'claimed' ||
-            inv.status === 'revoked' ||
-            inv.status === 'expired'
-              ? inv.status
-              : 'open',
-          webLink: String(inv.link ?? ''),
-          nativeLink: null,
-          fourPartCode: null,
-          expiresAt: String(inv.expiresAt ?? ''),
-          createdAt: String(inv.createdAt ?? ''),
-        }))
+    const rawDevices = Array.isArray(devicesRes.data.devices)
+      ? (devicesRes.data.devices as Array<Record<string, unknown>>)
       : []
+    const deviceCountByAccount = new Map<string, number>()
+    const devices: TeamDeviceRecord[] = rawDevices
+      .map((d): TeamDeviceRecord | null => {
+        const deviceId = typeof d.deviceId === 'string' ? d.deviceId : ''
+        if (!deviceId) return null
+        const accountId = typeof d.accountId === 'string' ? d.accountId : null
+        const revoked = d.revokedSeq !== null && d.revokedSeq !== undefined
+        const kindNum = typeof d.kind === 'number' ? d.kind : 1
+        if (!revoked && accountId && kindNum <= 2) {
+          deviceCountByAccount.set(accountId, (deviceCountByAccount.get(accountId) ?? 0) + 1)
+        }
+        return {
+          deviceId,
+          accountId,
+          ownerName: accountId ? (memberNameById.get(accountId) ?? accountId.slice(0, 8)) : null,
+          kind: webDeviceKindLabel(kindNum),
+          fingerprint: deviceId.slice(0, 8),
+          addedSeq: typeof d.addedSeq === 'number' ? d.addedSeq : 0,
+          revoked,
+          isCurrentDevice: false,
+        }
+      })
+      .filter((d): d is TeamDeviceRecord => d !== null)
 
-    const projects: TeamProjectSummary[] = Array.isArray(projectsRes.data.projects)
-      ? (projectsRes.data.projects as Array<Record<string, unknown>>).map((p) => ({
-          projectId: String(p.id ?? ''),
+    const rawProjects = Array.isArray(projectsRes.data.projects)
+      ? (projectsRes.data.projects as Array<Record<string, unknown>>)
+      : []
+    const projectMembersByProjectId = new Map<string, TeamProjectMemberRecord[]>()
+    await Promise.all(
+      rawProjects.map(async (p) => {
+        const pid = typeof p.id === 'string' ? p.id : ''
+        if (!pid) return
+        const pmRes = await this.apiJson(
+          ctx,
+          'GET',
+          `/api/v1/teams/${teamId}/projects/${pid}/members`,
+        )
+        if (!pmRes.ok || !Array.isArray(pmRes.data.members)) return
+        const list: TeamProjectMemberRecord[] = (
+          pmRes.data.members as Array<Record<string, unknown>>
+        )
+          .map((pm): TeamProjectMemberRecord | null => {
+            const aid = typeof pm.accountId === 'string' ? pm.accountId : ''
+            if (!aid) return null
+            return {
+              accountId: aid,
+              displayName: memberNameById.get(aid) ?? aid.slice(0, 8),
+              role: (pm.role === 'lead' ? 'lead' : 'member') as ProjectRole,
+            }
+          })
+          .filter((item): item is TeamProjectMemberRecord => item !== null)
+        projectMembersByProjectId.set(pid, list)
+      }),
+    )
+
+    const projects: TeamProjectSummary[] = rawProjects
+      .map((p): TeamProjectSummary | null => {
+        const pid = typeof p.id === 'string' ? p.id : ''
+        if (!pid) return null
+        const membersList = projectMembersByProjectId.get(pid) ?? []
+        const leadCount = membersList.filter((m) => m.role === 'lead').length
+        const roleRaw = p.role
+        const myRole: ProjectRole | null =
+          roleRaw === 'lead' || roleRaw === 'member'
+            ? roleRaw
+            : (membersList.find((m) => m.accountId === ctx.accountId)?.role ?? null)
+        return {
+          projectId: pid,
           teamId,
           code: String(p.code ?? ''),
           // Web holds no decryption keys: only unencrypted project code is shown.
           name: null,
           description: null,
-          myRole: null,
-          leadCount: 0,
-          memberCount: 0,
-          leaderless: false,
-          empty: false,
-          members: [],
+          myRole,
+          leadCount,
+          memberCount: membersList.length,
+          leaderless: membersList.length > 0 && leadCount === 0,
+          empty: membersList.length === 0,
+          members: membersList,
           hasProjectRecovery: false,
           projectRecoveryCustodianId: null,
           projectRecoveryCustodianName: null,
@@ -211,11 +263,73 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged'> {
           localBinding: null,
           activeResourcesCount: 0,
           lockState: { level: 'none' },
-        }))
+        }
+      })
+      .filter((item): item is TeamProjectSummary => item !== null)
+
+    const members: TeamMemberRecord[] = rawMembers.map((m) => {
+      const accountId = String(m.accountId ?? '')
+      return {
+        accountId,
+        displayName: memberNameById.get(accountId) ?? accountId.slice(0, 8),
+        role: (m.role === 'owner' || m.role === 'admin' ? m.role : 'member') as TeamRole,
+        status:
+          m.status === 'suspended'
+            ? 'suspended'
+            : m.status === 'pending'
+              ? 'pending-confirm'
+              : m.status === 'removed'
+                ? 'removed'
+                : 'active',
+        deviceCount: deviceCountByAccount.get(accountId) ?? 0,
+        projectIds: projects
+          .filter((p) => p.members.some((pm) => pm.accountId === accountId))
+          .map((p) => p.projectId),
+        joinedAt: null,
+      }
+    })
+
+    const invites: TeamInviteRecord[] = Array.isArray(invitesRes.data.invites)
+      ? (invitesRes.data.invites as Array<Record<string, unknown>>).map((inv) => {
+          const inviteId = String(inv.id ?? inv.inviteId ?? '')
+          const targetAccountId =
+            typeof inv.accountId === 'string'
+              ? inv.accountId
+              : typeof inv.targetAccountId === 'string'
+                ? inv.targetAccountId
+                : null
+          const claimedBy = typeof inv.claimedBy === 'string' ? inv.claimedBy : null
+          const derivedStatus: TeamInviteRecord['status'] = claimedBy ? 'pending' : 'open'
+          return {
+            inviteId,
+            teamId,
+            inviterId: typeof inv.inviterId === 'string' ? inv.inviterId : null,
+            targetAccountId,
+            targetLabel: targetAccountId
+              ? (memberNameById.get(targetAccountId) ?? targetAccountId.slice(0, 8))
+              : claimedBy
+                ? (memberNameById.get(claimedBy) ?? claimedBy.slice(0, 8))
+                : null,
+            claimedBy,
+            projectId: typeof inv.projectId === 'string' ? inv.projectId : null,
+            projectName: null,
+            status: derivedStatus,
+            webLink: typeof inv.link === 'string' ? inv.link : '',
+            nativeLink: null,
+            fourPartCode: null,
+            expiresAt: String(inv.expiresAt ?? ''),
+            createdAt: typeof inv.createdAt === 'string' ? inv.createdAt : '',
+          }
+        })
       : []
 
     const roleRaw = rawMeta?.role
-    const myRole: TeamRole = roleRaw === 'owner' || roleRaw === 'admin' ? roleRaw : 'member'
+    const myRole: TeamRole =
+      roleRaw === 'owner' || roleRaw === 'admin'
+        ? roleRaw
+        : (members.find((m) => m.accountId === ctx.accountId)?.role ??
+          this.details.get(teamId)?.summary.myRole ??
+          'member')
     const summary: TeamSummary = {
       teamId,
       instanceId: ctx.instanceId,
@@ -230,7 +344,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged'> {
       myRole,
       recoveryMode: rawMeta?.recovery === 'company' ? 'company' : 'members-only',
       companyRecoveryFingerprint: null,
-      memberCount: members.length,
+      memberCount: members.filter((m) => m.status !== 'removed').length,
       projectCount: projects.length,
       myDeviceId: null,
       myDeviceFingerprint: null,
@@ -250,7 +364,7 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged'> {
       summary,
       members,
       invites,
-      devices: [],
+      devices,
       enrollmentRequests: [],
       myPendingEnrollment: null,
       transferAccepts: [],
@@ -352,104 +466,36 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged'> {
 
   // ---- Escalating / key-bearing / local-disk operations strictly blocked on web ----
 
-  prepareRecoveryCode(): Promise<TeamActionResult<PreparedRecoveryCode>> {
-    return desktopOnly()
-  }
-  cancelRecoveryDraft(): Promise<void> {
-    return Promise.resolve()
-  }
-  createTeam(): Promise<TeamActionResult<{ teamId: string }>> {
-    return desktopOnly()
-  }
-  createInvite(): Promise<TeamActionResult<TeamInviteRecord>> {
-    return desktopOnly()
-  }
-  previewInviteWithChain(): Promise<TeamActionResult<InviteChainPreview>> {
-    return desktopOnly()
-  }
-  joinAndEnrollFromInvite(): Promise<
-    TeamActionResult<{ teamId: string; status: 'active' | 'pending'; requestId: string }>
-  > {
-    return desktopOnly()
-  }
-  startOwnDeviceEnrollment(): Promise<TeamActionResult<{ requestId: string; qrPayload: string }>> {
-    return desktopOnly()
-  }
-  startSasChallenge(): Promise<TeamActionResult<{ expiresAt: string }>> {
-    return desktopOnly()
-  }
-  lockAndRevealSas(): Promise<TeamActionResult<{ safetyCode: string }>> {
-    return desktopOnly()
-  }
-  approveDeviceRequest(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  confirmMethod4Join(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  changeMemberRole(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  togglePostRemovalExternalItem(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  rotateScopeKeys(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  recoverTeamWithCode(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  rotateTeamRecoveryCode(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  recoverEmptyProjectWithCode(): Promise<TeamActionResult<{ batchesSubmitted: number }>> {
-    return desktopOnly()
-  }
-  prepareTransferAccept(): Promise<TeamActionResult<{ expiresAt: string }>> {
-    return desktopOnly()
-  }
-  executeOwnerTransfer(): Promise<TeamActionResult<{ missingHistoryEpochs: number[] }>> {
-    return desktopOnly()
-  }
-  replayRestoreHistory(): Promise<TeamActionResult<{ applied: number }>> {
-    return desktopOnly()
-  }
-  createProject(): Promise<TeamActionResult<{ projectId: string }>> {
-    return desktopOnly()
-  }
-  setProjectMemberRole(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  rotateProjectRecoveryCode(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  registerProjectRepo(): Promise<TeamActionResult<{ repoId: string }>> {
-    return desktopOnly()
-  }
-  inspectLocalRepoFolder(): Promise<TeamActionResult<LocalRepoBindingRecord>> {
-    return desktopOnly()
-  }
-  scanLocalRepoCandidates(): Promise<TeamActionResult<LocalRepoCandidate[]>> {
-    return desktopOnly()
-  }
-  bindLocalRepoFolder(): Promise<TeamActionResult<LocalRepoBindingRecord>> {
-    return desktopOnly()
-  }
-  unbindLocalRepoFolder(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  publishResourceVersion(): Promise<
-    TeamActionResult<{ resourceId: string; version: number; digestHex: string }>
-  > {
-    return desktopOnly()
-  }
-  activateProjectResources(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  withdrawResourceVersion(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
-  resyncScope(): Promise<TeamActionResult<void>> {
-    return desktopOnly()
-  }
+  prepareRecoveryCode: TeamsApi['prepareRecoveryCode'] = () => desktopOnly()
+  cancelRecoveryDraft: TeamsApi['cancelRecoveryDraft'] = () => Promise.resolve()
+  createTeam: TeamsApi['createTeam'] = () => desktopOnly()
+  createInvite: TeamsApi['createInvite'] = () => desktopOnly()
+  previewInviteWithChain: TeamsApi['previewInviteWithChain'] = () => desktopOnly()
+  joinAndEnrollFromInvite: TeamsApi['joinAndEnrollFromInvite'] = () => desktopOnly()
+  startOwnDeviceEnrollment: TeamsApi['startOwnDeviceEnrollment'] = () => desktopOnly()
+  startSasChallenge: TeamsApi['startSasChallenge'] = () => desktopOnly()
+  lockAndRevealSas: TeamsApi['lockAndRevealSas'] = () => desktopOnly()
+  approveDeviceRequest: TeamsApi['approveDeviceRequest'] = () => desktopOnly()
+  confirmMethod4Join: TeamsApi['confirmMethod4Join'] = () => desktopOnly()
+  changeMemberRole: TeamsApi['changeMemberRole'] = () => desktopOnly()
+  togglePostRemovalExternalItem: TeamsApi['togglePostRemovalExternalItem'] = () => desktopOnly()
+  rotateScopeKeys: TeamsApi['rotateScopeKeys'] = () => desktopOnly()
+  recoverTeamWithCode: TeamsApi['recoverTeamWithCode'] = () => desktopOnly()
+  rotateTeamRecoveryCode: TeamsApi['rotateTeamRecoveryCode'] = () => desktopOnly()
+  recoverEmptyProjectWithCode: TeamsApi['recoverEmptyProjectWithCode'] = () => desktopOnly()
+  prepareTransferAccept: TeamsApi['prepareTransferAccept'] = () => desktopOnly()
+  executeOwnerTransfer: TeamsApi['executeOwnerTransfer'] = () => desktopOnly()
+  replayRestoreHistory: TeamsApi['replayRestoreHistory'] = () => desktopOnly()
+  createProject: TeamsApi['createProject'] = () => desktopOnly()
+  setProjectMemberRole: TeamsApi['setProjectMemberRole'] = () => desktopOnly()
+  rotateProjectRecoveryCode: TeamsApi['rotateProjectRecoveryCode'] = () => desktopOnly()
+  registerProjectRepo: TeamsApi['registerProjectRepo'] = () => desktopOnly()
+  inspectLocalRepoFolder: TeamsApi['inspectLocalRepoFolder'] = () => desktopOnly()
+  scanLocalRepoCandidates: TeamsApi['scanLocalRepoCandidates'] = () => desktopOnly()
+  bindLocalRepoFolder: TeamsApi['bindLocalRepoFolder'] = () => desktopOnly()
+  unbindLocalRepoFolder: TeamsApi['unbindLocalRepoFolder'] = () => desktopOnly()
+  publishResourceVersion: TeamsApi['publishResourceVersion'] = () => desktopOnly()
+  activateProjectResources: TeamsApi['activateProjectResources'] = () => desktopOnly()
+  withdrawResourceVersion: TeamsApi['withdrawResourceVersion'] = () => desktopOnly()
+  resyncScope: TeamsApi['resyncScope'] = () => desktopOnly()
 }

@@ -1,4 +1,4 @@
-// Typed HTTP/JSON transport client for team C2/C3a/C3b endpoints over a pinned instance fetcher.
+// Typed HTTP/JSON transport client for team endpoints over a pinned instance fetcher.
 //
 // Wire conventions per the team key protocol:
 // - Standard base64 (with `=` padding) for all binary fields in JSON bodies.
@@ -16,6 +16,22 @@ export interface TeamHttpError {
 }
 
 export type TeamHttpResult<T> = { ok: true; status: number; data: T } | TeamHttpError
+
+export interface WireSignedCommit {
+  body: string
+  signature: string
+}
+
+export interface WireEnvelopeItem {
+  deviceId: string
+  envelope: string
+}
+
+export interface WireBackfillEnvelopeItem {
+  epoch: number
+  deviceId: string
+  envelope: string
+}
 
 export interface WireCommitRecord {
   seq: number
@@ -39,11 +55,29 @@ export interface WireEnvelopeRecord {
 }
 
 export interface WireObjectRecord {
+  id?: string
   version: number
   header: string
   ciphertext: string
   signature: string
   createdAt?: string
+  wraps?: Array<{ record: string; signature: string }>
+}
+
+export interface WireProjectMetadataRecord extends WireObjectRecord {
+  code?: string
+  role?: string
+}
+
+export interface WireDeviceRecord {
+  deviceId: string
+  accountId: string | null
+  kind: number
+  signPk: string
+  kemPk: string
+  addedSeq: number
+  revokedSeq: number | null
+  revokedAt: string | null
 }
 
 export interface WireDeviceRequest {
@@ -62,8 +96,13 @@ export interface WireDeviceRequestDetail {
   requestId: string
   accountId: string
   deviceId: string
+  kind?: number
+  body?: string
+  signature?: string
   status: string
+  expiresAt?: string
   revealedNonce?: string
+  inviteId?: string
   challenges: Array<{
     approverAccountId: string
     approverDeviceId: string
@@ -98,10 +137,12 @@ export interface WireTransferAccept {
 export interface WireTeamSummary {
   id: string
   name: string
-  ownerId: string
   recovery: 'members-only' | 'company'
+  policyVersion?: number
   role: 'owner' | 'admin' | 'member'
-  memberStatus: string
+  generation?: number
+  ownerId?: string
+  memberStatus?: string
   restoreReplayMode?: boolean
 }
 
@@ -110,31 +151,34 @@ export interface WireMemberRecord {
   displayName?: string | null
   role: 'owner' | 'admin' | 'member'
   status: string
+  generation?: number
   joinedAt?: string | null
 }
 
 export interface WireInviteRecord {
-  inviteId: string
-  targetAccountId?: string | null
+  id: string
+  inviterId: string
+  accountId?: string | null
   projectId?: string | null
-  status: 'open' | 'pending' | 'claimed' | 'revoked' | 'expired'
-  link: string
+  claimedBy?: string | null
   expiresAt: string
-  createdAt: string
 }
 
 export interface WireProjectRecord {
   id: string
   code: string
+  role?: 'lead' | 'member'
 }
 
-export interface WireResourceItem {
-  resourceId: string
+export interface WireProjectMemberRecord {
+  accountId: string
+  role: 'lead' | 'member'
+}
+
+export interface WireResourceSummary {
+  id: string
+  kind: 1 | 2
   version: number
-  header: string
-  ciphertext: string
-  signature: string
-  createdAt?: string
 }
 
 const REQUEST_TIMEOUT_MS = 15_000
@@ -219,8 +263,8 @@ export class TeamHttpClient {
     id: string
     name: string
     recovery: 'members-only' | 'company'
-    commit: { body: string; signature: string }
-    envelopes: Array<{ deviceId: string; envelope: string }>
+    teamCommit: WireSignedCommit
+    teamEnvelopes: WireEnvelopeItem[]
   }): Promise<TeamHttpResult<{ id: string; teamSeq: number; teamEpoch: number; receipt: string }>> {
     return this.request('POST', '/api/v1/teams', body)
   }
@@ -229,11 +273,31 @@ export class TeamHttpClient {
     return this.request('GET', `/api/v1/teams/${teamId}/members`)
   }
 
+  listDevices(teamId: string): Promise<TeamHttpResult<{ devices: WireDeviceRecord[] }>> {
+    return this.request('GET', `/api/v1/teams/${teamId}/devices`)
+  }
+
   patchMember(
     teamId: string,
     accountId: string,
-    body: Record<string, unknown>,
-  ): Promise<TeamHttpResult<{ seq?: number; receipt?: string }>> {
+    body: {
+      force?: boolean
+      role?: 'admin' | 'member'
+      status?: 'suspended' | 'active' | 'removed'
+      teamCommit?: WireSignedCommit
+      teamEnvelopes?: WireEnvelopeItem[]
+    },
+  ): Promise<
+    TeamHttpResult<{
+      accountId?: string
+      role?: string
+      status?: string
+      generation?: number
+      teamSeq?: number
+      teamEpoch?: number
+      receipt?: string
+    }>
+  > {
     return this.request('PATCH', `/api/v1/teams/${teamId}/members/${accountId}`, body)
   }
 
@@ -243,10 +307,8 @@ export class TeamHttpClient {
 
   createInvite(
     teamId: string,
-    body: { targetAccountId?: string; projectId?: string },
-  ): Promise<
-    TeamHttpResult<{ inviteId: string; link: string; expiresAt: string; createdAt?: string }>
-  > {
+    body: { accountId?: string; projectId?: string },
+  ): Promise<TeamHttpResult<{ id: string; link: string; expiresAt: string }>> {
     return this.request('POST', `/api/v1/teams/${teamId}/invites`, body)
   }
 
@@ -258,13 +320,17 @@ export class TeamHttpClient {
     teamId: string,
     inviteId: string,
     body: {
-      teamCommit: { body: string; signature: string }
-      teamEnvelopes: Array<{ deviceId: string; envelope: string }>
-      projectCommit?: { body: string; signature: string }
-      projectEnvelopes?: Array<{ deviceId: string; envelope: string }>
+      accountId: string
+      teamCommit: WireSignedCommit
+      teamEnvelopes: WireEnvelopeItem[]
+      backfillEnvelopes?: WireBackfillEnvelopeItem[]
+      projectCommit?: WireSignedCommit
+      projectEnvelopes?: WireEnvelopeItem[]
     },
   ): Promise<
     TeamHttpResult<{
+      teamId: string
+      status: string
       teamSeq: number
       teamEpoch: number
       teamReceipt: string
@@ -278,15 +344,14 @@ export class TeamHttpClient {
 
   previewInvite(token: string): Promise<
     TeamHttpResult<{
-      teamId: string
-      teamName: string
+      instanceId: string
+      teamId?: string
+      name: string
+      recovery?: 'members-only' | 'company'
+      policyVersion?: number
       inviterId: string
-      inviterName?: string | null
-      projectId?: string | null
-      projectCode?: string | null
-      recovery?: 'members-only' | 'company' | null
-      directed?: boolean
-      expiresAt: string
+      projectCode?: string
+      requiresConfirmation?: boolean
     }>
   > {
     return this.request('POST', '/api/v1/team-invites/preview', { token })
@@ -302,6 +367,10 @@ export class TeamHttpClient {
     return this.request('POST', '/api/v1/team-invites/claim', { token })
   }
 
+  declineInvite(token: string): Promise<TeamHttpResult<{ declined: boolean }>> {
+    return this.request('POST', '/api/v1/team-invites/decline', { token })
+  }
+
   getTeamChain(teamId: string, fromSeq: number): Promise<TeamHttpResult<WireChainResponse>> {
     return this.request('GET', `/api/v1/teams/${teamId}/chain/from/${fromSeq}`)
   }
@@ -309,9 +378,9 @@ export class TeamHttpClient {
   appendTeamChain(
     teamId: string,
     body: {
-      commit: { body: string; signature: string }
-      envelopes?: Array<{ deviceId: string; envelope: string }>
-      backfillEnvelopes?: Array<{ epoch: number; deviceId: string; envelope: string }>
+      commit: WireSignedCommit
+      envelopes?: WireEnvelopeItem[]
+      backfillEnvelopes?: WireBackfillEnvelopeItem[]
       approvalId?: string
     },
   ): Promise<TeamHttpResult<{ seq: number; hash: string; epoch: number; receipt: string }>> {
@@ -372,11 +441,11 @@ export class TeamHttpClient {
     teamId: string,
     requestId: string,
     body: {
-      teamCommit: { body: string; signature: string }
-      teamEnvelopes?: Array<{ deviceId: string; envelope: string }>
-      backfillEnvelopes?: Array<{ epoch: number; deviceId: string; envelope: string }>
-      projectCommit?: { body: string; signature: string }
-      projectEnvelopes?: Array<{ deviceId: string; envelope: string }>
+      teamCommit: WireSignedCommit
+      teamEnvelopes?: WireEnvelopeItem[]
+      backfillEnvelopes?: WireBackfillEnvelopeItem[]
+      projectCommit?: WireSignedCommit
+      projectEnvelopes?: WireEnvelopeItem[]
     },
   ): Promise<
     TeamHttpResult<{
@@ -410,7 +479,7 @@ export class TeamHttpClient {
     teamId: string,
     body: {
       senderDeviceId: string
-      envelopes: Array<{ epoch: number; deviceId: string; envelope: string }>
+      envelopes: WireBackfillEnvelopeItem[]
     },
   ): Promise<TeamHttpResult<{ stored: number }>> {
     return this.request('POST', `/api/v1/teams/${teamId}/envelopes`, body)
@@ -446,9 +515,9 @@ export class TeamHttpClient {
     teamId: string,
     body: {
       accountId: string
-      teamCommit: { body: string; signature: string }
-      teamEnvelopes: Array<{ deviceId: string; envelope: string }>
-      backfillEnvelopes: Array<{ epoch: number; deviceId: string; envelope: string }>
+      teamCommit: WireSignedCommit
+      teamEnvelopes: WireEnvelopeItem[]
+      backfillEnvelopes: WireBackfillEnvelopeItem[]
     },
   ): Promise<
     TeamHttpResult<{ ownerId: string; teamSeq: number; teamEpoch: number; receipt: string }>
@@ -456,30 +525,32 @@ export class TeamHttpClient {
     return this.request('POST', `/api/v1/teams/${teamId}/transfer`, body)
   }
 
-  reportSecurityAlarm(
-    teamId: string,
-    body: { reasonCode: string; projectId?: string; seq?: number; hash?: string },
-  ): Promise<TeamHttpResult<unknown>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/security-alarms`, body)
-  }
-
   listProjects(teamId: string): Promise<TeamHttpResult<{ projects: WireProjectRecord[] }>> {
     return this.request('GET', `/api/v1/teams/${teamId}/projects`)
+  }
+
+  listProjectMembers(
+    teamId: string,
+    projectId: string,
+  ): Promise<TeamHttpResult<{ members: WireProjectMemberRecord[] }>> {
+    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/members`)
   }
 
   createProject(
     teamId: string,
     body: {
       id: string
-      genesisCommit: { body: string; signature: string }
-      metadataCommit: { body: string; signature: string }
-      metadataObject: { header: string; ciphertext: string; signature: string }
-      envelopes: Array<{ deviceId: string; envelope: string }>
+      header: string
+      ciphertext: string
+      signature: string
+      genesisCommit: WireSignedCommit
+      projectEnvelopes: WireEnvelopeItem[]
+      publishCommit: WireSignedCommit
     },
   ): Promise<
     TeamHttpResult<{
       id: string
-      code?: string
+      version: number
       projectSeq: number
       projectEpoch: number
       receipts: [string, string]
@@ -503,9 +574,10 @@ export class TeamHttpClient {
     teamId: string,
     projectId: string,
     body: {
-      commit: { body: string; signature: string }
-      envelopes?: Array<{ deviceId: string; envelope: string }>
-      backfillEnvelopes?: Array<{ epoch: number; deviceId: string; envelope: string }>
+      commit: WireSignedCommit
+      envelopes?: WireEnvelopeItem[]
+      backfillEnvelopes?: WireBackfillEnvelopeItem[]
+      approvalId?: string
     },
   ): Promise<TeamHttpResult<{ seq: number; hash: string; epoch: number; receipt: string }>> {
     return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/chain`, body)
@@ -527,10 +599,18 @@ export class TeamHttpClient {
     accountId: string,
     body: {
       role: 'lead' | 'member'
-      commit: { body: string; signature: string }
-      envelopes?: Array<{ deviceId: string; envelope: string }>
+      projectCommit: WireSignedCommit
+      projectEnvelopes?: WireEnvelopeItem[]
     },
-  ): Promise<TeamHttpResult<{ seq: number; epoch: number; receipt: string }>> {
+  ): Promise<
+    TeamHttpResult<{
+      accountId: string
+      role: string
+      projectSeq: number
+      projectEpoch: number
+      receipt: string
+    }>
+  > {
     return this.request(
       'PUT',
       `/api/v1/teams/${teamId}/projects/${projectId}/members/${accountId}`,
@@ -543,10 +623,17 @@ export class TeamHttpClient {
     projectId: string,
     accountId: string,
     body?: {
-      commit: { body: string; signature: string }
-      envelopes: Array<{ deviceId: string; envelope: string }>
+      projectCommit: WireSignedCommit
+      projectEnvelopes: WireEnvelopeItem[]
     },
-  ): Promise<TeamHttpResult<{ seq?: number; receipt?: string }>> {
+  ): Promise<
+    TeamHttpResult<{
+      accountId: string
+      projectSeq?: number
+      projectEpoch?: number
+      receipt?: string
+    }>
+  > {
     return this.request(
       'DELETE',
       `/api/v1/teams/${teamId}/projects/${projectId}/members/${accountId}`,
@@ -571,7 +658,7 @@ export class TeamHttpClient {
     projectId: string,
     body: {
       senderDeviceId: string
-      envelopes: Array<{ epoch: number; deviceId: string; envelope: string }>
+      envelopes: WireBackfillEnvelopeItem[]
     },
   ): Promise<TeamHttpResult<{ stored: number }>> {
     return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/envelopes`, body)
@@ -582,10 +669,12 @@ export class TeamHttpClient {
     projectId: string,
     body: {
       id: string
-      commit: { body: string; signature: string }
-      object: { header: string; ciphertext: string; signature: string }
+      header: string
+      ciphertext: string
+      signature: string
+      commit: WireSignedCommit
     },
-  ): Promise<TeamHttpResult<{ id: string; seq: number; receipt: string }>> {
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
     return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/repositories`, body)
   }
 
@@ -594,10 +683,12 @@ export class TeamHttpClient {
     projectId: string,
     repoId: string,
     body: {
-      commit: { body: string; signature: string }
-      object: { header: string; ciphertext: string; signature: string }
+      header: string
+      ciphertext: string
+      signature: string
+      commit: WireSignedCommit
     },
-  ): Promise<TeamHttpResult<{ seq: number; receipt: string }>> {
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
     return this.request(
       'PUT',
       `/api/v1/teams/${teamId}/projects/${projectId}/repositories/${repoId}`,
@@ -605,68 +696,118 @@ export class TeamHttpClient {
     )
   }
 
-  getTeamObjectVersion(
-    teamId: string,
-    type: number,
-    objectId: string,
-    version: number | 'latest',
-  ): Promise<TeamHttpResult<WireObjectRecord>> {
-    const suffix = version === 'latest' ? 'latest' : `versions/${version}`
-    return this.request('GET', `/api/v1/teams/${teamId}/objects/${type}/${objectId}/${suffix}`)
-  }
+  // ---- Type-specific object read routes ----
 
-  getProjectObjectVersion(
+  getProjectMetadata(
     teamId: string,
     projectId: string,
-    type: number,
-    objectId: string,
-    version: number | 'latest',
+    version?: number,
+  ): Promise<TeamHttpResult<WireProjectMetadataRecord>> {
+    const suffix = version !== undefined ? `/versions/${version}` : ''
+    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}${suffix}`)
+  }
+
+  getProjectRepo(
+    teamId: string,
+    projectId: string,
+    repoId: string,
+    version?: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
-    const suffix = version === 'latest' ? 'latest' : `versions/${version}`
+    const suffix = version !== undefined ? `/versions/${version}` : ''
     return this.request(
       'GET',
-      `/api/v1/teams/${teamId}/projects/${projectId}/objects/${type}/${objectId}/${suffix}`,
+      `/api/v1/teams/${teamId}/projects/${projectId}/repositories/${repoId}${suffix}`,
     )
   }
 
-  listTeamResources(teamId: string): Promise<TeamHttpResult<{ resources: WireResourceItem[] }>> {
+  getProjectActivations(
+    teamId: string,
+    projectId: string,
+    version?: number,
+  ): Promise<TeamHttpResult<WireObjectRecord>> {
+    const suffix = version !== undefined ? `/versions/${version}` : ''
+    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/activations${suffix}`)
+  }
+
+  getTeamWithdrawals(teamId: string, version?: number): Promise<TeamHttpResult<WireObjectRecord>> {
+    const suffix = version !== undefined ? `/versions/${version}` : ''
+    return this.request('GET', `/api/v1/teams/${teamId}/withdrawals${suffix}`)
+  }
+
+  getProjectWithdrawals(
+    teamId: string,
+    projectId: string,
+    version?: number,
+  ): Promise<TeamHttpResult<WireObjectRecord>> {
+    const suffix = version !== undefined ? `/versions/${version}` : ''
+    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/withdrawals${suffix}`)
+  }
+
+  listTeamResources(teamId: string): Promise<TeamHttpResult<{ resources: WireResourceSummary[] }>> {
     return this.request('GET', `/api/v1/teams/${teamId}/resources`)
   }
 
   listProjectResources(
     teamId: string,
     projectId: string,
-  ): Promise<TeamHttpResult<{ resources: WireResourceItem[] }>> {
+  ): Promise<TeamHttpResult<{ resources: WireResourceSummary[] }>> {
     return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/resources`)
   }
 
-  publishTeamResource(
+  getTeamResourceVersion(
     teamId: string,
     resourceId: string,
-    isNew: boolean,
-    body: { resourceId: string; header: string; ciphertext: string; signature: string },
-  ): Promise<TeamHttpResult<{ resourceId: string; version: number }>> {
-    return this.request(
-      isNew ? 'POST' : 'PUT',
-      isNew
-        ? `/api/v1/teams/${teamId}/resources`
-        : `/api/v1/teams/${teamId}/resources/${resourceId}`,
-      body,
-    )
+    version?: number,
+  ): Promise<TeamHttpResult<WireObjectRecord>> {
+    const suffix = version !== undefined ? `/versions/${version}` : ''
+    return this.request('GET', `/api/v1/teams/${teamId}/resources/${resourceId}${suffix}`)
   }
 
-  publishProjectResource(
+  getProjectResourceVersion(
     teamId: string,
     projectId: string,
     resourceId: string,
-    isNew: boolean,
-    body: { resourceId: string; header: string; ciphertext: string; signature: string },
-  ): Promise<TeamHttpResult<{ resourceId: string; version: number }>> {
+    version?: number,
+  ): Promise<TeamHttpResult<WireObjectRecord>> {
+    const suffix = version !== undefined ? `/versions/${version}` : ''
     return this.request(
-      isNew ? 'POST' : 'PUT',
-      isNew
-        ? `/api/v1/teams/${teamId}/projects/${projectId}/resources`
-        : `/api/v1/teams/${teamId}/projects/${projectId}/resources/${resourceId}`,
+      'GET',
+      `/api/v1/teams/${teamId}/projects/${projectId}/resources/${resourceId}${suffix}`,
+    )
+  }
+
+  createTeamResource(
+    teamId: string,
+    body: { id: string; kind: 1 | 2; header: string; ciphertext: string; signature: string },
+  ): Promise<TeamHttpResult<{ id: string; version: number }>> {
+    return this.request('POST', `/api/v1/teams/${teamId}/resources`, body)
+  }
+
+  updateTeamResource(
+    teamId: string,
+    resourceId: string,
+    body: { header: string; ciphertext: string; signature: string },
+  ): Promise<TeamHttpResult<{ id: string; version: number }>> {
+    return this.request('PUT', `/api/v1/teams/${teamId}/resources/${resourceId}`, body)
+  }
+
+  createProjectResource(
+    teamId: string,
+    projectId: string,
+    body: { id: string; kind: 1 | 2; header: string; ciphertext: string; signature: string },
+  ): Promise<TeamHttpResult<{ id: string; version: number }>> {
+    return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/resources`, body)
+  }
+
+  updateProjectResource(
+    teamId: string,
+    projectId: string,
+    resourceId: string,
+    body: { header: string; ciphertext: string; signature: string },
+  ): Promise<TeamHttpResult<{ id: string; version: number }>> {
+    return this.request(
+      'PUT',
+      `/api/v1/teams/${teamId}/projects/${projectId}/resources/${resourceId}`,
       body,
     )
   }
@@ -675,20 +816,24 @@ export class TeamHttpClient {
     teamId: string,
     projectId: string,
     body: {
-      commit: { body: string; signature: string }
-      object: { header: string; ciphertext: string; signature: string }
+      header: string
+      ciphertext: string
+      signature: string
+      commit: WireSignedCommit
     },
-  ): Promise<TeamHttpResult<{ seq: number; receipt: string }>> {
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
     return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}/activations`, body)
   }
 
   putTeamWithdrawals(
     teamId: string,
     body: {
-      commit: { body: string; signature: string }
-      object: { header: string; ciphertext: string; signature: string }
+      header: string
+      ciphertext: string
+      signature: string
+      commit: WireSignedCommit
     },
-  ): Promise<TeamHttpResult<{ seq: number; receipt: string }>> {
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
     return this.request('PUT', `/api/v1/teams/${teamId}/withdrawals`, body)
   }
 
@@ -696,10 +841,27 @@ export class TeamHttpClient {
     teamId: string,
     projectId: string,
     body: {
-      commit: { body: string; signature: string }
-      object: { header: string; ciphertext: string; signature: string }
+      header: string
+      ciphertext: string
+      signature: string
+      commit: WireSignedCommit
     },
-  ): Promise<TeamHttpResult<{ seq: number; receipt: string }>> {
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
     return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}/withdrawals`, body)
+  }
+
+  postTeamObjectWraps(
+    teamId: string,
+    body: { wraps: Array<{ record: string; signature: string }> },
+  ): Promise<TeamHttpResult<{ stored: number }>> {
+    return this.request('POST', `/api/v1/teams/${teamId}/objects/wraps`, body)
+  }
+
+  postProjectObjectWraps(
+    teamId: string,
+    projectId: string,
+    body: { wraps: Array<{ record: string; signature: string }> },
+  ): Promise<TeamHttpResult<{ stored: number }>> {
+    return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/objects/wraps`, body)
   }
 }
