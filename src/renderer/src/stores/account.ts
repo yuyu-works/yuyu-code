@@ -15,6 +15,8 @@ export const useAccountStore = create<AccountStore>()(() => ({ status: null, sig
 
 let lastCheckedAt = 0
 let inFlightCheck: Promise<void> | null = null
+/** yuyu: goes up with each call and each change main reports, so a late reply is known as one. */
+let revision = 0
 
 function shouldRecordCheck(status: AccountStatus): boolean {
   return status.state !== 'signed-in' || !status.refreshProblem
@@ -25,8 +27,11 @@ async function take(
   what: string,
 ): Promise<AccountStatus | null> {
   try {
+    const read = ++revision
     const status = await call()
     const prev = useAccountStore.getState()
+    // yuyu: a picture or sign-in change may already have arrived while this reply was in transit.
+    if (read !== revision) return prev.status
     const signedInAt =
       status.state === 'signed-in'
         ? prev.status?.state === 'signing-in'
@@ -49,6 +54,7 @@ async function take(
  */
 export async function initAccount(): Promise<void> {
   window.kettu.account.onChanged((status) => {
+    revision++
     const prevState = useAccountStore.getState()
     const prev = prevState.status
     const prevId = prev?.state === 'signed-in' ? prev.account.id : null
