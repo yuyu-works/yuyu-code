@@ -4,7 +4,7 @@ Mistakes made in this repository, and what to do instead. Read them before you c
 
 A review of each day's merges keeps this file current, and other changes leave it alone. A mistake gets in once two changes show it, or after one that lost data, leaked a secret or broke a release. Seen on three days, it becomes a lint rule, a test or a line in [AGENTS.md](./AGENTS.md), and leaves once that is in. It also leaves when nobody has seen it for 60 days. There are at most 30.
 
-Reviewed through `1e8b3e7be`.
+Reviewed through `f0b66ee0f`.
 
 ## Read a failed check before you run it again
 
