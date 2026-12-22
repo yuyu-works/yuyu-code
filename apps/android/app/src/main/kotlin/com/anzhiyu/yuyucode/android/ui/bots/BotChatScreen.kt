@@ -316,6 +316,8 @@ import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import java.io.File
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
+import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
+import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.ReturnKeyAction
@@ -2567,6 +2569,7 @@ fun BotChatScreen(
                         queuePaused = sessionState?.sessionView?.queuePaused == true,
                         queueExpanded = queuePresentation.expanded,
                         sendingQueuedPromptId = sessionState?.sendingQueuedPromptId,
+                        supportsQueueReorder = hostState.supportsQueueReorder,
                         ownDeviceName = hostState.deviceName,
                         sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
                         onToggleQueueExpanded = { queuePresentation = queuePresentation.toggle() },
@@ -2575,6 +2578,10 @@ fun BotChatScreen(
                         onSendQueuedNow = { sessionModel?.sendQueuedNow(it) },
                         onEditQueuedPrompt = { sessionModel?.editQueuedPrompt(it) },
                         onRemoveQueuedPrompt = { sessionModel?.removeQueuedPrompt(it) },
+                        onReorderQueuedPrompt = { plan, onSettled ->
+                            sessionModel?.moveQueuedPrompt(plan, onSettled)
+                                ?: onSettled(QueueMoveOutcome.UNCHANGED, null)
+                        },
                         onOpenAttachMenu = {
                             if (!host.isOnline) {
                                 app.showToast(YuyuStrings.t("Computer is offline"))
@@ -3642,6 +3649,7 @@ private fun BotComposerBar(
     queuePaused: Boolean,
     queueExpanded: Boolean,
     sendingQueuedPromptId: String?,
+    supportsQueueReorder: Boolean = false,
     ownDeviceName: String?,
     sessionTitleLookup: (String) -> String?,
     onToggleQueueExpanded: () -> Unit,
@@ -3650,6 +3658,9 @@ private fun BotComposerBar(
     onSendQueuedNow: (String) -> Unit,
     onEditQueuedPrompt: (QueuedPrompt) -> Unit,
     onRemoveQueuedPrompt: (QueuedPrompt) -> Unit,
+    onReorderQueuedPrompt: (QueueMovePlan, (QueueMoveOutcome, Int?) -> Unit) -> Unit = { _, onSettled ->
+        onSettled(QueueMoveOutcome.UNCHANGED, null)
+    },
     onOpenAttachMenu: () -> Unit,
     onOpenModelPicker: () -> Unit,
     returnToSend: Boolean = false,
@@ -3782,6 +3793,7 @@ private fun BotComposerBar(
                 expanded = queueExpanded,
                 imeVisible = imeVisible,
                 sendingPromptId = sendingQueuedPromptId,
+                supportsQueueReorder = supportsQueueReorder,
                 ownDeviceName = ownDeviceName,
                 sessionTitleLookup = sessionTitleLookup,
                 onToggleExpanded = onToggleQueueExpanded,
@@ -3790,6 +3802,7 @@ private fun BotComposerBar(
                 onSendNow = onSendQueuedNow,
                 onEditPrompt = onEditQueuedPrompt,
                 onRemovePrompt = onRemoveQueuedPrompt,
+                onReorderPrompt = onReorderQueuedPrompt,
             )
         }
 

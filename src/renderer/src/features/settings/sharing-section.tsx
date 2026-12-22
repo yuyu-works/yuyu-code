@@ -47,7 +47,7 @@ import { cn } from '@renderer/lib/utils'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { canChange } from '@renderer/stores/sharing'
-import { CONFIRM, ControlError, Masked, Pill, SetButton, SetInput, SettingSwitch } from './controls'
+import { ControlError, Masked, Pill, SetButton, SetInput, SettingSwitch } from './controls'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { BlockLine, EmptyCard, ItemLine, Notice, PendingCard, RowText, Thing } from './rows'
 
@@ -221,7 +221,7 @@ export function SharingAccount() {
         </SetButton>
       </span>
       <AlertDialog open={asking} onOpenChange={setAsking}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('sharing.account.removeTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('sharing.account.removeBody')}</AlertDialogDescription>
@@ -579,7 +579,7 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
         )}
       </span>
       <AlertDialog open={asking} onOpenChange={setAsking}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('sharing.published.unpublishTitle', { title: title ?? page.url })}

@@ -93,6 +93,8 @@ export type Command =
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
+  /** `port`: loopback port on 127.0.0.1 bridged to stdio for Windows local WSL 2 connections. */
+  | { kind: 'bridge'; port: number }
   /**
    * `description`: null to ask for it; `output`: null for a file in the current folder; `submit`:
    * submit it too without asking.
@@ -124,6 +126,8 @@ export type Command =
   | { kind: 'mcp-set'; patch: Partial<ExternalMcpSettings> }
   /** `mcp rotate-token`: 轮换本地 HTTP 端点的独立 Bearer Token。 */
   | { kind: 'mcp-rotate-token' }
+  /** `agents ...`: local CLI agent control subcommand family (progressive disclosure). */
+  | { kind: 'agents'; args: string[] }
   /** `sync` 子命令族：管理本 daemon 的 E2EE 配置云同步。 */
   | { kind: 'sync-status' }
   | { kind: 'sync-init' }
@@ -208,9 +212,11 @@ Commands:
   mcp on|off                   Enable or disable Kettu's built-in MCP for external local agents
   mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint
   mcp port <port|auto>         Set the local HTTP MCP port (1024-65535, or auto for random)
-  mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint${
-    CLOUD_SYNC
-      ? `
+  mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint
+  agents <subcommand>          Control local or paired agents (list, run, send, wait, show, history, sessions;
+                               run \`yuyu agents --help\` for full usage)${
+                                 CLOUD_SYNC
+                                   ? `
   sync [status]                Show E2EE cloud sync status, backend, quota and domains
   sync init                    Create a new 256-bit E2EE master key and run initial sync
   sync restore <code>          Restore an existing E2EE master key from a recovery code
@@ -225,8 +231,8 @@ Commands:
   sync auto-trust on|off       Auto-approve paired device key handoff over Noise
   sync gate on|off             Require explicit approval for synced executable assets
   sync reset --yes             Reset the encrypted remote sync vault and increment generation`
-      : ''
-  }
+                                   : ''
+                               }
 
 Options:
   --debug                      With run or restart: open the daemon's and its hosts' Node.js
@@ -390,6 +396,7 @@ type Given = Map<OptionName, { raw: string; value: string | undefined }>
 export function parseCommand(argv: readonly string[]): Command {
   // 仅 `kettu mcp connect ...` 原样透传给轻量原生桥接二进制，其余 `kettu mcp ...` 子命令交由守护进程管理。
   if (argv[0] === 'mcp' && argv[1] === 'connect') return { kind: 'mcp', args: [...argv] }
+  if (argv[0] === 'agents') return { kind: 'agents', args: argv.slice(1) }
   const { tokens } = parseArgs({
     args: [...argv],
     options: OPTIONS,
@@ -629,6 +636,14 @@ function parseWords(words: string[], yes: boolean): Command {
       return extra(0) ?? { kind: 'pair', noQr: false, yes }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
+
+    case 'bridge': {
+      const check = extra(1)
+      if (check) return check
+      const port = parsePort(rest[0] ?? '')
+      if (port === null) return { kind: 'usage', message: PORT_PROBLEM }
+      return { kind: 'bridge', port }
+    }
     // Their options are read once the command is known.
     case 'report':
       return (

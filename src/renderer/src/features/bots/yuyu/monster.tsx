@@ -1,22 +1,22 @@
 import { memo, type Ref } from 'react'
-import type { BotAvatarOutfit, BotAvatarPreset, BotAvatarSet } from '@shared/bots'
+import type { BotAvatarPreset, BotAvatarSet } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { BlobFigure } from './blob'
 import { GeoFigure } from './geo'
-import { ROOMY, SQUARE, type FigureMood, type FigureState, type View } from './paint'
+import { isCompact, type FigureMood, type FigureState } from './paint'
 import './monster.css'
 
 export type { FigureMood, FigureState } from './paint'
 
-/** Room for a party hat's tip above the tallest monsters. */
-const TALL: View = { x: -56, y: -100, s: 624 }
-
-/** The state's mark in the tile's top-left corner, for 28 and 30 px avatars, which draw no props. */
-function Mark({ state }: { state: FigureState }) {
+/**
+ * The state's mark in the tile's top-left corner, from 28 px. A geometric monster carries nothing
+ * that says what it is doing, and a plush blob does only from 32 px.
+ */
+export function Mark({ state }: { state: FigureState }) {
   if (state === 'working') {
     return (
       <span className="kbf-mark kbf-mark--run">
-        <TurnDots phase="working" still className="size-full" />
+        <TurnDots phase="working" className="size-full" />
       </span>
     )
   }
@@ -53,14 +53,13 @@ function Mark({ state }: { state: FigureState }) {
 }
 
 /**
- * A preset's figure in its set, filling the tile. Under 20 px it stays still; up to 30 px it is
- * drawn without arms, props or outfit. `mood` is a face for a moment; the hover lift, the
- * reactions and the state's loop each move a layer of their own.
+ * A preset's figure in its set. Under 20 px it stays still; up to 30 px a plush blob is drawn
+ * without its props and a geometric monster nearly fills the tile. `mood` is a face for a moment;
+ * the hover lift, the reactions and the state's loop each move a layer of their own.
  */
 export const BotFigure = memo(function BotFigure({
   preset,
   set,
-  outfit,
   state,
   mood = null,
   size,
@@ -70,7 +69,6 @@ export const BotFigure = memo(function BotFigure({
 }: {
   preset: BotAvatarPreset
   set: BotAvatarSet
-  outfit: BotAvatarOutfit
   state: FigureState
   mood?: FigureMood | null
   size: number
@@ -78,8 +76,7 @@ export const BotFigure = memo(function BotFigure({
   quiet: boolean
   ref?: Ref<HTMLSpanElement>
 }) {
-  const compact = size <= 30
-  const view = set !== 'geo' || compact ? SQUARE : outfit === 'party' ? TALL : ROOMY
+  const compact = isCompact(size)
   return (
     <span
       ref={ref}
@@ -96,14 +93,7 @@ export const BotFigure = memo(function BotFigure({
           {set === 'blob' ? (
             <BlobFigure preset={preset} state={state} mood={mood} compact={compact} />
           ) : (
-            <GeoFigure
-              preset={preset}
-              outfit={outfit}
-              state={state}
-              mood={mood}
-              view={view}
-              compact={compact}
-            />
+            <GeoFigure preset={preset} state={state} mood={mood} compact={compact} />
           )}
         </span>
       </span>

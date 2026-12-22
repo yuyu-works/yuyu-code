@@ -1,24 +1,20 @@
 // Bot Avatar Picker Sheet:
-// 12 characters in a set (geometric monsters, which can wear an outfit, or plush blobs) x 8 palettes,
+// 12 characters in a set (geometric monsters or plush blobs) x 8 palettes,
 // 1-2 letter Monogram mode, and Photo upload with zoom/pan crop controls (uploading via
 // store.uploadBotAvatar when editing an existing Bot).
 
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import {
-  BOT_AVATAR_OUTFITS,
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   BOT_AVATAR_SETS,
-  YUYU_AVATAR_NO_OUTFIT,
-  YUYU_AVATAR_OUTFIT_LABEL,
   YUYU_AVATAR_PALETTE_LABEL,
   YUYU_AVATAR_SET_LABEL,
   YUYU_AVATAR_TAB,
   botAvatarCharacterLabel,
   botAvatarDrawnOutfit,
   botAvatarDrawnSet,
-  botAvatarOutfitLabel,
   botAvatarPaletteLabel,
   botAvatarSetLabel,
   botAvatarSwatchColor,
@@ -300,42 +296,6 @@ export struct BotAvatarPickerSheet {
   }
 
   @Builder
-  private OutfitPicker() {
-    if (this.drawnSet() === 'geo') {
-      Scroll() {
-        Row({ space: 8 }) {
-          ForEach(BOT_AVATAR_OUTFITS, (item: BotAvatarOutfit) => {
-            Text(botAvatarOutfitLabel(item, this.chinese()))
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontWeight(this.drawnOutfit() === item ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.drawnOutfit() === item ? this.palette.control : this.palette.ink2)
-              .maxLines(1)
-              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-              .borderRadius(16)
-              .backgroundColor(this.drawnOutfit() === item ? this.palette.controlTint : this.palette.subtle)
-              .border({
-                width: this.drawnOutfit() === item ? 1.5 : 0.5,
-                color: this.drawnOutfit() === item ? this.palette.control : this.palette.line,
-              })
-              .accessibilityDescription(yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese()))
-              .accessibilitySelected(this.drawnOutfit() === item)
-              .onClick((): void => { this.selectedOutfit = item; });
-          }, (item: BotAvatarOutfit): string => item);
-        }
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .width('100%');
-    } else {
-      Text(yuyuText(YUYU_AVATAR_NO_OUTFIT, this.chinese()))
-        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-        .fontColor(this.palette.ink3)
-        .width('100%')
-        .accessibilityDescription(yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese()));
-    }
-  }
-
-  @Builder
   private Preview(size: number) {
     Stack() {
       BotAvatarView({
@@ -435,7 +395,7 @@ export struct BotAvatarPickerSheet {
 
   @Builder
   private CharacterGrid() {
-    // The preset identifies the cell. Keep its canvases mounted as the palette and outfit change.
+    // The preset identifies the cell. Keep its canvases mounted as the palette and set change.
     Grid() {
       ForEach(BOT_AVATAR_PRESETS, (preset: BotAvatarPreset) => {
         GridItem() {
@@ -511,8 +471,6 @@ export struct BotAvatarPickerSheet {
         .rowsGap(8)
         .height(84)
         .width('100%');
-
-        this.OutfitPicker();
       }
       .width('37%')
       .alignItems(HorizontalAlign.Center);
@@ -572,8 +530,6 @@ export struct BotAvatarPickerSheet {
                 this.SetPicker();
                 this.CharacterGrid();
                 this.PaletteStrip();
-                this.SectionLabel(yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese()));
-                this.OutfitPicker();
               }
             } else if (this.activeTab === 'monogram') {
               TextInput({

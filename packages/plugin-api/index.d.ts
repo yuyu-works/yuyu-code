@@ -3,6 +3,16 @@
 // the plugin's manifest; without it the call fails with an error that names the permission.
 // Within version 1 calls are only added, never changed or removed.
 
+import type {
+  PluginPageActionRequest,
+  PluginPageActionResult,
+  PluginPageClosedEvent,
+  PluginPageData,
+  PluginPageDataRequest,
+  PluginPagesInvalidateInput,
+  PluginPagesInvalidateResult,
+} from './v2'
+
 export type SessionState =
   'starting' | 'auth_required' | 'ready' | 'running' | 'awaiting_permission' | 'failed' | 'closed'
 
@@ -50,7 +60,7 @@ export interface FetchInit {
   method?: string
   /** Kettu sets Host, Content-Length and the other connection headers itself. */
   headers?: Record<string, string>
-  /** Text of at most 256 KB; not for GET and HEAD. */
+  /** Text of at most 256 KB (2,560 KB for `syncBackend` plugins); not for GET and HEAD. */
   body?: string
   /** Request timeout in milliseconds (1,000 to 60,000; default 20,000). */
   timeoutMs?: number
@@ -60,7 +70,7 @@ export interface FetchResponse {
   status: number
   /** Lowercase names; a header sent more than once is joined with ", ". */
   headers: Record<string, string>
-  /** At most 256 KB of UTF-8 text. */
+  /** At most 256 KB of UTF-8 text (2,560 KB for `syncBackend` plugins). */
   body: string
 }
 
@@ -204,6 +214,39 @@ export interface BotChannelReplyEvent {
     status?: 'accepted' | 'running' | 'waiting_user' | 'done' | 'failed'
     meta?: string
   }
+}
+
+/** Proactive outbound message delivered from the host to a Bot channel plugin via `botChannel.send`. */
+export interface BotChannelSendEvent {
+  /** Manifest `botChannels[].id`. */
+  channel: string
+  /** The connection to send on, on a channel that declares `connection`. */
+  connection?: string
+  botId: string
+  botName: string
+  botHandle: string
+  /** Target platform chat ID (paired owner direct chat or allowlisted/joined group chat). */
+  chatId: string
+  /** Optional topic or thread ID within an allowlisted group chat; null for chat root or direct chats. */
+  threadId: string | null
+  /** True when delivering to a paired owner direct chat; false for an allowlisted/joined group chat. */
+  isDirect: boolean
+  payload: {
+    title?: string
+    body: string
+    meta?: string
+  }
+}
+
+/** Structured delivery outcome returned by a plugin's `botChannel.send` hook listener. */
+export interface BotChannelSendResult {
+  ok: boolean
+  /** Platform-assigned message ID when `ok` is true. */
+  messageId?: string
+  /** Human-readable failure reason when `ok` is false. */
+  error?: string
+  /** Optional machine-readable error code (such as `unsupported`, `rate_limited`, or `not_found`). */
+  code?: string
 }
 
 export interface BotChannelTestResult {
@@ -926,6 +969,22 @@ export interface KettuCalls {
     result: UsageLimitsListResult
   }
   /**
+   * Needs `providers.read`: returns sanitized summaries of configured Model Providers on this host
+   * (id, name, presetId, isLocal, endpoints, enabled model ids — never API keys or custom headers).
+   */
+  'providers.list': {
+    args: []
+    result: PluginProviderSummary[]
+  }
+  /**
+   * For plugins declaring `quotaSource`: notifies the host (throttled to at most once every 5 s)
+   * that cached external quota cards should be re-read.
+   */
+  'quota.invalidate': {
+    args: []
+    result: { accepted: boolean }
+  }
+  /**
    * Needs `projects.add`: asks the user in a confirmation card to add a local folder as a Kettu
    * sidebar project. Unsafe paths (roots, system/secret/Kettu directories, traversal, symlink
    * escapes) are refused before showing a card. Already-registered active projects return
@@ -946,6 +1005,14 @@ export interface KettuCalls {
   'yuyu.api.info': {
     args: []
     result: YuyuApiInfo
+  }
+  /**
+   * Needs `yuyu.pages`: asks open windows showing one of this plugin's declared pages to read its
+   * data again, coalesced to at most twice per second per page.
+   */
+  'yuyu.pages.invalidate': {
+    args: [options: PluginPagesInvalidateInput]
+    result: PluginPagesInvalidateResult
   }
   /** Desktop trial. Requires yuyu.profiles.use. No addresses or credentials are returned. */
   'yuyu.profiles.list': { args: [options: ProfileListInput]; result: ProfileRow[] }
@@ -1562,6 +1629,19 @@ export interface KettuEvents {
    */
   'view.action': ViewActionRequest
   /**
+   * Needs `yuyu.pages`: a platform 2 page opened or refreshed in a window of this host. Return the
+   * declarative component tree to draw.
+   */
+  'yuyu.page.data': PluginPageDataRequest
+  /**
+   * Needs `yuyu.pages`: an enabled action drawn by the current revision of a platform 2 page ran.
+   */
+  'yuyu.page.action': PluginPageActionRequest
+  /**
+   * Needs `yuyu.pages`: a window closed or left a platform 2 page instance.
+   */
+  'yuyu.page.closed': PluginPageClosedEvent
+  /**
    * A hook that needs no permission: an action the manifest declares under `actions` was run from
    * Search. The first listener that returns decides what the window shows; one that returns
    * nothing means it went well. Answered like `view.action`, within the same limits.
@@ -1599,6 +1679,8 @@ export interface KettuEvents {
   'botChannel.stop': { channel: string; connection?: string }
   /** Needs `bots.bridge`: deliver an outbound Bot reply or Routine failure alert back to the platform. */
   'botChannel.reply': BotChannelReplyEvent
+  /** Needs `bots.bridge`: hook to proactively push an outbound message to a paired channel target. */
+  'botChannel.send': BotChannelSendEvent
   /**
    * Needs `bots.bridge`: hook to check a connection. With `draft`, the credentials are being
    * entered and are kept only if this answers `ok` with an `identity`.
@@ -1637,6 +1719,8 @@ export interface KettuEvents {
   'memory.update': MemoryBackendUpdateRequest
   /** `memoryBackend` hook: delete an existing memory entry by ID. */
   'memory.delete': MemoryBackendDeleteRequest
+  /** `quotaSource` hook: read external quota cards (10,000 ms hard deadline). */
+  'quota.read': QuotaSourceReadRequest
 }
 
 export interface Attachment {
@@ -1655,10 +1739,13 @@ export interface KettuHookResults {
   'session.permissionRequested': { deny: string } | void
   'view.data': ViewData | void
   'view.action': ViewActionResult | void
+  'yuyu.page.data': PluginPageData | void
+  'yuyu.page.action': PluginPageActionResult | void
   'action.run': ViewActionResult | void
   'mention.search': MentionSearchResult | void
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
+  'botChannel.send': BotChannelSendResult | void
   'botChannel.test': BotChannelTestResult | void
   'sync.getStatus': SyncBackendStatus
   'sync.listItems': SyncBackendListResult
@@ -1673,6 +1760,7 @@ export interface KettuHookResults {
   'memory.create': MemoryBackendWriteResult
   'memory.update': MemoryBackendWriteResult
   'memory.delete': MemoryBackendDeleteResult
+  'quota.read': ExternalQuotaResponse
 }
 
 /**
@@ -1740,6 +1828,7 @@ export type PluginPermission =
   | 'remote.forward'
   | 'desktop.control'
   | 'usage.read'
+  | 'providers.read'
   | 'projects.add'
   | `network:${string}`
 
@@ -1843,6 +1932,7 @@ export interface PluginManifestBotChannelCapabilities {
   replyModes?: BotChannelReplyMode[]
   scopes?: boolean
   sharedApp?: boolean
+  proactiveSend?: boolean
 }
 
 /** A Bot channel the manifest declares; needs `bots.bridge`. */
@@ -1936,6 +2026,88 @@ export interface KettuPluginExtension {
   syncBackend?: PluginManifestSyncBackend
   /** Pluggable memory backend declaration (requires `script`). */
   memoryBackend?: PluginManifestMemoryBackend
+  /** Pluggable external quota source declaration (requires `script`). */
+  quotaSource?: PluginManifestQuotaSource
+}
+
+/** Manifest declaration for `extensions["sh.kettu"].quotaSource`. */
+export interface PluginManifestQuotaSource {
+  /** Short stable identifier (`^[a-z][a-z0-9-]{0,39}$`). */
+  id: string
+  /** Localized display title shown in Usage › Plan quota and Marketplace. */
+  title: PluginLocaleTexts
+  /** Optional localized description. */
+  description?: PluginLocaleTexts
+  /** Optional minimum refresh interval in seconds (clamped by host to `[15, 3600]`). */
+  minRefreshSeconds?: number
+}
+
+/** Sanitized Model Provider summary returned by `providers.list` (never contains secrets). */
+export interface PluginProviderSummary {
+  id: string
+  name: string
+  kind: 'preset' | 'custom' | 'local' | 'plugin'
+  presetId: string | null
+  isLocal: boolean
+  endpoints: Partial<Record<'anthropic' | 'chat' | 'responses' | 'gemini', string>>
+  models: string[]
+}
+
+/** Payload delivered to a `quotaSource` plugin's `quota.read` hook. */
+export interface QuotaSourceReadRequest {
+  reason: 'open' | 'manual' | 'poll' | 'invalidate'
+  force: boolean
+  now: number
+}
+
+/** One quota window inside an external quota card. */
+export interface ExternalQuotaWindow {
+  window: string
+  label: string
+  usedPercent: number | null
+  resetsAt: number | null
+  state: 'ok' | 'warning' | 'reached'
+  observedAt: number
+  amount?: { used: number; total: number; unit: string }
+  models?: string[]
+  extraUsage?: true
+}
+
+/** One balance entry inside an external quota card. */
+export interface ExternalQuotaBalance {
+  label: string
+  amount: number
+  currency: string
+}
+
+/** One external quota card returned by `quota.read` (schema v1). */
+export interface ExternalQuotaCardInput {
+  id: string
+  title: string
+  brand?: string | null
+  tier?: string | null
+  pooled?: { count: number } | null
+  /**
+   * Optional SHA-256 hex of `kettu:quota-account:v1\0<canonicalBrand>\0<email.toLowerCase()>`
+   * computed with `kettu.call('crypto.sha256', ...)` for zero-PII N-to-1 deduplication.
+   */
+  accountIdentityHash?: string | null
+  limits: ExternalQuotaWindow[]
+  balances?: ExternalQuotaBalance[]
+  state?: 'ready' | 'stale' | 'error'
+  error?: string | null
+  observedAt: number
+  route?: {
+    providerId?: string | null
+    active?: boolean
+  } | null
+}
+
+/** Standard v1 response returned by `quota.read` hooks and HTTP `GET /v1/kettu/quotas`. */
+export interface ExternalQuotaResponse {
+  version: 1
+  nextRefreshSeconds?: number
+  cards: ExternalQuotaCardInput[]
 }
 
 /** The `extensions["com.anzhiyu.yuyucode"]` entry, for what upstream Kettu does not have. */

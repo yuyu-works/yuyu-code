@@ -8,6 +8,7 @@ import type { SheetResults } from './artifact-sheet'
 import type { ArtifactExportFormat } from './artifact-types'
 import { cleanBotLabel } from './bot-prompts'
 import type { BotDelivery } from './bot-delivery'
+import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
   botModeAllowedByCeiling,
@@ -34,6 +35,7 @@ import {
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
+  type RoutineReportPolicy,
   type TimeLimitMinutes,
 } from './routines'
 import type {
@@ -96,7 +98,14 @@ export type BotAvatarSet = (typeof BOT_AVATAR_SETS)[number]
 export const BOT_AVATAR_OUTFITS = ['none', 'glasses', 'phones', 'party', 'crown', 'bowtie'] as const
 export type BotAvatarOutfit = (typeof BOT_AVATAR_OUTFITS)[number]
 
-/** Bot avatar descriptor: built-in preset, monogram tile, or cropped local image. */
+/** Expression states supported by Bot avatar packs. */
+export const BOT_AVATAR_STATES = ['idle', 'working', 'needs', 'paused', 'done'] as const
+export type BotAvatarExpressionState = (typeof BOT_AVATAR_STATES)[number]
+
+/** Rendering mode for a character inside an installed Bot avatar pack. */
+export type BotAvatarPackMode = 'tinted' | 'fullBleed'
+
+/** Bot avatar descriptor: built-in preset, monogram tile, uploaded image, or installed pack copy. */
 export type BotAvatar =
   | {
       kind: 'preset'
@@ -116,6 +125,21 @@ export type BotAvatar =
       /** File name relative to the Bot directory, e.g. avatar.webp. */
       file: string
       crop?: { x: number; y: number; scale: number }
+    }
+  | {
+      kind: 'pack'
+      packId: string
+      avatarId: string
+      mode: BotAvatarPackMode
+      palette?: BotAvatarPalette
+      /** Idle primary image file copied inside the Bot folder (fallback for older clients & pack removal). */
+      file: string
+      /** Optional per-state image files copied inside the Bot folder. */
+      stateFiles?: Partial<Record<BotAvatarExpressionState, string>>
+      /** Optional self-contained declarative motion rig JSON copied inside the Bot folder. */
+      rigFile?: string
+      /** Optional sprite image files copied inside the Bot folder for `rigFile` layers. */
+      rigAssets?: string[]
     }
 
 /** Bot status ordered by visual priority: needs_you > running > paused > idle. */
@@ -683,6 +707,8 @@ export interface BotLimits {
   timeLimitMinutes: TimeLimitMinutes | null
   /** 无人值守来回唤醒次数上限；null 表示无限制。 */
   maxUnattendedRounds: number | null
+  /** Optional inactivity/stall timeout in minutes for running work sessions; null or omitted disables it. */
+  inactivityLimitMinutes?: number | null
 }
 
 /** Canonical Bot identifier format (`bot-` plus 6 to 24 lowercase alphanumeric chars). */
@@ -704,12 +730,22 @@ export function isBotRoutingMode(value: unknown): value is BotRoutingMode {
   return value === 'auto' || value === 'confirm'
 }
 
-/** Host-wide Bot settings stored in SettingsFile.bots. */
+/** Host-wide Bot configuration persisted in SettingsFile.bots. */
 export interface BotGlobalSettings {
-  /** Max concurrent work sessions across all Bots on this host; null means unlimited. */
+  /** Maximum concurrent Bot work sessions across this host; null means unlimited. */
   maxConcurrent: number | null
-  /** Whether regular sessions may invoke handoff_to_bot. */
+  /** Whether agents in regular sessions may call handoff_to_bot. */
   allowAgentHandoff: boolean
+  /**
+   * Whether archived `bot_work` sessions are excluded from the derived full-text search index.
+   * Omitted defaults to true.
+   */
+  excludeArchivedWorkFromSearch?: boolean
+  /**
+   * Retention window in days before archived `bot_work` history becomes eligible for cleanup
+   * (1-365). Omitted uses `DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS` (14); null disables cleanup.
+   */
+  archivedWorkRetentionDays?: number | null
   /** Bot ID designated as the default Personal Agent; null or absent means unset. */
   personalBotId?: string | null
   /** Routing mode for the Personal Agent; absent defaults to `'auto'`. */
@@ -754,13 +790,45 @@ export const BOT_ROUTING_SPECIALTY_CHARS = 40
 export const BOT_ROUTING_MAX_EXAMPLES = 5
 export const BOT_ROUTING_EXAMPLE_CHARS = 160
 export const BOT_ROUTING_PATH_CHARS = 4_096
+export const BOT_ROUTING_REASON_CHARS = 200
 export const BOT_REASSIGN_RULE_NOTE_CHARS = 200
+export const BOT_REASSIGN_PROMPT_CHARS = 12_000
 
 export const DEFAULT_BOT_ROUTING_PROFILE: Readonly<BotRoutingProfile> = {
   acceptAutoRoute: true,
   specialties: [],
   examples: [],
   defaultTarget: null,
+}
+
+/** Normalizes a one-line routing reason attached to a dispatch or handoff receipt card. */
+export function cleanBotRoutingReason(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const clean = value.replace(/\s+/g, ' ').trim().slice(0, BOT_ROUTING_REASON_CHARS)
+  return clean.length > 0 ? clean : undefined
+}
+
+/** Default `acceptAutoRoute` switch: `false` for private Bots, `true` otherwise. */
+export function defaultBotAcceptAutoRoute(
+  bot: { collab?: Partial<BotCollab> | null } | null | undefined,
+): boolean {
+  return !isBotPrivate(bot ?? {})
+}
+
+/**
+ * Effective `acceptAutoRoute` switch shared by the Personal Agent routing catalog and clients:
+ * honors an explicit `bot.routing.acceptAutoRoute`, otherwise defaults to `false` for private Bots
+ * and `true` for non-private Bots.
+ */
+export function effectiveBotAcceptAutoRoute(
+  bot:
+    | { collab?: Partial<BotCollab> | null; routing?: Partial<BotRoutingProfile> | null }
+    | null
+    | undefined,
+): boolean {
+  if (!bot) return false
+  if (typeof bot.routing?.acceptAutoRoute === 'boolean') return bot.routing.acceptAutoRoute
+  return defaultBotAcceptAutoRoute(bot)
 }
 
 export function isBotRoutingTarget(value: unknown): value is BotRoutingTarget {
@@ -795,11 +863,15 @@ function normalizeRoutingStrings(raw: unknown, maxItems: number, maxChars: numbe
 }
 
 /** Normalizes persisted or partial Bot routing metadata, falling back safely on bad fields. */
-export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
+export function normalizeBotRoutingProfile(
+  raw: unknown,
+  options?: { private?: boolean },
+): BotRoutingProfile {
   const o =
     typeof raw === 'object' && raw !== null && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {}
+  const defaultAccept = options?.private === true ? false : true
   const defaultTarget = isBotRoutingTarget(o.defaultTarget)
     ? {
         hostId: o.defaultTarget.hostId === null ? null : o.defaultTarget.hostId.trim(),
@@ -807,7 +879,7 @@ export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
       }
     : null
   return {
-    acceptAutoRoute: o.acceptAutoRoute !== false,
+    acceptAutoRoute: typeof o.acceptAutoRoute === 'boolean' ? o.acceptAutoRoute : defaultAccept,
     specialties: normalizeRoutingStrings(
       o.specialties,
       BOT_ROUTING_MAX_SPECIALTIES,
@@ -823,9 +895,13 @@ export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
 }
 
 /** Whether a routing profile matches every default value and can be omitted on disk. */
-export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean {
+export function isDefaultBotRoutingProfile(
+  profile: BotRoutingProfile,
+  options?: { private?: boolean },
+): boolean {
+  const defaultAccept = options?.private === true ? false : true
   return (
-    profile.acceptAutoRoute &&
+    profile.acceptAutoRoute === defaultAccept &&
     profile.specialties.length === 0 &&
     profile.examples.length === 0 &&
     profile.defaultTarget === null
@@ -835,11 +911,13 @@ export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean 
 /** Strips machine-local hostId/projectPath before syncing a Bot persona across devices. */
 export function portableBotRoutingProfile(
   routing: BotRoutingProfile | undefined,
+  options?: { private?: boolean },
 ): PortableBotRoutingProfile | undefined {
   if (!routing) return undefined
-  const normalized = normalizeBotRoutingProfile(routing)
+  const defaultAccept = options?.private === true ? false : true
+  const normalized = normalizeBotRoutingProfile(routing, options)
   if (
-    normalized.acceptAutoRoute &&
+    normalized.acceptAutoRoute === defaultAccept &&
     normalized.specialties.length === 0 &&
     normalized.examples.length === 0
   ) {
@@ -901,11 +979,28 @@ export function normalizeBotReassignRef(raw: unknown): BotReassignRef | undefine
   }
 }
 
+export function isBotReassignRef(value: unknown): value is BotReassignRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.kind === 'bot' || o.kind === 'self') &&
+    isBotId(o.botId) &&
+    typeof o.at === 'number' &&
+    Number.isFinite(o.at) &&
+    o.at >= 0 &&
+    (o.botName === undefined || typeof o.botName === 'string') &&
+    (o.requestId === undefined || typeof o.requestId === 'string') &&
+    (o.handoffId === undefined || typeof o.handoffId === 'string')
+  )
+}
+
 /** Parameters for `bots.reassign`. Provide exactly one of `requestId` or `handoffId`. */
 export interface BotReassignParams {
   requestId?: string
   handoffId?: string
   target: BotReassignTarget
+  /** Optional user-completed prompt when reassigning an ended handoff whose original text was lost on restart. */
+  prompt?: string
   /** When true, records a routing preference memory on the originating Bot. */
   rememberRule?: boolean
   /** Optional short summary of the routing rule to store when `rememberRule` is true. */
@@ -918,6 +1013,8 @@ export interface BotReassignResult {
   previousHandoffId?: string
   request?: BotRequest
   handoff?: BotHandoffView
+  /** True when reassigning an ended handoff after restart without the original prompt or a user-supplied replacement. */
+  originalPromptUnavailable?: true
   /** Memory entry ID saved when `rememberRule` succeeded, or null when skipped/unavailable. */
   rememberedMemoryId: string | null
 }
@@ -1324,12 +1421,28 @@ export interface BotHandoffView {
   toBotId: string
   /** The chat or session it was handed from, where its result goes back. */
   fromSessionId: string
+  /** Thread entry ID of the originating `BotHandoffEntry` in `fromSessionId`, when known. */
+  entryId?: string
   title: string
   /** Every Bot the work passed through, the one it was handed to last. */
   chain: string[]
   status: BotHandoffStatus
   /** Deliverables produced while fulfilling this handoff. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this Bot was selected. */
+  routingReason?: string
+  /** Target computer ID where the handed-off work runs (null = Home Host). */
+  targetHostId?: string | null
+  /** Display name of the target computer. */
+  targetHostName?: string
+  /** Target project path when known; empty when running in the Bot workspace. */
+  projectPath?: string
+  /** Target project or workspace display name. */
+  projectName?: string
+  /** True when the handed-off work runs in the Bot's own workspace rather than a project. */
+  workspace?: true
+  /** True when the host restarted after this handoff ended and no longer retains the raw original prompt. */
+  originalPromptUnavailable?: true
   createdAt: number
   endedAt: number | null
   /** Set when this handoff was replaced by reassigning the job elsewhere. */
@@ -1373,8 +1486,46 @@ export const BOT_MAX_DAILY_MIN = 1
 export const BOT_MAX_DAILY_MAX = 500
 export const BOT_MAX_ROUNDS_MIN = 1
 export const BOT_MAX_ROUNDS_MAX = 50
+export const BOT_INACTIVITY_LIMIT_MIN = 1
+export const BOT_INACTIVITY_LIMIT_MAX = 240
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
+/** Default retention window (days) before archived `bot_work` history may be pruned. */
+export const DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS = 14
+export const BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS = 1
+export const BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS = 365
+
+/** Whether `value` is a valid archived `bot_work` retention setting (null or 1-365 days). */
+export function isArchivedBotWorkRetentionDays(value: unknown): value is number | null {
+  return (
+    value === null ||
+    (typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS &&
+      value <= BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS)
+  )
+}
+
+/** Resolves the effective retention window in days (null disables retention pruning). */
+export function resolveArchivedBotWorkRetentionDays(
+  bots?: Pick<BotGlobalSettings, 'archivedWorkRetentionDays'> | null,
+): number | null {
+  if (bots?.archivedWorkRetentionDays === null) return null
+  if (
+    typeof bots?.archivedWorkRetentionDays === 'number' &&
+    isArchivedBotWorkRetentionDays(bots.archivedWorkRetentionDays)
+  ) {
+    return bots.archivedWorkRetentionDays
+  }
+  return DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS
+}
+
+/** Whether archived `bot_work` sessions are excluded from full-text search indexing (default true). */
+export function shouldExcludeArchivedBotWorkFromSearch(
+  bots?: Pick<BotGlobalSettings, 'excludeArchivedWorkFromSearch'> | null,
+): boolean {
+  return bots?.excludeArchivedWorkFromSearch !== false
+}
 export const BOT_IDLE_DAYS = 30
 export const BOT_IDLE_MS = BOT_IDLE_DAYS * 24 * 60 * 60 * 1000
 export const BOT_AVATAR_MAX_BYTES = 64 * 1024
@@ -1601,21 +1752,58 @@ export function botChats(
 
 /** The chat whose session is `sessionId`, archived ones included. */
 export function botChatOfSession(
-  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
   sessionId: string | null | undefined,
 ): BotChat | null {
   if (!sessionId) return null
+  const stored = bot.chats?.find((chat) => chat.sessionId === sessionId)
+  if (stored) return { ...stored }
   return botChats(bot).find((chat) => chat.sessionId === sessionId) ?? null
+}
+
+/**
+ * The originating chat of a request for historical source labels and search (archived chats
+ * included). Only falls back to `botRequestChatSession` when the originating chat record is absent.
+ */
+export function botRequestSourceChat(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
+  request: Pick<BotRequest, 'source'>,
+): BotChat | null {
+  if (request.source.kind === 'handoff') return null
+  if (request.source.kind === 'main' && request.source.sessionId) {
+    const origin = botChatOfSession(bot, request.source.sessionId)
+    if (origin) return origin
+  }
+  const fallbackSessionId = botRequestChatSession(bot, request)
+  return botChatOfSession(bot, fallbackSessionId)
+}
+
+/** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */
+export function resolveShownBotChatSession(
+  bot: Pick<Bot, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
+  chatShown: Readonly<Record<string, string>> | undefined,
+): string | null {
+  if (!bot) return null
+  const openChats = botChats(bot).filter((item) => !item.archived)
+  const shownId = chatShown?.[bot.id]
+  if (shownId) {
+    const matched = openChats.find((item) => item.id === shownId)
+    if (matched) return matched.sessionId
+  }
+  return (openChats[0] ? openChats[0].sessionId : bot.mainSessionId) ?? null
 }
 
 /**
  * The chat session a request reports back to, asks in and delivers to: the open chat that handed
  * it out, or else the main chat (work from elsewhere, and work of a chat since archived).
+ * Cross-session handoff work answers the calling session through its handoff rather than any chat
+ * of the target Bot, so it returns `null`.
  */
 export function botRequestChatSession(
   bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
   request: Pick<BotRequest, 'source'>,
 ): string | null {
+  if (request.source.kind === 'handoff') return null
   const from = request.source.kind === 'main' ? request.source.sessionId : undefined
   const chat = botChatOfSession(bot, from)
   return chat && !chat.archived ? chat.sessionId : bot.mainSessionId
@@ -2273,12 +2461,60 @@ export interface BotRequestSource {
   /** Linked Routine and run IDs when triggered from a scheduled Routine. */
   routineId?: string
   runId?: string
+  /** Completion report policy snapshot for a Routine run (`'always'` when omitted). */
+  reportPolicy?: RoutineReportPolicy
   /** What someone outside asked, or a webhook's instruction, for the notice in the main chat. */
   asked?: string
   /** Optional external link (e.g. issue, PR, or chat thread URL). */
   externalUrl?: string | null
   /** Timestamp when the final summary was posted back to the external channel. */
   repliedAt?: number | null
+}
+
+/** Maximum number of authorized root paths enforced on a single remote Bot dispatch. */
+export const BOT_MAX_AUTHORIZED_ROOTS = 32
+
+/** Maximum number of excluded prior remote session IDs retained on a single Bot request. */
+export const BOT_MAX_IGNORED_REMOTE_SESSIONS = 64
+
+const BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS = 256
+
+/**
+ * Normalizes excluded prior remote session IDs from storage or runtime input: trims entries,
+ * drops non-strings, blanks, and oversized values, deduplicates keeping the latest occurrence
+ * order, and caps at `BOT_MAX_IGNORED_REMOTE_SESSIONS` (retaining the newest entries). Returns
+ * `undefined` when empty so requests with no ignored sessions omit the field.
+ */
+export function normalizeIgnoredRemoteSessionIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (let i = raw.length - 1; i >= 0; i -= 1) {
+    const item = raw[i]
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS || seen.has(trimmed)) {
+      continue
+    }
+    seen.add(trimmed)
+    kept.push(trimmed)
+    if (kept.length >= BOT_MAX_IGNORED_REMOTE_SESSIONS) break
+  }
+  if (kept.length === 0) return undefined
+  kept.reverse()
+  return kept
+}
+
+/** Appends a replaced remote session ID to a request's excluded list, deduplicated and bounded. */
+export function appendIgnoredRemoteSessionId(
+  existing: readonly string[] | undefined,
+  sessionId: string,
+): string[] | undefined {
+  const clean = sessionId.trim()
+  if (!clean || clean.length > BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS) {
+    return normalizeIgnoredRemoteSessionIds(existing)
+  }
+  return normalizeIgnoredRemoteSessionIds([...(existing ?? []), clean])
 }
 
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
@@ -2298,6 +2534,11 @@ export interface BotRequest extends ErrorTemplate {
   extraFolder?: boolean
   /** Access level of the extra folder when `extraFolder` is true. */
   folderAccess?: BotFolderAccess
+  /**
+   * Authorized remote grant roots whose realpath must contain `projectPath` on the target host
+   * when dispatching to a remote subdirectory of a granted project or folder.
+   */
+  authorizedRoots?: string[]
   /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
@@ -2332,9 +2573,18 @@ export interface BotRequest extends ErrorTemplate {
   worktree: boolean
   /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
   repositories?: string[]
+  /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */
+  baseBranch?: string
+  /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
+  worktreeBase?: string | null
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
+  /**
+   * Previously bound remote session IDs replaced by an explicit retry/restart so startup and
+   * waiting-host reconciliation never re-adopt an abandoned remote attempt after a restart.
+   */
+  ignoredRemoteSessionIds?: string[]
   status: BotRequestStatus
   /** Latest outcome summary or completion snippet. */
   summary: string | null
@@ -2392,6 +2642,8 @@ export interface BotRequest extends ErrorTemplate {
   escalatedSessionId?: string | null
   /** Structured deliverables (artifacts, delivery files, or code changes) produced by this work. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason shown on the Personal Agent receipt card. */
+  routingReason?: string
   /** How its code change is delivered, once its work session checked it and reported. */
   delivery?: BotDelivery
   /** Set when this work request was replaced by reassigning it elsewhere. */
@@ -2612,7 +2864,7 @@ export interface BotHostTarget {
   platform: Platform
   online: boolean
   self: boolean
-  projects: { path: string; name: string }[]
+  projects: HostTargetProject[]
   /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
   extraFolders?: BotAuthorizedFolder[]
   agents: { id: AgentId; name: string; ready: boolean; mcp: boolean }[]
@@ -2927,8 +3179,15 @@ export type BotRemoteCall =
       worktree?: boolean
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]
+      /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */
+      baseBranch?: string
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
+      /**
+       * Authorized remote grant roots that must contain the resolved `projectPath` on the target
+       * host (enforced via realpath containment for remote project/folder subdirectories).
+       */
+      authorizedRoots?: string[]
       bot: BotSessionRef
       /** Origin attribution for the work session's opening prompt (Bot avatar and source chat). */
       from?: FromSession
@@ -2973,6 +3232,13 @@ export type BotRemoteCall =
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
+  | {
+      kind: 'find_request_session'
+      hostId: string
+      botId: string
+      requestId: string
+      excludeSessionIds?: string[]
+    }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
@@ -3015,7 +3281,7 @@ export interface BotAccountContextData {
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+  | { ok: false; code: 'offline' | 'timeout' | 'not_found' | 'failed'; message: string }
 
 /**
  * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。
@@ -3103,6 +3369,16 @@ export type BotRemoteEvent =
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
+      /** Owning Bot id when this summary belongs to a Bot work session. */
+      botId?: string
+      /** Owning Bot request id when this summary belongs to a Bot work session. */
+      botRequestId?: string
+      /** Session creation timestamp (ms) reported by the remote host. */
+      createdAt?: number
+      /** Whether the remote work session runs in an active git worktree. */
+      worktree?: boolean
+      /** Base branch/ref of the remote worktree, when applicable. */
+      baseBranch?: string | null
     }
   | { kind: 'session_removed'; hostId: string; sessionId: string }
 
@@ -3115,7 +3391,19 @@ export interface BotWorkSessionState {
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   workPending: boolean
   archivedAt?: number | null
+  pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+}
+
+/** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */
+export interface BotRemoteRequestSessionMatch {
+  sessionId: string
+  branch: string | null
+  worktree?: boolean
+  baseBranch?: string | null
+  createdAt: number
+  state: BotWorkSessionState
+  deliveryAt?: number | null
 }
 
 /** A file of a Bot's folder or memory carried to its new home computer. */
@@ -3304,6 +3592,45 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
         c.scale > 4
       ) {
         return false
+      }
+    }
+    return true
+  }
+  if (o.kind === 'pack') {
+    if (
+      typeof o.packId !== 'string' ||
+      !/^[a-z0-9][a-z0-9-]{0,47}$/i.test(o.packId) ||
+      typeof o.avatarId !== 'string' ||
+      !/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(o.avatarId) ||
+      (o.mode !== 'tinted' && o.mode !== 'fullBleed') ||
+      typeof o.file !== 'string' ||
+      !/^[a-z0-9._-]+$/i.test(o.file)
+    ) {
+      return false
+    }
+    if (o.palette !== undefined && !isBotAvatarPalette(o.palette)) return false
+    if (o.stateFiles !== undefined) {
+      if (
+        typeof o.stateFiles !== 'object' ||
+        o.stateFiles === null ||
+        Array.isArray(o.stateFiles)
+      ) {
+        return false
+      }
+      for (const [key, val] of Object.entries(o.stateFiles as Record<string, unknown>)) {
+        if (!(BOT_AVATAR_STATES as readonly string[]).includes(key)) return false
+        if (typeof val !== 'string' || !/^[a-z0-9._-]+$/i.test(val)) return false
+      }
+    }
+    if (o.rigFile !== undefined) {
+      if (typeof o.rigFile !== 'string' || !/^[a-z0-9._-]+\.json$/i.test(o.rigFile)) return false
+    }
+    if (o.rigAssets !== undefined) {
+      if (!Array.isArray(o.rigAssets) || o.rigAssets.length > 16) return false
+      for (const item of o.rigAssets) {
+        if (typeof item !== 'string' || !/^[a-z0-9._-]+\.(?:png|webp|svg)$/i.test(item)) {
+          return false
+        }
       }
     }
     return true
@@ -4369,16 +4696,18 @@ export type AuthorizedBotTargetResult =
   | {
       ok: true
       host: BotHostTarget
-      project: { path: string; name: string }
+      project: HostTargetProject
       source: 'project' | 'extra_folder'
       folderAccess?: BotFolderAccess
+      /** Authorized enclosing project root when `source === 'extra_folder'` inherits from a project grant. */
+      inheritedProjectPath?: string
     }
   | {
       ok: false
       code: AuthorizedBotTargetDenyCode
       reason: string
       host?: BotHostTarget
-      matchedRegisteredProject?: { path: string; name: string }
+      matchedRegisteredProject?: HostTargetProject
     }
 
 /** Minimal Bot target authorization fields accepted by target filtering and resolution helpers. */
@@ -4615,6 +4944,9 @@ export function resolveAuthorizedTarget(
     }
   }
 
+  const hasParentTraversalSegment = (rawPath: string): boolean =>
+    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)
+
   const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
     const exact = rule.extraFolders.find(
       (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
@@ -4635,6 +4967,14 @@ export function resolveAuthorizedTarget(
       }
     }
     if (!folder) return null
+    if (hasParentTraversalSegment(cleanPath)) {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: `Folder path "${cleanPath}" must not contain ".." traversal segments.`,
+        host: hostInfo,
+      }
+    }
     const targetPath = exact ? folder.path : cleanPath
     const rootSafety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
     if (!rootSafety.ok) {
@@ -4670,12 +5010,110 @@ export function resolveAuthorizedTarget(
     }
   }
 
+  const findDeepestStrictEnclosing = <T extends { path: string; name?: string }>(
+    items: readonly T[],
+  ): T | null => {
+    let best: T | null = null
+    let bestLen = -1
+    for (const item of items) {
+      if (!isBotPathEqualOrInside(cleanPath, item.path, hostInfo.platform)) continue
+      const itemKey = normalizeBotProjectPath(item.path, hostInfo.platform)
+      if (!itemKey || itemKey === wantKey) continue
+      if (itemKey.length > bestLen) {
+        best = item
+        bestLen = itemKey.length
+      }
+    }
+    return best
+  }
+
+  const enclosingProject:
+    | { kind: 'authorized'; project: { path: string; name?: string } }
+    | { kind: 'unauthorized'; project: { path: string; name: string } }
+    | { kind: 'none' } = (() => {
+    if (matched) return { kind: 'none' }
+    if (rule.allProjects) {
+      const enclosing = findDeepestStrictEnclosing(hostInfo.projects)
+      return enclosing ? { kind: 'authorized', project: enclosing } : { kind: 'none' }
+    }
+    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+      const enclosing = findDeepestStrictEnclosing(hostInfo.projects)
+      if (!enclosing) return { kind: 'none' }
+      const enclosingKey = normalizeBotProjectPath(enclosing.path, hostInfo.platform)
+      const isAllowed = rule.projects.some(
+        (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === enclosingKey,
+      )
+      return isAllowed
+        ? { kind: 'authorized', project: enclosing }
+        : { kind: 'unauthorized', project: enclosing }
+    }
+    const enclosing = findDeepestStrictEnclosing(rule.projects)
+    return enclosing ? { kind: 'authorized', project: enclosing } : { kind: 'none' }
+  })()
+
+  const attachInheritedProject = (result: AuthorizedBotTargetResult): AuthorizedBotTargetResult => {
+    if (
+      result.ok &&
+      result.source === 'extra_folder' &&
+      enclosingProject.kind === 'authorized' &&
+      !hasParentTraversalSegment(cleanPath)
+    ) {
+      return { ...result, inheritedProjectPath: enclosingProject.project.path }
+    }
+    return result
+  }
+
+  const matchInheritedProjectSubdir = (parentProject: {
+    path: string
+    name?: string
+  }): AuthorizedBotTargetResult => {
+    if (hasParentTraversalSegment(cleanPath)) {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: `Project subdirectory "${cleanPath}" must not contain ".." traversal segments.`,
+        host: hostInfo,
+      }
+    }
+    const rootSafety = checkBotExtraFolderSafety(parentProject.path, hostInfo.platform)
+    if (!rootSafety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: rootSafety.reason,
+        host: hostInfo,
+      }
+    }
+    const targetSafety = checkBotExtraFolderSafety(cleanPath, hostInfo.platform)
+    if (!targetSafety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: targetSafety.reason,
+        host: hostInfo,
+      }
+    }
+    return {
+      ok: true,
+      host: hostInfo,
+      project: {
+        path: cleanPath,
+        name: botProjectBasename(cleanPath, hostInfo.platform),
+      },
+      source: 'extra_folder',
+      inheritedProjectPath: parentProject.path,
+    }
+  }
+
   if (rule.allProjects) {
     if (matched) {
       return { ok: true, host: hostInfo, project: matched, source: 'project' }
     }
     const extraVerdict = matchExtraFolder()
-    if (extraVerdict) return extraVerdict
+    if (extraVerdict) return attachInheritedProject(extraVerdict)
+    if (enclosingProject.kind === 'authorized') {
+      return matchInheritedProjectSubdir(enclosingProject.project)
+    }
     if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
       return {
         ok: false,
@@ -4698,7 +5136,19 @@ export function resolveAuthorizedTarget(
   )
   if (!allowedProj) {
     const extraVerdict = matchExtraFolder()
-    if (extraVerdict) return extraVerdict
+    if (extraVerdict) return attachInheritedProject(extraVerdict)
+    if (enclosingProject.kind === 'authorized') {
+      return matchInheritedProjectSubdir(enclosingProject.project)
+    }
+    if (enclosingProject.kind === 'unauthorized') {
+      return {
+        ok: false,
+        code: 'project_unauthorized',
+        reason: `Project "${enclosingProject.project.path}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
+        host: hostInfo,
+        matchedRegisteredProject: enclosingProject.project,
+      }
+    }
     if ((targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) && !matched) {
       return {
         ok: false,
@@ -4795,11 +5245,18 @@ export function isBotLimits(value: unknown): value is BotLimits {
   const o = value as Record<string, unknown>
   const validIntOrNull = (v: unknown, min: number, max: number): boolean =>
     v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
+  const validOptionalIntOrNull = (v: unknown, min: number, max: number): boolean =>
+    v === undefined || validIntOrNull(v, min, max)
   return (
     validIntOrNull(o.maxConcurrent, BOT_MAX_CONCURRENT_MIN, BOT_MAX_CONCURRENT_MAX) &&
     validIntOrNull(o.maxDaily, BOT_MAX_DAILY_MIN, BOT_MAX_DAILY_MAX) &&
     (o.timeLimitMinutes === null || isTimeLimit(o.timeLimitMinutes)) &&
-    validIntOrNull(o.maxUnattendedRounds, BOT_MAX_ROUNDS_MIN, BOT_MAX_ROUNDS_MAX)
+    validIntOrNull(o.maxUnattendedRounds, BOT_MAX_ROUNDS_MIN, BOT_MAX_ROUNDS_MAX) &&
+    validOptionalIntOrNull(
+      o.inactivityLimitMinutes,
+      BOT_INACTIVITY_LIMIT_MIN,
+      BOT_INACTIVITY_LIMIT_MAX,
+    )
   )
 }
 
@@ -4816,6 +5273,10 @@ export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings 
         o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
         o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
     typeof o.allowAgentHandoff === 'boolean' &&
+    (o.excludeArchivedWorkFromSearch === undefined ||
+      typeof o.excludeArchivedWorkFromSearch === 'boolean') &&
+    (o.archivedWorkRetentionDays === undefined ||
+      isArchivedBotWorkRetentionDays(o.archivedWorkRetentionDays)) &&
     validPersonalBotId &&
     validRoutingMode
   )
@@ -4962,6 +5423,12 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
     }
     return fallback
   }
+  const inactivityLimitMinutes = clamp(
+    partial?.inactivityLimitMinutes,
+    BOT_INACTIVITY_LIMIT_MIN,
+    BOT_INACTIVITY_LIMIT_MAX,
+    null,
+  )
   return {
     maxConcurrent: clamp(
       partial?.maxConcurrent,
@@ -4987,6 +5454,7 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
       BOT_MAX_ROUNDS_MAX,
       DEFAULT_BOT_LIMITS.maxUnattendedRounds,
     ),
+    ...(inactivityLimitMinutes !== null ? { inactivityLimitMinutes } : {}),
   }
 }
 

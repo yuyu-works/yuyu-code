@@ -75,6 +75,7 @@
     "records_other": "{{count}} records from {{source}}",
     "showFull": "Show in full",
     "folded": "… {{size}} folded",
+    "showFullFailed": "Couldn't load full text: {{error}}",
     "copy": "Copy JSON",
     "copied": "Copied",
     "reading": "Reading…",

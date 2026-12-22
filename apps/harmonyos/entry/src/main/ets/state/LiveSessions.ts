@@ -14,7 +14,7 @@ import type {
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
   DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
-  GitPanelChanges, GitPanelStatus, HarnessUninstallPlan, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
+  GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
@@ -114,7 +114,7 @@ import {
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
 import {
-  parseAutoCompactSettings, parseClaudeSettings, parseHarnessUninstallPlan, parseHostEnvironment,
+  parseAutoCompactSettings, parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
 } from './HostAgentsProtocol';
 import {
@@ -649,7 +649,6 @@ export interface LiveSessionUpdate {
   richAgentChanged?: RichAgentStatus;
   agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
-  harnessUninstallPlan?: HarnessUninstallPlan;
   lightAgents?: LightAgentChoice[];
   claudeSettings?: ClaudeSettings;
   autoCompactSettings?: AutoCompactSettings;
@@ -695,6 +694,9 @@ interface PendingRequest {
   request: LiveSessionRequest;
   listEvents: WireObject[];
   removed: boolean;
+  /** The last summary its session sent since the request, which the content in the answer can predate. */
+  summary?: WireObject;
+  listSyncEpoch: number;
 }
 
 interface WireThread {
@@ -2345,6 +2347,8 @@ export class LiveSessions {
   private agentNames: Map<string, string> = new Map();
   private latestListId: number = 0;
   private sessionListRev: number | undefined;
+  private sessionsNeedsBaselineSync: boolean = true;
+  private sessionsSyncEpoch: number = 0;
   private deviceId: string = '';
   private optimistic: Map<string, OptimisticSend> = new Map();
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
@@ -2358,6 +2362,23 @@ export class LiveSessions {
     return this.sessionListRev;
   }
 
+  get needsSessionsSync(): boolean {
+    return this.sessionsNeedsBaselineSync;
+  }
+
+  markSessionsNeedSync(resetRevision: boolean = false): void {
+    this.sessionsSyncEpoch++;
+    this.sessionsNeedsBaselineSync = true;
+    if (resetRevision) this.sessionListRev = undefined;
+  }
+
+  private advanceSessionListRev(evRev: number | undefined): void {
+    if (this.sessionsNeedsBaselineSync || evRev === undefined || !Number.isSafeInteger(evRev) || evRev < 0) return;
+    if (this.sessionListRev === undefined || evRev > this.sessionListRev) {
+      this.sessionListRev = evRev;
+    }
+  }
+
   request(method: string, params: Object | null = {}): LiveSessionRequest {
     const request: LiveSessionRequest = {
       type: 'request',
@@ -2365,7 +2386,7 @@ export class LiveSessions {
       method,
       params: params === null ? null : params as WireObject,
     };
-    this.pending.set(request.id, { request, listEvents: [], removed: false });
+    this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
     return request;
   }
 
@@ -3196,12 +3217,6 @@ export class LiveSessions {
     return this.request('fs.read', { path });
   }
 
-  fsWrite(path: string, text: string, expectedVersion?: string): LiveSessionRequest {
-    const params: WireObject = { path, text };
-    if (expectedVersion !== undefined) params.expectedVersion = expectedVersion;
-    return this.request('fs.write', params);
-  }
-
   fsMkdir(path: string): LiveSessionRequest {
     return this.request('fs.mkdir', { path });
   }
@@ -3210,58 +3225,20 @@ export class LiveSessions {
     return this.request('fs.rename', { from, to });
   }
 
-  fsDelete(path: string, trash: boolean = true): LiveSessionRequest {
-    return this.request('fs.delete', { path, trash });
-  }
-
   forwardsStatus(): LiveSessionRequest {
     return this.request('forwards.status', {});
-  }
-
-  forwardsDiscover(): LiveSessionRequest {
-    return this.request('forwards.discover', {});
-  }
-
-  forwardsCloseAll(): LiveSessionRequest {
-    return this.request('forwards.closeAll', {});
   }
 
   inboxStatus(): LiveSessionRequest {
     return this.request('inbox.status', {});
   }
 
-  syncState(): LiveSessionRequest {
-    return this.request('sync.state', {});
-  }
-
   syncSetEnabled(enabled: boolean): LiveSessionRequest {
     return this.request('sync.setEnabled', { enabled });
   }
 
-  syncSetDomains(domains: string[]): LiveSessionRequest {
-    return this.request('sync.setDomains', { domains });
-  }
-
-  syncSetBackend(backend: string): LiveSessionRequest {
-    return this.request('sync.setBackend', { backend });
-  }
-
-  syncSetAutoTrustPairedKeyHandoff(enabled: boolean): LiveSessionRequest {
-    return this.request('sync.setAutoTrustPairedKeyHandoff', { enabled });
-  }
-
   syncSetRequireExecutableGate(enabled: boolean): LiveSessionRequest {
     return this.request('sync.setRequireExecutableGate', { enabled });
-  }
-
-  syncTrigger(): LiveSessionRequest {
-    return this.request('sync.trigger', {});
-  }
-
-  syncRequestKeyHandoff(peerDeviceId?: string): LiveSessionRequest {
-    const params: WireObject = {};
-    if (peerDeviceId !== undefined && peerDeviceId.length > 0) params.peerDeviceId = peerDeviceId;
-    return this.request('sync.requestKeyHandoff', params);
   }
 
   listTerminals(projectPath?: string): LiveSessionRequest {
@@ -3416,7 +3393,10 @@ export class LiveSessions {
   identify(hostName: string, deviceId: string, resumed: boolean): void {
     this.hostName = hostName;
     this.deviceId = deviceId;
-    if (!resumed) this.threads.clear();
+    if (!resumed) {
+      this.threads.clear();
+      this.markSessionsNeedSync(false);
+    }
   }
 
   resync(): string[] { return Array.from(this.threads.keys()); }
@@ -3742,7 +3722,7 @@ export class LiveSessions {
   }
 
   setShellPath(shellPath: string): LiveSessionRequest {
-    return this.request('settings.setShellPath', { shellPath });
+    return this.request('settings.setShellPath', { path: shellPath });
   }
 
   addCustomAgent(name: string, command: string, args: string[] = [], env: Record<string, string> = {}, color?: string): LiveSessionRequest {
@@ -3788,10 +3768,8 @@ export class LiveSessions {
     return this.request('diagnostics.status', null);
   }
 
-  diagnosticsStartRecording(sessionId?: string): LiveSessionRequest {
-    const params: WireObject = {};
-    if (sessionId !== undefined && sessionId.length > 0) params.sessionId = sessionId;
-    return this.request('diagnostics.startRecording', params);
+  diagnosticsStartRecording(): LiveSessionRequest {
+    return this.request('diagnostics.startRecording', null);
   }
 
   diagnosticsStopRecording(): LiveSessionRequest {
@@ -3876,33 +3854,33 @@ export class LiveSessions {
   listPlugins(): LiveSessionRequest { return this.request('plugins.list', null); }
 
   setPluginEnabled(id: string, enabled: boolean): LiveSessionRequest {
-    return this.request('plugins.setEnabled', { id: identifier(id), enabled });
+    return this.request('plugins.setEnabled', { pluginId: identifier(id), enabled });
   }
 
-  setPluginSetting(id: string, key: string, value: boolean | string | null): LiveSessionRequest {
-    return this.request('plugins.setSetting', { id: identifier(id), key, value });
+  setPluginSetting(id: string, key: string, value: boolean | string): LiveSessionRequest {
+    return this.request('plugins.setSetting', { pluginId: identifier(id), key, value });
   }
 
   setPluginSecret(id: string, key: string, value: string | null): LiveSessionRequest {
-    return this.request('plugins.setSecret', { id: identifier(id), key, value });
+    return this.request('plugins.setSecret', { pluginId: identifier(id), key, value });
   }
 
   checkPluginUpdates(): LiveSessionRequest { return this.request('plugins.checkUpdates', null); }
 
   applyPluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.applyUpdate', { id: identifier(id) });
+    return this.request('plugins.applyUpdate', { pluginId: identifier(id) });
   }
 
   declinePluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.declineUpdate', { id: identifier(id) });
+    return this.request('plugins.declineUpdate', { pluginId: identifier(id) });
   }
 
   rollBackPlugin(id: string): LiveSessionRequest {
-    return this.request('plugins.rollBack', { id: identifier(id) });
+    return this.request('plugins.rollBack', { pluginId: identifier(id) });
   }
 
   uninstallPlugin(id: string): LiveSessionRequest {
-    return this.request('plugins.uninstall', { id: identifier(id) });
+    return this.request('plugins.uninstall', { pluginId: identifier(id) });
   }
 
   // Remote Access, Pairing, Activity & Own Relay
@@ -3927,14 +3905,6 @@ export class LiveSessions {
   remoteRetryDirect(): LiveSessionRequest { return this.request('remote.retryDirect', null); }
   remoteRetryRelay(): LiveSessionRequest { return this.request('remote.retryRelay', null); }
   remoteMeasureRelays(): LiveSessionRequest { return this.request('remote.measureRelays', null); }
-
-  remoteRenameDevice(deviceId: string, name: string): LiveSessionRequest {
-    return this.request('remote.renameDevice', { deviceId: identifier(deviceId), name });
-  }
-
-  remoteRemoveDevice(deviceId: string): LiveSessionRequest {
-    return this.request('remote.removeDevice', { deviceId: identifier(deviceId) });
-  }
 
   remoteCheckOwnRelay(url: string, accessKey?: string, pin?: string, insecure?: boolean): LiveSessionRequest {
     const params: WireObject = { url };
@@ -3997,16 +3967,12 @@ export class LiveSessions {
 
   installAgentMethod(agentId: string, methodId?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId) };
-    if (methodId !== undefined && methodId.length > 0) params.methodId = methodId;
+    if (methodId !== undefined && methodId.length > 0) params.method = methodId;
     return this.request('agents.install', params);
   }
 
   reinstallAgent(agentId: string): LiveSessionRequest {
     return this.request('agents.reinstall', { agentId: identifier(agentId) });
-  }
-
-  uninstallAgentPlan(agentId: string): LiveSessionRequest {
-    return this.request('agents.uninstallPlan', { agentId: identifier(agentId) });
   }
 
   uninstallAgent(agentId: string): LiveSessionRequest {
@@ -4029,8 +3995,8 @@ export class LiveSessions {
     return this.request('agents.cancelTask', { agentId: identifier(agentId) });
   }
 
-  skipAgentUpdate(agentId: string, version: string): LiveSessionRequest {
-    return this.request('agents.skipUpdate', { agentId: identifier(agentId), version });
+  skipAgentUpdate(agentId: string): LiveSessionRequest {
+    return this.request('agents.skipUpdate', { agentId: identifier(agentId) });
   }
 
   unskipAgentUpdate(agentId: string): LiveSessionRequest {
@@ -4060,22 +4026,19 @@ export class LiveSessions {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
   }
 
-  setAgentApiKey(agentId: string, key: string, providerId?: string): LiveSessionRequest {
-    const params: WireObject = { agentId: identifier(agentId), key };
-    if (providerId !== undefined && providerId.length > 0) params.providerId = providerId;
-    return this.request('agents.setApiKey', params);
+  setAgentApiKey(agentId: string, key: string): LiveSessionRequest {
+    return this.request('agents.setApiKey', { agentId: identifier(agentId), key });
   }
 
-  clearAgentApiKey(agentId: string, providerId?: string): LiveSessionRequest {
-    const params: WireObject = { agentId: identifier(agentId) };
-    if (providerId !== undefined && providerId.length > 0) params.providerId = providerId;
-    return this.request('agents.clearApiKey', params);
+  clearAgentApiKey(agentId: string): LiveSessionRequest {
+    return this.request('agents.clearApiKey', { agentId: identifier(agentId) });
   }
 
-  agentProviderAction(agentId: string, providerId: string, action: string, payload?: Record<string, string>): LiveSessionRequest {
-    const params: WireObject = { agentId: identifier(agentId), providerId: identifier(providerId), action };
-    if (payload !== undefined) params.payload = payload;
-    return this.request('agents.providerAction', params);
+  // The key of one of the providers the agent signs in to itself; `agents.setApiKey` is the agent's own.
+  setAgentProviderKey(agentId: string, providerId: string, key: string): LiveSessionRequest {
+    return this.request('agents.providerAction', {
+      agentId: identifier(agentId), providerId: identifier(providerId), action: 'set-key', key,
+    });
   }
 
   claudeSettings(): LiveSessionRequest { return this.request('agents.claudeSettings', null); }
@@ -4278,6 +4241,8 @@ export class LiveSessions {
     this.agentNames.clear();
     this.optimistic.clear();
     this.sessionListRev = undefined;
+    this.sessionsNeedsBaselineSync = true;
+    this.sessionsSyncEpoch++;
   }
 
   failRequest(requestId: number, message: string): LiveSessionUpdate | null {
@@ -4535,11 +4500,7 @@ export class LiveSessions {
       }
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         const evRev = optionalNumber(event.rev);
-        if (evRev !== undefined && Number.isSafeInteger(evRev) && evRev >= 0) {
-          if (this.sessionListRev === undefined || evRev > this.sessionListRev) {
-            this.sessionListRev = evRev;
-          }
-        }
+        this.advanceSessionListRev(evRev);
         this.applyListEvent(this.summaries, event);
         for (const pending of this.pending.values()) {
           if (pending.request.method === 'sessions.list') pending.listEvents.push(event);
@@ -4561,6 +4522,9 @@ export class LiveSessions {
           };
         }
         const summary = object(event.summary);
+        for (const pending of this.pending.values()) {
+          if (pending.request.params?.sessionId === summary.id) pending.summary = summary;
+        }
         const prepared = optionalObject(summary.prepared);
         const current = this.threads.get(identifier(summary.id));
         if (current !== undefined) {
@@ -4884,9 +4848,6 @@ export class LiveSessions {
     }
     if (request.method === 'agents.environment' || request.method === 'agents.reloadEnvironment') {
       return { hostEnvironment: parseHostEnvironment(result) };
-    }
-    if (request.method === 'agents.uninstallPlan') {
-      return { harnessUninstallPlan: parseHarnessUninstallPlan(result) };
     }
     if (request.method === 'agents.lightAgents') {
       return { lightAgents: parseLightAgents(result) };
@@ -5353,8 +5314,10 @@ export class LiveSessions {
     if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };
     if (request.method === 'sessions.list') {
       if (request.id < this.latestListId) return {};
+      const syncEpochUnchanged = pending.listSyncEpoch === this.sessionsSyncEpoch;
       let summaries: Map<string, WireObject>;
       let changed: unknown[];
+      let deltaRev: number | undefined;
       if (Array.isArray(result)) {
         summaries = new Map();
         // Preserve loaded step sessions (origin === 'task') across full reloads, matching iOS HostCache.
@@ -5362,11 +5325,21 @@ export class LiveSessions {
           if (existing.origin === 'task') summaries.set(existingId, existing);
         }
         changed = result;
+        if (syncEpochUnchanged) {
+          this.sessionListRev = undefined;
+          this.sessionsNeedsBaselineSync = false;
+        }
       } else {
         const delta = object(result);
         if (typeof delta.full !== 'boolean') throw new Error('Invalid session list result');
         const rev = sequence(delta.revision);
-        this.sessionListRev = rev;
+        deltaRev = rev;
+        if (delta.full || this.sessionListRev === undefined || rev > this.sessionListRev) {
+          this.sessionListRev = rev;
+        }
+        if (syncEpochUnchanged) {
+          this.sessionsNeedsBaselineSync = false;
+        }
         summaries = delta.full ? new Map() : new Map(this.summaries);
         if (delta.full) {
           for (const [existingId, existing] of this.summaries.entries()) {
@@ -5381,7 +5354,12 @@ export class LiveSessions {
         this.mapSummary(summary);
         summaries.set(identifier(summary.id), summary);
       }
-      for (const event of pending.listEvents) this.applyListEvent(summaries, event);
+      for (const event of pending.listEvents) {
+        const evRev = optionalNumber(event.rev);
+        if (deltaRev !== undefined && evRev !== undefined && evRev <= deltaRev) continue;
+        this.applyListEvent(summaries, event);
+        if (syncEpochUnchanged) this.advanceSessionListRev(evRev);
+      }
       this.summaries = summaries;
       this.latestListId = request.id;
       const lists = this.partitionedLists();
@@ -5688,7 +5666,7 @@ export class LiveSessions {
       }
       if (reset) this.optimistic.get(sessionId)?.reset();
       this.optimistic.get(sessionId)?.reconcile(thread.entries, this.deviceId);
-      const update = this.publishThread(sessionId, thread);
+      const update = this.publishThread(sessionId, thread, pending.summary);
       this.buffered.delete(sessionId);
       return update;
     }
@@ -5848,9 +5826,10 @@ export class LiveSessions {
       }) };
   }
 
-  private publishThread(sessionId: string, raw: WireThread): LiveSessionUpdate {
+  // The list keeps what a later summary says over the content.
+  private publishThread(sessionId: string, raw: WireThread, later?: WireObject): LiveSessionUpdate {
     const thread = this.mapThread(raw);
-    const merged: WireObject = { ...this.summaries.get(sessionId), ...raw.session };
+    const merged: WireObject = { ...this.summaries.get(sessionId), ...raw.session, ...later };
     const summary = this.mapSummary(merged);
     this.threads.set(sessionId, raw);
     this.summaries.set(sessionId, merged);

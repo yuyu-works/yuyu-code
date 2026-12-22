@@ -51,6 +51,7 @@ export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
 export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
 export const TOP_INSET_KEY = 'kettu_top_inset';
 export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
+export const SIDE_INSET_KEY = 'kettu_side_inset';
 export const NAV_INDICATOR_INSET_KEY = 'kettu_nav_indicator_inset';
 export const SYSTEM_BOTTOM_INSET_KEY = 'kettu_system_bottom_inset';
 export const WINDOW_WIDTH_KEY = 'kettu_window_width';
@@ -329,6 +330,15 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<number>(NAV_INDICATOR_INSET_KEY, navBottomVp);
       AppStorage.setOrCreate<number>(SYSTEM_BOTTOM_INSET_KEY, systemBottomVp);
       AppStorage.setOrCreate<number>(BOTTOM_INSET_KEY, Math.max(navBottomVp, systemBottomVp));
+      // In landscape the camera sits at one side. Reserve its width at both, so that pages stay centered.
+      const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      const left = cutout.leftRect;
+      const right = cutout.rightRect;
+      const windowWidth = win.getWindowProperties().windowRect.width;
+      AppStorage.setOrCreate<number>(SIDE_INSET_KEY, this.pxToVp(win, Math.max(
+        left.width > 0 ? left.left + left.width : 0,
+        right.width > 0 ? windowWidth - right.left : 0,
+      )));
     } catch {
       // Keep the previous insets when the window is gone.
     }

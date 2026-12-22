@@ -30,13 +30,19 @@ final class ShareModel {
   let choices: ShareChoices
   /// The computers left out, offline when the app last heard.
   let offline: [ShareChoices.Host]
+  /// Bots available as share targets (Personal Agent first), empty on older hosts.
+  let bots: [ShareChoices.Bot]
   private(set) var items: [SharedItem] = []
   private(set) var loading = true
   /// Files left out because the hosts take none that large.
   private(set) var tooLarge: [String] = []
   private(set) var thumbnail: UIImage?
   var note = ""
-  /// A recent session it goes to; nil for a new session.
+  /// The Bot it goes to, the assistant unless another is picked; nil when it goes to a session.
+  var selectedBot: ShareChoices.Bot?
+  /// Whether the sessions under "More destinations" are unfolded.
+  var showMoreDestinations = false
+  /// A recent session it goes to; nil for a new session or Bot target.
   var session: ShareChoices.Session?
   /// Where a new session would start.
   var hostId: String? {
@@ -45,6 +51,7 @@ final class ShareModel {
   var projectPath: String?
   var agentId: String?
   private(set) var saving = false
+  private(set) var savingAction: PendingShare.Action?
   var failure: String?
   /// The copies of what was shared, until the store has its own.
   @ObservationIgnored private let folder = FileManager.default.temporaryDirectory.appending(
@@ -53,18 +60,42 @@ final class ShareModel {
   init(choices: ShareChoices) {
     self.choices = choices.online
     offline = choices.offlineHosts
+    bots = self.choices.orderedBots
+    // Without an assistant a new session stays the first choice, as it is without Bots.
+    selectedBot = bots.first(where: \.isPersonal)
     // A new session on the computer of the latest session, else the first with a project.
     let latest = self.choices.sessions.first.flatMap { self.choices.host($0.hostId) }
     hostId =
       (latest?.projects.isEmpty == false ? latest : nil)?.id
       ?? self.choices.hosts.first { !$0.projects.isEmpty }?.id
     pickDefaults()
-    if hostId == nil { session = self.choices.sessions.first }
+    if selectedBot == nil && hostId == nil {
+      session = self.choices.sessions.first
+      if session == nil { selectedBot = bots.first }
+    }
   }
 
+  var hasBots: Bool { !bots.isEmpty }
+  var hasAssistant: Bool { bots.contains(where: \.isPersonal) }
+  var selectedBotOffline: Bool { selectedBot?.offline == true }
   var host: ShareChoices.Host? { hostId.flatMap(choices.host) }
   /// A new session can start: some computer has a project.
   var canStartSession: Bool { choices.hosts.contains { !$0.projects.isEmpty } }
+
+  func selectBot(_ bot: ShareChoices.Bot) {
+    selectedBot = bot
+    session = nil
+  }
+
+  func selectNewSession() {
+    selectedBot = nil
+    session = nil
+  }
+
+  func selectSession(_ chosen: ShareChoices.Session) {
+    selectedBot = nil
+    session = chosen
+  }
 
   /// The project and agent a computer starts with: its latest project and the first agent.
   private func pickDefaults() {
@@ -74,6 +105,9 @@ final class ShareModel {
   }
 
   var destination: PendingShare.Destination? {
+    if let selectedBot {
+      return .bot(hostId: selectedBot.hostId, botId: selectedBot.id, botName: selectedBot.name)
+    }
     if let session { return .session(hostId: session.hostId, sessionId: session.id) }
     guard let hostId, let projectPath else { return nil }
     return .newSession(hostId: hostId, projectPath: projectPath, agentId: agentId)
@@ -112,14 +146,18 @@ final class ShareModel {
     try? FileManager.default.removeItem(at: folder)
   }
 
-  /// Leaves the share for the app, which puts it in the draft of where it goes.
-  func save() async -> Bool {
+  /// Leaves the share for the app, which either hands it off right away or puts it in the draft.
+  func save(action: PendingShare.Action = .draft) async -> Bool {
     guard let destination, let store = PendingShareStore.appGroup else {
       failure = String(localized: "Kettu can't keep this here. Open Kettu and try again.")
       return false
     }
     saving = true
-    defer { saving = false }
+    savingAction = action
+    defer {
+      saving = false
+      savingAction = nil
+    }
     var texts: [String] = []
     var files: [PendingShare.File] = []
     var sources: [URL] = []
@@ -135,8 +173,15 @@ final class ShareModel {
         sources.append(url)
       }
     }
+    let queuedOffline = (selectedBotOffline && action == .sendNow) ? true : nil
     let share = PendingShare(
-      destination: destination, text: PendingShare.draft(note: note, shared: texts), files: files)
+      destination: destination,
+      text: PendingShare.draft(note: note, shared: texts),
+      files: files,
+      action: action,
+      queuedOffline: queuedOffline,
+      accountId: choices.accountId
+    )
     do {
       try await Task.detached(priority: .userInitiated) { try store.add(share, copying: sources) }.value
       return true

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { HostEvent } from '@shared/agent-host'
 import type { PluginSource } from '@shared/plugins'
 
-type Owner = { title: string; source: PluginSource; dir: string }
+type Owner = { title: string; source: PluginSource; origin?: string | null; dir: string }
 
 interface Prompt {
   pluginId: string
@@ -59,6 +59,7 @@ export class PluginPermissionPrompts {
         pluginId,
         title: owner.title,
         source: owner.source,
+        ...(owner.origin !== undefined ? { origin: owner.origin } : {}),
         permission,
         expiresAt,
       },

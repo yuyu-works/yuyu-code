@@ -29,8 +29,8 @@ import {
   signOut,
   useAccountStore,
 } from '@renderer/stores/account'
+import { DialogLedger, DialogSub } from '@renderer/components/ui/dialog-parts'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   LinkButton,
@@ -55,6 +55,11 @@ export function AccountRow() {
 
   useEffect(() => {
     void checkAccount()
+    // While Settings › Account is open, refresh immediately on focus so billing or points changes
+    // completed in the external browser appear right away.
+    const onFocus = () => void checkAccount()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [])
 
   useLayoutEffect(() => {
@@ -210,6 +215,7 @@ function SignOutAndClear() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const run = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
@@ -222,18 +228,32 @@ function SignOutAndClear() {
   return (
     <>
       <ControlError error={open ? null : error} />
-      <DangerButton onClick={() => setOpen(true)}>{t('account.clear.button')}</DangerButton>
+      <DangerButton busy={busy} onClick={() => setOpen(true)}>
+        {t('account.clear.button')}
+      </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('account.clear.title')}</AlertDialogTitle>
             <AlertDialogDescription>{t('account.clear.body')}</AlertDialogDescription>
+            <DialogSub>{t('account.clear.sub')}</DialogSub>
           </AlertDialogHeader>
-          {error && <p className="text-xs text-danger">{error}</p>}
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.goes'),
+                tone: 'gone',
+                items: [
+                  t('account.clear.goesKey'),
+                  t('account.clear.goesHosts'),
+                  t('account.clear.goesDrafts'),
+                ],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void run()}>
-              {busy && <LoadingDots decorative className="size-3 text-current" />}
+            <AlertDialogAction variant="destructive" onClick={() => void run()}>
               {t('account.clear.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

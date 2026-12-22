@@ -5,6 +5,7 @@ import { basename } from 'node:path'
 import { harnessOf, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
   botSyncMode,
+  isBotPrivate,
   isBotSyncMode,
   portableBotRoutingProfile,
   type Bot,
@@ -161,11 +162,13 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.reduceMotion',
   'appearance.zoom',
   'appearance.alwaysOnTop',
+  'appearance.sidebarStyle',
   'appearance.sidebarHover',
   'appearance.sidebarAutoFollow',
   'appearance.sidebarActivityTime',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarPins',
+  'appearance.sidebarBots',
   'appearance.projectSort',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
@@ -504,7 +507,7 @@ export interface PortableBotPersonaItem {
   chatLevel?: Bot['chatLevel']
   notify?: Bot['notify']
   collab?: Bot['collab']
-  routing?: PortableBotRoutingProfile
+  routing?: PortableBotRoutingProfile | null
   showWorkInProjects?: Bot['showWorkInProjects']
   syncMode?: BotSyncMode
   homeHostId?: string | null
@@ -1530,7 +1533,9 @@ export function sanitizeBotPersona(
     owner && typeof owner.deviceId === 'string' && owner.deviceId.trim().length > 0
       ? owner.deviceId.trim()
       : null
-  const portableRouting = portableBotRoutingProfile(bot.routing)
+  const portableRouting = portableBotRoutingProfile(bot.routing, {
+    private: isBotPrivate(bot),
+  })
   return {
     kind: 'bot_persona',
     id: bot.id,
@@ -1546,7 +1551,9 @@ export function sanitizeBotPersona(
     ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),
     ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
     ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
-    ...(portableRouting !== undefined ? { routing: cloneJson(portableRouting) } : {}),
+    // Emit explicit `null` when cleared/default so receivers distinguish an intentional reset
+    // from older sync clients that omit `routing` entirely.
+    routing: portableRouting !== undefined ? cloneJson(portableRouting) : null,
     ...(bot.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
     syncMode,
     ...(syncMode === 'single_host' && cleanHostId !== null ? { homeHostId: cleanHostId } : {}),

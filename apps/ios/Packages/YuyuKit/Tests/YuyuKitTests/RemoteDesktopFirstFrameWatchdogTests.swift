@@ -1,0 +1,586 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+private final class VirtualWatchdogClock: Sendable {
+  private struct Sleeper: Sendable {
+    let id: UInt64
+    let deadline: Duration
+    let continuation: CheckedContinuation<Void, any Error>
+  }
+
+  private struct State: Sendable {
+    var now: Duration = .zero
+    var nextId: UInt64 = 1
+    var sleepers: [Sleeper] = []
+  }
+
+  private let state = Mutex(State())
+
+  var now: Duration {
+    state.withLock { $0.now }
+  }
+
+  var pendingSleeperCount: Int {
+    state.withLock { $0.sleepers.count }
+  }
+
+  var watchdogClock: RemoteDesktopWatchdogClock {
+    RemoteDesktopWatchdogClock(
+      now: { [self] in self.now },
+      sleep: { [self] delay in try await self.sleep(for: delay) }
+    )
+  }
+
+  func sleep(for delay: Duration) async throws {
+    guard delay > .zero else { return }
+    let id = state.withLock { s -> UInt64 in
+      let allocated = s.nextId
+      s.nextId &+= 1
+      return allocated
+    }
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let cancelledImmediately = state.withLock { s -> Bool in
+          if Task.isCancelled { return true }
+          s.sleepers.append(Sleeper(id: id, deadline: s.now + delay, continuation: continuation))
+          return false
+        }
+        if cancelledImmediately {
+          continuation.resume(throwing: CancellationError())
+        }
+      }
+    } onCancel: {
+      let cancelled = state.withLock { s -> CheckedContinuation<Void, any Error>? in
+        guard let idx = s.sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+        return s.sleepers.remove(at: idx).continuation
+      }
+      cancelled?.resume(throwing: CancellationError())
+    }
+  }
+
+  @MainActor
+  func waitUntilWaiting(expectedCount: Int = 1) async {
+    for _ in 0..<200 {
+      if pendingSleeperCount >= expectedCount { return }
+      await Task.yield()
+    }
+  }
+
+  /// Advances virtual time by `delta`, waking every due sleeper in deadline order and letting
+  /// `@MainActor` tasks settle after each wake-up.
+  @MainActor
+  func advance(by delta: Duration) async {
+    let target = state.withLock { $0.now + delta }
+    while true {
+      let next = state.withLock { s -> Sleeper? in
+        guard let earliest = s.sleepers.min(by: { $0.deadline < $1.deadline }),
+          earliest.deadline <= target
+        else {
+          s.now = target
+          return nil
+        }
+        s.now = earliest.deadline
+        s.sleepers.removeAll { $0.id == earliest.id }
+        return earliest
+      }
+      guard let next else { break }
+      next.continuation.resume()
+      await drainMainActor()
+    }
+    await drainMainActor()
+  }
+
+  /// Jumps virtual time directly to `now + delta` before waking any due sleepers, simulating a
+  /// delayed main-actor wake where the clock has already moved past one or more deadlines.
+  @MainActor
+  func jump(by delta: Duration) async {
+    let woken = state.withLock { s -> [Sleeper] in
+      s.now += delta
+      let due = s.sleepers.filter { $0.deadline <= s.now }.sorted { $0.deadline < $1.deadline }
+      s.sleepers.removeAll { $0.deadline <= s.now }
+      return due
+    }
+    for sleeper in woken {
+      sleeper.continuation.resume()
+    }
+    await drainMainActor()
+  }
+
+  @MainActor
+  private func drainMainActor() async {
+    for _ in 0..<20 {
+      await Task.yield()
+    }
+  }
+}
+
+@Suite struct RemoteDesktopFirstFrameWatchdogTests {
+  @Test @MainActor func receivesFirstFrameOnTimeCancelsWatchdogWithoutTimeout() async {
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    var keyframeRequests = 0
+    var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
+
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      onRequestKeyframe: { keyframeRequests += 1 },
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    // First keyframe nudge arrives at 1.5 s.
+    await clock.advance(by: .milliseconds(1500))
+    #expect(keyframeRequests == 1)
+    #expect(timeouts.isEmpty)
+
+    // First frame renders at 3.0 s before the second retry (4.0 s) and 15 s timeout.
+    await clock.advance(by: .milliseconds(1500))
+    #expect(watchdog.markFirstFrameReceived(viewerId: "v-1", generation: 1))
+    #expect(watchdog.phase == .satisfied(viewerId: "v-1", generation: 1))
+    #expect(!watchdog.isArmed)
+
+    // Advancing well past 15 s triggers neither a second nudge nor a timeout.
+    await clock.advance(by: .seconds(20))
+    #expect(keyframeRequests == 1)
+    #expect(timeouts.isEmpty)
+  }
+
+  @Test @MainActor func timesOutAt15SecondsWithFrameTimeoutMatchingDesktop() async {
+    #expect(RemoteDesktopFirstFrameWatchdogState.defaultTimeout == .seconds(15))
+    #expect(
+      RemoteDesktopFirstFrameWatchdogState.defaultKeyframeRetryOffsets == [
+        .milliseconds(1500),
+        .milliseconds(4000),
+      ])
+    #expect(RemoteDesktopFirstFrameTimeoutReason.frameTimeout.rawValue == "frame_timeout")
+
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    var keyframeRequests = 0
+    var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
+
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      onRequestKeyframe: { keyframeRequests += 1 },
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    await clock.advance(by: .milliseconds(1499))
+    #expect(keyframeRequests == 0)
+    #expect(timeouts.isEmpty)
+
+    await clock.advance(by: .milliseconds(1))
+    #expect(keyframeRequests == 1)
+    #expect(timeouts.isEmpty)
+
+    await clock.advance(by: .milliseconds(2499))
+    #expect(keyframeRequests == 1)
+    #expect(timeouts.isEmpty)
+
+    await clock.advance(by: .milliseconds(1))
+    #expect(keyframeRequests == 2)
+    #expect(timeouts.isEmpty)
+
+    await clock.advance(by: .milliseconds(10999))
+    #expect(keyframeRequests == 2)
+    #expect(timeouts.isEmpty)
+    #expect(watchdog.isArmed)
+
+    await clock.advance(by: .milliseconds(1))
+    #expect(keyframeRequests == 2)
+    #expect(timeouts == [.frameTimeout])
+    #expect(timeouts.first?.rawValue == "frame_timeout")
+    #expect(watchdog.phase == .timedOut(viewerId: "v-1", generation: 1, reason: .frameTimeout))
+    #expect(!watchdog.isArmed)
+
+    // No duplicate callbacks after firing once.
+    await clock.advance(by: .seconds(30))
+    #expect(keyframeRequests == 2)
+    #expect(timeouts.count == 1)
+  }
+
+  @Test @MainActor func reconnectMidFlightRestarts15SecondCountdownFromScratch() async {
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    var keyframeEvents: [(viewerId: String, generation: Int)] = []
+    var timeoutEvents: [(viewerId: String, generation: Int, reason: RemoteDesktopFirstFrameTimeoutReason)] = []
+
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      onRequestKeyframe: { keyframeEvents.append(("v-1", 1)) },
+      onTimeout: { timeoutEvents.append(("v-1", 1, $0)) }
+    )
+    await clock.waitUntilWaiting()
+
+    // 14 s elapses (1 s before v-1 would time out), then a reconnect restarts the watchdog.
+    await clock.advance(by: .seconds(14))
+    #expect(keyframeEvents.count == 2)
+    #expect(timeoutEvents.isEmpty)
+
+    watchdog.close()
+    watchdog.arm(
+      viewerId: "v-2",
+      generation: 2,
+      onRequestKeyframe: { keyframeEvents.append(("v-2", 2)) },
+      onTimeout: { timeoutEvents.append(("v-2", 2, $0)) }
+    )
+    await clock.waitUntilWaiting()
+
+    // Crossing v-1's original 15 s deadline must not fire v-1's timeout.
+    await clock.advance(by: .seconds(1))
+    #expect(timeoutEvents.isEmpty)
+    #expect(watchdog.isArmed)
+
+    // v-2 gets its own 1.5 s and 4.0 s nudges and times out at +15.0 s from reconnect.
+    await clock.advance(by: .milliseconds(500))
+    #expect(keyframeEvents.count == 3)
+    #expect(keyframeEvents.last?.viewerId == "v-2")
+
+    await clock.advance(by: .milliseconds(2500))
+    #expect(keyframeEvents.count == 4)
+
+    await clock.advance(by: .milliseconds(10999))
+    #expect(timeoutEvents.isEmpty)
+
+    await clock.advance(by: .milliseconds(1))
+    #expect(timeoutEvents.count == 1)
+    #expect(timeoutEvents[0].viewerId == "v-2")
+    #expect(timeoutEvents[0].generation == 2)
+    #expect(timeoutEvents[0].reason == .frameTimeout)
+
+    // Direct re-arm without an intervening close() also cancels the prior timer cleanly.
+    watchdog.arm(
+      viewerId: "v-3",
+      generation: 3,
+      onRequestKeyframe: { keyframeEvents.append(("v-3", 3)) },
+      onTimeout: { timeoutEvents.append(("v-3", 3, $0)) }
+    )
+    await clock.waitUntilWaiting()
+    await clock.advance(by: .seconds(10))
+    watchdog.arm(
+      viewerId: "v-4",
+      generation: 4,
+      onRequestKeyframe: { keyframeEvents.append(("v-4", 4)) },
+      onTimeout: { timeoutEvents.append(("v-4", 4, $0)) }
+    )
+    await clock.waitUntilWaiting()
+    await clock.advance(by: .seconds(6))
+    #expect(timeoutEvents.count == 1)
+    await clock.advance(by: .seconds(9))
+    #expect(timeoutEvents.count == 2)
+    #expect(timeoutEvents.last?.viewerId == "v-4")
+    #expect(timeoutEvents.last?.reason == .frameTimeout)
+  }
+
+  @Test @MainActor func closeStopsAllPendingCallbacksPermanently() async {
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    var keyframeRequests = 0
+    var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
+
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      onRequestKeyframe: { keyframeRequests += 1 },
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    await clock.advance(by: .seconds(2))
+    #expect(keyframeRequests == 1)
+
+    watchdog.close()
+    #expect(watchdog.phase == .closed)
+    #expect(!watchdog.isArmed)
+
+    await clock.advance(by: .seconds(60))
+    #expect(keyframeRequests == 1)
+    #expect(timeouts.isEmpty)
+  }
+
+  @Test @MainActor func pausedOrDisconnectedEligibilityPreservesStreamSemantics() async {
+    @MainActor final class Eligibility {
+      var connected = false
+      var paused = false
+    }
+
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let eligibility = Eligibility()
+    var keyframeRequests = 0
+    var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
+
+    // Briefly disconnected at 1.5 s: skips first nudge without aborting the 4.0 s nudge or 15 s deadline.
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      canRequestKeyframe: { !eligibility.paused && eligibility.connected },
+      canTimeout: { !eligibility.paused },
+      onRequestKeyframe: { keyframeRequests += 1 },
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    await clock.advance(by: .milliseconds(1500))
+    #expect(keyframeRequests == 0)
+    #expect(watchdog.isArmed)
+
+    eligibility.connected = true
+    await clock.advance(by: .milliseconds(2500))
+    #expect(keyframeRequests == 1)
+
+    // Pausing before 15 s suppresses the timeout without failing, and resuming re-arms a fresh 15 s window.
+    eligibility.paused = true
+    await clock.advance(by: .seconds(11))
+    #expect(timeouts.isEmpty)
+    #expect(watchdog.phase == .idle)
+
+    eligibility.paused = false
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      canRequestKeyframe: { !eligibility.paused && eligibility.connected },
+      canTimeout: { !eligibility.paused },
+      onRequestKeyframe: { keyframeRequests += 1 },
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    await clock.advance(by: .seconds(15))
+    #expect(keyframeRequests == 3)
+    #expect(timeouts == [.frameTimeout])
+  }
+
+  @Test @MainActor func noStunReasonCodeMatchesDesktopAndClosesWatchdogWithoutFrameTimeout() async {
+    // Reason code and 15 s P2P open timeout align with desktop (`no_stun`, 15_000 ms).
+    #expect(P2pFailureReason.noStun.rawValue == "no_stun")
+    #expect(P2PConstants.openTimeout == .seconds(15))
+
+    let hostOnly = ["candidate:1 1 UDP 2122252543 192.168.1.10 50001 typ host"]
+    #expect(
+      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .timeout) == .noStun)
+    #expect(
+      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .iceFailed) == .noStun)
+    #expect(P2pPunchError.fromPeer(.timeout, candidates: hostOnly, hadStun: false).reason == .noStun)
+    #expect(P2pPunchError.fromPeer(.iceFailed, candidates: hostOnly, hadStun: false).reason == .noStun)
+
+    let restricted = ClientDataLane.officialRelayRestrictedError(p2pReason: .noStun)
+    #expect(restricted.isOfficialRelayRestricted)
+    #expect(restricted.p2pReason == .noStun)
+    #expect(restricted.p2pReason?.rawValue == "no_stun")
+
+    // When a stream tears down on a `no_stun` route restriction, the watchdog closes and never
+    // overwrites the restriction with `frame_timeout`.
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
+
+    watchdog.arm(
+      viewerId: "v-p2p",
+      generation: 1,
+      onRequestKeyframe: {},
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    await clock.advance(by: .seconds(3))
+    watchdog.close()
+
+    await clock.advance(by: .seconds(20))
+    #expect(timeouts.isEmpty)
+    #expect(watchdog.phase == .closed)
+  }
+
+  @Test func pureStateMachineEnforcesDeadlinesTokensAndViewerMatching() {
+    var state = RemoteDesktopFirstFrameWatchdogState()
+    #expect(state.phase == .idle)
+    #expect(state.nextDeadline == nil)
+
+    let token1 = state.arm(viewerId: "v-1", generation: 1, at: .seconds(10))
+    #expect(state.nextDeadline == .milliseconds(11500))
+    #expect(state.remainingDelay(from: .seconds(10)) == .milliseconds(1500))
+
+    // Mismatched viewer or generation must not cancel the active countdown.
+    let wrongViewer = state.markFirstFrameReceived(viewerId: "v-other", generation: 1)
+    let wrongGeneration = state.markFirstFrameReceived(viewerId: "v-1", generation: 99)
+    #expect(!wrongViewer)
+    #expect(!wrongGeneration)
+    #expect(state.isArmed)
+
+    // Stale token polls emit nothing.
+    let stalePoll = state.poll(at: .seconds(30), token: token1 &+ 99)
+    #expect(stalePoll.isEmpty)
+    #expect(state.isArmed)
+
+    // Exact deadline progression with a valid token.
+    let beforeFirstRetry = state.poll(at: .milliseconds(11499), token: token1)
+    #expect(beforeFirstRetry.isEmpty)
+    let firstRetry = state.poll(at: .milliseconds(11500), token: token1)
+    #expect(firstRetry == [.requestKeyframe(viewerId: "v-1", generation: 1, attempt: 1)])
+    #expect(state.nextDeadline == .seconds(14))
+
+    let secondRetry = state.poll(at: .seconds(14), token: token1)
+    #expect(secondRetry == [.requestKeyframe(viewerId: "v-1", generation: 1, attempt: 2)])
+    #expect(state.nextDeadline == .seconds(25))
+
+    let timedOut = state.poll(at: .seconds(25), token: token1)
+    #expect(timedOut == [.timedOut(viewerId: "v-1", generation: 1, reason: .frameTimeout)])
+    #expect(state.nextDeadline == nil)
+    let afterTimeout = state.poll(at: .seconds(40), token: token1)
+    #expect(afterTimeout.isEmpty)
+  }
+
+  @Test @MainActor func lateWakePreservesRelativeRetryAndTimeoutIntervals() async {
+    // Case 1: First wake delayed to 4 s must emit only attempt 1, then wait a full 2.5 s before
+    // attempt 2 (so rate-limiting never drops retry 2) and 11 s before timeout.
+    let clock4s = VirtualWatchdogClock()
+    let watchdog4s = RemoteDesktopFirstFrameWatchdog(clock: clock4s.watchdogClock)
+    var retryTimes4s: [Duration] = []
+    var timeouts4s: [(at: Duration, reason: RemoteDesktopFirstFrameTimeoutReason)] = []
+
+    watchdog4s.arm(
+      viewerId: "v-late-4s",
+      generation: 1,
+      onRequestKeyframe: { retryTimes4s.append(clock4s.now) },
+      onTimeout: { timeouts4s.append((clock4s.now, $0)) }
+    )
+    await clock4s.waitUntilWaiting()
+
+    await clock4s.jump(by: .seconds(4))
+    #expect(retryTimes4s == [.seconds(4)])
+    #expect(timeouts4s.isEmpty)
+    #expect(watchdog4s.isArmed)
+
+    await clock4s.advance(by: .milliseconds(2499))
+    #expect(retryTimes4s == [.seconds(4)])
+    #expect(timeouts4s.isEmpty)
+
+    await clock4s.advance(by: .milliseconds(1))
+    #expect(retryTimes4s == [.seconds(4), .milliseconds(6500)])
+    #expect(timeouts4s.isEmpty)
+
+    await clock4s.advance(by: .milliseconds(10999))
+    #expect(timeouts4s.isEmpty)
+    #expect(watchdog4s.isArmed)
+
+    await clock4s.advance(by: .milliseconds(1))
+    #expect(timeouts4s.count == 1)
+    #expect(timeouts4s[0].at == .milliseconds(17500))
+    #expect(timeouts4s[0].reason == .frameTimeout)
+
+    // Case 2: First wake delayed to 15 s must still emit only attempt 1 (not attempt 2 or timeout),
+    // preserving both recovery windows: +2.5 s to attempt 2 (17.5 s) and +11 s to timeout (28.5 s).
+    let clock15s = VirtualWatchdogClock()
+    let watchdog15s = RemoteDesktopFirstFrameWatchdog(clock: clock15s.watchdogClock)
+    var retryTimes15s: [Duration] = []
+    var timeouts15s: [(at: Duration, reason: RemoteDesktopFirstFrameTimeoutReason)] = []
+
+    watchdog15s.arm(
+      viewerId: "v-late-15s",
+      generation: 1,
+      onRequestKeyframe: { retryTimes15s.append(clock15s.now) },
+      onTimeout: { timeouts15s.append((clock15s.now, $0)) }
+    )
+    await clock15s.waitUntilWaiting()
+
+    await clock15s.jump(by: .seconds(15))
+    #expect(retryTimes15s == [.seconds(15)])
+    #expect(timeouts15s.isEmpty)
+    #expect(watchdog15s.isArmed)
+
+    await clock15s.advance(by: .milliseconds(2500))
+    #expect(retryTimes15s == [.seconds(15), .milliseconds(17500)])
+    #expect(timeouts15s.isEmpty)
+
+    await clock15s.advance(by: .milliseconds(10999))
+    #expect(timeouts15s.isEmpty)
+
+    await clock15s.advance(by: .milliseconds(1))
+    #expect(timeouts15s.count == 1)
+    #expect(timeouts15s[0].at == .milliseconds(28500))
+    #expect(timeouts15s[0].reason == .frameTimeout)
+
+    // Case 3: A first frame arriving after a late 15 s wake cancels before attempt 2 or timeout.
+    let clockRecover = VirtualWatchdogClock()
+    let watchdogRecover = RemoteDesktopFirstFrameWatchdog(clock: clockRecover.watchdogClock)
+    var recoverRetries = 0
+    var recoverTimeouts = 0
+
+    watchdogRecover.arm(
+      viewerId: "v-late-recover",
+      generation: 1,
+      onRequestKeyframe: { recoverRetries += 1 },
+      onTimeout: { _ in recoverTimeouts += 1 }
+    )
+    await clockRecover.waitUntilWaiting()
+
+    await clockRecover.jump(by: .seconds(15))
+    #expect(recoverRetries == 1)
+    #expect(recoverTimeouts == 0)
+
+    await clockRecover.advance(by: .seconds(1))
+    #expect(watchdogRecover.markFirstFrameReceived(viewerId: "v-late-recover", generation: 1))
+    await clockRecover.advance(by: .seconds(30))
+    #expect(recoverRetries == 1)
+    #expect(recoverTimeouts == 0)
+  }
+
+  @Test func pureStateMachineLatePollEmitsSingleStepAndSchedulesRelativeNextDeadline() {
+    var state = RemoteDesktopFirstFrameWatchdogState()
+    let token = state.arm(viewerId: "v-1", generation: 1, at: .zero)
+
+    let first = state.poll(at: .seconds(4), token: token)
+    #expect(first == [.requestKeyframe(viewerId: "v-1", generation: 1, attempt: 1)])
+    #expect(state.nextDeadline == .milliseconds(6500))
+
+    let second = state.poll(at: .seconds(15), token: token)
+    #expect(second == [.requestKeyframe(viewerId: "v-1", generation: 1, attempt: 2)])
+    #expect(state.nextDeadline == .seconds(26))
+
+    let beforeFinal = state.poll(at: .milliseconds(25999), token: token)
+    #expect(beforeFinal.isEmpty)
+
+    let final = state.poll(at: .seconds(26), token: token)
+    #expect(final == [.timedOut(viewerId: "v-1", generation: 1, reason: .frameTimeout)])
+    #expect(state.nextDeadline == nil)
+  }
+
+  @Test @MainActor func runnerClosesWithoutCallbacksWhenIsStillValidTurnsFalse() async {
+    @MainActor final class Validity {
+      var valid = true
+    }
+
+    let clock = VirtualWatchdogClock()
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: clock.watchdogClock)
+    let validity = Validity()
+    var keyframeRequests = 0
+    var timeouts: [RemoteDesktopFirstFrameTimeoutReason] = []
+
+    watchdog.arm(
+      viewerId: "v-1",
+      generation: 1,
+      isStillValid: { validity.valid },
+      onRequestKeyframe: { keyframeRequests += 1 },
+      onTimeout: { timeouts.append($0) }
+    )
+    await clock.waitUntilWaiting()
+
+    validity.valid = false
+    await clock.advance(by: .milliseconds(1500))
+    #expect(keyframeRequests == 0)
+    #expect(timeouts.isEmpty)
+    #expect(watchdog.phase == .closed)
+    #expect(!watchdog.isArmed)
+
+    await clock.advance(by: .seconds(20))
+    #expect(keyframeRequests == 0)
+    #expect(timeouts.isEmpty)
+  }
+}

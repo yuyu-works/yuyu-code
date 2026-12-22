@@ -1,20 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import { PortRequestError } from '@shared/port-rpc'
+import {
+  botRoutineRunSessionPath,
+  botRoutineWorkspaces,
+  botRoutineWorkspaceValue,
+} from '@shared/bot-routine-workspace'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
+import { resolveRoutineBot, routineBotHostsToLoad } from '@shared/routine-bot'
 import {
   agentInboxHost,
   artifactHost,
   artifactRefOf,
   botHost,
   botKey,
+  botRequestHost,
   botWorkspaceHost,
+  dispatchManualCrossHostDelegation,
   dispatchShowOnHosts,
   errorLogSummary,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
+  forgetSessionHost,
   fromHost,
   fromHostEvent,
   fromLocalHost,
@@ -24,10 +33,14 @@ import {
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
+  learnAttachmentHost,
   learnBotHost,
+  learnBotRequestHost,
   learnBotWorkspaceHost,
   learnRoutineHost,
+  learnSessionHosts,
   rawBotId,
+  retargetSessionSummary,
   routeOf,
   routineHost,
   sessionHost,
@@ -55,7 +68,14 @@ import {
 import { planTier } from '@renderer/lib/plan-tier'
 import { usageCards } from '@renderer/features/usage/plan-cards'
 import { dueReads, limitsView } from '@renderer/features/tray/model'
-import type { AgentStatus } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  HostMethod,
+  HostParams,
+  HostResult,
+  SessionSummary,
+} from '@shared/agent-host'
+import { pairedHostTargets } from '@renderer/features/session/composer/cross-host-delegation'
 import {
   botByHandle,
   botsHostClosed,
@@ -651,6 +671,18 @@ describe('project update and multi-folder host path qualification', () => {
       },
     })
 
+    const existingWorktreeParams = {
+      agentId: 'codex' as const,
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: { path: onHost(HOST_A, '/work/ws-worktrees/ws-feat') },
+    }
+    expect(routeOf('sessions.create', existingWorktreeParams)).toBe(HOST_A)
+    expect(toHost('sessions.create', existingWorktreeParams, 0)).toEqual({
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: { path: '/work/ws-worktrees/ws-feat' },
+    })
+
     const created = fromHost(HOST_A, 'sessions.create', {
       id: 's-wt-1',
       agentId: 'codex',
@@ -785,6 +817,39 @@ describe('project update and multi-folder host path qualification', () => {
       waitForSetup: true,
       repositories: [onHost(HOST_A, '/work/ws/a')],
     })
+    expect(
+      fromHost(HOST_A, 'projects.list', [
+        {
+          path: '/work/ws',
+          name: 'ws',
+          missing: false,
+          lastOpenedAt: 1,
+          worktreeRepositories: ['/work/ws/a'],
+        },
+        {
+          path: '/work/all',
+          name: 'all',
+          missing: false,
+          lastOpenedAt: 2,
+          worktreeRepositories: 'all',
+        },
+      ]),
+    ).toEqual([
+      {
+        path: onHost(HOST_A, '/work/ws'),
+        name: 'ws',
+        missing: false,
+        lastOpenedAt: 1,
+        worktreeRepositories: [onHost(HOST_A, '/work/ws/a')],
+      },
+      {
+        path: onHost(HOST_A, '/work/all'),
+        name: 'all',
+        missing: false,
+        lastOpenedAt: 2,
+        worktreeRepositories: 'all',
+      },
+    ])
   })
 
   it('fast-paths append patches in fromHostEvent while still qualifying path-bearing patches', () => {
@@ -850,6 +915,77 @@ describe('project update and multi-folder host path qualification', () => {
       expect(
         added?.op === 'entry.add' && (added.entry as { projectPath?: string }).projectPath,
       ).toBe(onHost(HOST_A, '/work/other'))
+    }
+  })
+
+  it('qualifies reassignedTo and reassignedFrom botIds on remote bot_handoff and bot_receipt thread entries', () => {
+    const patchEvent = fromHostEvent(HOST_A, {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-reassign-1',
+        seq: 1,
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_handoff',
+              id: 'ho-e1',
+              botId: 'bot-quotes',
+              botName: 'Quotes',
+              botHandle: 'quotes',
+              title: 'Quote',
+              prompt: 'Draft quote',
+              status: 'completed',
+              summary: null,
+              reassignedTo: { kind: 'bot', botId: 'bot-ops', botName: 'Ops', at: 2000 },
+              reassignedFrom: { kind: 'self', botId: 'bot-me', at: 1000 },
+            } as never,
+          },
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_receipt',
+              id: 'rc-e1',
+              botId: 'bot-me',
+              jobs: [
+                {
+                  requestId: 'req-1',
+                  title: 'Job',
+                  projectPath: '/work/app',
+                  projectName: 'app',
+                  targetHostId: null,
+                  targetHostName: 'Mac',
+                  targetPlatform: 'darwin',
+                  sessionId: null,
+                  status: 'cancelled',
+                  reassignedTo: { kind: 'bot', botId: 'bot-ops', botName: 'Ops', at: 2000 },
+                },
+              ],
+            } as never,
+          },
+        ],
+      },
+    })
+    expect(patchEvent.type).toBe('session.patches')
+    if (patchEvent.type === 'session.patches') {
+      const hoEntry = patchEvent.batch.patches[0]
+      expect(
+        hoEntry?.op === 'entry.add' &&
+          (hoEntry.entry as { reassignedTo?: { botId?: string } }).reassignedTo?.botId,
+      ).toBe(botKey(HOST_A, 'bot-ops'))
+      expect(
+        hoEntry?.op === 'entry.add' &&
+          (hoEntry.entry as { reassignedFrom?: { botId?: string } }).reassignedFrom?.botId,
+      ).toBe(botKey(HOST_A, 'bot-me'))
+      const rcEntry = patchEvent.batch.patches[1]
+      expect(
+        rcEntry?.op === 'entry.add' &&
+          (
+            rcEntry.entry as {
+              jobs?: Array<{ reassignedTo?: { botId?: string } }>
+            }
+          ).jobs?.[0]?.reassignedTo?.botId,
+      ).toBe(botKey(HOST_A, 'bot-ops'))
     }
   })
 })
@@ -946,7 +1082,21 @@ describe('remote Bot memory and workspace routing', () => {
       expect(routeOf('files.unwatch', { projectPath: target })).toBe(HOST_B)
       expect(routeOf('files.listFolder', { projectPath: target, path: 'drafts' })).toBe(HOST_B)
       expect(routeOf('files.stat', { projectPath: target, path: 'docs/报告.md' })).toBe(HOST_B)
+      expect(
+        routeOf('files.stat', {
+          projectPath: target,
+          path: 'docs/报告.md',
+          sessionId: 'unseen-remote-bot-session',
+        }),
+      ).toBe(HOST_B)
       expect(routeOf('files.read', { projectPath: target, path: 'notes.md' })).toBe(HOST_B)
+      expect(
+        routeOf('files.read', {
+          projectPath: target,
+          path: 'notes.md',
+          sessionId: 'unseen-remote-bot-session',
+        }),
+      ).toBe(HOST_B)
       expect(
         routeOf('files.write', {
           projectPath: target,
@@ -960,6 +1110,9 @@ describe('remote Bot memory and workspace routing', () => {
         HOST_B,
       )
       expect(routeOf('files.rename', { projectPath: target, from: 'a.md', to: 'b.md' })).toBe(
+        HOST_B,
+      )
+      expect(routeOf('files.move', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
         HOST_B,
       )
       expect(routeOf('files.copy', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
@@ -1087,6 +1240,20 @@ describe('remote Bot memory and workspace routing', () => {
       }),
     ).toBe(HOST_B)
     expect(routeOf('attachments.remove', { id: 'att-remote-file-1' })).toBe(HOST_B)
+  })
+
+  it('routes restored remote attachment preview, update, and remove calls after learnAttachmentHost', () => {
+    expect(routeOf('attachments.read', { id: 'att-restored-remote-1' })).toBeNull()
+    learnAttachmentHost('att-restored-remote-1', HOST_B)
+    expect(routeOf('attachments.read', { id: 'att-restored-remote-1' })).toBe(HOST_B)
+    expect(
+      routeOf('attachments.update', {
+        id: 'att-restored-remote-1',
+        thumb: null,
+        scaled: null,
+      }),
+    ).toBe(HOST_B)
+    expect(routeOf('attachments.remove', { id: 'att-restored-remote-1' })).toBe(HOST_B)
   })
 })
 
@@ -1641,7 +1808,44 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(list.channels[0]?.config.defaultBotId).toBe(remoteKeyB)
       expect(list.channels[0]?.connections?.[0]?.botId).toBe(remoteKeyB)
       expect(sessionHost('sess-remote-main-2')).toBe(HOST_B)
+      expect(botRequestHost('req-remote-2')).toBe(HOST_B)
       expect(routeOf('bots.cancelRequest', { requestId: 'req-remote-2' })).toBe(HOST_B)
+
+      // Thread bot_dispatch / bot_delivery cards also register requestId -> hostId for routing.
+      fromHost(HOST_B, 'sessions.open', {
+        session: {
+          id: 'sess-remote-cards-2',
+          agentId: 'codex',
+          projectPath: '/remote/ws',
+          origin: 'bot_main',
+          bot: { botId: sharedId, role: 'main', homeHostId: null },
+        },
+        entries: [
+          {
+            kind: 'bot_dispatch',
+            id: 'bd-1',
+            requestId: 'req-card-dispatch-2',
+            botId: sharedId,
+            projectPath: '/remote/repo',
+            after: null,
+          },
+          {
+            kind: 'bot_delivery',
+            id: 'bdl-1',
+            requestId: 'req-card-delivery-2',
+            botId: sharedId,
+            projectPath: '/remote/repo',
+            after: null,
+          },
+        ],
+        seq: 1,
+      })
+      expect(botRequestHost('req-card-dispatch-2')).toBe(HOST_B)
+      expect(botRequestHost('req-card-delivery-2')).toBe(HOST_B)
+      expect(routeOf('bots.retryPending', { requestId: 'req-card-dispatch-2' })).toBe(HOST_B)
+      expect(
+        routeOf('bots.deliveryAction', { requestId: 'req-card-delivery-2', action: 'hold' }),
+      ).toBe(HOST_B)
 
       // Bot events qualify their botId in place.
       const removedEvt = fromHostEvent(HOST_B, { type: 'bot.removed', botId: sharedId })
@@ -1749,6 +1953,8 @@ describe('synced Bots sharing botId across hosts', () => {
       homes: {},
       requestsById: {},
       syncedAt: {},
+      loadedHosts: {},
+      loadingHosts: {},
       memoryProposals: {},
       channels: [],
       remoteChannels: {},
@@ -1850,6 +2056,25 @@ describe('synced Bots sharing botId across hosts', () => {
         makeBotRequest({ id: 'req-remote-2', botId: sharedId, title: 'Remote task 2' }),
         HOST_B,
       )
+      expect(botRequestHost('req-remote-2')).toBe(HOST_B)
+      // Even without an explicit hostId, an update for an already-tracked remote request keeps HOST_B.
+      store.receiveRequest(
+        makeBotRequest({
+          id: 'req-remote-2',
+          botId: sharedId,
+          title: 'Remote task 2 updated',
+          targetHostId: null,
+        }),
+      )
+      expect(useBotsStore.getState().requestsById['req-remote-2']).toMatchObject({
+        botId: remoteKeyB,
+        targetHostId: HOST_B,
+        title: 'Remote task 2 updated',
+      })
+      // Clearing a local request id via learnBotRequestHost keeps it routed locally.
+      learnBotRequestHost('req-local-1', HOST_B)
+      store.receiveRequest(makeBotRequest({ id: 'req-local-1', botId: sharedId }), null)
+      expect(botRequestHost('req-local-1')).toBeNull()
       store.receiveMemoryProposals(
         sharedId,
         [
@@ -1921,6 +2146,7 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(state.byId[sharedId]?.name).toBe('Local Dev')
       expect(state.remoteChannels[HOST_B]).toBeUndefined()
       expect(state.syncedAt[HOST_B]).toBeUndefined()
+      expect(state.loadedHosts[HOST_B]).toBeUndefined()
     } finally {
       followBotHosts(() => true)
       forgetBotHost(sharedId, null)
@@ -1931,6 +2157,8 @@ describe('synced Bots sharing botId across hosts', () => {
         homes: {},
         requestsById: {},
         syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
         memoryProposals: {},
         channels: [],
         remoteChannels: {},
@@ -2929,5 +3157,969 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(singleFocused.every((entry) => entry.hostScoped === undefined)).toBe(true)
     const singleUsage = usageCards(singleHostMixed, singleReadings, {}, {}, now)
     expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
+  })
+
+  it('never merges quotas across uncertain-identity Claude Code agents even when observedAt differs (#8060)', () => {
+    const now = 1_800_000_000_000
+    const makeClaude = (overrides: Partial<AgentStatus>): AgentStatus =>
+      ({
+        id: 'claude-code',
+        harnessId: 'claude-code',
+        harnessName: 'Claude Code',
+        name: 'Claude Code',
+        isDefault: true,
+        state: 'ready',
+        signIn: 'signed-in',
+        account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+        limits: [],
+        balances: [],
+        capabilities: {
+          reports: true,
+          sessions: true,
+          resume: true,
+          fork: false,
+          mcp: true,
+          prompt: null,
+        },
+        ...overrides,
+      }) as AgentStatus
+
+    const accountA = makeClaude({
+      id: 'claude-code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 19,
+          resetsAt: now + 3 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 10_000,
+        },
+      ],
+    })
+    const tokenB = makeClaude({
+      id: 'claude-code~token-b',
+      name: 'Claude Token B',
+      isDefault: false,
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 87,
+          resetsAt: now + 5 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 60_000,
+        },
+      ],
+    })
+    const tokenC = makeClaude({
+      id: 'claude-code~token-c',
+      name: 'Claude Token C',
+      isDefault: false,
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 42,
+          resetsAt: now + 2 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 1_000,
+        },
+      ],
+    })
+
+    const hosts = [{ hostId: null, agents: [accountA, tokenB, tokenC] }]
+    const readings = newestReadings(hosts)
+
+    expect(newestLimits(readings, accountA).map((limit) => limit.usedPercent)).toEqual([19])
+    expect(newestLimits(readings, tokenB).map((limit) => limit.usedPercent)).toEqual([87])
+    expect(newestLimits(readings, tokenC).map((limit) => limit.usedPercent)).toEqual([42])
+
+    const entries = focusUnidentifiedAccounts(accountAgents(hosts, readings), null)
+    expect(entries).toHaveLength(3)
+    expect(entries.map((entry) => [entry.agent.id, entry.limits[0]?.usedPercent])).toEqual([
+      ['claude-code', 19],
+      ['claude-code~token-b', 87],
+      ['claude-code~token-c', 42],
+    ])
+
+    const cards = usageCards(hosts, readings, {}, {}, now).cards
+    expect(cards).toHaveLength(3)
+    expect(cards.map((card) => [card.agentId, card.email, card.rings[0]?.percent])).toEqual([
+      ['claude-code', 'alice@example.com', 19],
+      ['claude-code~token-b', null, 87],
+      ['claude-code~token-c', null, 42],
+    ])
+  })
+})
+
+describe('ssh.revokeLease host routing contract', () => {
+  it('does not infer a remote host from leaseId alone and preserves payload/result via hostAt helpers', () => {
+    expect(routeOf('ssh.revokeLease', { leaseId: 'lease-remote-1' })).toBeNull()
+    expect(toHost('ssh.revokeLease', { leaseId: 'lease-remote-1' }, 0)).toEqual({
+      leaseId: 'lease-remote-1',
+    })
+    expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 1 })).toEqual({ revoked: 1 })
+    expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 0 })).toEqual({ revoked: 0 })
+  })
+})
+
+describe('remote Bot routine workspace and run-session host-path alignment', () => {
+  it('aligns fromHost remote bots, projects, routines, and run sessions without losing grants or double-prefixing', () => {
+    const remoteProjects = fromHost(HOST_A, 'projects.list', [
+      { path: '/srv/app', name: 'Remote App', lastOpenedAt: 100, missing: false },
+      { path: '/srv/extra', name: 'Remote Extra', lastOpenedAt: 90, missing: false },
+    ]) as Array<{ path: string; name: string; lastOpenedAt: number; missing: boolean }>
+    const localProjects = [
+      { path: '/srv/app', name: 'Local Shadow', lastOpenedAt: 200, missing: false },
+    ]
+    const [remoteBot] = fromHost(HOST_A, 'bots.list', [
+      {
+        id: 'bot-remote-1',
+        handle: 'ops',
+        name: 'Ops Bot',
+        grants: [
+          { kind: 'project', hostId: null, path: '/srv/app', level: 'commands' },
+          { kind: 'folder', hostId: null, path: '/srv/notes', name: 'Notes', level: 'read' },
+          {
+            kind: 'project',
+            hostId: HOST_B,
+            path: '/peer/repo',
+            name: 'Peer Repo',
+            level: 'write',
+          },
+        ],
+      },
+    ]) as [Pick<BotView, 'grants'>]
+    const routineList = fromHost(HOST_A, 'routines.list', {
+      routines: [
+        {
+          id: 'r-remote-1',
+          botId: 'bot-remote-1',
+          projectPath: '/srv/app',
+        },
+      ],
+      problem: null,
+    }) as { routines: Array<{ id: string; botId: string; projectPath: string | null }> }
+    const runsPage = fromHost(HOST_A, 'routines.runs', {
+      runs: [
+        {
+          id: 'run-remote-1',
+          routineId: 'r-remote-1',
+          session: {
+            id: 'sess-remote-run-1',
+            agentId: 'codex',
+            projectPath: '/srv/app',
+          },
+        },
+      ],
+      older: null,
+    }) as {
+      runs: Array<{
+        id: string
+        session: { id: string; agentId: string; projectPath: string } | null
+      }>
+    }
+
+    const routinePath = routineList.routines[0]!.projectPath
+    expect(routinePath).toBe(onHost(HOST_A, '/srv/app'))
+
+    const choices = botRoutineWorkspaces(
+      remoteBot,
+      [...localProjects, ...remoteProjects],
+      HOST_A,
+      routinePath,
+    )
+    expect(choices).toEqual([
+      { path: '/srv/app', name: 'Remote App' },
+      { path: '/srv/notes', name: 'Notes' },
+    ])
+    expect(botRoutineWorkspaceValue(routinePath)).toBe('/srv/app')
+    expect(choices.some((c) => c.path === botRoutineWorkspaceValue(routinePath))).toBe(true)
+
+    const runSession = runsPage.runs[0]!.session!
+    expect(runSession.projectPath).toBe(onHost(HOST_A, '/srv/app'))
+    expect(botRoutineRunSessionPath(HOST_A, runSession.projectPath)).toBe(
+      onHost(HOST_A, '/srv/app'),
+    )
+  })
+})
+
+describe('cross-host manual delegation routing and summary normalization (#7686)', () => {
+  const SELF_HOST = '1'.repeat(32)
+
+  function sampleTargetSummary(id: string): SessionSummary {
+    return {
+      id,
+      agentId: 'codex',
+      projectPath: '/target/app/sub',
+      projectOwner: '/target/app',
+      folders: ['/target/app', '/target/app/sub', '/target/docs'],
+      scratch: false,
+      title: 'Delegated work',
+      status: 'running',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 100,
+      updatedAt: 100,
+      parentId: null,
+      origin: 'user',
+      routine: null,
+      description: null,
+      missing: false,
+      branch: 'kettu/wt-1',
+      pr: null,
+      cache: null,
+      model: null,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: null,
+      worktree: {
+        path: '/target/.worktrees/wt-1',
+        cwd: '/target/.worktrees/wt-1/sub',
+        branch: 'kettu/wt-1',
+        base: 'HEAD',
+        baseOid: 'deadbeef',
+        repositories: [
+          {
+            repo: '/target/app',
+            path: '/target/.worktrees/wt-1/app',
+            base: 'HEAD',
+            baseOid: 'deadbeef',
+          },
+        ],
+        kept: [
+          {
+            repo: '/target/docs',
+            path: '/target/.worktrees/wt-1/docs',
+            reason: 'dirty',
+          },
+        ],
+        state: 'ready',
+      },
+      agentWorktree: {
+        path: '/target/.worktrees/agent-wt',
+        branch: 'agent/wt',
+      },
+    }
+  }
+
+  it('does not pollute sessionHosts or summary paths in fromHost for sessions.dispatchRemote', () => {
+    const raw = {
+      delegationId: 'rdel-1',
+      summary: sampleTargetSummary('sess-remote-to-local-raw'),
+    }
+    const result = fromHost(HOST_A, 'sessions.dispatchRemote', raw) as typeof raw
+    expect(sessionHost('sess-remote-to-local-raw')).toBeNull()
+    expect(result.summary.projectPath).toBe('/target/app/sub')
+    expect(result.summary.projectOwner).toBe('/target/app')
+    expect(result.summary.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(result.summary.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(result.summary.worktree?.cwd).toBe('/target/.worktrees/wt-1/sub')
+    expect(result.summary.worktree?.repositories?.[0]?.repo).toBe('/target/app')
+    expect(result.summary.worktree?.repositories?.[0]?.path).toBe('/target/.worktrees/wt-1/app')
+    expect(result.summary.worktree?.kept?.[0]?.repo).toBe('/target/docs')
+    expect(result.summary.worktree?.kept?.[0]?.path).toBe('/target/.worktrees/wt-1/docs')
+    expect(result.summary.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+  })
+
+  it('retargets every summary path field cleanly for both another remote host and local host', () => {
+    // Even if a summary arrived pre-polluted with HOST_A prefixes, retargetSessionSummary rewrites
+    // every path field without mutating the input.
+    const polluted = fromHost(
+      HOST_A,
+      'sessions.create',
+      structuredClone(sampleTargetSummary('sess-polluted')),
+    ) as SessionSummary
+    expect(polluted.projectPath).toBe(onHost(HOST_A, '/target/app/sub'))
+    expect(polluted.worktree?.path).toBe(onHost(HOST_A, '/target/.worktrees/wt-1'))
+
+    const forHostB = retargetSessionSummary(HOST_B, polluted)
+    expect(forHostB.projectPath).toBe(onHost(HOST_B, '/target/app/sub'))
+    expect(forHostB.projectOwner).toBe(onHost(HOST_B, '/target/app'))
+    expect(forHostB.folders).toEqual([
+      onHost(HOST_B, '/target/app'),
+      onHost(HOST_B, '/target/app/sub'),
+      onHost(HOST_B, '/target/docs'),
+    ])
+    expect(forHostB.worktree?.path).toBe(onHost(HOST_B, '/target/.worktrees/wt-1'))
+    expect(forHostB.worktree?.cwd).toBe(onHost(HOST_B, '/target/.worktrees/wt-1/sub'))
+    expect(forHostB.worktree?.repositories?.[0]?.repo).toBe(onHost(HOST_B, '/target/app'))
+    expect(forHostB.worktree?.repositories?.[0]?.path).toBe(
+      onHost(HOST_B, '/target/.worktrees/wt-1/app'),
+    )
+    expect(forHostB.worktree?.kept?.[0]?.repo).toBe(onHost(HOST_B, '/target/docs'))
+    expect(forHostB.worktree?.kept?.[0]?.path).toBe(onHost(HOST_B, '/target/.worktrees/wt-1/docs'))
+    expect(forHostB.agentWorktree?.path).toBe(onHost(HOST_B, '/target/.worktrees/agent-wt'))
+
+    // Re-targeting to local (null) strips every kettu-host prefix back to local paths.
+    const forLocal = retargetSessionSummary(null, polluted)
+    expect(forLocal.projectPath).toBe('/target/app/sub')
+    expect(forLocal.projectOwner).toBe('/target/app')
+    expect(forLocal.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(forLocal.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(forLocal.worktree?.cwd).toBe('/target/.worktrees/wt-1/sub')
+    expect(forLocal.worktree?.repositories?.[0]?.repo).toBe('/target/app')
+    expect(forLocal.worktree?.repositories?.[0]?.path).toBe('/target/.worktrees/wt-1/app')
+    expect(forLocal.worktree?.kept?.[0]?.repo).toBe('/target/docs')
+    expect(forLocal.worktree?.kept?.[0]?.path).toBe('/target/.worktrees/wt-1/docs')
+    expect(forLocal.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+
+    // Preserves empty worktree sentinels and does not mutate the input.
+    expect(polluted.projectPath).toBe(onHost(HOST_A, '/target/app/sub'))
+    const unreadable = retargetSessionSummary(HOST_B, {
+      ...sampleTargetSummary('sess-unreadable-wt'),
+      worktree: { path: '', branch: '', base: 'HEAD', baseOid: '', state: 'missing' },
+    })
+    expect(unreadable.worktree?.path).toBe('')
+    forgetSessionHost('sess-polluted')
+  })
+
+  it('exposes self remoteHostId in pairedHostTargets and marks local offline when Remote access is off', () => {
+    const accountStatus = {
+      state: 'signed-in' as const,
+      account: { id: 'acct-1', email: 'dev@example.com' },
+      plan: null,
+      subscription: null,
+      usage: null,
+      points: null,
+    }
+    const baseHostsStatus = {
+      self: {
+        name: 'My Mac',
+        hostId: SELF_HOST,
+        platform: 'darwin' as const,
+        version: '0.1.86',
+        model: 'Mac16,1',
+      },
+      hosts: [
+        {
+          id: HOST_A,
+          publicKey: 'pk-a',
+          name: 'Host A',
+          platform: 'linux' as const,
+          version: '0.1.86',
+          addresses: [],
+          deviceName: 'My Mac',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          account: 'acct-1',
+          connection: { state: 'online' as const, peer: true as const },
+        },
+        {
+          id: HOST_B,
+          publicKey: 'pk-b',
+          name: 'Host B',
+          platform: 'linux' as const,
+          version: '0.1.86',
+          addresses: [],
+          deviceName: 'My Mac',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          account: 'acct-1',
+          connection: { state: 'online' as const, peer: true as const },
+        },
+      ],
+      plainTextKey: false,
+      keyFailed: false,
+    }
+
+    const withRemoteOn = pairedHostTargets({
+      accountStatus: accountStatus as never,
+      hostsStatus: baseHostsStatus,
+      originHostId: HOST_A,
+      isWebClient: false,
+      selfName: 'This Mac',
+      selfPlatform: 'darwin',
+    })
+    const localWithOn = withRemoteOn.find((t) => t.hostId === null)
+    expect(localWithOn).toEqual({
+      hostId: null,
+      remoteHostId: SELF_HOST,
+      name: 'My Mac',
+      platform: 'darwin',
+      availability: 'online',
+      selectable: true,
+    })
+
+    const withRemoteOff = pairedHostTargets({
+      accountStatus: accountStatus as never,
+      hostsStatus: {
+        ...baseHostsStatus,
+        self: {
+          name: 'My Mac',
+          platform: 'darwin' as const,
+          version: '0.1.86',
+          model: 'Mac16,1',
+        },
+      },
+      originHostId: HOST_A,
+      isWebClient: false,
+      selfName: 'This Mac',
+      selfPlatform: 'darwin',
+    })
+    const localWithOff = withRemoteOff.find((t) => t.hostId === null)
+    expect(localWithOff).toEqual({
+      hostId: null,
+      name: 'My Mac',
+      platform: 'darwin',
+      availability: 'offline',
+      selectable: false,
+    })
+  })
+
+  it('sends selfHostId (never null) for remote-to-local delegation and clears origin-host routing pollution', async () => {
+    const calls: { hostId: string | null; method: HostMethod; params: unknown }[] = []
+    const upserted: SessionSummary[] = []
+    // Pre-seed a stale HOST_A routing entry to prove local delegation forgets it.
+    learnSessionHosts(HOST_A, ['sess-del-local'])
+
+    const res = await dispatchManualCrossHostDelegation(
+      {
+        originSessionId: 'origin-on-a',
+        originHostId: HOST_A,
+        targetHostId: null,
+        selfHostId: SELF_HOST,
+        targetHostName: 'My Mac',
+        targetHostPlatform: 'darwin',
+        targetProjectPath: '/target/app/sub',
+        targetProjectName: 'App',
+        targetAgentId: 'codex',
+        targetAgentName: 'Codex',
+        taskText: 'Run local verification',
+        promptText: 'Run local verification',
+        worktree: true,
+      },
+      {
+        requestAt: async <M extends HostMethod>(
+          hostId: string | null,
+          method: M,
+          params: HostParams<M>,
+        ) => {
+          calls.push({ hostId, method, params })
+          const raw = {
+            delegationId: 'rdel-local',
+            summary: sampleTargetSummary('sess-del-local'),
+          }
+          return (
+            hostId === null ? fromLocalHost(method, raw) : fromHost(hostId, method, raw)
+          ) as HostResult<M>
+        },
+        upsertSession: (summary) => upserted.push(summary),
+        language: () => 'en',
+      },
+    )
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.hostId).toBe(HOST_A)
+    expect(calls[0]!.method).toBe('sessions.dispatchRemote')
+    expect((calls[0]!.params as { targetHostId: string | null }).targetHostId).toBe(SELF_HOST)
+
+    // Routed locally: sessionHosts must NOT point at HOST_A, and every path field must be local.
+    expect(sessionHost('sess-del-local')).toBeNull()
+    expect(routeOf('sessions.open', { sessionId: 'sess-del-local' })).toBeNull()
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.path })).toBeNull()
+    expect(routeOf('git.status', { projectPath: res.summary.folders![1]! })).toBeNull()
+    expect(upserted).toEqual([res.summary])
+    expect(res.summary.projectPath).toBe('/target/app/sub')
+    expect(res.summary.projectOwner).toBe('/target/app')
+    expect(res.summary.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(res.summary.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(res.summary.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+  })
+
+  it('rejects remote-to-local delegation before calling origin host when selfHostId is unavailable', async () => {
+    const requestAt = vi.fn()
+    await expect(
+      dispatchManualCrossHostDelegation(
+        {
+          originSessionId: 'origin-on-a',
+          originHostId: HOST_A,
+          targetHostId: null,
+          targetHostName: 'My Mac',
+          targetProjectPath: '/target/app',
+          targetProjectName: 'App',
+          targetAgentId: 'codex',
+          targetAgentName: 'Codex',
+          taskText: 'Run local verification',
+          promptText: 'Run local verification',
+        },
+        {
+          requestAt: requestAt as never,
+          getSelfHostId: () => null,
+          upsertSession: () => {},
+          language: () => 'en',
+        },
+      ),
+    ).rejects.toThrow()
+    expect(requestAt).not.toHaveBeenCalled()
+  })
+
+  it('rewrites all worktree/folders/owner paths and sessionHosts to targetHostB on remote-to-remote delegation', async () => {
+    const calls: { hostId: string | null; method: HostMethod; params: unknown }[] = []
+    const upserted: SessionSummary[] = []
+
+    const res = await dispatchManualCrossHostDelegation(
+      {
+        originSessionId: 'origin-on-a',
+        originHostId: HOST_A,
+        targetHostId: HOST_B,
+        targetHostName: 'Host B',
+        targetHostPlatform: 'linux',
+        targetProjectPath: onHost(HOST_B, '/target/app/sub'),
+        targetProjectName: 'App',
+        targetAgentId: 'codex',
+        targetAgentName: 'Codex',
+        taskText: 'Run on host B',
+        promptText: 'Run on host B',
+        worktree: true,
+      },
+      {
+        requestAt: async <M extends HostMethod>(
+          hostId: string | null,
+          method: M,
+          params: HostParams<M>,
+        ) => {
+          calls.push({ hostId, method, params })
+          const raw = {
+            delegationId: 'rdel-b',
+            summary: sampleTargetSummary('sess-del-b'),
+          }
+          return (
+            hostId === null ? fromLocalHost(method, raw) : fromHost(hostId, method, raw)
+          ) as HostResult<M>
+        },
+        upsertSession: (summary) => upserted.push(summary),
+        language: () => 'en',
+      },
+    )
+
+    expect(calls[0]!.hostId).toBe(HOST_A)
+    expect((calls[0]!.params as { targetHostId: string | null }).targetHostId).toBe(HOST_B)
+    expect((calls[0]!.params as { targetProjectPath: string | null }).targetProjectPath).toBe(
+      '/target/app/sub',
+    )
+
+    expect(sessionHost('sess-del-b')).toBe(HOST_B)
+    expect(routeOf('sessions.open', { sessionId: 'sess-del-b' })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.path })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.cwd! })).toBe(HOST_B)
+    expect(
+      routeOf('git.status', { projectPath: res.summary.worktree!.repositories![0]!.path }),
+    ).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.folders![2]! })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.agentWorktree!.path })).toBe(HOST_B)
+    expect(res.summary.projectOwner).toBe(onHost(HOST_B, '/target/app'))
+    expect(upserted).toEqual([res.summary])
+    forgetSessionHost('sess-del-b')
+  })
+})
+
+describe('remote routine Bot resolution with host qualification and store sync (#7376)', () => {
+  it('keeps remote routine Bot loading until bots.list arrives even if bot.request touched syncedAt, then resolves strictly per host', () => {
+    const sharedRawBotId = 'bot-shared-7376'
+    const remoteOnlyRawBotId = 'bot-wsl-only-7376'
+    const localOnlyRawBotId = 'bot-local-only-7376'
+    const remoteRoutineId = 'r-wsl-7376-1'
+    const missingRemoteRoutineId = 'r-wsl-7376-2'
+    const localRoutineId = 'r-local-7376-1'
+
+    useBotsStore.setState({
+      byId: {},
+      homes: {},
+      requestsById: {},
+      syncedAt: {},
+      loadedHosts: {},
+      loadingHosts: {},
+      memoryProposals: {},
+      channels: [],
+      remoteChannels: {},
+      channelGrace: {},
+      pendingMain: {},
+      pendingChat: {},
+      emptyStart: {},
+      chatShown: {},
+      loaded: false,
+      error: null,
+      remoteErrors: {},
+    })
+    followBotHosts(() => true)
+
+    try {
+      // Local computer has both sharedRawBotId and localOnlyRawBotId.
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [
+            makeBotView({ id: sharedRawBotId, name: 'Local Shared', handle: 'local-shared' }),
+            makeBotView({ id: localOnlyRawBotId, name: 'Local Only', handle: 'local-only' }),
+          ],
+          requests: [],
+          channels: [],
+        },
+        null,
+      )
+      learnRoutineHost(localRoutineId, null)
+
+      // Remote host sends its routines list before its bots.list finishes.
+      const qualifiedList = fromHost(HOST_B, 'routines.list', {
+        routines: [
+          { id: remoteRoutineId, botId: remoteOnlyRawBotId, projectPath: '/srv/app' },
+          { id: missingRemoteRoutineId, botId: localOnlyRawBotId, projectPath: '/srv/app' },
+        ],
+      }) as { routines: Array<{ id: string; botId: string }> }
+      for (const r of qualifiedList.routines) learnRoutineHost(r.id, HOST_B)
+
+      const wslRoutine = qualifiedList.routines[0]!
+      const missingRoutine = qualifiedList.routines[1]!
+      expect(wslRoutine.botId).toBe(botKey(HOST_B, remoteOnlyRawBotId))
+      expect(routineHost(wslRoutine.id)).toBe(HOST_B)
+
+      // Simulate a bot_main session learning sharedRawBotId on HOST_B and a bot.request event
+      // arriving BEFORE bots.list completes: syncedAt[HOST_B] is set, but loadedHosts[HOST_B] must stay unset.
+      learnBotHost(botKey(HOST_B, sharedRawBotId), HOST_B)
+      useBotsStore
+        .getState()
+        .receiveRequest(
+          makeBotRequest({ id: 'req-early-7376', botId: sharedRawBotId, title: 'Early work' }),
+          HOST_B,
+        )
+
+      let state = useBotsStore.getState()
+      expect(HOST_B in state.syncedAt).toBe(true)
+      expect(HOST_B in state.loadedHosts).toBe(false)
+
+      // Before HOST_B's bots.list finishes, RoutinesPage must still request HOST_B's Bot list
+      // and must NOT show "Removed Bot" for the remote routine.
+      expect(
+        routineBotHostsToLoad({
+          windowHostId: undefined,
+          windowHostAway: false,
+          routines: [wslRoutine, missingRoutine],
+          hostOfRoutine: routineHost,
+          loadedHosts: state.loadedHosts,
+          loadingHosts: state.loadingHosts,
+        }),
+      ).toEqual([HOST_B])
+
+      expect(
+        resolveRoutineBot({
+          hostId: routineHost(wslRoutine.id),
+          botId: wslRoutine.botId,
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_B in state.loadedHosts,
+          botsLoading: HOST_B in state.loadingHosts,
+          botsError: HOST_B in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', bot: null, missingBot: false })
+
+      // Once HOST_B's bots.list arrives, wslRoutine resolves its remote Bot while missingRoutine
+      // (whose raw botId only exists locally) is flagged missing without matching the local Bot.
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [
+            makeBotView({ id: sharedRawBotId, name: 'Remote Shared', handle: 'remote-shared' }),
+            makeBotView({ id: remoteOnlyRawBotId, name: 'WSL Bot', handle: 'wsl-bot' }),
+          ],
+          requests: [],
+          channels: [],
+        },
+        HOST_B,
+      )
+      state = useBotsStore.getState()
+      expect(HOST_B in state.loadedHosts).toBe(true)
+
+      const resolvedRemote = resolveRoutineBot({
+        hostId: routineHost(wslRoutine.id),
+        botId: wslRoutine.botId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: HOST_B in state.loadedHosts,
+      })
+      expect(resolvedRemote.status).toBe('resolved')
+      expect(resolvedRemote.missingBot).toBe(false)
+      expect(resolvedRemote.bot?.name).toBe('WSL Bot')
+      expect(resolvedRemote.bot?.id).toBe(botKey(HOST_B, remoteOnlyRawBotId))
+
+      const resolvedMissing = resolveRoutineBot({
+        hostId: routineHost(missingRoutine.id),
+        botId: missingRoutine.botId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: HOST_B in state.loadedHosts,
+      })
+      expect(resolvedMissing).toEqual({
+        status: 'missing',
+        bot: null,
+        scopedBotId: botKey(HOST_B, localOnlyRawBotId),
+        missingBot: true,
+      })
+
+      const resolvedLocal = resolveRoutineBot({
+        hostId: routineHost(localRoutineId),
+        botId: sharedRawBotId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: '' in state.loadedHosts,
+      })
+      expect(resolvedLocal.status).toBe('resolved')
+      expect(resolvedLocal.bot?.name).toBe('Local Shared')
+      expect(resolvedLocal.missingBot).toBe(false)
+    } finally {
+      followBotHosts(() => true)
+      forgetBotHost(sharedRawBotId, null)
+      forgetBotHost(localOnlyRawBotId, null)
+      forgetHostSessions(HOST_B)
+      useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
+        memoryProposals: {},
+        channels: [],
+        remoteChannels: {},
+        channelGrace: {},
+        pendingMain: {},
+        pendingChat: {},
+        emptyStart: {},
+        chatShown: {},
+        loaded: false,
+        error: null,
+        remoteErrors: {},
+      })
+    }
+  })
+})
+
+describe('Personal Agent remote-host qualification and deliverables decoding (#408)', () => {
+  it('qualifies personalBotId, reassigned pointers, and deliverable artifact hosts from remote hosts', async () => {
+    const { readDeliverables, readRoutingReason, resolveLiveDeliverables } =
+      await import('@renderer/features/bots/personal-deliverables')
+    followRemoteHosts((host) => host === HOST_A || host === HOST_B)
+    try {
+      const list = fromHost(HOST_A, 'bots.list', {
+        bots: [
+          {
+            id: 'bot-zhuli001',
+            handle: 'me',
+            handoffs: [
+              {
+                id: 'ho-1',
+                fromBotId: 'bot-zhuli001',
+                toBotId: 'bot-quote001',
+                fromSessionId: 's-main',
+                title: 'Quote',
+                chain: ['bot-zhuli001', 'bot-quote001'],
+                status: 'completed',
+                createdAt: 100,
+                endedAt: 200,
+                reassignedTo: { kind: 'bot', botId: 'bot-ops00001', at: 150 },
+                deliverables: [
+                  {
+                    kind: 'artifact',
+                    artifactId: 'art_01TEST00000000000000000011',
+                    version: 1,
+                    title: 'Host A Deliverable',
+                    artifactType: 'document',
+                    hostId: null,
+                    projectPath: '/repo/a',
+                  },
+                  {
+                    kind: 'artifact',
+                    artifactId: 'art_01TEST00000000000000000012',
+                    version: 1,
+                    title: 'Host B Deliverable',
+                    artifactType: 'page',
+                    hostId: HOST_B,
+                    projectPath: '/repo/b',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        requests: [
+          {
+            id: 'req-1',
+            botId: 'bot-zhuli001',
+            prompt: 'Export report',
+            reassignedFrom: { kind: 'bot', botId: 'bot-quote001', at: 150 },
+          },
+        ],
+        channels: [],
+        personalBotId: 'bot-zhuli001',
+        routingMode: 'auto',
+      }) as {
+        bots: Array<{ id: string; handoffs: Array<{ reassignedTo?: { botId: string } }> }>
+        requests: Array<{ botId: string; reassignedFrom?: { botId: string } }>
+        personalBotId: string | null
+      }
+
+      expect(list.personalBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+      expect(list.bots[0]?.handoffs[0]?.reassignedTo?.botId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      expect(list.requests[0]?.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-quote001'))
+      expect(artifactHost('art_01TEST00000000000000000011')).toBe(HOST_A)
+      expect(artifactHost('art_01TEST00000000000000000012')).toBe(HOST_B)
+
+      const changed = fromHostEvent(HOST_A, {
+        type: 'bot.personalChanged',
+        personalBotId: 'bot-zhuli001',
+        routingMode: 'confirm',
+      }) as { personalBotId: string | null; routingMode: string }
+      expect(changed.personalBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+
+      const reassigned = fromHost(HOST_A, 'bots.reassign', {
+        previousRequestId: 'req-1',
+        handoff: {
+          id: 'ho-2',
+          fromBotId: 'bot-zhuli001',
+          toBotId: 'bot-ops00001',
+          fromSessionId: 's-main',
+          title: 'Export report',
+          chain: ['bot-zhuli001', 'bot-ops00001'],
+          status: 'running',
+          createdAt: 300,
+          endedAt: null,
+          reassignedFrom: { kind: 'self', botId: 'bot-zhuli001', requestId: 'req-1', at: 300 },
+        },
+        rememberedMemoryId: null,
+      }) as {
+        handoff: { fromBotId: string; toBotId: string; reassignedFrom?: { botId: string } }
+      }
+      expect(reassigned.handoff.fromBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+      expect(reassigned.handoff.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      expect(reassigned.handoff.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+
+      // Shared BotDeliverable normalization filters traversal paths, respects explicit empty arrays
+      // (clearing deleted artifacts), and deduplicates legacy files.
+      const items = readDeliverables(
+        {
+          deliverables: [
+            {
+              kind: 'artifact',
+              artifactId: 'art_01TEST00000000000000000001',
+              version: 2,
+              title: 'Q1 Quote',
+              artifactType: 'sheet',
+              hostId: null,
+              projectPath: '/repo/sales',
+            },
+            {
+              kind: 'file',
+              name: 'quote.xlsx',
+              relativePath: 'notes/deliveries/r1/quote.xlsx',
+              bytes: 38_000,
+              mimeType: null,
+              hostId: null,
+            },
+            {
+              kind: 'file',
+              name: 'bad.txt',
+              relativePath: '../escape.txt',
+              bytes: 12,
+              hostId: null,
+            },
+            {
+              kind: 'code_change',
+              requestId: 'req-code-1',
+            },
+          ],
+        },
+        [
+          { name: 'quote.xlsx', path: 'notes/deliveries/r1/quote.xlsx', bytes: 38_000 },
+          { name: 'summary.pdf', path: 'notes/handoffs/h1/summary.pdf', bytes: 9_500 },
+        ],
+      )
+      expect(items).toEqual([
+        {
+          kind: 'artifact',
+          artifactId: 'art_01TEST00000000000000000001',
+          version: 2,
+          title: 'Q1 Quote',
+          artifactType: 'sheet',
+          hostId: null,
+          projectPath: '/repo/sales',
+        },
+        {
+          kind: 'file',
+          name: 'quote.xlsx',
+          relativePath: 'notes/deliveries/r1/quote.xlsx',
+          bytes: 38_000,
+          mimeType: null,
+          hostId: null,
+        },
+        {
+          kind: 'code_change',
+          requestId: 'req-code-1',
+        },
+        {
+          kind: 'file',
+          name: 'summary.pdf',
+          relativePath: 'notes/handoffs/h1/summary.pdf',
+          bytes: 9_500,
+          mimeType: null,
+          hostId: null,
+        },
+      ])
+
+      // Explicit empty deliverables array clears deliverable cards and does not revive legacy files.
+      expect(
+        readDeliverables({ deliverables: [] }, [
+          { name: 'stale.pdf', path: 'notes/handoffs/h1/stale.pdf', bytes: 512 },
+        ]),
+      ).toEqual([])
+
+      // Live entry patched with deliverables: [] clears stale fallback deliverables after artifact deletion.
+      const staleArtifact = {
+        kind: 'artifact' as const,
+        artifactId: 'art_01TEST00000000000000000009',
+        version: 1,
+        title: 'Deleted Draft',
+        artifactType: 'document' as const,
+        hostId: null,
+        projectPath: '/repo/sales',
+      }
+      expect(
+        resolveLiveDeliverables({
+          entry: { deliverables: [] },
+          liveRecord: { deliverables: [staleArtifact] },
+          fallback: { deliverables: [staleArtifact] },
+          legacyFiles: [{ name: 'stale.pdf', path: 'notes/handoffs/h1/stale.pdf', bytes: 512 }],
+        }),
+      ).toEqual([])
+      // Live BotRequest with deleted deliverables clears stale BotReceiptJob deliverables.
+      expect(
+        resolveLiveDeliverables({
+          liveRecord: { id: 'req-1', status: 'delivered' },
+          liveRecordAuthoritative: true,
+          fallback: { deliverables: [staleArtifact] },
+        }),
+      ).toEqual([])
+      // Historical snapshot without live entry/record still renders stored deliverables.
+      expect(
+        resolveLiveDeliverables({
+          liveRecord: undefined,
+          liveRecordAuthoritative: true,
+          fallback: { deliverables: [staleArtifact] },
+        }),
+      ).toEqual([staleArtifact])
+
+      expect(readRoutingReason({ routingReason: '  Handles weekly reports  ' })).toBe(
+        'Handles weekly reports',
+      )
+      expect(readRoutingReason({})).toBeNull()
+    } finally {
+      followRemoteHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
   })
 })
