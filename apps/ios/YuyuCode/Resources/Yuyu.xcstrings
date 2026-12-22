@@ -4894,6 +4894,23 @@
         }
       }
     },
+    "Or hold and drag the avatar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Or hold and drag the avatar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "也可以按住头像直接拖动"
+          }
+        }
+      }
+    },
     "Moved to position %lld": {
       "extractionState": "manual",
       "localizations": {
