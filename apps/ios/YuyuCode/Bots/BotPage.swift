@@ -42,9 +42,10 @@ struct BotPage: View {
       ($0.isAwaitingApproval && $0.askingBot(in: host.bots) == nil)
         || ($0.status == .delivered && $0.awaitsDeliveryAction)
     }
-    // `needsYouCount` has the questions its own chats ask for the jobs it handed out.
-    let waiting = max(bot.needsYouCount, reqWait + host.handedOut(by: bot).needsYou.count)
-    return waiting + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    // The computer's own count has all of these, and what else its chats ask.
+    let listed =
+      reqWait + host.handedOut(by: bot).needsYou.count + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    return max(bot.needsYouCount, listed)
   }
 
   private var activeTasksCount: Int {
