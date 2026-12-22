@@ -10,7 +10,12 @@ import type { PluginCallContext } from './call'
 import { PluginJobs, type JobExecuteReply, type JobPluginOwner, type PluginJobsDeps } from './jobs'
 
 const dirs: string[] = []
+const activeInstances: PluginJobs[] = []
 afterEach(async () => {
+  for (const inst of activeInstances.splice(0)) {
+    inst.stop()
+    await inst.flush()
+  }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -175,6 +180,7 @@ async function setup(overrides?: Partial<PluginJobsDeps>) {
   })
 
   const jobs = new PluginJobs(makeDeps())
+  activeInstances.push(jobs)
   await jobs.recover()
 
   const actionCtx = (
@@ -626,5 +632,137 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
       refs: [],
     })
     expect(job).toBeTruthy()
+  })
+
+  it('stops polling on initial failed status, pollSpec empty/failed results, non-transient poll errors, and jobTimeoutMs expiry', async () => {
+    // 1. Initial POST directly returning pollStatus: 'failed' must fail without starting poll loop
+    const failInitExec = vi.fn<PluginJobsDeps['executeJob']>(async () => ({
+      ok: true,
+      sent: true,
+      serverJobId: 'srv-fail-init',
+      pollStatus: 'failed',
+    }))
+    const failInitPoll = vi.fn<PluginJobsDeps['pollJob']>()
+    const env1 = await setup({ executeJob: failInitExec, pollJob: failInitPoll })
+    const j1 = await env1.jobs.submit(env1.actionCtx('poll-init-fail'), {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'create-async',
+      request: { prompt: 'init fails', count: 1 },
+    })
+    env1.advance(600)
+    await env1.jobs.answerConsent(
+      { job: j1.job, token: env1.latestConsent()!.token, allow: true },
+      'win-1',
+    )
+    await vi.waitFor(() => {
+      expect(env1.jobs.get('p0123456789ab', { job: j1.job }).state).toBe('failed')
+    })
+    expect(env1.jobs.get('p0123456789ab', { job: j1.job }).failureCode).toBe('service_error')
+    expect(failInitPoll).not.toHaveBeenCalled()
+    env1.jobs.stop()
+
+    // 2. Poll passes pollSpec; non-transient poll failures (unavailable / service_error / parse_failed) stop polling
+    for (const code of ['unavailable', 'service_error', 'parse_failed'] as const) {
+      const pollFn = vi.fn<PluginJobsDeps['pollJob']>(async () => ({
+        ok: false,
+        sent: true,
+        failureCode: code,
+      }))
+      const env2 = await setup({
+        executeJob: async () => ({
+          ok: true,
+          sent: true,
+          serverJobId: `srv-${code}`,
+          pollStatus: 'pending',
+        }),
+        pollJob: pollFn,
+      })
+      const j = await env2.jobs.submit(env2.actionCtx(`poll-err-${code}`), {
+        profile: 'prof-1',
+        revision: 1,
+        operation: 'create-async',
+        request: { prompt: `err ${code}`, count: 1 },
+      })
+      env2.advance(600)
+      await env2.jobs.answerConsent(
+        { job: j.job, token: env2.latestConsent()!.token, allow: true },
+        'win-1',
+      )
+      await vi.waitFor(() => {
+        expect(env2.jobs.get('p0123456789ab', { job: j.job }).state).toBe('failed')
+      })
+      expect(env2.jobs.get('p0123456789ab', { job: j.job }).failureCode).toBe(code)
+      expect(pollFn).toHaveBeenCalledTimes(1)
+      expect(pollFn.mock.calls[0]![0]).toMatchObject({ pollSpec: POLLABLE_OP.poll })
+      env2.jobs.stop()
+    }
+
+    // 3. Poll returning done with empty outputs settles to failed (not infinite loop)
+    const emptyPoll = vi.fn<PluginJobsDeps['pollJob']>(async () => ({
+      ok: true,
+      sent: true,
+      pollStatus: 'done',
+      outputs: [],
+    }))
+    const env3 = await setup({
+      executeJob: async () => ({
+        ok: true,
+        sent: true,
+        serverJobId: 'srv-empty',
+        pollStatus: 'pending',
+      }),
+      pollJob: emptyPoll,
+    })
+    const j3 = await env3.jobs.submit(env3.actionCtx('poll-empty'), {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'create-async',
+      request: { prompt: 'empty done', count: 1 },
+    })
+    env3.advance(600)
+    await env3.jobs.answerConsent(
+      { job: j3.job, token: env3.latestConsent()!.token, allow: true },
+      'win-1',
+    )
+    await vi.waitFor(() => {
+      expect(env3.jobs.get('p0123456789ab', { job: j3.job }).state).toBe('failed')
+    })
+    expect(emptyPoll).toHaveBeenCalledTimes(1)
+    env3.jobs.stop()
+
+    // 4. Perpetual pending / transient poll errors transition to unknown once jobTimeoutMs elapses
+    const clock: { advance: (ms: number) => void } = { advance: () => {} }
+    const timeoutPoll = vi.fn<PluginJobsDeps['pollJob']>(async () => {
+      clock.advance(15 * 60_000 + 1)
+      return { ok: true, sent: true, pollStatus: 'pending' }
+    })
+    const env4 = await setup({
+      executeJob: async () => ({
+        ok: true,
+        sent: true,
+        serverJobId: 'srv-timeout',
+        pollStatus: 'pending',
+      }),
+      pollJob: timeoutPoll,
+    })
+    clock.advance = env4.advance
+    const j4 = await env4.jobs.submit(env4.actionCtx('poll-timeout'), {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'create-async',
+      request: { prompt: 'hangs forever', count: 1 },
+    })
+    env4.advance(600)
+    await env4.jobs.answerConsent(
+      { job: j4.job, token: env4.latestConsent()!.token, allow: true },
+      'win-1',
+    )
+    await vi.waitFor(() => {
+      expect(env4.jobs.get('p0123456789ab', { job: j4.job }).state).toBe('unknown')
+    })
+    expect(env4.jobs.get('p0123456789ab', { job: j4.job }).failureCode).toBe('timeout')
+    expect(timeoutPoll).toHaveBeenCalledTimes(1)
+    env4.jobs.stop()
   })
 })

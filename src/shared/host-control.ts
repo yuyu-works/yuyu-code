@@ -918,6 +918,7 @@ export type HostToMain =
       operation: string
       target: string
       pollPath: string
+      pollSpec: NonNullable<PlatformOperation['poll']>
       serverJobId: string
       resultSpec: PlatformOperation['result']
       downloadDomains: string[]

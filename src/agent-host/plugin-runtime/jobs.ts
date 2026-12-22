@@ -123,6 +123,7 @@ export interface PluginJobsDeps {
     operation: string
     target: string
     pollPath: string
+    pollSpec: NonNullable<PlatformOperation['poll']>
     serverJobId: string
     resultSpec: PlatformOperation['result']
     downloadDomains: string[]
@@ -185,6 +186,7 @@ interface StoredJob {
   failureCode?: PluginJobFailureCode
   sent: boolean
   serverJobId?: string
+  pollStartedAt?: number
   consentToken?: string
   consentExpiresAt?: number
   remoteMasked?: boolean
@@ -411,7 +413,7 @@ export class PluginJobs {
     this.purgeExpiredPendingUrls(now)
     await this.persist()
 
-    for (const job of toResumePoll) void this.runPollLoop(job)
+    for (const job of toResumePoll) void this.runPollLoop(job, true)
     for (const job of toResumeDownload) void this.downloadPendingItems(job)
   }
 
@@ -1104,8 +1106,17 @@ export class PluginJobs {
         return
       }
 
+      if (reply.pollStatus === 'failed') {
+        if (reply.serverJobId) job.serverJobId = reply.serverJobId
+        this.setState(job, 'failed', { failureCode: 'service_error', sent: true })
+        await this.cleanupInputs(job)
+        await this.persist()
+        return
+      }
+
       if (reply.serverJobId && job.operationSpec.poll && reply.pollStatus !== 'done') {
         job.serverJobId = reply.serverJobId
+        job.pollStartedAt = this.now()
         this.setState(job, 'running', { sent: true })
         await this.cleanupInputs(job)
         await this.persist()
@@ -1130,7 +1141,7 @@ export class PluginJobs {
     }
   }
 
-  private async runPollLoop(job: StoredJob): Promise<void> {
+  private async runPollLoop(job: StoredJob, isRecovery = false): Promise<void> {
     if (
       this.stopped ||
       TERMINAL_STATES.has(job.state) ||
@@ -1139,23 +1150,45 @@ export class PluginJobs {
     ) {
       return
     }
-    const finished = await this.runSinglePoll(job)
+    const startedAt = job.pollStartedAt ?? job.approvedAt ?? job.createdAt
+    const deadline = startedAt + PLUGIN_JOB_LIMITS.jobTimeoutMs
+    if (!isRecovery && this.now() >= deadline) {
+      this.setState(job, 'unknown', { failureCode: 'timeout', sent: true })
+      await this.persist()
+      return
+    }
+    const finished = await this.runSinglePoll(job, deadline)
     if (finished || this.stopped || TERMINAL_STATES.has(job.state)) return
-    const timer = setTimeout(() => {
-      this.pollTimers.delete(job.job)
-      void this.runPollLoop(job)
-    }, POLL_INTERVAL_MS)
+    const remaining = deadline - this.now()
+    if (remaining <= 0) {
+      this.setState(job, 'unknown', { failureCode: 'timeout', sent: true })
+      await this.persist()
+      return
+    }
+    const timer = setTimeout(
+      () => {
+        this.pollTimers.delete(job.job)
+        void this.runPollLoop(job)
+      },
+      Math.min(POLL_INTERVAL_MS, Math.max(1, remaining)),
+    )
     timer.unref?.()
     this.pollTimers.set(job.job, timer)
   }
 
-  private async runSinglePoll(job: StoredJob): Promise<boolean> {
+  private async runSinglePoll(job: StoredJob, deadline?: number): Promise<boolean> {
     const pollSpec = job.operationSpec.poll
     if (!pollSpec || !job.serverJobId) return true
     const callId = randomUUID()
     this.activeCalls.set(job.job, callId)
     const outDir = path.join(this.deps.dir, 'outputs', job.job)
     await mkdir(outDir, { recursive: true })
+    const remaining =
+      deadline !== undefined ? deadline - this.now() : PLUGIN_JOB_LIMITS.networkTimeoutMs
+    const timeoutMs =
+      remaining > 0
+        ? Math.min(PLUGIN_JOB_LIMITS.networkTimeoutMs, remaining)
+        : PLUGIN_JOB_LIMITS.networkTimeoutMs
     try {
       const reply = await this.deps.pollJob({
         callId,
@@ -1166,20 +1199,27 @@ export class PluginJobs {
         operation: job.operation,
         target: job.target,
         pollPath: pollSpec.path,
+        pollSpec,
         serverJobId: job.serverJobId,
         resultSpec: job.operationSpec.result,
         downloadDomains: job.downloadDomains,
         outputDir: outDir,
-        timeoutMs: PLUGIN_JOB_LIMITS.networkTimeoutMs,
+        timeoutMs,
       })
       if (this.stopped || job.state === 'cancelled') return true
       if (!reply.ok) {
-        if (reply.failureCode === 'address_restricted') {
-          this.setState(job, 'failed', { failureCode: 'address_restricted' })
+        const code = reply.failureCode ?? 'service_error'
+        if (code === 'cancelled') {
+          this.setState(job, 'cancelled', { outcome: 'cancelled', failureCode: 'cancelled' })
           await this.persist()
           return true
         }
-        return false
+        if (code === 'connection_failed' || code === 'timeout') {
+          return false
+        }
+        this.setState(job, 'failed', { failureCode: code })
+        await this.persist()
+        return true
       }
       if (reply.pollStatus === 'failed') {
         this.setState(job, 'failed', { failureCode: 'service_error' })
@@ -1190,6 +1230,8 @@ export class PluginJobs {
         await this.applyOutputs(job, reply.outputs ?? [])
         return true
       }
+      return false
+    } catch {
       return false
     } finally {
       if (this.activeCalls.get(job.job) === callId) this.activeCalls.delete(job.job)

@@ -266,6 +266,7 @@ export class PluginJobRunner {
         responseFile,
         contentEncoding: finalPoll.contentEncoding,
         resultSpec: msg.resultSpec,
+        pollSpec: msg.pollSpec,
         outputDir: msg.outputDir,
         signal: controller.signal,
       })

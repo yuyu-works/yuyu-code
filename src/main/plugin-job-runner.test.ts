@@ -248,4 +248,97 @@ describe('PluginJobRunner', () => {
     const res2 = await execPromise2
     expect(res2).toEqual({ ok: false, sent: true, failureCode: 'unavailable' })
   })
+
+  it('forwards pollSpec in poll() so failed and empty-done poll statuses resolve cleanly', async () => {
+    const { dir, runner, row } = await setupRunner()
+    const pollSpec = template.operations[0]!.poll!
+
+    parseJobResponseInWorkerMock.mockResolvedValueOnce({
+      ok: true,
+      pollId: 'srv-fail-1',
+      pollStatus: 'failed',
+      items: [],
+    })
+    const failPoll = runner.poll({
+      type: 'host:plugin-job-poll',
+      callId: 'poll-1',
+      jobId: 'job_poll_fail',
+      pluginId,
+      profileId: row.id,
+      revision: row.revision,
+      operation: 'draw',
+      target,
+      pollPath: pollSpec.path,
+      pollSpec,
+      serverJobId: 'srv-fail-1',
+      resultSpec: template.operations[0]!.result,
+      downloadDomains: ['images.example.com'],
+      outputDir: path.join(dir, 'poll-out-1'),
+      timeoutMs: 30_000,
+    })
+
+    await vi.waitFor(() => {
+      expect(fakeChildren).toHaveLength(1)
+    })
+    fakeChildren[0]!.emit('message', {
+      type: 'send-result',
+      result: { ok: true, status: 200, bytes: 42, contentEncoding: '', sent: true },
+    })
+
+    const failRes = await failPoll
+    expect(parseJobResponseInWorkerMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pollIdField: 'task_id',
+        statusField: 'status',
+      }),
+      expect.any(AbortSignal),
+    )
+    expect(failRes).toMatchObject({
+      ok: true,
+      sent: true,
+      serverJobId: 'srv-fail-1',
+      pollStatus: 'failed',
+      outputs: [],
+    })
+
+    parseJobResponseInWorkerMock.mockResolvedValueOnce({
+      ok: true,
+      pollId: 'srv-empty-1',
+      pollStatus: 'succeeded',
+      items: [],
+    })
+    const emptyDonePoll = runner.poll({
+      type: 'host:plugin-job-poll',
+      callId: 'poll-2',
+      jobId: 'job_poll_empty',
+      pluginId,
+      profileId: row.id,
+      revision: row.revision,
+      operation: 'draw',
+      target,
+      pollPath: pollSpec.path,
+      pollSpec,
+      serverJobId: 'srv-empty-1',
+      resultSpec: template.operations[0]!.result,
+      downloadDomains: ['images.example.com'],
+      outputDir: path.join(dir, 'poll-out-2'),
+      timeoutMs: 30_000,
+    })
+
+    await vi.waitFor(() => {
+      expect(fakeChildren).toHaveLength(2)
+    })
+    fakeChildren[1]!.emit('message', {
+      type: 'send-result',
+      result: { ok: true, status: 200, bytes: 36, contentEncoding: '', sent: true },
+    })
+
+    const emptyRes = await emptyDonePoll
+    expect(emptyRes).toMatchObject({
+      ok: true,
+      sent: true,
+      pollStatus: 'done',
+      outputs: [],
+    })
+  })
 })
