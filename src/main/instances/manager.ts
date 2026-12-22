@@ -832,6 +832,11 @@ export class InstanceManager {
     )
     const replaced = index >= 0 ? this.instances[index]! : null
     const previousActiveId = this.activeInstanceId
+    // Another installation or address must never get what signs in to the one before it.
+    const outgoing =
+      replaced && (replaced.id !== record.id || replaced.origin !== record.origin) ? replaced : null
+    const token = outgoing ? this.tokens.get(outgoing.id) : undefined
+    if (outgoing) this.tokens.delete(outgoing.id)
     if (replaced) this.instances[index] = record
     else this.instances.push(record)
     if (input.activate !== false) this.activeInstanceId = record.id
@@ -843,14 +848,18 @@ export class InstanceManager {
         item !== record ? [item] : replaced ? [replaced] : [],
       )
       if (this.activeInstanceId === record.id) this.activeInstanceId = previousActiveId
+      if (outgoing && token) this.tokens.set(outgoing.id, token)
       throw error
     }
     this.probes.delete(normalizedOrigin)
 
-    // If origin kept the same URL but installation UUID changed, drop old storage reference.
-    if (replaced && replaced.id !== record.id) {
-      this.clearMemoryToken(replaced.id)
-      this.accounts.delete(replaced.id)
+    if (outgoing) {
+      this.cancelSignIn(outgoing.id)
+      if (token?.timer) clearTimeout(token.timer)
+      this.accounts.delete(outgoing.id)
+      if (token && outgoing.origin !== record.origin) {
+        await this.revokeTokenBestEffort(outgoing, token.accessToken, 2_000)
+      }
     }
     if (!this.accounts.has(record.id)) {
       this.accounts.set(record.id, emptySession(record.id))

@@ -40,6 +40,8 @@ interface MockCompanyServer {
   meInstanceIdOverride: string | null
   meAccountDisabled: boolean
   revokedTokens: string[]
+  /** The sign-ins that came with a request. */
+  bearers: string[]
   companyRecoveryKey?: InstanceCompanyRecoveryKey
   invitePreviewHits: Array<{ query: string; body: Record<string, unknown> }>
   rotateCert: () => Promise<string>
@@ -108,6 +110,7 @@ async function createMockCompanyServer(options: {
     meInstanceIdOverride: null,
     meAccountDisabled: false,
     revokedTokens: [],
+    bearers: [],
     invitePreviewHits: [],
     rotateCert: async () => '',
     close: async () => {},
@@ -119,6 +122,7 @@ async function createMockCompanyServer(options: {
     req.on('end', () => {
       const rawBody = Buffer.concat(chunks).toString('utf8')
       const url = new URL(req.url ?? '/', state.origin)
+      if (req.headers.authorization) state.bearers.push(req.headers.authorization)
 
       if (req.method === 'GET' && url.pathname === '/api/v1/instance') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -975,6 +979,38 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     } finally {
       manager.stop()
       await server.close()
+    }
+  })
+
+  it('gives what signs in to a server to no other address that takes its place', async () => {
+    const instanceId = 'ffffffff-7777-4777-8777-ffffffffffff'
+    const [before, after] = await Promise.all([
+      createMockCompanyServer({ instanceId, name: 'Here Corp', accountId: 'acct-here' }),
+      createMockCompanyServer({ instanceId, name: 'There Corp', accountId: 'acct-there' }),
+    ])
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-moved-'))
+    const manager = await signedInTo(before, userDataPath)
+    try {
+      const { origin, certSha256: expectedSha256 } = after
+      const move = async () => {
+        await manager.probeServer(origin)
+        const confirmed = { expectedSha256, confirmedCertificateChange: true }
+        return manager.trustAndAddServer({ origin, instanceId, ...confirmed })
+      }
+      const allowSaving = blockSaving(userDataPath)
+      await expect(move()).rejects.toThrow()
+      expect(manager.getAccessToken(instanceId)).toBe('yca_acct-here_token')
+      allowSaving()
+
+      expect(await move()).toMatchObject({ ok: true, instance: { origin } })
+      expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-out')
+      expect(await manager.resolveTeamTransport(instanceId)).toBeNull()
+      await manager.checkSession(instanceId)
+      expect(after.bearers).toEqual([])
+      expect(before.revokedTokens).toEqual(['yca_acct-here_token'])
+    } finally {
+      manager.stop()
+      await Promise.all([before.close(), after.close()])
     }
   })
 
