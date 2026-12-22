@@ -1204,8 +1204,8 @@ describe('model provider API keys', () => {
     const keys = await load(options)
     const library = new ProviderLibrary({
       userDataPath: dir,
-      saveSecretKey: (id, key, removeProvider) =>
-        keys.setProviderKey(id, removeProvider ? { removeProvider } : key),
+      saveSecretKey: (id, key, addresses, removeProvider) =>
+        keys.setProviderKey(id, removeProvider ? { removeProvider } : key, addresses),
       saveHeldQueries: (id, heldQueries) => keys.setProviderKey(id, { heldQueries }),
     })
     await library.load()

@@ -6070,6 +6070,9 @@ describe('notifications.botWork setting (#5503)', () => {
       expect(await loaded({})).toBe(false)
       expect(await loaded({ usageLogsVersion: 1, usage: { fromComputer: false } })).toBe(false)
 
+      // A computer that synced is not a new one when its file is gone.
+      await mkdir(join(dir, 'sync'))
+      await writeFile(join(dir, 'sync', 'owner.json'), '{}')
       await rm(file)
       expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(false)
     } finally {

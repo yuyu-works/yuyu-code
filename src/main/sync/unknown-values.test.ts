@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { DEFAULT_TEXT_SIZE } from '@shared/settings'
 import { SettingsStore } from '../settings'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
@@ -152,7 +153,7 @@ describe('a value of a newer version', () => {
   it('gives way only to a value chosen here afterwards', async () => {
     const { gateway, b, newA, syncA, syncB } = await joined({ 'appearance.textSize': undefined })
     await syncA.sync()
-    b.settings.update({ appearance: { textSize: 'small' } })
+    b.settings.update({ appearance: { textSize: 14 } })
     await syncB.sync()
     await syncA.sync()
     valuesOf(newA)['appearance.textSize'] = 'huge'
@@ -161,17 +162,17 @@ describe('a value of a newer version', () => {
     expect(await syncB.sync()).toMatchObject({ status: 'ok' })
     expect(uploads(gateway)).toEqual(uploaded)
 
-    b.settings.update({ appearance: { textSize: 'large' } })
+    b.settings.update({ appearance: { textSize: 16 } })
     await syncB.sync()
     await syncA.sync()
-    expect(valuesOf(newA)['appearance.textSize']).toBe('large')
+    expect(valuesOf(newA)['appearance.textSize']).toBe(16)
   })
 
   it('is taken once this computer has a version that accepts it', async () => {
     const { gateway, b, syncA, syncB } = await joined({ 'appearance.textSize': 'huge' })
     await syncA.sync()
     expect(await syncB.sync()).toMatchObject({ status: 'ok' })
-    const updated = newer(b, { 'appearance.textSize': 'default' })
+    const updated = newer(b, { 'appearance.textSize': DEFAULT_TEXT_SIZE })
     const accepting = { ...updated.adapter, settingHere: (_key: string, value: unknown) => value }
     await sync({ ...updated, adapter: accepting as never }, gateway, 'dev-b').sync()
     expect(valuesOf(updated)['appearance.textSize']).toBe('huge')

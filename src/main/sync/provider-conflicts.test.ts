@@ -20,7 +20,8 @@ const PRO = 'deepseek-v4-pro'
 const OFFICIAL = { chat: 'https://api.deepseek.com/v1' }
 
 async function addProvider(of: TestHost, models?: ProviderModel[]): Promise<void> {
-  await of.providers().create({ name: 'DeepSeek', presetId: ID, endpoints: OFFICIAL, models })
+  const provider = { id: ID, name: 'DeepSeek', presetId: ID, endpoints: OFFICIAL, models }
+  await of.providers().create(provider)
 }
 
 /** Changes a stored model as a start or a listing does, or as its user does with `userModified`. */
