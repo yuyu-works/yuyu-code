@@ -199,6 +199,7 @@ import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill, showsHostAcrossHosts } from './host-pill-model'
 import { ImportSessionsDialog } from './import-sessions'
 import { InsecureCard } from './insecure-card'
+import { KeyringCard } from './keyring-card'
 import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -3196,8 +3197,9 @@ export const PinnedGroup = memo(function PinnedGroup({
 })
 
 /**
- * The cards over the account row: the web client's insecure page, agents that need sign-in, the
- * offer to turn remote access on and one update card for Kettu and the harnesses, never stacked.
+ * The cards over the account row: the web client's insecure page, a locked keyring, agents that
+ * need sign-in, the offer to turn remote access on and one update card for Kettu and the harnesses,
+ * never stacked.
  */
 const LOCAL_HIGH_PRIORITY_FLEET_PHASES = new Set([
   'available',
@@ -3212,7 +3214,7 @@ const LOCAL_HIGH_PRIORITY_FLEET_PHASES = new Set([
 ])
 
 export function SidebarNotices() {
-  const { proxyUnreachable, signIn } = useNotices()
+  const { keyring, proxyUnreachable, signIn } = useNotices()
   const { card, items, batch } = useUpdates()
   const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
@@ -3246,6 +3248,7 @@ export function SidebarNotices() {
   return (
     <div className="kettu-foot-cards">
       {insecure && <InsecureCard />}
+      {keyring && <KeyringCard />}
       {proxyUnreachable && <ProxyNoticeCard status={proxyUnreachable} />}
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {offer && <RemoteOfferCard offer={offer} />}
@@ -3262,6 +3265,7 @@ export function SidebarNotices() {
       <StarCard
         blocked={
           insecure ||
+          keyring ||
           !!proxyUnreachable ||
           signIn.length > 0 ||
           !!offer ||

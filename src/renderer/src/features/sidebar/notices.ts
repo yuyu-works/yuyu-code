@@ -17,12 +17,15 @@ import {
 } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useFleetSidebarSummary, type FleetSidebarState } from '@renderer/stores/fleet-updates'
+import { useKeyringNotice } from '@renderer/stores/keyring'
 import { proxyNoticeKey, useProxyHealthStore } from '@renderer/stores/proxy-health'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
 
 /** What the footer's notices show, each empty while it has nothing to say. */
 export interface Notices {
+  /** Linux's keyring refuses the saved secrets, and that notice has not been closed. */
+  keyring: boolean
   /** Unreachable active proxy notice, when an active proxy failed connectivity checks. */
   proxyUnreachable: ProxyHealthStatus | null
   /** The agents that need sign-in and have not been dismissed or suppressed by a proxy outage. */
@@ -57,12 +60,14 @@ export function signInLabel(
 
 /** The notices' words and their sentence; null while no notice shows. */
 export function noticeSummary({
+  keyring,
   proxyUnreachable,
   signIn,
   update,
   fleetLabel,
 }: Notices): NoticeSummary | null {
   const labels = [
+    keyring ? i18n.t('sidebar:keyring.title') : null,
     proxyUnreachable ? i18n.t('sidebar:footer.proxyUnreachableTitle') : null,
     signIn.length > 0 ? signInLabel(signIn) : null,
     fleetLabel ?? (update ? updateCardLabel(update) : null),
@@ -86,7 +91,7 @@ function fleetNoticeLabel(fleet: FleetSidebarState | null, now: number): string 
   }).sidebarTitle
 }
 
-/** The sign-in, proxy and update notices, from the agents and the updater, and their summary. */
+/** The keyring, proxy, sign-in and update notices, and their summary. */
 export function useNotices(): Notices & { summary: NoticeSummary | null } {
   const localProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, null))
   const proxyHealth = useProxyHealthStore((s) => s.status)
@@ -128,6 +133,7 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
   const fleet = useFleetSidebarSummary()
   const notices: Notices = {
+    keyring: useKeyringNotice(),
     proxyUnreachable,
     signIn,
     update: useUpdates().card,
