@@ -7,6 +7,6 @@
 	<key>destination</key>
 	<string>upload</string>
 	<key>manageAppVersionAndBuildNumber</key>
-	<true/>
+	<false/>
 </dict>
 </plist>

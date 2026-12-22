@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { NpmOptions, NpmRun } from './adapter-install'
-import { fetchLatest, fetchReleaseTime, type LatestOptions } from './agent-updates'
+import {
+  fetchLatest,
+  fetchReleaseTime,
+  fetchWingetLatest,
+  type LatestOptions,
+} from './agent-updates'
 import { TextRing } from './ring'
 
 function npmRun(stdout: string, overrides: Partial<NpmRun> = {}): NpmRun {
@@ -309,5 +314,47 @@ describe('fetchReleaseTime', () => {
     for (const other of ['', '[]', '"soon"', `{"created":"${time}"}`, `["${time}","${time}"]`]) {
       expect(await read(other), other).toBeNull()
     }
+  })
+})
+
+describe('fetchWingetLatest (#818)', () => {
+  const winget = 'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe'
+  const ask = (result: NpmRun): { asked: string[][]; answer: Promise<string> } => {
+    const asked: string[][] = []
+    const answer = fetchWingetLatest({
+      winget,
+      id: 'GitHub.Copilot',
+      env: {},
+      platform: 'win32',
+      cwd: 'C:\\Users\\alice',
+      timeoutMs: 5_000,
+      run: async ({ program, args }) => {
+        asked.push([program, ...args])
+        return result
+      },
+    })
+    return { asked, answer }
+  }
+
+  it('takes the first version WinGet lists, whatever language it speaks', async () => {
+    const table = ['v1.0.129', '1.0.128', '0.0.366'].join('\r\n')
+    const { asked, answer } = ask(
+      npmRun(
+        `\r   - \r      \r找到 GitHub Copilot CLI [GitHub.Copilot]\r\n版本\r\n----\r\n${table}\r\n`,
+      ),
+    )
+    await expect(answer).resolves.toBe('1.0.129')
+    // Without the source, WinGet also asks the Store, whose terms nobody can agree to here.
+    expect(asked[0]?.join(' ')).toBe(
+      `${winget} show --id GitHub.Copilot -e --versions --source winget --disable-interactivity`,
+    )
+  })
+
+  it('says why there is none', async () => {
+    const said = 'No package found matching input criteria.'
+    const output = new TextRing(1024)
+    output.push(said)
+    await expect(ask(npmRun(said, { code: 2316632084, output })).answer).rejects.toThrow(said)
+    await expect(ask(npmRun('Version\r\n-------\r\n')).answer).rejects.toThrow('GitHub.Copilot')
   })
 })

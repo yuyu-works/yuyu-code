@@ -1795,6 +1795,38 @@ test('RelayRegionStore tracks 90s/15m failure cooldowns, 3-tier ordering, penalt
   assert.equal(f.store.recentFailureCount(sg.origin), 1);
 });
 
+test('a network change forgets which relays failed and tells the hosts once', async () => {
+  const f = setup();
+  const hk = region('hk-1');
+  const sh = region('sh-1');
+  f.answer = f.signed(1, [hk, sh, region('primary', { origin: main })]);
+  const rttByOrigin = { [hk.origin]: 10, [sh.origin]: 20, [main]: 120 };
+  f.store.ping = async origin => rttByOrigin[origin] ?? null;
+  await f.start();
+  const relay = { id: 'host-network', urls: [main] };
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [
+    { id: 'hk-1', rtt: 10 }, { id: 'sh-1', rtt: 20 }, { id: 'primary', rtt: 20 },
+  ]));
+  const order = f.store.resolveEndpoints(relay);
+  const preferred = f.store.preferredRegions();
+  assert.equal(order[0], hk.origin);
+
+  // Twice, which holds it back for 15 minutes and leaves it out of relay.prefer.
+  f.store.failed(hk.origin);
+  f.store.failed(hk.origin);
+  assert.equal(f.store.resolveEndpoints(relay).at(-1), hk.origin);
+  assert.equal(f.store.preferredRegions().includes('hk-1'), false);
+
+  let changes = 0;
+  f.store.onStateChange = () => { changes++; };
+  f.store.networkChanged();
+  assert.deepEqual(f.store.resolveEndpoints(relay), order);
+  assert.deepEqual(f.store.preferredRegions(), preferred);
+  assert.equal(changes, 1);
+  f.store.networkChanged();
+  assert.equal(changes, 1);
+});
+
 // Use the same signed sponsor catalog and grants as Android and iOS.
 const rd = JSON.parse(readFileSync(new URL('../../../../../src/shared/remote/rd-relay-vectors.json', import.meta.url)));
 const encoded = body => Buffer.from(JSON.stringify(body)).toString('base64url');

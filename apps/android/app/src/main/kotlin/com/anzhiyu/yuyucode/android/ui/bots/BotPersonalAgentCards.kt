@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -2178,7 +2179,7 @@ private suspend fun downloadDeliverableFileToLocal(
     projectPath: String,
     file: BotDeliverable.File,
 ): Result<Pair<File, String>> = runCatching {
-    val cacheRoot = File(context.cacheDir, "bot-deliverables")
+    val cacheRoot = File(context.serverCacheDir, "bot-deliverables")
     val normalizedProjectPath = stripQualifiedHostPath(projectPath).takeIf { it.isNotBlank() }
 
     // Deliverable files normally live in the producing Bot's space (ownerBotId), so read that Bot's

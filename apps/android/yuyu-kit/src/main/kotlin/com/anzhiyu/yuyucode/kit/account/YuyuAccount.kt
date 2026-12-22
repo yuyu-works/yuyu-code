@@ -1036,8 +1036,10 @@ class YuyuAccount(
      *
      * With [keepSignIn], as when the same server gets a new scope over the same store, the saved
      * sign-in stays valid whatever the server.
+     *
+     * [onForgotten] runs before the server is told, which may take long to answer or never do.
      */
-    suspend fun clearInMemoryForSwitch(keepSignIn: Boolean = false) {
+    suspend fun clearInMemoryForSwitch(keepSignIn: Boolean = false, onForgotten: () -> Unit = {}) {
         val tokenToRevoke = withContext(NonCancellable) {
             mutex.withLock {
                 if (service.isSelfHosted && !keepSignIn) {
@@ -1054,6 +1056,7 @@ class YuyuAccount(
                 }
             }
         }
+        onForgotten()
         if (tokenToRevoke != null) {
             backgroundScope.launch { runCatching { service.revokeAccessToken(tokenToRevoke) } }.join()
         }

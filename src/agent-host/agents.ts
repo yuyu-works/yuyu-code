@@ -195,6 +195,7 @@ import {
   fetchLatest,
   fetchProgramLatest,
   fetchReleaseTime,
+  fetchWingetLatest,
   type LatestFound,
   type LatestOptions,
   type ProgramLatestOptions,
@@ -294,6 +295,7 @@ import {
   shellShimTarget,
   uninstallPlan,
   updatePlan,
+  WINGET_QUIET,
   type ArchiveEntry,
   type GlobalInstall,
   type InstallPlan,
@@ -3868,11 +3870,13 @@ export class AgentManager {
       }
     }
     if (method === 'winget' && installs.winget) {
-      const args = ['uninstall', installs.winget]
+      // yuyu: Without --force WinGet keeps a program whose file has changed, as a damaged one's has.
+      const args = ['uninstall', '--id', installs.winget, '-e', '--force']
       return {
         command: formatCommand({ command: 'winget', args }, this.deps.platform),
         program: 'winget',
-        args,
+        args: [...args, ...WINGET_QUIET],
+        lookUp: true,
       }
     }
     return null
@@ -4439,9 +4443,9 @@ export class AgentManager {
    * Where the user's own program's newer versions are read, by how it was installed: Homebrew for
    * a formula or cask; the vendor's official HTTP release endpoint for standalone/script installs
    * that publish one; npm for a global install of npm, pnpm, bun or yarn, and for any other
-   * program its vendor also publishes on npm, at the vendor's dist-tag when its install names one.
-   * Null for one whose install route tells none, such as WinGet's, which gets new versions after
-   * npm does.
+   * program its vendor also publishes on npm, at the vendor's dist-tag when its install names one;
+   * yuyu: WinGet for its own, which gets new versions after npm does. Null for one whose install
+   * route tells none.
    */
   private async readClaudeUpdateChannel(h: Harness): Promise<ClaudeUpdateChannel | undefined> {
     if (h.def.id !== 'claude-code') return undefined
@@ -4457,6 +4461,7 @@ export class AgentManager {
   ):
     | { kind: 'npm'; package: string; tag?: string }
     | { kind: 'brew'; name: string; cask: boolean }
+    | { kind: 'winget'; id: string }
     | { kind: 'http'; check: ProgramVersionCheck; urls: readonly string[] }
     | null {
     if (!this.userProgram(h)) return null
@@ -4468,7 +4473,9 @@ export class AgentManager {
       return name ? { kind: 'brew', name, cask: !!caskName } : null
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
-    if (h.cliMethod === 'winget') return null
+    if (h.cliMethod === 'winget') {
+      return installs?.winget ? { kind: 'winget', id: installs.winget } : null
+    }
     // Binaries bundled inside a store/desktop app package (such as WindowsApps or macOS `.app`)
     // are updated by that app rather than through Kettu or standalone self-update.
     if (h.cliExternallyManaged) return null
@@ -4837,16 +4844,17 @@ export class AgentManager {
     const channel = await this.readClaudeUpdateChannel(h)
     h.cliChannel = channel ?? null
     const source = this.programSource(h, channel)
-    const brew =
-      source?.kind === 'brew'
-        ? await findCommand('brew', {
+    // yuyu: Homebrew or WinGet, whichever installed the program.
+    const manager =
+      source?.kind === 'brew' || source?.kind === 'winget'
+        ? await findCommand(source.kind, {
             platform,
             env,
             isExecutable: (file) => isExecutableFile(file, platform),
           })
         : null
     const ownPackage = launch.kind === 'package' && !this.targeted(h) && !!npm
-    if (!ownPackage && !(source?.kind === 'npm' && npm) && !brew && source?.kind !== 'http') {
+    if (!ownPackage && !(source?.kind === 'npm' && npm) && !manager && source?.kind !== 'http') {
       return null
     }
     const shared = {
@@ -4869,12 +4877,20 @@ export class AgentManager {
         }
         return (await fetch({ ...shared, ...words })).adapterVersion
       }
-      if (source?.kind === 'brew' && brew) {
+      if (source?.kind === 'brew' && manager) {
         return fetchBrewLatest({
           ...shared,
-          brew,
+          brew: manager,
           name: source.name,
           cask: source.cask,
+          ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
+        })
+      }
+      if (source?.kind === 'winget' && manager) {
+        return fetchWingetLatest({
+          ...shared,
+          winget: manager,
+          id: source.id,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         })
       }

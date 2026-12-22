@@ -1014,6 +1014,7 @@ class DeviceCache(
     private var firstDirtyAtMs: Long = 0L
     private val generations = hashMapOf<String, Int>()
     private var cleared = 0
+    private var isStopped = false
 
     /** 按条目 ID 缓存已完成条目（引用不变）的 UTF-8 字节数，避免每次写盘重复序列化未变动条目。 */
     private val sizeCacheLock = Any()
@@ -1146,6 +1147,13 @@ class DeviceCache(
         }.get()
     }
 
+    /** Keeps what is yet to be written, and all that comes later, off the disk, as the folder is about to go. */
+    fun stopWriting() {
+        synchronized(lock) { isStopped = true }
+        // A write under way ends first.
+        executor.submit {}.get()
+    }
+
     /** 计算缓存目录当前占用的总字节数。 */
     fun size(): Long {
         if (!folder.exists()) return 0L
@@ -1162,7 +1170,7 @@ class DeviceCache(
         val work: List<Pair<File, Pending>> = synchronized(lock) {
             scheduledTask = null
             firstDirtyAtMs = 0L
-            val snapshot = pending.entries.map { it.key to it.value }
+            val snapshot = if (isStopped) emptyList() else pending.entries.map { it.key to it.value }
             pending.clear()
             snapshot
         }

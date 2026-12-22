@@ -19,6 +19,7 @@ import type { AppStore } from '../state/AppStore';
 import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { readOrientation, writeOrientation } from '../state/MainWindow';
+import { MEDIA_CONTROLS_TOP, mediaVideoBox } from '../state/MediaViewerLayout';
 import {
   decodeFlexibleBase64,
   mediaBytesToDataUrl,
@@ -565,6 +566,10 @@ export struct MediaViewerSheet {
     return list[this.currentIndex()];
   }
 
+  private hasPager(): boolean {
+    return this.visibleItems().length > 1;
+  }
+
   private slotStateOf(key: string): LoadedSlotState {
     // Depend on loadedRev so ArkUI observes updates
     const _rev = this.loadedRev;
@@ -792,7 +797,8 @@ export struct MediaViewerSheet {
             } else if (item.mediaKind === 'video' && this.slotStateOf(item.sourceKey).videoFilePath !== undefined) {
               Video({ src: 'file://' + (this.slotStateOf(item.sourceKey).videoFilePath ?? '') })
                 .width('100%')
-                .height('75%')
+                .height(`${mediaVideoBox(this.hasPager()).height}%`)
+                .position({ x: 0, y: `${mediaVideoBox(this.hasPager()).top}%` })
                 .objectFit(ImageFit.Contain)
                 .controls(true)
                 .autoPlay(true);
@@ -800,7 +806,7 @@ export struct MediaViewerSheet {
               ZoomableImageSlot({
                 imageSrc: this.slotStateOf(item.sourceKey).dataUrl ?? '',
                 imageAlt: item.name,
-                canSwipe: this.visibleItems().length > 1,
+                canSwipe: this.hasPager(),
                 zoomCommandSeq: this.zoomSeq,
                 zoomCommandKind: this.zoomKind,
                 onScaleChanged: (s: number): void => { this.currentScale = s; },
@@ -905,7 +911,7 @@ export struct MediaViewerSheet {
         }
 
         Row({ space: 8 }) {
-          if (this.visibleItems().length > 1) {
+          if (this.hasPager()) {
             Row() {
               YuyuIcon({ icon: 'back', iconSize: 15, tint: this.currentIndex() > 0 ? VIEWER_INK : '#55FFFFFF' });
             }
@@ -940,7 +946,7 @@ export struct MediaViewerSheet {
           }
 
           if (this.currentItem()?.mediaKind === 'image') {
-            if (this.visibleItems().length > 1) {
+            if (this.hasPager()) {
               Column().width(1).height(18).backgroundColor('#33FFFFFF');
             }
             Text('−')
@@ -976,7 +982,7 @@ export struct MediaViewerSheet {
       .width('100%')
       .alignItems(HorizontalAlign.Center)
       .padding({ bottom: 28 })
-      .position({ x: 0, y: '84%' });
+      .position({ x: 0, y: `${MEDIA_CONTROLS_TOP}%` });
     }
     .width('100%')
     .height('100%')

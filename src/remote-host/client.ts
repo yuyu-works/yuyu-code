@@ -555,6 +555,8 @@ export interface HostClientOptions {
   networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
+  /** When paths left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
+  compareAgainMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */
   failbackCooldownMs?: number
   /** Minimum interval (ms) between automatic background relay-discovery heals; null disables it. */
@@ -946,7 +948,10 @@ class HostLink {
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
   private joining = false
-  private readonly compares = new CompareTimer(() => void this.compare())
+  private readonly compares = new CompareTimer((again) => {
+    // A relay picked meanwhile makes it a comparison like any other.
+    void this.compare(false, undefined, again && !this.asked)
+  })
   private joinTimer: ReturnType<typeof setTimeout> | null = null
   private daemonAttaching = false
   private lastDaemonAttempt?: number
@@ -1551,9 +1556,9 @@ class HostLink {
   }
 
   /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false, earlySession?: HostSession): Promise<boolean> {
+  private compare(failing = false, earlySession?: HostSession, again = false): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession).finally(() => {
+    const comparing = this.compareNow(failing, earlySession, again).finally(() => {
       this.comparing = null
       // A relay picked meanwhile; one picked during a move waits for its welcome.
       if (this.asked && !this.taking) this.compareSoon(0)
@@ -1570,9 +1575,13 @@ class HostLink {
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
    * when it is clearly better by composite score. Respects manual relay preference while always
-   * allowing direct LAN routes to win over relays.
+   * allowing direct LAN routes to win over relays. With `again`, tries only the paths left in doubt.
    */
-  private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
+  private async compareNow(
+    failing: boolean,
+    earlySession: HostSession | undefined,
+    again: boolean,
+  ): Promise<boolean> {
     const session = this.session
     const host = this.host
     if (this.taking) return false
@@ -1582,7 +1591,9 @@ class HostLink {
     if (!this.resumable || this.resumeToken === null) return false
     const preferred = this.preferredRelayUrl(host)
     const suspect = failing || earlySession !== undefined
-    const candidates = this.candidates(host, session.via, suspect, asked)
+    const candidates = this.candidates(host, session.via, suspect, asked).filter(
+      ({ key }) => !again || this.times.inDoubt(key),
+    )
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
@@ -1694,7 +1705,13 @@ class HostLink {
       move = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
       target = opened.find((path) => path === move) ?? null
     }
-    for (const path of opened) if (path !== target) path.channel.close()
+    for (const path of opened) {
+      if (path === target) continue
+      path.channel.close()
+      if (!again && this.times.doubt(path, move ?? current)) {
+        this.compares.again(this.client.options.compareAgainMs)
+      }
+    }
     if (target) {
       this.move(target.channel, target.via)
       return true

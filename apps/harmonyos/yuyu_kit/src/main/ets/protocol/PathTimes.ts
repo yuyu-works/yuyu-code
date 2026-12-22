@@ -143,6 +143,14 @@ export class PathTimes {
     }
   }
 
+  /** Forgets every failure, as once this device is on another network. Returns whether there were any. */
+  clearFailures(): boolean {
+    const held = this.failures.size > 0 || this.repeatedCooldownUntil.size > 0;
+    this.failures.clear();
+    this.repeatedCooldownUntil.clear();
+    return held;
+  }
+
   /** The median of the path's recent RTT samples, or undefined before the first sample. */
   rtt(key: string): number | undefined {
     const kept = this.samples.get(key);

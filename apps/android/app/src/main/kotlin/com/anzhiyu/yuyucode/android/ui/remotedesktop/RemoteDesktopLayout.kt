@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -52,6 +53,7 @@ internal object RemoteDesktopMetrics {
     const val KEY_HEIGHT = 44f
     const val KEY_GAP = 6f
     const val KEY_ROW_HEIGHT = 56f
+    const val KEY_ROW_PADDING = 8f
 
     /** Larger text wraps instead of pushing its neighbors away. */
     const val MAX_FONT_SCALE = 1.3f
@@ -105,12 +107,13 @@ internal data class RemoteDesktopLayout(
     fun toolbarCovers(drawn: Rect): Boolean = drawn.overlaps(strip.deflate(ROUNDING))
 
     /**
-     * The mouse keys over the picture at [drawn], which has to show through them. On the [strip] the
-     * toolbar's backing hides it.
+     * The mouse keys that are wholly on the picture at [drawn], which has to show through them. The
+     * wheel is often half on a black bar, where it would become hard to see. On the [strip] the
+     * toolbar's backing hides the picture.
      */
     fun floating(drawn: Rect): Set<RemoteDesktopControl> = MouseControls.filterTo(LinkedHashSet()) { control ->
         val key = targets[control]?.let { drawnMouseKey(control, it) }
-        key != null && drawn.overlaps(key) && !strip.holds(key)
+        key != null && drawn.holds(key) && !strip.holds(key)
     }
 }
 
@@ -352,6 +355,45 @@ private fun panelBounds(input: RemoteDesktopLayoutInput, toolbar: Rect, sideways
     val width = if (input.tablet) RemoteDesktopMetrics.PANEL_WIDTH_TABLET else RemoteDesktopMetrics.PANEL_WIDTH
     return Rect(max(0f, right - width), 0f, right, bottom)
 }
+
+/**
+ * The width of [count] cells in a row that scrolls sideways through [room], with [padding] at its
+ * ends. Cells that do not all fit leave a good part of the last one showing, which says that there
+ * is more. Their width is the closest to [base] that does so, within [change] of it.
+ */
+internal fun scrollingCellWidth(
+    room: Float,
+    count: Int,
+    base: Float,
+    gap: Float,
+    padding: Float,
+    change: IntRange,
+): Float {
+    if (padding * 2 + count * base + (count - 1) * gap <= room) return base
+    return change.sortedBy { abs(it) }.map { base + it }.firstOrNull { width ->
+        (room - padding) % (width + gap) / width in 0.3f..0.7f
+    } ?: base
+}
+
+/** The width of each of [count] keys in the row above the keyboard, which has [room] to scroll in. */
+internal fun keyWidth(room: Float, count: Int): Float = scrollingCellWidth(
+    room = room,
+    count = count,
+    base = RemoteDesktopMetrics.KEY_WIDTH,
+    gap = RemoteDesktopMetrics.KEY_GAP,
+    padding = RemoteDesktopMetrics.KEY_ROW_PADDING,
+    change = 0..10,
+)
+
+/** The width of each of [count] tiles in the panel. [fontScale] widens them for the longest word. */
+internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Float = scrollingCellWidth(
+    room = panelWidth,
+    count = count,
+    base = RemoteDesktopMetrics.PANEL_TILE + 16f * ((fontScale - 1f) / 0.3f).coerceIn(0f, 1f),
+    gap = RemoteDesktopMetrics.PANEL_TILE_GAP,
+    padding = RemoteDesktopMetrics.PANEL_PADDING,
+    change = -4..30,
+)
 
 /**
  * How far the picture moves up, in the unit of its bounds, so that the keyboard does not cover the

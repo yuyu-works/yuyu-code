@@ -3,6 +3,7 @@ import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
+import { COPILOT } from './agents/copilot'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
 import { MINIMAX } from './agents/minimax'
@@ -87,7 +88,15 @@ describe('installPlans for CLAUDE_CODE', () => {
       available: true,
       run: {
         program: winget,
-        args: ['install', '--id', 'Anthropic.ClaudeCode', '-e', '--disable-interactivity'],
+        args: [
+          'install',
+          '--id',
+          'Anthropic.ClaudeCode',
+          '-e',
+          '--source',
+          'winget',
+          '--disable-interactivity',
+        ],
       },
       tool: winget,
     })
@@ -234,7 +243,15 @@ describe('CLAUDE_CODE install metadata, routeFolder and updatePlan on Windows', 
       command: 'winget upgrade --id Anthropic.ClaudeCode -e',
       run: {
         program: 'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe',
-        args: ['upgrade', '--id', 'Anthropic.ClaudeCode', '-e', '--disable-interactivity'],
+        args: [
+          'upgrade',
+          '--id',
+          'Anthropic.ClaudeCode',
+          '-e',
+          '--source',
+          'winget',
+          '--disable-interactivity',
+        ],
       },
     })
 
@@ -743,7 +760,7 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
       planContext({ platform: 'win32', agentId: 'codex', executables: [pwsh] }),
     )
 
-    expect(plans.map((plan) => plan.id)).toEqual(['script', 'npm'])
+    expect(plans.map((plan) => plan.id)).toEqual(['script', 'winget', 'npm'])
     expect(plans[0]).toMatchObject({
       id: 'script',
       label: 'irm https://chatgpt.com/codex/install.ps1 | iex',
@@ -752,7 +769,8 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
       tool: pwsh,
     })
     expect(plans[0]?.run?.args.at(-1)).toContain('https://chatgpt.com/codex/install.ps1')
-    expect(plans[1]).toMatchObject({
+    expect(plans[1]).toMatchObject({ available: false, run: null })
+    expect(plans[2]).toMatchObject({
       id: 'npm',
       command: "npm install -g '@openai/codex'",
       available: true,
@@ -802,6 +820,12 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
     const yarnWin =
       'C:\\Users\\alice\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
     expect(installMethodOf(installs, yarnWin, winCtx)).toBe('yarn')
+
+    const winget =
+      'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe\\codex-x86_64-pc-windows-msvc.exe'
+    expect(installMethodOf(installs, winget, winCtx)).toBe('winget')
+    const copilot = 'C:\\Users\\alice\\AppData\\Local\\GitHubCopilotCLI\\copilot.exe'
+    expect(installMethodOf(COPILOT.installs!, copilot, winCtx)).toBe('winget')
 
     expect(
       installMethodOf(

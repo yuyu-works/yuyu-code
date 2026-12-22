@@ -1714,3 +1714,255 @@ test('joinStandby keeps own relay standby eligible on paid-only hostGroups even 
   assert.equal(f.standby.path, ownUrl);
   assert.equal(f.standby.hello.standby, 'join');
 });
+
+test('forgetting the failures of a path keeps its round trips', () => {
+  const times = new PathTimes(() => 1000);
+  times.sample('relay sh', 40);
+  times.failed('relay sh');
+  times.failed('relay sh');
+  assert.equal(times.clearFailures(), true);
+  assert.equal(times.recentFailureCount('relay sh'), 0);
+  assert.equal(times.isCoolingDown('relay sh'), false);
+  assert.equal(times.rtt('relay sh'), 40);
+  assert.equal(times.clearFailures(), false);
+});
+
+const region = 'https://hk.yuyu-code-relay.anzhiyu.com';
+
+// A host on two relays, reached through the region's, which is asked before the main one until it
+// fails. `failed` is what the region service hears of, and the clock moves only through `pass`.
+async function onRegionRelay(t, config = {}) {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const failed = [];
+  const f = await fixture(t, {
+    available: [region, RELAY_URL],
+    ...config,
+    linkOptions: {
+      onRelayFailed: origin => failed.push(origin),
+      onRelayAttempted: (origin, attempt) => { if (attempt === 'unreachable') failed.push(origin); },
+      ...config.linkOptions,
+    },
+  });
+  f.failed = failed;
+  f.pass = ms => t.mock.timers.setTime(Date.now() + ms);
+  // The link reads in order: once it has the event, it has the answer to the ping before.
+  f.answered = async () => {
+    const round = f.current;
+    await until(() => round.messages.some(message => message.type === 'ping'));
+    await f.publish({ type: 'event', event: { type: 'session.summary' } });
+    await until(() => f.received.length === 1);
+  };
+  return f;
+}
+
+test('a relay is asked first again when its connection ends after a network change', async t => {
+  const f = await onRegionRelay(t);
+  assert.equal(f.current.path, region);
+  f.onPing = async () => {};
+  f.pass(1000);
+  f.link.networkChanged(false);
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, []);
+});
+
+test('a relay is asked first again when its connection ended before the network change is known', async t => {
+  const f = await onRegionRelay(t);
+  // No relay is reached either until the device is on the other network.
+  f.denied = [region, RELAY_URL];
+  f.current.drop();
+  await until(() => f.failed.includes(RELAY_URL) && f.link.connection === null);
+  f.denied = [];
+  f.pass(1000);
+  f.link.networkChanged(false);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, region);
+});
+
+test('a relay that drops after its connection outlived the network change is avoided', async t => {
+  const f = await onRegionRelay(t);
+  f.pass(1000);
+  f.link.networkChanged(false);
+  await f.answered();
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.deepEqual(f.failed, [region]);
+});
+
+test('a relay whose dial or handshake the network change cut stays where it was', async t => {
+  for (const cutAt of ['dial', 'handshake']) await t.test(cutAt, async t => {
+    const f = await onRegionRelay(t);
+    let cut;
+    if (cutAt === 'dial') {
+      f.beforeRelayDial = () => new Promise((_resolve, reject) => { cut = () => reject(new Error('Network is down')); });
+    } else {
+      f.handshakeDelay = { [RELAY_URL]: 100 };
+    }
+    f.link.relayChanged();
+    await until(() => (cut ??= f.rounds[1]?.incoming && f.rounds[1].drop) !== undefined);
+    f.pass(1000);
+    f.link.networkChanged(false);
+    f.beforeRelayDial = undefined;
+    f.handshakeDelay = {};
+    cut();
+    await f.answered();
+    // The next comparison dials again once the one that was cut has ended.
+    await until(() => f.dials.filter(item => item.origin === RELAY_URL).length === 2);
+    // The region's relay fails by itself now, and the main one has no failure to be held back by.
+    f.current.drop();
+    await until(() => f.connected.length === 2);
+    assert.equal(f.current.path, RELAY_URL);
+    assert.deepEqual(f.failed, [region]);
+  });
+});
+
+test('a direct path whose handshake the network change cut has no failure', async t => {
+  const f = await onRegionRelay(t);
+  f.direct = true;
+  f.handshakeDelay = { direct: 100 };
+  f.link.relayChanged();
+  await until(() => f.rounds.some(round => round.path === 'direct' && round.incoming));
+  f.pass(1000);
+  f.link.networkChanged(false);
+  f.handshakeDelay = {};
+  f.rounds.find(round => round.path === 'direct').drop();
+  await until(() => f.rounds.filter(round => round.path === 'direct' && round.incoming).length === 2);
+  assert.equal(f.link.times.recentFailureCount('direct 192.168.1.2:1234'), 0);
+});
+
+test('a relay the link moves off while the network changes has no failure, and the next one its own', async t => {
+  const f = await onRegionRelay(t, { linkOptions: { keepaliveTimings: {
+    relayWaitingQuietMs: 20, relayWaitingEarlyCompareMs: 20, relayWaitingAnswerMs: 5000,
+  } } });
+  const held = gate();
+  f.onPing = async () => {};
+  f.beforeRelayDial = () => held.promise;
+  const dials = f.dials.length;
+  const pending = f.request(1);
+  await until(() => f.dials.slice(dials).some(item => item.origin === RELAY_URL));
+  f.pass(1000);
+  f.link.networkChanged(false);
+  held.resolve();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.deepEqual(f.failed, []);
+  assert.equal(f.link.times.recentFailureCount(`relay ${region}`), 0);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+  f.current.drop();
+  await until(() => f.connected.length === 3);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, [RELAY_URL]);
+});
+
+test('a relay is asked first again when back after the host stopped waiting, and its next drop is its own', async t => {
+  const f = await onRegionRelay(t);
+  f.link.setForeground(false);
+  f.pass(20_000);
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, []);
+
+  f.current.drop();
+  await until(() => f.connected.length === 3);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.deepEqual(f.failed, [region]);
+});
+
+test('a relay is asked first again when what the host sent before it gave up is read on return', async t => {
+  const f = await onRegionRelay(t);
+  f.link.setForeground(false);
+  f.pass(20_000);
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => f.received.length === 1);
+  f.link.setForeground(true);
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, []);
+});
+
+test('a relay is asked first again when its connection ended after 20 s away', async t => {
+  const f = await onRegionRelay(t);
+  f.link.setForeground(false);
+  f.pass(20_000);
+  // The end is noticed before the app is back in the foreground.
+  f.current.drop();
+  await until(() => f.link.signal === 'reconnecting');
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, []);
+});
+
+test('a relay that drops while the app is only briefly away is avoided', async t => {
+  const f = await onRegionRelay(t);
+  f.link.setForeground(false);
+  f.pass(19_999);
+  f.current.drop();
+  await until(() => f.link.signal === 'reconnecting');
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.deepEqual(f.failed, [region]);
+});
+
+test('a relay is asked first again when the link itself gives up a connection quiet since before the app left', async t => {
+  const f = await onRegionRelay(t);
+  const quiet = f.current;
+  f.pass(9000);
+  f.link.setForeground(false);
+  f.pass(12_000);
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 2);
+  assert.equal(quiet.closed, true);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, []);
+});
+
+test('the relay of a standby is asked first when the network change ended the standby too', async t => {
+  const f = await onRegionRelay(t, { direct: true, handshakeDelay: { [region]: 100, [RELAY_URL]: 100 } });
+  await until(() => f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
+  assert.equal(f.standby.path, region);
+  // As on leaving home: neither the direct connection nor the standby reaches the host now.
+  f.direct = false;
+  f.handshakeDelay = {};
+  f.onPing = async () => {};
+  f.onMessage = async (round, message) => { if (message.type === 'standby.promote') round.drop(); };
+  f.pass(1000);
+  f.link.networkChanged(true);
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, region);
+  assert.deepEqual(f.failed, []);
+});
+
+test('a relay whose standby the network change cut while joining has no failure', async t => {
+  const f = await onRegionRelay(t, {
+    direct: true, handshakeDelay: { [region]: 100, [RELAY_URL]: 100 },
+    beforeHello: async (round, hello) => { if (hello.standby === 'join' && round.path === region) await new Promise(() => {}); },
+  });
+  await until(() => f.rounds.some(round => round.path === region && round.hello?.standby === 'join'));
+  f.pass(1000);
+  f.link.networkChanged(false);
+  f.rounds.find(round => round.hello?.standby === 'join').drop();
+  await until(() => f.link.standby?.isStandby);
+  assert.deepEqual(f.failed, []);
+  assert.equal(f.link.times.recentFailureCount(`relay ${region}`), 0);
+});
+
+test('changed relay settings keep a dropped relay behind the others', async t => {
+  const f = await onRegionRelay(t);
+  f.beforeRelayDial = () => new Promise(() => {});
+  const dials = f.dials.length;
+  f.current.drop();
+  await until(() => f.dials.length > dials);
+  f.beforeRelayDial = undefined;
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, RELAY_URL);
+});
