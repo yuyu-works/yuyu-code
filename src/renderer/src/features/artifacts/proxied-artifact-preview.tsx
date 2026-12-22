@@ -1,11 +1,12 @@
 // Read-only renderer for cross-host proxied Bot deliverable artifacts (`page`, `document`,
-// `sheet`, `slides`, `canvas`). Uses `artifacts.file` over the Bot Home Host proxy instead of
-// opening a direct HTTP frame on an unreachable peer host.
+// `sheet`, `slides`, `canvas`). Evaluates workbook formulas, formats currency/dates with Excel
+// formats, draws charts, and clearly labels simplified slide previews with one-click export.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { Download04Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
-import { parseWorkbook, type CellInput, type Workbook } from '@shared/artifact-sheet'
+import { parseWorkbook, type Workbook } from '@shared/artifact-sheet'
 import {
   parseDeck,
   slideTitleText,
@@ -13,43 +14,16 @@ import {
   type Column,
   type Deck,
 } from '@shared/artifact-slides'
-import { CONTENT_ENTRIES } from '@shared/artifact-types'
+import { CONTENT_ENTRIES, type ArtifactExportFormat } from '@shared/artifact-types'
 import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
+import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Markdown } from '@renderer/features/session/markdown'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { SheetChartView } from '@renderer/viewers/sheet/chart'
+import { columnName, evaluateProxiedSheet } from './proxied-sheet-eval'
 import { callArtifactFile, type ArtifactReadProxy } from './proxy'
 import { readArtifactFailure, type ShownVersion, type ViewerError } from './use-artifact'
-
-const A1_RE = /^([A-Z]+)(\d+)$/i
-
-function colLettersToIndex(letters: string): number {
-  let col = 0
-  for (const ch of letters.toUpperCase()) {
-    col = col * 26 + (ch.charCodeAt(0) - 64)
-  }
-  return col - 1
-}
-
-function colIndexToLetters(index: number): string {
-  let n = index + 1
-  let out = ''
-  while (n > 0) {
-    const rem = (n - 1) % 26
-    out = String.fromCharCode(65 + rem) + out
-    n = Math.floor((n - 1) / 26)
-  }
-  return out
-}
-
-function cellDisplay(input: CellInput | undefined): string {
-  if (input === null || input === undefined) return ''
-  if (typeof input === 'object') {
-    if (input.v !== undefined && input.v !== null) return String(input.v)
-    if (typeof input.f === 'string') return input.f
-    return ''
-  }
-  return String(input)
-}
 
 export function ProxiedArtifactPreview({
   id,
@@ -57,6 +31,9 @@ export function ProxiedArtifactPreview({
   title,
   proxy,
   file,
+  activeSheet: controlledSheet,
+  onSelectSheet,
+  onExportFormat,
   onError,
 }: {
   id: string
@@ -64,12 +41,17 @@ export function ProxiedArtifactPreview({
   title: string
   proxy: ArtifactReadProxy
   file: string | null
+  activeSheet?: number
+  onSelectSheet?: (index: number) => void
+  onExportFormat?: (format: ArtifactExportFormat) => void
   onError?: (error: ViewerError) => void
 }) {
-  const { t } = useTranslation('artifacts')
+  const { t } = useTranslation(['artifacts', 'yuyu'])
   const [content, setContent] = useState<{ key: string; text: string } | null>(null)
-  const [activeSheet, setActiveSheet] = useState(0)
+  const [localSheet, setLocalSheet] = useState(0)
   const [activeCanvasIdx, setActiveCanvasIdx] = useState(0)
+  const activeSheet = controlledSheet ?? localSheet
+  const selectSheet = onSelectSheet ?? setLocalSheet
 
   const canvasPages = useMemo(() => shown.canvas?.pages ?? [], [shown.canvas])
   const targetPath = useMemo(() => {
@@ -133,14 +115,19 @@ export function ProxiedArtifactPreview({
       <ProxiedSheetPreview
         raw={loadedText}
         activeSheet={activeSheet}
-        onSelectSheet={setActiveSheet}
+        onSelectSheet={selectSheet}
+        onExportXlsx={onExportFormat ? () => onExportFormat('xlsx') : undefined}
       />
     )
   }
 
   if (shown.type === 'slides') {
     return (
-      <ProxiedSlidesPreview raw={loadedText} slideLabel={(n) => t('deck.slide', { number: n })} />
+      <ProxiedSlidesPreview
+        raw={loadedText}
+        slideLabel={(n) => t('artifacts:deck.slide', { number: n })}
+        onExportPptx={onExportFormat ? () => onExportFormat('pptx') : undefined}
+      />
     )
   }
 
@@ -159,7 +146,7 @@ export function ProxiedArtifactPreview({
               }
               onClick={() => setActiveCanvasIdx(index)}
             >
-              {page.name ?? t('canvas.page', { number: page.number })}
+              {page.name ?? t('artifacts:canvas.page', { number: page.number })}
             </button>
           ))}
         </div>
@@ -181,11 +168,14 @@ function ProxiedSheetPreview({
   raw,
   activeSheet,
   onSelectSheet,
+  onExportXlsx,
 }: {
   raw: string
   activeSheet: number
   onSelectSheet: (index: number) => void
+  onExportXlsx?: () => void
 }) {
+  const { t } = useTranslation('yuyu')
   const book = useMemo<Workbook | null>(() => {
     const parsed = parseWorkbook(raw)
     return 'book' in parsed ? parsed.book : null
@@ -194,25 +184,9 @@ function ProxiedSheetPreview({
   const index = book ? Math.min(activeSheet, Math.max(0, book.sheets.length - 1)) : 0
   const sheet = book?.sheets[index]
 
-  const grid = useMemo(() => {
-    if (!sheet) return { maxRow: 0, maxCol: 0, cells: new Map<string, string>() }
-    let maxRow = 0
-    let maxCol = 0
-    const cells = new Map<string, string>()
-    for (const [addr, val] of Object.entries(sheet.cells ?? {})) {
-      const m = A1_RE.exec(addr)
-      if (!m) continue
-      const col = colLettersToIndex(m[1]!)
-      const row = Number(m[2]!)
-      if (row <= 0 || col < 0) continue
-      maxRow = Math.max(maxRow, row)
-      maxCol = Math.max(maxCol, col + 1)
-      cells.set(`${row}:${col}`, cellDisplay(val))
-    }
-    return { maxRow: Math.min(maxRow, 500), maxCol: Math.min(maxCol, 50), cells }
-  }, [sheet])
+  const evaluated = useMemo(() => (book ? evaluateProxiedSheet(book, index) : null), [book, index])
 
-  if (!book || book.sheets.length === 0 || !sheet) {
+  if (!book || book.sheets.length === 0 || !sheet || !evaluated) {
     return (
       <pre className="h-full w-full overflow-auto p-4 text-small text-(--text-secondary)">
         {raw}
@@ -240,44 +214,113 @@ function ProxiedSheetPreview({
           ))}
         </div>
       )}
+      {evaluated.hasUncalculatedFormulas && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-subtle) px-3.5 py-2 text-small text-(--text-secondary)"
+          role="status"
+        >
+          <span className="flex items-center gap-1.5">
+            <Glyph icon={InformationCircleIcon} size={14} className="shrink-0 text-(--warning)" />
+            <span>{t('personalAgent.deliverables.sheetFormulaFallback')}</span>
+          </span>
+          {onExportXlsx && (
+            <Button type="button" variant="outline" size="xs" onClick={onExportXlsx}>
+              <Glyph icon={Download04Icon} size={13} />
+              {t('personalAgent.deliverables.exportExcel')}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-auto p-4">
         <table className="w-full border-collapse text-small">
-          {grid.maxCol > 0 && (
+          {evaluated.maxCol > 0 && (
             <thead>
               <tr className="border-b border-(--border-default) bg-(--bg-subtle)">
                 <th className="w-10 border-r border-(--border-subtle) px-2 py-1 text-right text-caption font-normal text-(--text-tertiary)" />
-                {Array.from({ length: grid.maxCol }, (_, cIdx) => (
-                  <th
-                    key={cIdx}
-                    className="border-r border-(--border-subtle) px-2.5 py-1 text-left text-caption font-medium text-(--text-tertiary)"
-                  >
-                    {colIndexToLetters(cIdx)}
-                  </th>
-                ))}
+                {Array.from({ length: evaluated.maxCol }, (_, cIdx) => {
+                  const width = evaluated.colWidths.get(cIdx)
+                  return (
+                    <th
+                      key={cIdx}
+                      style={width ? { minWidth: `${Math.round(width)}px` } : undefined}
+                      className="border-r border-(--border-subtle) px-2.5 py-1 text-left text-caption font-medium text-(--text-tertiary)"
+                    >
+                      {columnName(cIdx)}
+                    </th>
+                  )
+                })}
               </tr>
             </thead>
           )}
           <tbody>
-            {Array.from({ length: grid.maxRow }, (_, r) => {
+            {Array.from({ length: evaluated.maxRow }, (_, r) => {
               const rowNum = r + 1
               return (
                 <tr key={rowNum} className="border-b border-(--border-subtle)">
                   <td className="border-r border-(--border-subtle) bg-(--bg-subtle) px-2 py-1.5 text-right text-caption text-(--text-tertiary)">
                     {rowNum}
                   </td>
-                  {Array.from({ length: grid.maxCol }, (_, cIdx) => (
-                    <td
-                      key={cIdx}
-                      className="border-r border-(--border-subtle) px-2.5 py-1.5 text-(--text-primary)"
-                    >
-                      {grid.cells.get(`${rowNum}:${cIdx}`) ?? ''}
-                    </td>
-                  ))}
+                  {Array.from({ length: evaluated.maxCol }, (_, cIdx) => {
+                    const key = `${rowNum}:${cIdx}`
+                    if (evaluated.covered.has(key)) return null
+                    const span = evaluated.merges.get(key)
+                    const cell = evaluated.cellMap.get(key)
+                    const align =
+                      cell?.style.align ??
+                      (cell?.kind === 'number'
+                        ? 'right'
+                        : cell?.kind === 'signal'
+                          ? 'center'
+                          : 'left')
+                    const cellStyle: CSSProperties = {
+                      textAlign: align,
+                      ...(cell?.style.bold ? { fontWeight: 600 } : {}),
+                      ...(cell?.style.italic ? { fontStyle: 'italic' } : {}),
+                      ...(cell?.style.color ? { color: cell.style.color } : {}),
+                      ...(cell?.style.fill ? { backgroundColor: cell.style.fill } : {}),
+                      ...(cell?.style.wrap ? { whiteSpace: 'pre-wrap' } : { whiteSpace: 'nowrap' }),
+                    }
+                    return (
+                      <td
+                        key={cIdx}
+                        rowSpan={span?.rowSpan}
+                        colSpan={span?.colSpan}
+                        style={cellStyle}
+                        title={
+                          cell?.uncalculated
+                            ? t('personalAgent.deliverables.sheetFormulaFallback')
+                            : undefined
+                        }
+                        className="border-r border-(--border-subtle) px-2.5 py-1.5 text-(--text-primary) tabular-nums"
+                      >
+                        {cell?.display ?? ''}
+                      </td>
+                    )
+                  })}
                 </tr>
               )
             })}
           </tbody>
         </table>
+        {evaluated.charts.length > 0 && (
+          <div className="mt-4 flex flex-col gap-4">
+            {evaluated.charts.map((item, cIdx) => (
+              <div
+                key={cIdx}
+                className="overflow-hidden rounded-lg border border-(--border-subtle) bg-(--bg-surface) p-3"
+              >
+                <SheetChartView
+                  type={item.chart.type}
+                  title={item.chart.title}
+                  legend={item.chart.legend !== false}
+                  data={item.data}
+                  width={480}
+                  height={260}
+                />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -293,7 +336,7 @@ function BulletList({ items }: { items: readonly Bullet[] }) {
           <li key={idx}>
             <span>{item.text}</span>
             {item.bullets.length > 0 && (
-              <ul className="mt-1 list-circle space-y-0.5 pl-4">
+              <ul className="list-circle mt-1 space-y-0.5 pl-4">
                 {item.bullets.map((sub, subIdx) => (
                   <li key={subIdx}>{sub}</li>
                 ))}
@@ -323,10 +366,13 @@ function SlideColumnView({ column }: { column: Column }) {
 function ProxiedSlidesPreview({
   raw,
   slideLabel,
+  onExportPptx,
 }: {
   raw: string
   slideLabel: (number: number) => string
+  onExportPptx?: () => void
 }) {
+  const { t } = useTranslation('yuyu')
   const deck = useMemo<Deck | null>(() => {
     const parsed = parseDeck(raw)
     return 'deck' in parsed ? parsed.deck : null
@@ -341,92 +387,109 @@ function ProxiedSlidesPreview({
   }
 
   return (
-    <div className="flex h-full w-full flex-col gap-4 overflow-y-auto p-5">
-      {deck.slides.map((slide, idx) => {
-        const heading = slideTitleText(slide) ?? slideLabel(idx + 1)
-        return (
-          <article
-            key={idx}
-            className="rounded-lg border border-(--border-subtle) bg-(--bg-surface) p-5 shadow-xs"
-          >
-            <div className="mb-1 text-caption text-(--text-tertiary)">{slideLabel(idx + 1)}</div>
-            <h3 className="text-base font-semibold text-(--text-primary)">{heading}</h3>
-            {(slide.layout === 'title' || slide.layout === 'section') && slide.subtitle && (
-              <p className="mt-1.5 text-small text-(--text-secondary)">{slide.subtitle}</p>
-            )}
-            {slide.layout === 'bullets' && slide.bullets.length > 0 && (
-              <BulletList items={slide.bullets} />
-            )}
-            {slide.layout === 'two-column' && (
-              <div className="mt-2.5 flex flex-col gap-4 sm:flex-row">
-                <SlideColumnView column={slide.left} />
-                <SlideColumnView column={slide.right} />
-              </div>
-            )}
-            {slide.layout === 'quote' && (
-              <blockquote className="mt-2 border-l-2 border-(--border-default) pl-3 text-small text-(--text-secondary)">
-                <p>{slide.quote}</p>
-                {slide.attribution && (
-                  <footer className="mt-1 text-caption text-(--text-tertiary)">
-                    — {slide.attribution}
-                  </footer>
-                )}
-              </blockquote>
-            )}
-            {slide.layout === 'stats' && slide.stats.length > 0 && (
-              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {slide.stats.map((stat, sIdx) => (
-                  <div
-                    key={sIdx}
-                    className="rounded-md border border-(--border-subtle) bg-(--bg-subtle) px-3 py-2"
-                  >
-                    <div className="text-base font-semibold text-(--text-primary)">
-                      {stat.value}
+    <div className="flex h-full w-full flex-col">
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-subtle) px-3.5 py-2 text-small text-(--text-secondary)"
+        role="status"
+      >
+        <span className="flex items-center gap-1.5">
+          <Glyph icon={InformationCircleIcon} size={14} className="shrink-0" />
+          <span>{t('personalAgent.deliverables.slidesOutlineNotice')}</span>
+        </span>
+        {onExportPptx && (
+          <Button type="button" variant="outline" size="xs" onClick={onExportPptx}>
+            <Glyph icon={Download04Icon} size={13} />
+            {t('personalAgent.deliverables.exportPowerPoint')}
+          </Button>
+        )}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
+        {deck.slides.map((slide, idx) => {
+          const heading = slideTitleText(slide) ?? slideLabel(idx + 1)
+          return (
+            <article
+              key={idx}
+              className="rounded-lg border border-(--border-subtle) bg-(--bg-surface) p-5 shadow-xs"
+            >
+              <div className="mb-1 text-caption text-(--text-tertiary)">{slideLabel(idx + 1)}</div>
+              <h3 className="text-base font-semibold text-(--text-primary)">{heading}</h3>
+              {(slide.layout === 'title' || slide.layout === 'section') && slide.subtitle && (
+                <p className="mt-1.5 text-small text-(--text-secondary)">{slide.subtitle}</p>
+              )}
+              {slide.layout === 'bullets' && slide.bullets.length > 0 && (
+                <BulletList items={slide.bullets} />
+              )}
+              {slide.layout === 'two-column' && (
+                <div className="mt-2.5 flex flex-col gap-4 sm:flex-row">
+                  <SlideColumnView column={slide.left} />
+                  <SlideColumnView column={slide.right} />
+                </div>
+              )}
+              {slide.layout === 'quote' && (
+                <blockquote className="mt-2 border-l-2 border-(--border-default) pl-3 text-small text-(--text-secondary)">
+                  <p>{slide.quote}</p>
+                  {slide.attribution && (
+                    <footer className="mt-1 text-caption text-(--text-tertiary)">
+                      — {slide.attribution}
+                    </footer>
+                  )}
+                </blockquote>
+              )}
+              {slide.layout === 'stats' && slide.stats.length > 0 && (
+                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {slide.stats.map((stat, sIdx) => (
+                    <div
+                      key={sIdx}
+                      className="rounded-md border border-(--border-subtle) bg-(--bg-subtle) px-3 py-2"
+                    >
+                      <div className="text-base font-semibold text-(--text-primary)">
+                        {stat.value}
+                      </div>
+                      {stat.label && (
+                        <div className="text-caption text-(--text-tertiary)">{stat.label}</div>
+                      )}
                     </div>
-                    {stat.label && (
-                      <div className="text-caption text-(--text-tertiary)">{stat.label}</div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-            {slide.layout === 'table' && (
-              <div className="mt-3 overflow-x-auto">
-                <table className="w-full border-collapse text-small">
-                  <thead>
-                    <tr className="border-b border-(--border-default)">
-                      {slide.columns.map((col, cIdx) => (
-                        <th
-                          key={cIdx}
-                          className="px-2.5 py-1.5 text-left font-medium text-(--text-primary)"
-                        >
-                          {col}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {slide.rows.map((row, rIdx) => (
-                      <tr key={rIdx} className="border-b border-(--border-subtle)">
-                        {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-2.5 py-1.5 text-(--text-secondary)">
-                            {cell}
-                          </td>
+                  ))}
+                </div>
+              )}
+              {slide.layout === 'table' && (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full border-collapse text-small">
+                    <thead>
+                      <tr className="border-b border-(--border-default)">
+                        {slide.columns.map((col, cIdx) => (
+                          <th
+                            key={cIdx}
+                            className="px-2.5 py-1.5 text-left font-medium text-(--text-primary)"
+                          >
+                            {col}
+                          </th>
                         ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {slide.notes && (
-              <p className="mt-3 border-t border-(--border-subtle) pt-2 text-caption text-(--text-tertiary)">
-                {slide.notes}
-              </p>
-            )}
-          </article>
-        )
-      })}
+                    </thead>
+                    <tbody>
+                      {slide.rows.map((row, rIdx) => (
+                        <tr key={rIdx} className="border-b border-(--border-subtle)">
+                          {row.map((cell, cIdx) => (
+                            <td key={cIdx} className="px-2.5 py-1.5 text-(--text-secondary)">
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {slide.notes && (
+                <p className="mt-3 border-t border-(--border-subtle) pt-2 text-caption text-(--text-tertiary)">
+                  {slide.notes}
+                </p>
+              )}
+            </article>
+          )
+        })}
+      </div>
     </div>
   )
 }

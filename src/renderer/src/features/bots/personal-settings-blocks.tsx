@@ -35,6 +35,7 @@ import { openBot, openBotManage } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
 import { PlainRow, Section } from './channel-entries'
 import {
+  effectiveAutoRouteEnabled,
   partitionAutoRoutePeers,
   useHostSupportsPersonalAgent,
   usePersonalBotId,
@@ -125,42 +126,40 @@ export function PersonalAgentSettingsBlock({ bot, home }: { bot: BotView; home: 
 
   return (
     <Section label={t('personalAgent.settings.personalSection')}>
-      <div data-personal-settings-block="">
-        {error && (
-          <div className="px-3.5 pt-2.5">
-            <ControlError error={error} />
-          </div>
-        )}
+      {error && (
+        <div className="k-row px-3.5 py-2.5">
+          <ControlError error={error} />
+        </div>
+      )}
+      <PlainRow
+        lead={<Icon icon={SparklesIcon} size={16} />}
+        name={t('personalAgent.settings.personalToggle')}
+        line={toggleHint}
+      >
+        <SettingSwitch
+          label={t('personalAgent.settings.personalToggle')}
+          checked={isPersonal}
+          disabled={busy || relocated}
+          onChange={(next) => void togglePersonal(next)}
+        />
+      </PlainRow>
+      {isPersonal && (
         <PlainRow
-          lead={<Icon icon={SparklesIcon} size={16} />}
-          name={t('personalAgent.settings.personalToggle')}
-          line={toggleHint}
+          name={t('personalAgent.settings.routingModeLabel')}
+          line={t('personalAgent.settings.routingModeHint')}
         >
-          <SettingSwitch
-            label={t('personalAgent.settings.personalToggle')}
-            checked={isPersonal}
-            disabled={busy || relocated}
-            onChange={(next) => void togglePersonal(next)}
+          <SettingSelect<BotRoutingMode>
+            label={t('personalAgent.settings.routingModeLabel')}
+            value={routingMode}
+            disabled={busy}
+            options={[
+              { value: 'auto', label: t('personalAgent.settings.routingModeAuto') },
+              { value: 'confirm', label: t('personalAgent.settings.routingModeConfirm') },
+            ]}
+            onChange={(next) => void changeMode(next)}
           />
         </PlainRow>
-        {isPersonal && (
-          <PlainRow
-            name={t('personalAgent.settings.routingModeLabel')}
-            line={t('personalAgent.settings.routingModeHint')}
-          >
-            <SettingSelect<BotRoutingMode>
-              label={t('personalAgent.settings.routingModeLabel')}
-              value={routingMode}
-              disabled={busy}
-              options={[
-                { value: 'auto', label: t('personalAgent.settings.routingModeAuto') },
-                { value: 'confirm', label: t('personalAgent.settings.routingModeConfirm') },
-              ]}
-              onChange={(next) => void changeMode(next)}
-            />
-          </PlainRow>
-        )}
-      </div>
+      )}
     </Section>
   )
 }
@@ -195,7 +194,13 @@ export function BotAutoRoutingSettingsBlock({
   const [saving, setSaving] = useState(false)
 
   const isPersonal = personalBotId === bot.id
-  const routing = useMemo(() => normalizeBotRoutingProfile(bot.routing), [bot.routing])
+  const routing = useMemo(() => {
+    const normalized = normalizeBotRoutingProfile(bot.routing)
+    return {
+      ...normalized,
+      acceptAutoRoute: effectiveAutoRouteEnabled(bot),
+    }
+  }, [bot])
   const collab = useMemo(() => normalizeBotCollab(bot.collab), [bot.collab])
 
   const peers = useMemo(() => botsOn(byId, homes, home), [byId, homes, home])
@@ -242,16 +247,16 @@ export function BotAutoRoutingSettingsBlock({
         label={t('personalAgent.settings.routingSection')}
         count={scopePartition.enabled.length || undefined}
       >
-        <div data-personal-routing-scope="">
-          <PlainRow
-            name={t('personalAgent.settings.scopeOverviewTitle')}
-            line={t('personalAgent.settings.scopeOverviewHint')}
-          />
-          {scopePartition.enabled.length === 0 ? (
-            <div className="k-row">
-              <EmptyRow title={t('personalAgent.settings.scopeOverviewEmpty')} />
-            </div>
-          ) : (
+        <PlainRow
+          name={t('personalAgent.settings.scopeOverviewTitle')}
+          line={t('personalAgent.settings.scopeOverviewHint')}
+        />
+        {scopePartition.enabled.length === 0 ? (
+          <div className="k-row">
+            <EmptyRow title={t('personalAgent.settings.scopeOverviewEmpty')} />
+          </div>
+        ) : (
+          <div className="k-row">
             <div className="kpa-scope-list">
               {scopePartition.enabled.map((peer) => {
                 const tags = peer.routing?.specialties ?? []
@@ -283,15 +288,15 @@ export function BotAutoRoutingSettingsBlock({
                 )
               })}
             </div>
-          )}
-          {scopePartition.excluded.length > 0 && (
-            <div className="px-3.5 pb-3 text-caption text-(--text-tertiary)">
-              {t('personalAgent.settings.scopeOverviewSkipped', {
-                count: scopePartition.excluded.length,
-              })}
-            </div>
-          )}
-        </div>
+          </div>
+        )}
+        {scopePartition.excluded.length > 0 && (
+          <div className="k-row px-3.5 py-2.5 text-caption text-(--text-tertiary)">
+            {t('personalAgent.settings.scopeOverviewSkipped', {
+              count: scopePartition.excluded.length,
+            })}
+          </div>
+        )}
       </Section>
     )
   }
@@ -354,31 +359,31 @@ export function BotAutoRoutingSettingsBlock({
 
   return (
     <Section label={t('personalAgent.settings.routingSection')}>
-      <div data-personal-routing-block="">
-        {blockedByPrivate && (
-          <div className="px-3.5 pt-3">
-            <Notice variant="info" title={t('personalAgent.settings.routingBlockedPrivate')} />
-          </div>
-        )}
-        {blockedByHandoff && (
-          <div className="px-3.5 pt-3">
-            <Notice variant="info" title={t('personalAgent.settings.routingBlockedHandoff')} />
-          </div>
-        )}
+      {blockedByPrivate && (
+        <div className="k-row px-3.5 py-3">
+          <Notice variant="info" title={t('personalAgent.settings.routingBlockedPrivate')} />
+        </div>
+      )}
+      {blockedByHandoff && (
+        <div className="k-row px-3.5 py-3">
+          <Notice variant="info" title={t('personalAgent.settings.routingBlockedHandoff')} />
+        </div>
+      )}
 
-        <PlainRow
-          name={t('personalAgent.settings.routingAccept')}
-          line={t('personalAgent.settings.routingAcceptHint', { name: bot.name })}
-        >
-          <SettingSwitch
-            label={t('personalAgent.settings.routingAccept')}
-            checked={!autoRouteDisabled && routing.acceptAutoRoute}
-            disabled={saving || autoRouteDisabled}
-            onChange={(next) => void saveRouting({ acceptAutoRoute: next })}
-          />
-        </PlainRow>
+      <PlainRow
+        name={t('personalAgent.settings.routingAccept')}
+        line={t('personalAgent.settings.routingAcceptHint', { name: bot.name })}
+      >
+        <SettingSwitch
+          label={t('personalAgent.settings.routingAccept')}
+          checked={!autoRouteDisabled && routing.acceptAutoRoute}
+          disabled={saving || autoRouteDisabled}
+          onChange={(next) => void saveRouting({ acceptAutoRoute: next })}
+        />
+      </PlainRow>
 
-        <div className="k-row kpa-tags-field">
+      <div className="k-row">
+        <div className="kpa-tags-field">
           <div className="flex flex-col gap-0.5">
             <span className="text-ui font-medium text-(--text-primary)">
               {t('personalAgent.settings.specialtiesLabel')}
@@ -446,8 +451,10 @@ export function BotAutoRoutingSettingsBlock({
           )}
           <ControlError error={tagError} />
         </div>
+      </div>
 
-        <div className="k-row kpa-tags-field">
+      <div className="k-row">
+        <div className="kpa-tags-field">
           <div className="flex flex-col gap-0.5">
             <span className="text-ui font-medium text-(--text-primary)">
               {t('personalAgent.settings.examplesLabel')}
@@ -508,30 +515,30 @@ export function BotAutoRoutingSettingsBlock({
             </div>
           )}
         </div>
-
-        <PlainRow
-          name={t('personalAgent.settings.defaultTargetLabel')}
-          line={
-            projectOptions.length === 0
-              ? t('personalAgent.settings.defaultTargetNoGrants')
-              : t('personalAgent.settings.defaultTargetHint')
-          }
-        >
-          {projectOptions.length === 0 && !routing.defaultTarget ? (
-            <SetButton variant="secondary" onClick={onJumpToAccess}>
-              {t('personalAgent.settings.defaultTargetAddGrant')}
-            </SetButton>
-          ) : (
-            <SettingSelect<string>
-              label={t('personalAgent.settings.defaultTargetLabel')}
-              value={currentTargetValue}
-              disabled={saving}
-              options={targetOptions}
-              onChange={(value) => void saveRouting({ defaultTarget: decodeTarget(value) })}
-            />
-          )}
-        </PlainRow>
       </div>
+
+      <PlainRow
+        name={t('personalAgent.settings.defaultTargetLabel')}
+        line={
+          projectOptions.length === 0
+            ? t('personalAgent.settings.defaultTargetNoGrants')
+            : t('personalAgent.settings.defaultTargetHint')
+        }
+      >
+        {projectOptions.length === 0 && !routing.defaultTarget ? (
+          <SetButton variant="secondary" onClick={onJumpToAccess}>
+            {t('personalAgent.settings.defaultTargetAddGrant')}
+          </SetButton>
+        ) : (
+          <SettingSelect<string>
+            label={t('personalAgent.settings.defaultTargetLabel')}
+            value={currentTargetValue}
+            disabled={saving}
+            options={targetOptions}
+            onChange={(value) => void saveRouting({ defaultTarget: decodeTarget(value) })}
+          />
+        )}
+      </PlainRow>
     </Section>
   )
 }

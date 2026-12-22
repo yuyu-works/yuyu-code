@@ -48,12 +48,12 @@ export function resolveArtifactPreviewRoute(params: {
   directHostAway: boolean
 }): ArtifactPreviewRoute {
   const { isWeb, botHome, targetHostId, sessionId, directHostKnown, directHostAway } = params
-  if (!targetHostId) {
+  if (!targetHostId || (!isWeb && botHome !== null && targetHostId === botHome)) {
     return {
       mode: 'direct',
       proxy: null,
       directHintHostId: !isWeb && botHome !== null ? botHome : null,
-      knownOffline: false,
+      knownOffline: !isWeb && botHome !== null ? directHostAway : false,
     }
   }
   if (!isWeb && botHome === null && directHostKnown) {
@@ -74,6 +74,24 @@ export function resolveArtifactPreviewRoute(params: {
     directHintHostId: null,
     knownOffline: false,
   }
+}
+
+/** Whether proxied multi-file folder export is supported in the current runtime. */
+export function canSaveProxiedFolders(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+  )
+}
+
+/** Whether the side-panel web toolbar (`openExternal`, live frame reload) should be shown. */
+export function shouldShowDirectWebBar(params: {
+  proxy: ArtifactReadProxy | null | undefined
+  panel: boolean
+  webPage: boolean
+  shown: boolean
+}): boolean {
+  return !params.proxy && params.panel && params.webPage && params.shown
 }
 
 /** Stable cache key prefix distinguishing direct reads from proxied cross-host reads. */

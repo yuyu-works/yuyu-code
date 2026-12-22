@@ -152,17 +152,6 @@
 
 /* ---------- Routing receipt ticket card ---------- */
 
-@keyframes kpa-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @keyframes kpa-status-swap {
   from {
     opacity: 0;
@@ -173,13 +162,18 @@
 }
 
 .kpa-ticket {
-  animation: kpa-card-in calc(220ms * var(--motion-scale)) var(--ease-out-quint) both;
-  transition: opacity var(--duration-fast) ease;
+  width: 100%;
+  container-type: inline-size;
 }
 
-.kpa-ticket[data-state='reassigned'],
-.kpa-ticket[data-state='cancelled'] {
-  opacity: 0.72;
+.kpa-ticket[data-state='reassigned'] .kpa-ticket__lead > :first-child,
+.kpa-ticket[data-state='cancelled'] .kpa-ticket__lead > :first-child {
+  opacity: 0.65;
+}
+
+.kpa-ticket[data-state='reassigned'] .kpa-ticket__title,
+.kpa-ticket[data-state='cancelled'] .kpa-ticket__title {
+  color: var(--text-secondary);
 }
 
 .kpa-ticket[data-state='waiting_host'] {
@@ -253,7 +247,7 @@
   gap: calc(4px * var(--spacing-scale));
 }
 
-.kpa-ticket__state {
+.kpa-ticket__state[data-swapped] {
   animation: kpa-status-swap var(--duration-fast) ease both;
 }
 
@@ -419,6 +413,7 @@
 }
 
 .kpa-deliv-row__offline {
+  flex-basis: 100%;
   color: var(--warning);
 }
 
@@ -558,6 +553,37 @@
   accent-color: var(--control-on);
   width: 15px;
   height: 15px;
+}
+
+.kpa-remember__input {
+  width: 100%;
+  min-height: 54px;
+  padding: 7px 10px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-primary);
+  resize: vertical;
+  outline: none;
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.kpa-remember__input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.kpa-remember__input:focus-visible {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+.kpa-remember__input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .kpa-dialog-err {
@@ -754,7 +780,26 @@
   color: var(--text-tertiary);
 }
 
-/* ---------- Narrow viewport adjustments ---------- */
+/* ---------- Narrow card & viewport adjustments ---------- */
+
+@container (max-width: 520px) {
+  .kpa-ticket__row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .kpa-ticket__lead {
+    flex: 1 1 100%;
+  }
+  .kpa-ticket__end {
+    width: 100%;
+    justify-content: flex-end;
+    padding-left: 36px;
+  }
+  .kpa-facts,
+  .kpa-ticket__foot {
+    padding-left: 12px;
+  }
+}
 
 @media (max-width: 640px) {
   .kpa-setup-modes {
@@ -762,6 +807,10 @@
   }
   .kpa-ticket__row {
     flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .kpa-ticket__lead {
+    flex: 1 1 100%;
   }
   .kpa-ticket__end {
     width: 100%;
@@ -779,13 +828,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kpa-ticket,
-  .kpa-ticket__state {
+  .kpa-ticket__state[data-swapped] {
     animation: none;
   }
 }
 
-:root[data-reduce-motion='always'] .kpa-ticket,
-:root[data-reduce-motion='always'] .kpa-ticket__state {
+:root[data-reduce-motion='always'] .kpa-ticket__state[data-swapped] {
   animation: none;
 }

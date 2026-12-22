@@ -1,7 +1,7 @@
 // One-click Personal Assistant setup dialog: creates a prefilled assistant Bot or pins an
 // existing Bot as the host's default Personal Assistant, with full loading/empty/error states.
 
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type KeyboardEvent } from 'react'
 import { AlertCircleIcon, SparklesIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { BOT_NAME_CHARS, DEFAULT_BOT_LIMITS, type BotAvatar as BotAvatarSpec } from '@shared/bots'
@@ -24,7 +24,7 @@ import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { openBot, openSettings } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
-import { summaryOf, useBotAgentChoices } from './bot-page-model'
+import { useBotAgentChoices } from './bot-page-model'
 import { pickPersonalHandle, setPersonalSetupDismissed } from './personal-agent'
 import './personal-agent.css'
 
@@ -68,9 +68,39 @@ export function PersonalSetupDialog({
 
   const effectiveMode = existingBots.length === 0 ? 'create' : mode
   const selectedBotId =
-    pickedBotId && existingBots.some((bot) => bot.id === pickedBotId)
-      ? pickedBotId
-      : (existingBots[0]?.id ?? null)
+    pickedBotId && existingBots.some((bot) => bot.id === pickedBotId) ? pickedBotId : null
+
+  const handlePickKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    const radios = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)'),
+    )
+    if (radios.length === 0) return
+    event.preventDefault()
+    const focusedIndex = radios.indexOf(document.activeElement as HTMLButtonElement)
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? radios.length - 1
+          : event.key === 'ArrowDown'
+            ? focusedIndex < 0
+              ? 0
+              : (focusedIndex + 1) % radios.length
+            : focusedIndex <= 0
+              ? radios.length - 1
+              : focusedIndex - 1
+    const targetBtn = radios[nextIndex]
+    targetBtn?.focus()
+    targetBtn?.click()
+  }
 
   const resetAndClose = () => {
     if (busy) return
@@ -117,7 +147,7 @@ export function PersonalSetupDialog({
           {
             name: trimmedName,
             handle,
-            description: summaryOf(roleMarkdown),
+            description: t('personalAgent.setup.defaultDescription'),
             avatar: ASSISTANT_AVATAR,
             agentId: startAgent.id,
             model: null,
@@ -251,40 +281,50 @@ export function PersonalSetupDialog({
               </label>
             )
           ) : (
-            <div
-              className="kpa-dialog-list"
-              role="radiogroup"
-              aria-label={t('personalAgent.setup.pickPlaceholder')}
-            >
-              {existingBots.map((bot) => {
-                const selected = bot.id === selectedBotId
-                return (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-selected={selected ? '' : undefined}
-                    className="kpa-option"
-                    disabled={busy}
-                    onClick={() => setPickedBotId(bot.id)}
-                  >
-                    <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} />
-                    <span className="kpa-option__main">
-                      <span className="kpa-option__title">
-                        <span className="truncate">{bot.name}</span>
-                        <span className="text-caption text-(--text-tertiary)">@{bot.handle}</span>
+            <div className="flex flex-col gap-2">
+              <div
+                className="kpa-dialog-list"
+                role="radiogroup"
+                aria-label={t('personalAgent.setup.pickPlaceholder')}
+                onKeyDown={handlePickKeyDown}
+              >
+                {existingBots.map((bot) => {
+                  const selected = bot.id === selectedBotId
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-selected={selected ? '' : undefined}
+                      className="kpa-option"
+                      disabled={busy}
+                      onClick={() => setPickedBotId(bot.id)}
+                    >
+                      <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} />
+                      <span className="kpa-option__main">
+                        <span className="kpa-option__title">
+                          <span className="truncate">{bot.name}</span>
+                          <span className="text-caption text-(--text-tertiary)">@{bot.handle}</span>
+                        </span>
+                        {bot.description && (
+                          <span className="kpa-option__desc">{bot.description}</span>
+                        )}
                       </span>
-                      {bot.description && (
-                        <span className="kpa-option__desc">{bot.description}</span>
+                      {selected && (
+                        <Glyph
+                          icon={Tick02Icon}
+                          size={15}
+                          className="shrink-0 text-(--control-on)"
+                        />
                       )}
-                    </span>
-                    {selected && (
-                      <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-(--control-on)" />
-                    )}
-                  </button>
-                )
-              })}
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="text-caption text-(--text-tertiary)">
+                {t('personalAgent.setup.pickUnchangedNote')}
+              </p>
             </div>
           )}
 

@@ -5,7 +5,6 @@ import {
   BOT_HANDLE_RE,
   isBotPrivate,
   normalizeBotCollab,
-  normalizeBotRoutingProfile,
   slugifyBotHandle,
   type BotHostTarget,
   type BotReassignTarget,
@@ -22,6 +21,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { resolveHandoffEffectiveState } from './personal-deliverables'
 
 /** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
 export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
@@ -134,11 +134,15 @@ export function classifyReassignError(error: unknown): ClassifiedReassignError {
   const reason = typeof data?.reason === 'string' ? data.reason : null
 
   if (code === 'conflict') {
-    if (/\balready reassigned\b|\bsuperseded\b/i.test(rawDetail)) {
+    if (
+      reason === 'already_reassigned' ||
+      /\balready reassigned\b|\bsuperseded\b/i.test(rawDetail)
+    ) {
       return { kind: 'already_reassigned', code, detail }
     }
     if (
       reason === 'queue_full' ||
+      reason === 'daily_limit' ||
       /\bdaily dispatch limit\b|\bquota\b|\bqueue\b|\blimit\b/i.test(rawDetail)
     ) {
       return { kind: 'quota_or_limit', code, detail }
@@ -160,6 +164,16 @@ export function sortWithPersonalFirst(
   return [personal, ...bots.slice(0, index), ...bots.slice(index + 1)]
 }
 
+/**
+ * Effective `acceptAutoRoute` switch aligned with #620: honors an explicit boolean on
+ * `bot.routing.acceptAutoRoute`, otherwise defaults to `false` for private Bots and `true`
+ * for non-private Bots.
+ */
+export function effectiveAutoRouteEnabled(bot: Pick<BotView, 'collab' | 'routing'>): boolean {
+  if (typeof bot.routing?.acceptAutoRoute === 'boolean') return bot.routing.acceptAutoRoute
+  return !isBotPrivate(bot)
+}
+
 /** Whether `target` can receive auto-routed jobs from `personalBotId` on the same host. */
 export function isAutoRoutablePeer(target: BotView, personalBotId: string | null): boolean {
   if (target.id === personalBotId || target.relocatedTo || target.paused) return false
@@ -169,8 +183,7 @@ export function isAutoRoutablePeer(target: BotView, personalBotId: string | null
   } else if (!collab.acceptHandoffs) {
     return false
   }
-  const routing = normalizeBotRoutingProfile(target.routing)
-  return routing.acceptAutoRoute
+  return effectiveAutoRouteEnabled(target)
 }
 
 /** Splits same-host peer Bots into auto-routable specialists and excluded peers for display. */
@@ -334,34 +347,80 @@ export interface PersonalSidebarCounts {
   hasRunningOutgoing: boolean
 }
 
+function startOfLocalDay(now: number): number {
+  const date = new Date(now)
+  date.setHours(0, 0, 0, 0)
+  return date.getTime()
+}
+
 /**
  * Aggregates active self-work requests and outgoing handoffs for the Personal Agent sidebar row.
- * Uses `bot.needsYouCount` directly because the host already counts awaiting-approval requests in it.
+ * - Uses `bot.needsYouCount` directly for self-work approvals (no double counting) and adds
+ *   handed-off specialist requests waiting for user approval.
+ * - Routes handed-off jobs into their true live buckets (`needs_you`, `waiting_host`, `queued`,
+ *   `running`, `failed`/`expired`, `done`) rather than labeling every running handoff as working.
+ * - Filters `doneToday` and settled handoff failures to the current local day (`startOfLocalDay`)
+ *   so 3+ day old records in the 7-day ledger never inflate today's count.
  */
 export function computePersonalSidebarCounts(
   bot: Pick<BotView, 'id' | 'needsYouCount' | 'handoffs'>,
   requests: readonly BotRequest[],
   unread: boolean,
+  options?: {
+    now?: number
+    requestsById?: Readonly<Record<string, BotRequest>>
+  },
 ): PersonalSidebarCounts {
+  const dayStart = startOfLocalDay(options?.now ?? Date.now())
+  const requestsById = options?.requestsById ?? {}
   const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
   const activeReqs = requests.filter(
     (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
   )
-  const runningOutgoing = outgoing.filter((h) => h.status === 'running').length
+
+  let handoffWorking = 0
+  let handoffQueued = 0
+  let handoffWaitingHost = 0
+  let handoffNeedsYou = 0
+  let handoffFailed = 0
+  let handoffDoneToday = 0
+
+  for (const h of outgoing) {
+    const resolved = resolveHandoffEffectiveState({ handoff: h, requestsById })
+    const settledAt = h.endedAt ?? h.createdAt
+    if (resolved.tone === 'needs_you') handoffNeedsYou++
+    else if (resolved.tone === 'waiting_host') handoffWaitingHost++
+    else if (resolved.tone === 'queued') handoffQueued++
+    else if (resolved.tone === 'running') handoffWorking++
+    else if (resolved.tone === 'failed' || resolved.tone === 'expired') {
+      if (settledAt >= dayStart) handoffFailed++
+    } else if (resolved.tone === 'done') {
+      if (settledAt >= dayStart) handoffDoneToday++
+    }
+  }
+
   return {
     workingCount:
       activeReqs.filter((r) => r.status === 'running' || r.status === 'received').length +
-      runningOutgoing,
-    queuedCount: activeReqs.filter((r) => r.status === 'queued').length,
-    waitingHostCount: activeReqs.filter((r) => r.status === 'waiting_host').length,
-    needsCount: bot.needsYouCount,
+      handoffWorking,
+    queuedCount: activeReqs.filter((r) => r.status === 'queued').length + handoffQueued,
+    waitingHostCount:
+      activeReqs.filter((r) => r.status === 'waiting_host').length + handoffWaitingHost,
+    needsCount: bot.needsYouCount + handoffNeedsYou,
     failedCount:
-      activeReqs.filter((r) => r.status === 'failed').length +
-      outgoing.filter((h) => h.status === 'failed').length,
+      activeReqs.filter(
+        (r) =>
+          (r.status === 'failed' || r.status === 'expired') &&
+          (r.endedAt ?? r.updatedAt) >= dayStart,
+      ).length + handoffFailed,
     doneToday:
-      outgoing.filter((h) => h.status === 'completed').length +
-      (unread ? activeReqs.filter((r) => r.status === 'delivered').length : 0),
-    hasRunningOutgoing: runningOutgoing > 0,
+      handoffDoneToday +
+      (unread
+        ? activeReqs.filter(
+            (r) => r.status === 'delivered' && (r.endedAt ?? r.updatedAt) >= dayStart,
+          ).length
+        : 0),
+    hasRunningOutgoing: handoffWorking > 0,
   }
 }
 
@@ -381,6 +440,16 @@ export function shouldShowPersonalSetupRow(params: {
   if (!supportsPersonal || away || personalBotId !== null) return false
   if (hostId === null) return loaded
   return hostId in syncedAt
+}
+
+export type ReassignSelection = { kind: 'bot'; botId: string } | { kind: 'self' }
+
+/** Default "remember routing rule" checkbox state in the Reassign dialog (opt-in only). */
+export const DEFAULT_REASSIGN_REMEMBER_RULE = false
+
+/** Initial target selection when the Reassign dialog opens (explicit user choice required). */
+export function initialReassignSelection(): ReassignSelection | null {
+  return null
 }
 
 /**

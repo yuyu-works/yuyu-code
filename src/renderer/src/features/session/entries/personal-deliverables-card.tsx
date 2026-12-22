@@ -1,10 +1,12 @@
-// Inline deliverables list for Personal Agent conversations: artifacts open in the right-side
-// Artifact Viewer drawer (preview & export), files open in the right-side Bot file preview, and
-// code changes open their work session / diff view.
+// Inline deliverables list and "Send back" result footer for Personal Agent conversations:
+// artifacts open in the right-side Artifact Viewer drawer, workspace files (including specialist
+// Bots' files) preview in-place in the right column, and code changes open their session/diff.
 
 import { useMemo, useState } from 'react'
 import {
+  ArrowDown01Icon,
   Copy01Icon,
+  Download04Icon,
   File01Icon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -13,31 +15,46 @@ import {
   PresentationLineChart01Icon,
   TableIcon,
   Tick02Icon,
+  ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ArtifactExportFormat } from '@shared/artifact-types'
+import type { BotDeliverable, BotDeliverableArtifactType } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
-import { openGitPane } from '@renderer/features/git/pane/open-pane'
-import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { exportWith } from '@renderer/features/artifacts/menu-entries'
+import {
+  exportProxiedArtifactAs,
+  exportProxiedArtifactFiles,
+  resolveArtifactPreviewRoute,
+} from '@renderer/features/artifacts/proxy'
 import {
   isDeliverableArtifactVisible,
   openDeliverableFile,
 } from '@renderer/features/bots/personal-deliverables'
-import { bytes } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { openGitPane } from '@renderer/features/git/pane/open-pane'
+import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { bytes, clockTime } from '@renderer/lib/format'
+import { artifactRefOf, botHost, errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import type { BotDeliverable, BotDeliverableArtifactType } from '@shared/bots'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { openBotArtifactPreview, openBotSpaceFile, openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
-import { openBot, openSession } from '@renderer/stores/view'
+import { openSession } from '@renderer/stores/view'
 import '@renderer/features/bots/personal-agent.css'
 
 const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> = {
@@ -46,6 +63,12 @@ const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> 
   sheet: TableIcon,
   slides: PresentationLineChart01Icon,
   canvas: Layers01Icon,
+}
+
+const DEFAULT_EXPORT_FORMAT: Partial<Record<BotDeliverableArtifactType, ArtifactExportFormat>> = {
+  document: 'docx',
+  sheet: 'xlsx',
+  slides: 'pptx',
 }
 
 function ArtifactDeliverableRow({
@@ -90,7 +113,6 @@ function ArtifactDeliverableRow({
           {remoteHost?.name && !offline && <span>· {remoteHost.name}</span>}
           {offline && (
             <span className="kpa-deliv-row__offline">
-              ·{' '}
               {remoteHost?.name
                 ? t('personalAgent.deliverables.offlineHint', { host: remoteHost.name })
                 : t('personalAgent.deliverables.offlineGeneric')}
@@ -136,13 +158,10 @@ function FileDeliverableRow({
       )
       return
     }
-    void openDeliverableFile({
+    openDeliverableFile({
       botId,
       ownerBotId,
       relativePath: item.relativePath,
-      canReveal,
-      revealWorkspace,
-      openBot,
       openBotSpaceFile,
     })
   }
@@ -247,7 +266,7 @@ export function PersonalDeliverablesList({
   loading = false,
   variant = 'indent',
 }: {
-  /** The Personal Agent Bot ID where the Artifact Viewer drawer lives. */
+  /** The Personal Agent Bot ID where the right-side preview drawer/column lives. */
   botId: string
   /** The Bot ID owning workspace files (equals `botId` for self-work, or specialist Bot for handoffs). */
   ownerBotId: string
@@ -333,27 +352,33 @@ export function PersonalDeliverablesList({
   )
 }
 
-/** Action footer under a Personal Agent result card: preview primary deliverable, copy summary, ask for changes. */
+/** Action footer under a Personal Agent result card: "Send back" primary menu, ask for changes, retry/reassign on failure. */
 export function PersonalResultFooter({
   botId,
+  ownerBotId = botId,
   sessionId,
   title,
   summary,
   deliverables,
   failed,
+  onRetry,
   onReassign,
 }: {
   botId: string
+  ownerBotId?: string
   sessionId: string
   title: string
   summary: string | null
   deliverables: readonly BotDeliverable[]
   failed: boolean
+  onRetry?: () => void
   onReassign?: () => void
 }) {
   const { t } = useTranslation('yuyu')
-  const [copied, setCopied] = useState(false)
+  const [copiedAt, setCopiedAt] = useState<number | null>(null)
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
+  const ownerHome = useBotsStore((s) => s.homes[ownerBotId] ?? null) ?? botHost(ownerBotId)
+  const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const artifactsList = useArtifactsStore((s) => s.list)
   const artifactsDeleted = useArtifactsStore((s) => s.deleted)
   const artifactsHidden = useArtifactsStore((s) => s.hidden)
@@ -372,6 +397,24 @@ export function PersonalResultFooter({
     )
   }, [deliverables, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead, botHome])
 
+  const primaryFile = useMemo(
+    () =>
+      deliverables.find(
+        (item): item is Extract<BotDeliverable, { kind: 'file' }> => item.kind === 'file',
+      ) ?? null,
+    [deliverables],
+  )
+
+  const primaryArtifactHost = useOtherHost(primaryArtifact?.hostId ?? null)
+  const primaryArtifactOffline = Boolean(
+    primaryArtifact?.hostId && primaryArtifactHost && isAway(primaryArtifactHost.connection),
+  )
+  const primaryFileHost = useOtherHost(primaryFile?.hostId ?? null)
+  const primaryFileOffline = Boolean(
+    primaryFile?.hostId && primaryFileHost && isAway(primaryFileHost.connection),
+  )
+  const canRevealFile = Boolean(primaryFile && !isWeb && ownerHome === null && !primaryFileOffline)
+
   const askForChanges = () => {
     const prompt = t('personalAgent.deliverables.askChangesDraft', { title })
     const existing = readDraft(sessionId).trim()
@@ -384,52 +427,147 @@ export function PersonalResultFooter({
     if (!summary) return
     void navigator.clipboard
       ?.writeText(summary)
-      .then(() => {
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1800)
-      })
+      .then(() => setCopiedAt(Date.now()))
       .catch(() => {})
   }
 
+  const openPrimary = () => {
+    if (primaryArtifact) {
+      openBotArtifactPreview({
+        botId,
+        artifactId: primaryArtifact.artifactId,
+        title: primaryArtifact.title,
+        hostId: primaryArtifact.hostId,
+        sessionId,
+        projectPath: primaryArtifact.projectPath || null,
+      })
+      return
+    }
+    if (primaryFile) {
+      openDeliverableFile({
+        botId,
+        ownerBotId,
+        relativePath: primaryFile.relativePath,
+        openBotSpaceFile,
+      })
+    }
+  }
+
+  const exportPrimaryArtifact = () => {
+    if (!primaryArtifact) return
+    const route = resolveArtifactPreviewRoute({
+      isWeb,
+      botHome,
+      targetHostId: primaryArtifact.hostId,
+      sessionId,
+      directHostKnown: Boolean(primaryArtifactHost),
+      directHostAway: primaryArtifactOffline,
+    })
+    const format = DEFAULT_EXPORT_FORMAT[primaryArtifact.artifactType]
+    exportWith(primaryArtifact.title, () => {
+      if (route.proxy) {
+        return format
+          ? exportProxiedArtifactAs(
+              route.proxy,
+              primaryArtifact.artifactId,
+              primaryArtifact.version,
+              format,
+            )
+          : exportProxiedArtifactFiles(
+              route.proxy,
+              primaryArtifact.artifactId,
+              primaryArtifact.version,
+            )
+      }
+      return format
+        ? window.kettu.artifacts.exportAs(
+            artifactRefOf(primaryArtifact.artifactId),
+            primaryArtifact.version,
+            format,
+          )
+        : window.kettu.artifacts.export(
+            artifactRefOf(primaryArtifact.artifactId),
+            primaryArtifact.version,
+          )
+    })
+  }
+
+  const hasSendBackActions = Boolean(summary || primaryArtifact || primaryFile)
+
   return (
     <div className="kpa-back-foot">
-      {!failed && primaryArtifact && (
-        <Button
-          type="button"
-          size="dialog"
-          onClick={() => {
-            openBotArtifactPreview({
-              botId,
-              artifactId: primaryArtifact.artifactId,
-              title: primaryArtifact.title,
-              hostId: primaryArtifact.hostId,
-              sessionId,
-              projectPath: primaryArtifact.projectPath || null,
-            })
-          }}
-        >
-          {t('personalAgent.deliverables.preview')}
-        </Button>
+      {!failed && hasSendBackActions && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button type="button" size="dialog" data-personal-send-back="">
+                {t('personalAgent.deliverables.sendBack')}
+                <Glyph icon={ArrowDown01Icon} size={13} />
+              </Button>
+            }
+          />
+          <DropdownMenuContent align="start">
+            {summary && (
+              <DropdownMenuItem onClick={copySummary}>
+                <Glyph icon={Copy01Icon} size={14} />
+                {t('personalAgent.deliverables.sendBackCopyReply')}
+              </DropdownMenuItem>
+            )}
+            {(primaryArtifact || primaryFile) && (
+              <DropdownMenuItem
+                disabled={primaryArtifact ? primaryArtifactOffline : primaryFileOffline}
+                onClick={openPrimary}
+              >
+                <Glyph icon={ViewIcon} size={14} />
+                {t('personalAgent.deliverables.preview')}
+              </DropdownMenuItem>
+            )}
+            {primaryArtifact && (
+              <DropdownMenuItem disabled={primaryArtifactOffline} onClick={exportPrimaryArtifact}>
+                <Glyph icon={Download04Icon} size={14} />
+                {t('personalAgent.deliverables.sendBackExport')}
+              </DropdownMenuItem>
+            )}
+            {canRevealFile && primaryFile && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => {
+                    void revealWorkspace(ownerBotId, primaryFile.relativePath).catch(
+                      (err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }),
+                    )
+                  }}
+                >
+                  <Glyph icon={FolderOpenIcon} size={14} />
+                  {t('personalAgent.deliverables.showInFolder', { name: fileManagerName() })}
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
       {!failed && (
         <Button type="button" variant="outline" size="dialog" onClick={askForChanges}>
           {t('personalAgent.deliverables.askChanges')}
         </Button>
       )}
+      {failed && onRetry && (
+        <Button type="button" variant="outline" size="dialog" onClick={onRetry}>
+          {t('personalAgent.ticket.retryJob')}
+        </Button>
+      )}
       {failed && onReassign && (
-        <Button type="button" variant="outline" size="dialog" onClick={onReassign}>
+        <Button type="button" variant="ghost" size="dialog" onClick={onReassign}>
           {t('personalAgent.ticket.giveToOther')}
         </Button>
       )}
-      {summary && !failed && (
-        <Button type="button" variant="ghost" size="dialog" onClick={copySummary}>
-          <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={13} />
-          {copied
-            ? t('personalAgent.deliverables.copied')
-            : t('personalAgent.deliverables.copySummary')}
-        </Button>
-      )}
       <span className="kpa-back-foot__grow" />
+      {!failed && copiedAt !== null && (
+        <span className="kpa-back-foot__sent" role="status">
+          <Glyph icon={Tick02Icon} size={13} />
+          {t('personalAgent.deliverables.copiedAt', { time: clockTime(copiedAt) })}
+        </span>
+      )}
     </div>
   )
 }

@@ -852,6 +852,77 @@ describe('project update and multi-folder host path qualification', () => {
       ).toBe(onHost(HOST_A, '/work/other'))
     }
   })
+
+  it('qualifies reassignedTo and reassignedFrom botIds on remote bot_handoff and bot_receipt thread entries', () => {
+    const patchEvent = fromHostEvent(HOST_A, {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-reassign-1',
+        seq: 1,
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_handoff',
+              id: 'ho-e1',
+              botId: 'bot-quotes',
+              botName: 'Quotes',
+              botHandle: 'quotes',
+              title: 'Quote',
+              prompt: 'Draft quote',
+              status: 'completed',
+              summary: null,
+              reassignedTo: { kind: 'bot', botId: 'bot-ops', botName: 'Ops', at: 2000 },
+              reassignedFrom: { kind: 'self', botId: 'bot-me', at: 1000 },
+            } as never,
+          },
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_receipt',
+              id: 'rc-e1',
+              botId: 'bot-me',
+              jobs: [
+                {
+                  requestId: 'req-1',
+                  title: 'Job',
+                  projectPath: '/work/app',
+                  projectName: 'app',
+                  targetHostId: null,
+                  targetHostName: 'Mac',
+                  targetPlatform: 'darwin',
+                  sessionId: null,
+                  status: 'cancelled',
+                  reassignedTo: { kind: 'bot', botId: 'bot-ops', botName: 'Ops', at: 2000 },
+                },
+              ],
+            } as never,
+          },
+        ],
+      },
+    })
+    expect(patchEvent.type).toBe('session.patches')
+    if (patchEvent.type === 'session.patches') {
+      const hoEntry = patchEvent.batch.patches[0]
+      expect(
+        hoEntry?.op === 'entry.add' &&
+          (hoEntry.entry as { reassignedTo?: { botId?: string } }).reassignedTo?.botId,
+      ).toBe(botKey(HOST_A, 'bot-ops'))
+      expect(
+        hoEntry?.op === 'entry.add' &&
+          (hoEntry.entry as { reassignedFrom?: { botId?: string } }).reassignedFrom?.botId,
+      ).toBe(botKey(HOST_A, 'bot-me'))
+      const rcEntry = patchEvent.batch.patches[1]
+      expect(
+        rcEntry?.op === 'entry.add' &&
+          (
+            rcEntry.entry as {
+              jobs?: Array<{ reassignedTo?: { botId?: string } }>
+            }
+          ).jobs?.[0]?.reassignedTo?.botId,
+      ).toBe(botKey(HOST_A, 'bot-ops'))
+    }
+  })
 })
 
 describe('remote Bot memory and workspace routing', () => {

@@ -156,6 +156,8 @@ export interface BotTaskFocus {
 
 export interface BotSpaceFileFocus {
   botId: string
+  /** Bot whose workspace holds `path` (defaults to `botId`; set to a specialist Bot for in-place deliverable previews). */
+  ownerBotId?: string
   /** Workspace-relative POSIX file path (e.g. `notes/review.md`). */
   path: string
   line: number | null
@@ -366,8 +368,13 @@ export function openBotColumn(botId: string, view?: BotPanelView): void {
 
 let fileFocusSeq = 0
 
-/** Opens `botId`'s Files column and previews the workspace-relative file at `path`. */
-export function openBotSpaceFile(botId: string, path: string, line: number | null = null): void {
+/** Opens `botId`'s Files column and previews the workspace-relative file at `path` (optionally from `ownerBotId`'s workspace). */
+export function openBotSpaceFile(
+  botId: string,
+  path: string,
+  line: number | null = null,
+  ownerBotId: string = botId,
+): void {
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   if (!normalized) return
   guardDismissingMemoryDoc(botId, () => {
@@ -381,7 +388,7 @@ export function openBotSpaceFile(botId: string, path: string, line: number | nul
         closed,
         view: { ...s.view, [botId]: 'space' },
         overlay: botId,
-        fileFocus: { botId, path: normalized, line, seq },
+        fileFocus: { botId, ownerBotId, path: normalized, line, seq },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
         artifactPreview: s.artifactPreview?.botId === botId ? null : s.artifactPreview,
         record: s.record === botId ? null : s.record,

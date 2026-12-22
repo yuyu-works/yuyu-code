@@ -1,7 +1,7 @@
 // Reassign dialog for Personal Agent routing receipts: switch a running or finished job to
 // another specialist Bot or to the Personal Agent's own session, optionally remembering the rule.
 
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertCircleIcon, Tick02Icon, Undo02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { BOT_REASSIGN_RULE_NOTE_CHARS, type BotReassignTarget } from '@shared/bots'
@@ -14,7 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename } from '@renderer/lib/format'
@@ -24,11 +23,14 @@ import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { BotAvatar } from './bot-avatar'
 import {
   classifyReassignError,
+  DEFAULT_REASSIGN_REMEMBER_RULE,
+  initialReassignSelection,
   isSameSelfReassignTarget,
   normalizeReassignProjectPath,
   personalAgentReassignCandidates,
   undoPersonalReassignment,
   type ReassignErrorKind,
+  type ReassignSelection,
 } from './personal-agent'
 import './personal-agent.css'
 
@@ -44,8 +46,6 @@ export interface PersonalReassignContext {
   /** False when reassigning an already finished, failed, or expired job. */
   isOriginalActive?: boolean
 }
-
-type Selection = { kind: 'bot'; botId: string } | { kind: 'self' }
 
 const WORKSPACE_OPTION = '__workspace__'
 
@@ -127,18 +127,12 @@ export function PersonalReassignDialog({
     return list
   }, [originBot, resolveHostName])
 
-  const defaultSelection = useMemo<Selection | null>(() => {
-    const firstBot = candidates.find((c) => c.selectable)
-    if (firstBot) return { kind: 'bot', botId: firstBot.bot.id }
-    if (context?.currentTargetKind !== 'self') return { kind: 'self' }
-    if (authorizedProjects.length > 0) return { kind: 'self' }
-    return null
-  }, [candidates, context?.currentTargetKind, authorizedProjects.length])
-
   const [trackedKey, setTrackedKey] = useState<string | null>(null)
-  const [selection, setSelection] = useState<Selection | null>(null)
+  const [selection, setSelection] = useState<ReassignSelection | null>(() =>
+    initialReassignSelection(),
+  )
   const [selfProjectKey, setSelfProjectKey] = useState<string>(WORKSPACE_OPTION)
-  const [rememberRule, setRememberRule] = useState(true)
+  const [rememberRule, setRememberRule] = useState(DEFAULT_REASSIGN_REMEMBER_RULE)
   const [ruleNote, setRuleNote] = useState('')
   const [noteTouched, setNoteTouched] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -156,13 +150,13 @@ export function PersonalReassignDialog({
     : null
   if (open && contextKey !== trackedKey) {
     setTrackedKey(contextKey)
-    setSelection(defaultSelection)
+    setSelection(initialReassignSelection())
     setSelfProjectKey(
       normalizedCurrentProjectPath
         ? encodeTargetKey(context?.currentHostId ?? null, normalizedCurrentProjectPath)
         : WORKSPACE_OPTION,
     )
-    setRememberRule(true)
+    setRememberRule(DEFAULT_REASSIGN_REMEMBER_RULE)
     setNoteTouched(false)
     setRuleNote('')
     setError(null)
@@ -171,7 +165,7 @@ export function PersonalReassignDialog({
 
   if (!context || !originBot) return null
 
-  const activeSelection = selection ?? defaultSelection
+  const activeSelection = selection
   const selectedBot = activeSelection?.kind === 'bot' ? (byId[activeSelection.botId] ?? null) : null
 
   const autoNote =
@@ -180,8 +174,42 @@ export function PersonalReassignDialog({
           title: context.title,
           name: selectedBot.name,
         })
-      : t('personalAgent.reassign.rememberDefaultSelf', { title: context.title })
+      : activeSelection?.kind === 'self'
+        ? t('personalAgent.reassign.rememberDefaultSelf', { title: context.title })
+        : ''
   const effectiveNote = noteTouched ? ruleNote : autoNote
+
+  const handleRadioGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    const radios = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)'),
+    )
+    if (radios.length === 0) return
+    event.preventDefault()
+    const focusedIndex = radios.indexOf(document.activeElement as HTMLButtonElement)
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? radios.length - 1
+          : event.key === 'ArrowDown'
+            ? focusedIndex < 0
+              ? 0
+              : (focusedIndex + 1) % radios.length
+            : focusedIndex <= 0
+              ? radios.length - 1
+              : focusedIndex - 1
+    const targetBtn = radios[nextIndex]
+    targetBtn?.focus()
+    targetBtn?.click()
+  }
 
   const decodedSelfTarget = decodeTargetKey(selfProjectKey)
   const selfCurrent = isSameSelfReassignTarget({
@@ -324,7 +352,9 @@ export function PersonalReassignDialog({
         <DialogHeader>
           <DialogTitle>{t('personalAgent.reassign.title')}</DialogTitle>
           <DialogDescription>
-            {t('personalAgent.reassign.subtitle', { title: context.title })}
+            {context.isOriginalActive === false
+              ? t('personalAgent.reassign.subtitleInactive', { title: context.title })
+              : t('personalAgent.reassign.subtitle', { title: context.title })}
           </DialogDescription>
         </DialogHeader>
 
@@ -333,13 +363,14 @@ export function PersonalReassignDialog({
             className="kpa-dialog-list"
             role="radiogroup"
             aria-label={t('personalAgent.reassign.botsHeading')}
+            onKeyDown={handleRadioGroupKeyDown}
           >
             {candidates.length === 0 ? (
               <p className="px-2 py-2 text-small text-(--text-tertiary)">
                 {t('personalAgent.reassign.noTargets')}
               </p>
             ) : (
-              candidates.map(({ bot, current, selectable, disabledReason }) => {
+              candidates.map(({ bot, selectable, disabledReason }) => {
                 const selected = activeSelection?.kind === 'bot' && activeSelection.botId === bot.id
                 const tag =
                   disabledReason === 'current'
@@ -384,16 +415,8 @@ export function PersonalReassignDialog({
                         </span>
                       )}
                     </span>
-                    {(selected || current) && (
-                      <Glyph
-                        icon={Tick02Icon}
-                        size={15}
-                        className={
-                          selected
-                            ? 'shrink-0 text-(--control-on)'
-                            : 'shrink-0 text-(--text-tertiary)'
-                        }
-                      />
+                    {selected && (
+                      <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-(--control-on)" />
                     )}
                   </button>
                 )
@@ -474,10 +497,13 @@ export function PersonalReassignDialog({
               <span>{t('personalAgent.reassign.rememberLabel')}</span>
             </label>
             {rememberRule && (
-              <Input
+              <textarea
+                rows={2}
+                className="kpa-remember__input"
                 value={effectiveNote}
                 maxLength={BOT_REASSIGN_RULE_NOTE_CHARS}
                 disabled={busy}
+                aria-label={t('personalAgent.reassign.rememberLabel')}
                 placeholder={t('personalAgent.reassign.rememberPlaceholder')}
                 onChange={(event) => {
                   setNoteTouched(true)
@@ -485,7 +511,7 @@ export function PersonalReassignDialog({
                 }}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                  if (event.key === 'Enter' && canSubmit) {
+                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSubmit) {
                     event.preventDefault()
                     void handleSubmit()
                   }

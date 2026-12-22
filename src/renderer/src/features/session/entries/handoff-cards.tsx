@@ -18,6 +18,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
 import {
   matchHandoffResultToEntry,
+  resolveHandoffEffectiveState,
   resolveLiveDeliverables,
 } from '@renderer/features/bots/personal-deliverables'
 import type { PersonalReassignContext } from '@renderer/features/bots/personal-reassign-dialog'
@@ -138,8 +139,10 @@ export function HandoffResultCard({
   handoff: FromHandoff
   className?: string
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const bot = useBotsStore((s) => s.byId[handoff.botId])
+  const requestsById = useBotsStore((s) => s.requestsById)
+  const retryPending = useBotsStore((s) => s.retryPending)
   const senderBot = useBotsStore((s) =>
     Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null),
   )
@@ -172,6 +175,23 @@ export function HandoffResultCard({
       sessionId,
     })
   })
+  const effective = useMemo(
+    () =>
+      resolveHandoffEffectiveState({
+        handoff: liveHandoff,
+        entry: liveHandoffEntry,
+        entrySummary: handoff.result,
+        requestsById,
+      }),
+    [liveHandoff, liveHandoffEntry, handoff.result, requestsById],
+  )
+  const expiredResult = senderIsPersonal && effective.tone === 'expired'
+  const linkedRequest = effective.linkedRequest
+  const displayResult = expiredResult
+    ? linkedRequest?.targetHostName
+      ? t('yuyu:personalAgent.ticket.expiredNote', { host: linkedRequest.targetHostName })
+      : t('yuyu:personalAgent.ticket.status.expired')
+    : handoff.result
   const deliverables = useMemo(
     () =>
       senderIsPersonal
@@ -225,7 +245,11 @@ export function HandoffResultCard({
             >
               {name}
             </button>{' '}
-            {failed ? t('handoff.backFailed') : t('handoff.back')}
+            {expiredResult
+              ? t('yuyu:personalAgent.ticket.status.expired')
+              : failed
+                ? t('handoff.backFailed')
+                : t('handoff.back')}
             <span className="ks-botback__job">
               {t('handoff.ticketSep')}
               {handoff.title}
@@ -237,9 +261,14 @@ export function HandoffResultCard({
             </span>
           )}
         </div>
-        {handoff.result ? (
-          <div className={cn('ks-botback__body', failed && 'ks-botback__body--failed')}>
-            <Markdown markdown={handoff.result} />
+        {displayResult ? (
+          <div
+            className={cn(
+              'ks-botback__body',
+              failed && !expiredResult && 'ks-botback__body--failed',
+            )}
+          >
+            <Markdown markdown={displayResult} />
           </div>
         ) : (
           <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
@@ -257,11 +286,21 @@ export function HandoffResultCard({
             )}
             <PersonalResultFooter
               botId={senderBot.id}
+              ownerBotId={handoff.botId}
               sessionId={sessionId}
               title={handoff.title}
-              summary={handoff.result}
+              summary={displayResult}
               deliverables={deliverables}
               failed={failed}
+              onRetry={
+                linkedRequest
+                  ? () => {
+                      void retryPending(linkedRequest.id).catch((err: unknown) =>
+                        toast(errorMessage(err), undefined, { tone: 'warning' }),
+                      )
+                    }
+                  : undefined
+              }
               onReassign={reassignContext ? () => setReassignOpen(true) : undefined}
             />
           </>

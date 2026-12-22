@@ -2,13 +2,22 @@
 // the shared `BotDeliverable` contract from `@shared/bots`.
 
 import {
+  isBotRequestAwaitingApproval,
   normalizeBotDeliverables,
   type BotDeliverable,
   type BotDeliverableArtifactType,
   type BotHandoffView,
   type BotReassignRef,
+  type BotRequest,
+  type BotRoutingTarget,
 } from '@shared/bots'
-import type { BotHandoffEntry, FromHandoff, FromHandoffFile } from '@shared/thread'
+import type {
+  BotHandoffDispatchRef,
+  BotHandoffEntry,
+  FromHandoff,
+  FromHandoffFile,
+} from '@shared/thread'
+import { botDeliveryOutcome } from './bot-tasks'
 
 export type DeliverableArtifactType = BotDeliverableArtifactType
 export type DeliverableItem = BotDeliverable
@@ -164,14 +173,249 @@ export function readHandoffTargetMeta(source: unknown): {
     ...(typeof o.targetHostName === 'string' && o.targetHostName.trim()
       ? { targetHostName: o.targetHostName.trim() }
       : {}),
-    ...(typeof o.projectPath === 'string' && o.projectPath.trim()
-      ? { projectPath: o.projectPath }
-      : {}),
+    ...(typeof o.projectPath === 'string' ? { projectPath: o.projectPath } : {}),
     ...(typeof o.projectName === 'string' && o.projectName.trim()
       ? { projectName: o.projectName.trim() }
       : {}),
-    ...(o.workspace === true ? { workspace: true } : {}),
+    ...(typeof o.workspace === 'boolean' ? { workspace: o.workspace } : {}),
   }
+}
+
+export interface HandoffDisplayTarget {
+  isWorkspace: boolean
+  targetHostId: string | null
+  targetHostFallbackName: string
+  projectPath: string | null
+  projectName: string
+}
+
+/**
+ * Resolves the display destination (workspace vs project + host) for a handed-off ticket while
+ * honoring #620's explicit `workspace: boolean` contract:
+ * - `workspace === true` stays scoped to the specialist Bot's workspace and never falls back to
+ *   `targetBot.routing.defaultTarget`.
+ * - `workspace === false` (or an explicit project dispatch/request) displays the concrete project
+ *   and host.
+ */
+export function resolveHandoffDisplayTarget(params: {
+  entryMeta: ReturnType<typeof readHandoffTargetMeta>
+  primaryDispatch?: BotHandoffDispatchRef
+  linkedRequest?: BotRequest
+  defaultTarget: BotRoutingTarget | null
+}): HandoffDisplayTarget {
+  const { entryMeta, primaryDispatch, linkedRequest, defaultTarget } = params
+  const dispatchHostName =
+    primaryDispatch && 'targetHostName' in primaryDispatch
+      ? ((primaryDispatch as { targetHostName?: unknown }).targetHostName as string | undefined)
+      : undefined
+  const isWorkspace =
+    entryMeta.workspace === true ||
+    (entryMeta.workspace !== false && linkedRequest?.workspace === true)
+  if (isWorkspace) {
+    return {
+      isWorkspace: true,
+      targetHostId: null,
+      targetHostFallbackName: '',
+      projectPath: null,
+      projectName: '',
+    }
+  }
+  const targetHostId =
+    entryMeta.targetHostId !== undefined
+      ? entryMeta.targetHostId
+      : linkedRequest
+        ? linkedRequest.targetHostId
+        : (primaryDispatch?.targetHostId ?? defaultTarget?.hostId ?? null)
+  const targetHostFallbackName =
+    entryMeta.targetHostName ?? dispatchHostName ?? linkedRequest?.targetHostName ?? ''
+  const rawProjectPath =
+    (entryMeta.projectPath && entryMeta.projectPath.trim().length > 0
+      ? entryMeta.projectPath
+      : undefined) ??
+    linkedRequest?.projectPath ??
+    primaryDispatch?.projectPath ??
+    defaultTarget?.projectPath ??
+    null
+  const projectName =
+    entryMeta.projectName ??
+    linkedRequest?.projectName ??
+    primaryDispatch?.projectName ??
+    (rawProjectPath ? (rawProjectPath.split(/[\\/]/).pop() ?? '') : '')
+  return {
+    isWorkspace: false,
+    targetHostId,
+    targetHostFallbackName,
+    projectPath: rawProjectPath,
+    projectName,
+  }
+}
+
+export type HandoffEffectiveTone =
+  'running' | 'queued' | 'waiting_host' | 'needs_you' | 'done' | 'failed' | 'expired' | 'reassigned'
+
+export type HandoffTaskGroup = 'you' | 'running' | 'queued' | 'host' | 'done'
+
+export interface HandoffEffectiveState {
+  tone: HandoffEffectiveTone
+  taskGroup: HandoffTaskGroup
+  linkedRequest: BotRequest | undefined
+  primaryDispatch: BotHandoffDispatchRef | undefined
+}
+
+const HOST_EXPIRED_SUMMARY_RE = /^Task\s+".+"\s+expired\.?$/i
+
+function requestUrgency(req: BotRequest): number {
+  if (
+    isBotRequestAwaitingApproval(req) ||
+    req.status === 'waiting_user' ||
+    req.status === 'approval_timeout' ||
+    (req.status === 'delivered' && botDeliveryOutcome(req.delivery)?.kind === 'choose')
+  ) {
+    return 7
+  }
+  if (req.status === 'waiting_host') return 6
+  if (req.status === 'queued') return 5
+  if (req.status === 'running' || req.status === 'received') return 4
+  if (req.status === 'expired') return 3
+  if (req.status === 'failed') return 2
+  if (req.status === 'delivered') return 1
+  return 0
+}
+
+function dispatchUrgency(status: BotHandoffDispatchRef['status']): number {
+  if (status === 'waiting_user' || status === 'approval_timeout') return 7
+  if (status === 'waiting_host') return 6
+  if (status === 'queued') return 5
+  if (status === 'running' || status === 'received') return 4
+  if (status === 'expired') return 3
+  if (status === 'failed') return 2
+  if (status === 'delivered') return 1
+  return 0
+}
+
+/**
+ * Derives the real user-facing state and Tasks panel group for an outgoing handoff by consulting
+ * linked specialist `BotRequest` records (and `entry.dispatches` when live requests are absent).
+ * Ensures handed-off jobs surface "Needs you", "Waiting for computer", "Queued", and localized
+ * "Expired" instead of collapsing into generic "Working" or raw English "Failed".
+ */
+export function resolveHandoffEffectiveState(params: {
+  handoff?: BotHandoffView
+  entry?: Pick<BotHandoffEntry, 'status' | 'summary' | 'dispatches'> & {
+    handoffId?: string
+    reassignedTo?: BotReassignRef
+  }
+  entrySummary?: string | null
+  requestsById: Readonly<Record<string, BotRequest>>
+}): HandoffEffectiveState {
+  const { handoff, entry, entrySummary, requestsById } = params
+  const handoffId = handoff?.id ?? readHandoffId(entry)
+  const dispatches = entry?.dispatches ?? []
+  const primaryDispatch = dispatches.length
+    ? [...dispatches].sort((a, b) => dispatchUrgency(b.status) - dispatchUrgency(a.status))[0]
+    : undefined
+
+  // Collect all BotRequests created for this handoff (matching by `source.handoffId` or dispatch IDs).
+  const linkedList: BotRequest[] = []
+  const seenReqIds = new Set<string>()
+  if (handoffId) {
+    for (const req of Object.values(requestsById)) {
+      if (
+        req.source.kind === 'handoff' &&
+        req.source.handoffId === handoffId &&
+        !req.reassignedTo &&
+        !req.supersededBy
+      ) {
+        linkedList.push(req)
+        seenReqIds.add(req.id)
+      }
+    }
+  }
+  for (const d of dispatches) {
+    if (seenReqIds.has(d.requestId)) continue
+    const req = requestsById[d.requestId]
+    if (req && !req.reassignedTo && !req.supersededBy) {
+      linkedList.push(req)
+      seenReqIds.add(req.id)
+    }
+  }
+  const linkedRequest =
+    linkedList.length > 0
+      ? [...linkedList].sort(
+          (a, b) => requestUrgency(b) - requestUrgency(a) || b.updatedAt - a.updatedAt,
+        )[0]
+      : undefined
+
+  const reassignedTo = handoff?.reassignedTo ?? readReassignedTo(entry)
+  if (reassignedTo) {
+    return { tone: 'reassigned', taskGroup: 'done', linkedRequest, primaryDispatch }
+  }
+
+  const rawSummary = (entrySummary ?? entry?.summary ?? '').trim()
+  const summaryLooksExpired = HOST_EXPIRED_SUMMARY_RE.test(rawSummary)
+
+  // If the handoff itself already settled as completed/failed, still classify expired properly.
+  const settledFailed = handoff?.status === 'failed' || entry?.status === 'failed'
+  const settledDone = handoff?.status === 'completed' || entry?.status === 'completed'
+
+  if (linkedRequest) {
+    const st = linkedRequest.status
+    if (
+      isBotRequestAwaitingApproval(linkedRequest) ||
+      st === 'waiting_user' ||
+      st === 'approval_timeout' ||
+      (st === 'delivered' && botDeliveryOutcome(linkedRequest.delivery)?.kind === 'choose')
+    ) {
+      return { tone: 'needs_you', taskGroup: 'you', linkedRequest, primaryDispatch }
+    }
+    if (st === 'waiting_host') {
+      return { tone: 'waiting_host', taskGroup: 'host', linkedRequest, primaryDispatch }
+    }
+    if (st === 'queued') {
+      return { tone: 'queued', taskGroup: 'queued', linkedRequest, primaryDispatch }
+    }
+    if (st === 'expired') {
+      return { tone: 'expired', taskGroup: 'done', linkedRequest, primaryDispatch }
+    }
+    if (st === 'running' || st === 'received') {
+      return { tone: 'running', taskGroup: 'running', linkedRequest, primaryDispatch }
+    }
+    if (st === 'failed' && !settledDone) {
+      return {
+        tone: summaryLooksExpired ? 'expired' : 'failed',
+        taskGroup: 'done',
+        linkedRequest,
+        primaryDispatch,
+      }
+    }
+  } else if (primaryDispatch && !settledDone) {
+    const st = primaryDispatch.status
+    if (st === 'waiting_user' || st === 'approval_timeout') {
+      return { tone: 'needs_you', taskGroup: 'you', linkedRequest, primaryDispatch }
+    }
+    if (st === 'waiting_host') {
+      return { tone: 'waiting_host', taskGroup: 'host', linkedRequest, primaryDispatch }
+    }
+    if (st === 'queued') {
+      return { tone: 'queued', taskGroup: 'queued', linkedRequest, primaryDispatch }
+    }
+    if (st === 'expired') {
+      return { tone: 'expired', taskGroup: 'done', linkedRequest, primaryDispatch }
+    }
+  }
+
+  if (settledDone) {
+    return { tone: 'done', taskGroup: 'done', linkedRequest, primaryDispatch }
+  }
+  if (settledFailed) {
+    return {
+      tone: summaryLooksExpired ? 'expired' : 'failed',
+      taskGroup: 'done',
+      linkedRequest,
+      primaryDispatch,
+    }
+  }
+  return { tone: 'running', taskGroup: 'running', linkedRequest, primaryDispatch }
 }
 
 export interface DeliverableArtifactListState {
@@ -348,37 +592,21 @@ export function matchHandoffResultToEntry<T extends HandoffEntryLike>(params: {
 }
 
 /**
- * Opens a workspace file deliverable. When the file lives in a specialist Bot's workspace
- * (`ownerBotId !== botId`) and cannot be revealed natively, switches to `ownerBotId` before
- * focusing its Files column so the preview opens visibly on web and remote hosts.
+ * Opens a workspace file deliverable in-place inside `botId`'s right-side column while reading
+ * from `ownerBotId`'s workspace, keeping the user inside the Personal Assistant chat across
+ * desktop, web, and remote hosts (the separate folder icon handles native Finder reveal).
  */
-export async function openDeliverableFile(params: {
+export function openDeliverableFile(params: {
   botId: string
   ownerBotId: string
   relativePath: string
-  canReveal: boolean
-  revealWorkspace: (botId: string, relativePath: string) => Promise<{ ok: boolean }>
-  openBot: (botId: string) => void
-  openBotSpaceFile: (botId: string, relativePath: string) => void
-}): Promise<void> {
-  const { botId, ownerBotId, relativePath, canReveal, revealWorkspace, openBot, openBotSpaceFile } =
-    params
-  if (ownerBotId === botId) {
-    openBotSpaceFile(botId, relativePath)
-    return
-  }
-  const openInOwnerBot = () => {
-    openBot(ownerBotId)
-    openBotSpaceFile(ownerBotId, relativePath)
-  }
-  if (canReveal) {
-    try {
-      const res = await revealWorkspace(ownerBotId, relativePath)
-      if (!res.ok) openInOwnerBot()
-    } catch {
-      openInOwnerBot()
-    }
-    return
-  }
-  openInOwnerBot()
+  openBotSpaceFile: (
+    panelBotId: string,
+    relativePath: string,
+    line?: number | null,
+    ownerBotId?: string,
+  ) => void
+}): void {
+  const { botId, ownerBotId, relativePath, openBotSpaceFile } = params
+  openBotSpaceFile(botId, relativePath, null, ownerBotId)
 }

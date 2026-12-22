@@ -73,6 +73,7 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -129,7 +130,8 @@ import { CanvasPresent } from './canvas-present'
 import { canvasSheets } from './canvas-sheets'
 import { PreviewOnly } from './preview-only'
 import { ProxiedArtifactPreview } from './proxied-artifact-preview'
-import type { ArtifactReadProxy } from './proxy'
+import { exportProxiedArtifactAs, shouldShowDirectWebBar, type ArtifactReadProxy } from './proxy'
+import { exportWith } from './menu-entries'
 import {
   canvasPageName,
   reportMissing,
@@ -253,7 +255,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }, [effectiveError, retryViewer])
   // Offline: the computer the artifact is kept on, another host or this one's agent host.
   const offline = !useArtifactHostConnected(id, proxy)
-  const hostName = useArtifactHostName(proxy ? null : id)
+  const directHostName = useArtifactHostName(proxy ? null : id)
+  const proxyViaHost = useOtherHost(proxy?.viaHostId ?? null)
+  const hostName = proxy ? (proxyViaHost?.name ?? null) : directHostName
   const earlier = picked !== null && head !== null && picked < head ? picked : null
   const title = summary?.title ?? shown?.title ?? ''
   const effectiveType = summary?.type ?? shown?.type ?? null
@@ -1412,6 +1416,19 @@ export default function ArtifactViewer(place: ViewerPlace) {
         title={title}
         proxy={proxy}
         file={state.file}
+        activeSheet={bookSheet}
+        onSelectSheet={setBookSheet}
+        onExportFormat={(format) =>
+          exportWith(title, () =>
+            exportProxiedArtifactAs(
+              proxy,
+              id,
+              shown.version,
+              format,
+              format === 'csv' ? bookSheet : undefined,
+            ),
+          )
+        }
         onError={setProxyFileError}
       />
     )
@@ -2020,19 +2037,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
     versionTone,
     headVersion: head,
     panelPlace,
-    web:
-      panel && webPage && shown
-        ? {
-            id,
-            scale: webScale,
-            onReload: artifact.stopped ? artifact.restart : artifact.reload,
-            onBrowser: webBrowser,
-            errors: webErrors,
-            onCopyErrors: () => copyPageErrors(webErrors),
-            agent: sheetAgent,
-            canAsk: latest,
-          }
-        : null,
+    web: shouldShowDirectWebBar({ proxy, panel: Boolean(panel), webPage, shown: Boolean(shown) })
+      ? {
+          id,
+          scale: webScale,
+          onReload: artifact.stopped ? artifact.restart : artifact.reload,
+          onBrowser: webBrowser,
+          errors: webErrors,
+          onCopyErrors: () => copyPageErrors(webErrors),
+          agent: sheetAgent,
+          canAsk: latest,
+        }
+      : null,
     historyOpen: rightKey === 'history',
     onVersion: toggleHistory,
     mode,

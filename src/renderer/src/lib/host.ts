@@ -1544,6 +1544,8 @@ function qualify(
     if (typeof record.botId === 'string' && record.botId.length > 0) {
       record.botId = botKey(hostId, record.botId)
     }
+    qualifyReassignRefRecord(hostId, record.reassignedTo)
+    qualifyReassignRefRecord(hostId, record.reassignedFrom)
     if (record.kind === 'bot_change') {
       const proposer = record.proposer as { botId?: unknown } | null | undefined
       if (typeof proposer?.botId === 'string' && proposer.botId.length > 0) {
@@ -1559,6 +1561,8 @@ function qualify(
       }
     }
   }
+  if (record.reassignedTo !== undefined) qualifyReassignRefRecord(hostId, record.reassignedTo)
+  if (record.reassignedFrom !== undefined) qualifyReassignRefRecord(hostId, record.reassignedFrom)
   if (record.from !== undefined && typeof record.from === 'object' && record.from !== null) {
     qualifyFromSession(hostId, record.from, fallbackHomeHostId)
   }

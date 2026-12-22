@@ -1023,13 +1023,15 @@ function BotRowSub({
   onOpenNeedsYou?: () => void
 }) {
   const { t } = useTranslation(['bots', 'yuyu'])
+  const allRequestsById = useBotsStore((s) => s.requestsById)
+  const now = useNow()
   const lineHost =
     line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
   const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
   // For the Personal Agent, aggregate active self-work + handed-out jobs into one concise status
-  // line when multiple categories are active at once (matching v2 design).
+  // line so failures, approvals, waiting-host jobs, and today's returned items stay visible.
   const personalSummary = useMemo(() => {
     if (!isPersonal || away || bot.paused) return null
     const {
@@ -1040,7 +1042,10 @@ function BotRowSub({
       failedCount,
       doneToday,
       hasRunningOutgoing,
-    } = computePersonalSidebarCounts(bot, requests, unread)
+    } = computePersonalSidebarCounts(bot, requests, unread, {
+      now,
+      requestsById: allRequestsById,
+    })
 
     const buckets = [
       needsCount > 0
@@ -1049,7 +1054,7 @@ function BotRowSub({
             text: t('yuyu:personalAgent.sidebar.needsYou', { count: needsCount }),
           }
         : null,
-      failedCount > 0 && workingCount === 0 && needsCount === 0
+      failedCount > 0
         ? {
             tone: 'danger' as const,
             text: t('yuyu:personalAgent.sidebar.failed', { count: failedCount }),
@@ -1061,19 +1066,20 @@ function BotRowSub({
             text: t('yuyu:personalAgent.sidebar.working', { count: workingCount }),
           }
         : null,
-      queuedCount > 0
-        ? {
-            tone: 'muted' as const,
-            text: t('yuyu:personalAgent.sidebar.queued', { count: queuedCount }),
-          }
-        : null,
       waitingHostCount > 0
         ? {
             tone: 'warning' as const,
             text: t('yuyu:personalAgent.sidebar.waitingHost', { count: waitingHostCount }),
           }
         : null,
-      doneToday > 0 && (workingCount > 0 || waitingHostCount > 0 || queuedCount > 0 || unread)
+      queuedCount > 0
+        ? {
+            tone: 'muted' as const,
+            text: t('yuyu:personalAgent.sidebar.queued', { count: queuedCount }),
+          }
+        : null,
+      doneToday > 0 &&
+      (workingCount > 0 || waitingHostCount > 0 || queuedCount > 0 || failedCount > 0 || unread)
         ? {
             tone: 'muted' as const,
             text: t('yuyu:personalAgent.sidebar.done', { count: doneToday }),
@@ -1086,11 +1092,16 @@ function BotRowSub({
         item !== null,
     )
 
-    if (buckets.length < 2 && !(hasRunningOutgoing && line.kind === 'idle')) {
+    if (
+      buckets.length < 2 &&
+      failedCount === 0 &&
+      !(needsCount > 0 && line.kind !== 'needs') &&
+      !((hasRunningOutgoing || waitingHostCount > 0 || queuedCount > 0) && line.kind === 'idle')
+    ) {
       return null
     }
     return buckets.slice(0, 3)
-  }, [away, bot, isPersonal, line.kind, requests, t, unread])
+  }, [allRequestsById, away, bot, isPersonal, line.kind, now, requests, t, unread])
 
   if (away && homeName) {
     return (
@@ -1109,8 +1120,16 @@ function BotRowSub({
           <span key={part.text}>
             {idx > 0 && <span className="kettu-bot-row__summary"> · </span>}
             <span
-              className={idx === 0 ? 'kettu-bot-row__tag' : 'kettu-bot-row__summary'}
-              data-tone={idx === 0 && part.tone !== 'muted' ? part.tone : undefined}
+              className={
+                idx === 0 || part.tone === 'danger'
+                  ? 'kettu-bot-row__tag'
+                  : 'kettu-bot-row__summary'
+              }
+              data-tone={
+                (idx === 0 || part.tone === 'danger') && part.tone !== 'muted'
+                  ? part.tone
+                  : undefined
+              }
             >
               {part.text}
             </span>

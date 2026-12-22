@@ -7646,6 +7646,44 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         knownOffline: true,
       })
 
+      // R2-1: Desktop remote Bot opening an artifact stored on `botHome` itself (`targetHostId === botHome`)
+      // MUST route directly to `botHome` rather than self-proxying (which rejects with 403 forbidden).
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: false,
+          botHome: 'host-hub',
+          targetHostId: 'host-hub',
+          sessionId: 'sess-remote-main',
+          directHostKnown: true,
+          directHostAway: false,
+        }),
+      ).toEqual({
+        mode: 'direct',
+        proxy: null,
+        directHintHostId: 'host-hub',
+        knownOffline: false,
+      })
+
+      // R2-2: Proxied multi-file folder export checks `showDirectoryPicker` directly (false in desktop/Node),
+      // and proxied web pages hide direct `openExternal` / unproxied reload controls.
+      expect(proxyMod.canSaveProxiedFolders()).toBe(false)
+      expect(
+        proxyMod.shouldShowDirectWebBar({
+          proxy: { viaHostId: null, hostId: 'host-peer-99' },
+          panel: true,
+          webPage: true,
+          shown: true,
+        }),
+      ).toBe(false)
+      expect(
+        proxyMod.shouldShowDirectWebBar({
+          proxy: null,
+          panel: true,
+          webPage: true,
+          shown: true,
+        }),
+      ).toBe(true)
+
       // `host_offline` rejection from proxied `artifacts.read` maps to distinct `'hostOffline'`
       // ViewerError so BotArtifactDrawer can render its dedicated offline card + Retry button.
       expect(useArtifactMod.readArtifactFailure({ code: 'host_offline', message: 'offline' })).toBe(
@@ -7903,47 +7941,30 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBe(false)
     })
 
-    it('switches to ownerBot before opening specialist file deliverables on web/remote hosts (#5)', async () => {
+    it('previews specialist file deliverables in-place inside the Personal Assistant column (#4)', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const botPanelMod = await import('./bot-panel')
       const calls: string[] = []
 
-      // Specialist Bot file on web / remote host (`canReveal: false`): must call openBot BEFORE openBotSpaceFile.
-      await delivMod.openDeliverableFile({
+      // Specialist Bot file on desktop AND web/remote: opens in-place inside `botId`'s right panel
+      // while reading from `ownerBotId`'s workspace (never reveals in Finder or leaves the chat).
+      delivMod.openDeliverableFile({
         botId: 'bot-me',
         ownerBotId: 'bot-quotes',
-        relativePath: 'out/quote.pdf',
-        canReveal: false,
-        revealWorkspace: async () => ({ ok: false }),
-        openBot: (id) => calls.push(`openBot:${id}`),
-        openBotSpaceFile: (id, p) => calls.push(`openFile:${id}:${p}`),
+        relativePath: 'out/quote.xlsx',
+        openBotSpaceFile: (panelBotId, p, line, ownerId) =>
+          calls.push(`openFile:${panelBotId}:${ownerId ?? panelBotId}:${p}:${line ?? ''}`),
       })
-      expect(calls).toEqual(['openBot:bot-quotes', 'openFile:bot-quotes:out/quote.pdf'])
+      expect(calls).toEqual(['openFile:bot-me:bot-quotes:out/quote.xlsx:'])
 
-      // Specialist Bot file on desktop when revealWorkspace returns { ok: false }: also switches Bot first.
-      calls.length = 0
-      await delivMod.openDeliverableFile({
+      // Store records both panel `botId` and workspace `ownerBotId`.
+      botPanelMod.openBotSpaceFile('bot-me', 'out/quote.xlsx', null, 'bot-quotes')
+      expect(botPanelMod.useBotPanelStore.getState().fileFocus).toMatchObject({
         botId: 'bot-me',
         ownerBotId: 'bot-quotes',
-        relativePath: 'out/quote.pdf',
-        canReveal: true,
-        revealWorkspace: async () => ({ ok: false }),
-        openBot: (id) => calls.push(`openBot:${id}`),
-        openBotSpaceFile: (id, p) => calls.push(`openFile:${id}:${p}`),
+        path: 'out/quote.xlsx',
       })
-      expect(calls).toEqual(['openBot:bot-quotes', 'openFile:bot-quotes:out/quote.pdf'])
-
-      // Personal Agent's own workspace file: opens directly without redundant openBot.
-      calls.length = 0
-      await delivMod.openDeliverableFile({
-        botId: 'bot-me',
-        ownerBotId: 'bot-me',
-        relativePath: 'draft.md',
-        canReveal: false,
-        revealWorkspace: async () => ({ ok: true }),
-        openBot: (id) => calls.push(`openBot:${id}`),
-        openBotSpaceFile: (id, p) => calls.push(`openFile:${id}:${p}`),
-      })
-      expect(calls).toEqual(['openFile:bot-me:draft.md'])
+      botPanelMod.takeBotFileFocus()
     })
 
     it('compares both hostId and normalized projectPath for self-work reassignment (#6)', async () => {
@@ -8084,6 +8105,317 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         botPanelMod.MAX_BOT_BROWSER_WIDTH,
       )
       expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'Enter', false)).toBeUndefined()
+    })
+
+    it('aligns #620 workspace boolean on handoff target meta, private Bot auto-route default, and reassign error reasons (R2-3)', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      // Preserves BOTH `workspace: true` (with empty projectPath) AND `workspace: false`.
+      expect(
+        delivMod.readHandoffTargetMeta({
+          workspace: true,
+          projectPath: '',
+          targetHostId: null,
+        }),
+      ).toEqual({
+        workspace: true,
+        projectPath: '',
+        targetHostId: null,
+      })
+      expect(
+        delivMod.readHandoffTargetMeta({
+          workspace: false,
+          projectPath: '/work/shop-admin',
+          projectName: 'shop-admin',
+          targetHostId: 'host-office',
+          targetHostName: 'Office Mac',
+        }),
+      ).toEqual({
+        workspace: false,
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+        targetHostId: 'host-office',
+        targetHostName: 'Office Mac',
+      })
+
+      // When `workspace: true`, display target MUST stay workspace and NEVER fall back to targetBot.routing.defaultTarget!
+      const defaultTarget = { hostId: 'host-office', projectPath: '/work/shop-admin' }
+      expect(
+        delivMod.resolveHandoffDisplayTarget({
+          entryMeta: { workspace: true, projectPath: '', targetHostId: null },
+          primaryDispatch: undefined,
+          linkedRequest: undefined,
+          defaultTarget,
+        }),
+      ).toEqual({
+        isWorkspace: true,
+        targetHostId: null,
+        targetHostFallbackName: '',
+        projectPath: null,
+        projectName: '',
+      })
+
+      // When `workspace: false` + projectPath, shows the explicit project and host.
+      expect(
+        delivMod.resolveHandoffDisplayTarget({
+          entryMeta: {
+            workspace: false,
+            projectPath: '/work/shop-admin',
+            projectName: 'shop-admin',
+            targetHostId: 'host-office',
+            targetHostName: 'Office Mac',
+          },
+          primaryDispatch: undefined,
+          linkedRequest: undefined,
+          defaultTarget: null,
+        }),
+      ).toEqual({
+        isWorkspace: false,
+        targetHostId: 'host-office',
+        targetHostFallbackName: 'Office Mac',
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+      })
+
+      // Private Bot with whitelisted Personal Agent still defaults `acceptAutoRoute` to `false` when unset (#620).
+      expect(
+        personalMod.effectiveAutoRouteEnabled({
+          collab: { acceptHandoffs: true, private: true, exceptions: ['bot-me'] },
+          routing: undefined,
+        }),
+      ).toBe(false)
+      expect(
+        personalMod.effectiveAutoRouteEnabled({
+          collab: { acceptHandoffs: true, private: true, exceptions: ['bot-me'] },
+          routing: { acceptAutoRoute: true, specialties: [], examples: [], defaultTarget: null },
+        }),
+      ).toBe(true)
+
+      // Recognizes #620's structured `already_reassigned` and `daily_limit` error reasons.
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Conflict',
+          data: { reason: 'already_reassigned' },
+        }),
+      ).toMatchObject({ kind: 'already_reassigned' })
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Conflict',
+          data: { reason: 'daily_limit' },
+        }),
+      ).toMatchObject({ kind: 'quota_or_limit' })
+    })
+
+    it('derives real handed-off job states (needs_you / waiting_host / queued / expired) and today-only sidebar failures & counts (Opus #1, #5)', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      const baseHandoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-state-1',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'sess-main',
+        title: 'Export 500 error',
+        status: 'running',
+        chain: ['bot-me', 'bot-ops'],
+        createdAt: 1_000,
+        endedAt: null,
+      }
+      const makeLinkedReq = (
+        status: import('@shared/bots').BotRequestStatus,
+        extra?: Partial<import('@shared/bots').BotRequest>,
+      ): import('@shared/bots').BotRequest => ({
+        id: `req-${status}`,
+        botId: 'bot-ops',
+        title: 'Export 500 error',
+        prompt: 'Investigate',
+        source: { kind: 'handoff', handoffId: 'ho-state-1' },
+        targetHostId: 'host-office',
+        targetHostName: 'Office Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status,
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+        ...extra,
+      })
+
+      // Waiting for offline computer -> `waiting_host` + right panel group `'host'`.
+      const waitHost = delivMod.resolveHandoffEffectiveState({
+        handoff: baseHandoff,
+        requestsById: { 'req-waiting_host': makeLinkedReq('waiting_host') },
+      })
+      expect(waitHost.tone).toBe('waiting_host')
+      expect(waitHost.taskGroup).toBe('host')
+
+      // Waiting for user approval -> `needs_you` + right panel group `'you'`.
+      const waitUser = delivMod.resolveHandoffEffectiveState({
+        handoff: baseHandoff,
+        requestsById: { 'req-waiting_user': makeLinkedReq('waiting_user') },
+      })
+      expect(waitUser.tone).toBe('needs_you')
+      expect(waitUser.taskGroup).toBe('you')
+
+      // Queued -> `queued` + right panel group `'queued'`.
+      const queued = delivMod.resolveHandoffEffectiveState({
+        handoff: baseHandoff,
+        requestsById: { 'req-queued': makeLinkedReq('queued') },
+      })
+      expect(queued.tone).toBe('queued')
+      expect(queued.taskGroup).toBe('queued')
+
+      // Expired (via linked request OR raw English host summary when failed) -> `expired`, never raw failed!
+      const expiredByReq = delivMod.resolveHandoffEffectiveState({
+        handoff: { ...baseHandoff, status: 'failed', endedAt: 5_000 },
+        requestsById: { 'req-expired': makeLinkedReq('expired', { endedAt: 5_000 }) },
+      })
+      expect(expiredByReq.tone).toBe('expired')
+
+      const expiredBySummary = delivMod.resolveHandoffEffectiveState({
+        handoff: { ...baseHandoff, status: 'failed', endedAt: 5_000 },
+        entrySummary: 'Task "Export 500 error" expired.',
+        requestsById: {},
+      })
+      expect(expiredBySummary.tone).toBe('expired')
+
+      // Sidebar counts: routes waiting_host handoff into `waitingHostCount` (not `workingCount`),
+      // filters out completed handoffs from 3 days ago, and surfaces standalone failures!
+      const todayNoon = new Date(2026, 11, 22, 12, 0, 0).getTime()
+      const threeDaysAgo = todayNoon - 3 * 24 * 60 * 60_000
+      const oldDone: import('@shared/bots').BotHandoffView = {
+        ...baseHandoff,
+        id: 'ho-old-done',
+        status: 'completed',
+        createdAt: threeDaysAgo,
+        endedAt: threeDaysAgo + 60_000,
+      }
+      const todayDone: import('@shared/bots').BotHandoffView = {
+        ...baseHandoff,
+        id: 'ho-today-done',
+        status: 'completed',
+        createdAt: todayNoon - 120_000,
+        endedAt: todayNoon - 60_000,
+      }
+      const todayFailed: import('@shared/bots').BotHandoffView = {
+        ...baseHandoff,
+        id: 'ho-today-failed',
+        status: 'failed',
+        createdAt: todayNoon - 180_000,
+        endedAt: todayNoon - 90_000,
+      }
+      const counts = personalMod.computePersonalSidebarCounts(
+        {
+          id: 'bot-me',
+          needsYouCount: 0,
+          handoffs: [baseHandoff, oldDone, todayDone, todayFailed],
+        },
+        [],
+        false,
+        {
+          now: todayNoon,
+          requestsById: { 'req-waiting_host': makeLinkedReq('waiting_host') },
+        },
+      )
+      expect(counts.workingCount).toBe(0)
+      expect(counts.waitingHostCount).toBe(1)
+      expect(counts.failedCount).toBe(1)
+      expect(counts.doneToday).toBe(1) // Only today's result; 3-day-old result excluded!
+    })
+
+    it('evaluates formulas and formats currency/dates in proxied sheet previews without leaking raw formulas (Opus #10)', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Quote',
+        styles: {
+          money: { format: '¥#,##0', align: 'right' },
+          total: { format: '¥#,##0', bold: true, align: 'right' },
+          day: { format: 'yyyy-mm-dd' },
+        },
+        sheets: [
+          {
+            name: '报价单',
+            cells: {
+              A1: '日期',
+              B1: { v: 46378, s: 'day' },
+              A2: '终端',
+              B2: 200,
+              C2: { v: 1650, s: 'money' },
+              D2: { f: '=B2*C2', s: 'money' },
+              A3: '扫码枪',
+              B3: 200,
+              C3: { v: 98, s: 'money' },
+              D3: { f: '=B3*C3', s: 'money' },
+              A4: '质保',
+              B4: 200,
+              C4: { v: 32, s: 'money' },
+              D4: { f: '=B4*C4', s: 'money' },
+              A5: '含税合计',
+              D5: { f: '=SUM(D2:D4)', s: 'total' },
+              D6: { f: '=XIRR(D2:D4, B2:B4)' },
+            },
+          },
+        ],
+      }
+
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:1')?.display).toBe('2026-12-22')
+      expect(evaluated.cellMap.get('2:3')?.display).toBe('¥330,000')
+      expect(evaluated.cellMap.get('5:3')?.display).toBe('¥356,000')
+      expect(evaluated.cellMap.get('5:3')?.kind).toBe('number')
+      expect(evaluated.cellMap.get('5:3')?.style.bold).toBe(true)
+      // Unsupported formula MUST NOT leak raw `=XIRR(...)` text into display!
+      expect(evaluated.cellMap.get('6:3')?.display).not.toContain('=XIRR')
+      expect(evaluated.cellMap.get('6:3')?.uncalculated).toBe(true)
+      expect(evaluated.hasUncalculatedFormulas).toBe(true)
+    })
+
+    it('keeps reassign dialog unselected & remember-rule opt-in, and aligns setup/settings copy with bots.json (Opus #3, #6, #7)', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      expect(personalMod.initialReassignSelection()).toBeNull()
+      expect(personalMod.DEFAULT_REASSIGN_REMEMBER_RULE).toBe(false)
+
+      const [enYuyu, zhYuyu, enBots, zhBots] = await Promise.all([
+        import('@shared/locales/en/yuyu.json'),
+        import('@shared/locales/zh-CN/yuyu.json'),
+        import('@shared/locales/en/bots.json'),
+        import('@shared/locales/zh-CN/bots.json'),
+      ])
+
+      // Setup description must be user-facing copy, not the Bot system prompt ("You are my Personal Assistant.").
+      expect(enYuyu.default.personalAgent.setup.defaultDescription).not.toMatch(/^You are/i)
+      expect(zhYuyu.default.personalAgent.setup.defaultDescription).not.toMatch(/^你是/)
+
+      // Settings hints must reference the exact control labels defined in bots.json.
+      expect(enYuyu.default.personalAgent.settings.routingBlockedHandoff).toContain(
+        enBots.default.collab.accept,
+      )
+      expect(enYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain(
+        enBots.default.collab.exceptions,
+      )
+      expect(zhYuyu.default.personalAgent.settings.routingBlockedHandoff).toContain(
+        zhBots.default.collab.accept,
+      )
+      expect(zhYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain(
+        zhBots.default.collab.exceptions,
+      )
+      expect(zhYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain('个人助理')
+      expect(zhYuyu.default.personalAgent.settings.personalSection).toBe('个人助理')
     })
   })
 })

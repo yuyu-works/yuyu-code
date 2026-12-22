@@ -35,6 +35,7 @@ import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
 import {
   callArtifactFile,
+  canSaveProxiedFolders,
   exportProxiedArtifactAs,
   exportProxiedArtifactFiles,
   type ArtifactReadProxy,
@@ -93,7 +94,7 @@ export function ArtifactExport({
   // A PDF is printed by a desktop app, also for the web client it serves (not via cross-host proxy).
   const prints = useHostHas('thumbnails') && !proxy
   const savesToProject = useHostHasRecord('projectFiles') === true && !proxy
-  const noFolder = files > 1 && !canSaveFolders()
+  const noFolder = files > 1 && (proxy ? !canSaveProxiedFolders() : !canSaveFolders())
   const tile = (format: string, icon: IconSvgElement) => (
     <span className="ads-export__tile" data-format={format}>
       <Icon icon={icon} size={15} />

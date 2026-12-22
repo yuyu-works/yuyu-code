@@ -78,9 +78,13 @@ export function BotArtifactDrawer({
   const dragCleanupRef = useRef<(() => void) | null>(null)
 
   const botHome = useBotsStore((s) => s.homes[target.botId] ?? null) ?? botHost(target.botId)
+  const botHomeHost = useOtherHost(botHome)
   const sourceHost = useOtherHost(target.hostId ?? null)
-  const directHostKnown = Boolean(sourceHost)
-  const directHostAway = Boolean(sourceHost && isAway(sourceHost.connection))
+  const effectiveDirectHost =
+    !target.hostId || (botHome !== null && target.hostId === botHome) ? botHomeHost : sourceHost
+  const directHostKnown = Boolean(effectiveDirectHost)
+  const directHostAway = Boolean(effectiveDirectHost && isAway(effectiveDirectHost.connection))
+  const botHomeAway = Boolean(botHome !== null && botHomeHost && isAway(botHomeHost.connection))
   const route = useMemo(
     () =>
       resolveArtifactPreviewRoute({
@@ -101,7 +105,7 @@ export function BotArtifactDrawer({
 
   const targetKey = `${target.artifactId}:${target.hostId ?? ''}:${target.sessionId ?? ''}:${retrySeq}`
   const viewerOffline = offlineTargetKey === targetKey
-  const sourceOffline = route.knownOffline || viewerOffline
+  const sourceOffline = route.knownOffline || botHomeAway || viewerOffline
 
   const handleViewerError = useCallback(
     (error: ViewerError | null) => {
@@ -284,8 +288,11 @@ export function BotArtifactDrawer({
     route.mode === 'direct' && target.projectPath
       ? onHost(route.directHintHostId, target.projectPath)
       : null
-  const offlineDescription = sourceHost?.name
-    ? t('personalAgent.deliverables.drawerOfflineDesc', { host: sourceHost.name })
+  const offlineHostName = botHomeAway
+    ? botHomeHost?.name
+    : (effectiveDirectHost?.name ?? sourceHost?.name)
+  const offlineDescription = offlineHostName
+    ? t('personalAgent.deliverables.drawerOfflineDesc', { host: offlineHostName })
     : t('personalAgent.deliverables.offlineGeneric')
 
   return (

@@ -14,6 +14,7 @@ import { GrantAskRow, PausedCallRow, WorkflowRow } from './bot-task-rows'
 import { botTaskLists } from './bot-tasks'
 import { useChannelWaits } from './channel-view'
 import { GroupRow, ReplyRow } from './channel-waits'
+import { resolveHandoffEffectiveState } from './personal-deliverables'
 
 /**
  * A group of the Tasks view another feature can add rows to: `done` rows join the finished jobs,
@@ -74,10 +75,11 @@ export function useBotOpenChatSummaries(bot: BotView): Record<string, SessionSum
 export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
   const waits = useChannelWaits(bot)
   const now = useNow()
+  const allRequestsById = useBotsStore((s) => s.requestsById)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const tasks = useBotRunningWorkflowTasks(bot, requests)
   return useMemo(() => {
-    const handoffs = handoffTaskRows(bot)
+    const handoffs = handoffTaskRows(bot, allRequestsById)
     const chats = botChats(bot)
     const chatOf = (sessionId: string): string | null => {
       if (chats.some((chat) => chat.sessionId === sessionId)) return sessionId
@@ -132,7 +134,7 @@ export function useBotTaskExtras(bot: BotView): BotTaskExtra[] {
         ),
       })),
     ]
-  }, [bot, now, requests, tasks, waits])
+  }, [allRequestsById, bot, now, requests, tasks, waits])
 }
 
 export interface BotColumnCounts {
@@ -144,6 +146,7 @@ export interface BotColumnCounts {
 
 /** Shared waiting/working counts for the Bot's column header, switcher, and collapsed top bar. */
 export function useBotColumnCounts(bot: BotView): BotColumnCounts {
+  const allRequestsById = useBotsStore((s) => s.requestsById)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id]?.length ?? 0)
   const channels = useBotChannels(bot.id)
@@ -159,13 +162,18 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       sessionsById: chatSummaries,
       workflowTasks: tasks,
     })
-    let runningExtras = (bot.handoffs ?? []).filter(
-      (handoff) => handoff.toBotId !== bot.id && handoff.status === 'running',
-    ).length
+    let runningExtras = 0
+    let handoffWaiting = 0
+    for (const handoff of bot.handoffs ?? []) {
+      if (handoff.toBotId === bot.id || handoff.reassignedTo) continue
+      const effective = resolveHandoffEffectiveState({ handoff, requestsById: allRequestsById })
+      if (effective.tone === 'needs_you') handoffWaiting++
+      else if (effective.tone === 'running') runningExtras++
+    }
     for (const task of tasks) {
       if (!task.needsYou) runningExtras++
     }
-    const waitingTasks = needsYou.total
+    const waitingTasks = needsYou.total + handoffWaiting
     const working = lists.running.length + runningExtras
     return {
       waitingTasks,
@@ -173,5 +181,5 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       totalWaiting: waitingTasks + proposals,
       working,
     }
-  }, [bot, channels, chatSummaries, now, proposals, requests, tasks])
+  }, [allRequestsById, bot, channels, chatSummaries, now, proposals, requests, tasks])
 }

@@ -906,8 +906,10 @@
       "nameLabel": "助理名称",
       "defaultName": "我的助理",
       "defaultHandle": "me",
+      "defaultDescription": "统一接收转发消息、截图和文件，自动转交给对口 Bot 或独立开会话处理并带回结果。",
       "defaultRole": "你是我的个人助理。\n\n- 当我转发来聊天记录、截图或文件时，先看有没有对口的常驻 Bot，有把握就直接转交给它。\n- 没有对口的常驻 Bot 时，自己开一个干净的独立会话把活干完，把结果和文件带回来。\n- 每次任务的背景只限当次使用，不要把不同客户或项目的内容混在一起。\n- 只有在去向或目录权限确实不明确时，才用一句话向我确认。",
       "pickPlaceholder": "选择一个 Bot",
+      "pickUnchangedNote": "仅将它固定到第一行作为默认入口，不会改动它原有的职责、记忆或授权。",
       "noAgentTitle": "这台电脑上还没有可用的智能体",
       "noAgentDesc": "先在设置里配置或登录至少一个智能体，再回来一键开启个人助理。",
       "openAgentSettings": "去配置智能体",
@@ -930,7 +932,8 @@
       "working": "{{count}} 件在做",
       "queued": "{{count}} 件排队",
       "waitingHost": "{{count}} 件等电脑",
-      "needsYou": "{{count}} 件等你",
+      "needsYou_one": "{{count}} 件等你",
+      "needsYou_other": "{{count}} 件等你",
       "failed": "{{count}} 件没做成",
       "done": "{{count}} 件交回了"
     },
@@ -940,6 +943,7 @@
       "sep": "：",
       "reassign": "改派",
       "more": "更多",
+      "moreNamed": "「{{title}}」的更多操作",
       "showDetails": "查看详情",
       "hideDetails": "收起详情",
       "openTask": "在任务里查看",
@@ -983,6 +987,7 @@
     "reassign": {
       "title": "改派这件事",
       "subtitle": "换一个去向来接手「{{title}}」，新任务启动后才会停掉原来的会话。",
+      "subtitleInactive": "换一个去向来重新处理「{{title}}」。",
       "botsHeading": "常驻 Bot",
       "currentTag": "现在是它",
       "pausedTag": "已暂停",
@@ -1017,8 +1022,14 @@
       "restoreViewer": "还原大小",
       "askChanges": "让它再改改",
       "askChangesDraft": "把「{{title}}」再改一下：",
-      "copySummary": "复制结论",
-      "copied": "已复制",
+      "sendBack": "发回去",
+      "sendBackCopyReply": "复制回话",
+      "sendBackExport": "导出…",
+      "copiedAt": "已复制 · {{time}}",
+      "sheetFormulaFallback": "部分公式无法在预览中计算，请导出为 Excel 查看完整数值。",
+      "exportExcel": "导出 Excel",
+      "slidesOutlineNotice": "简化文本预览，导出 PowerPoint 可查看完整排版、主题与配图。",
+      "exportPowerPoint": "导出 PowerPoint",
       "showInFolder": "在{{name}}中显示",
       "viewCodeChanges": "查看改动",
       "codeChangeTitle": "代码改动",
@@ -1039,7 +1050,7 @@
       "drawerRetry": "重试"
     },
     "settings": {
-      "personalSection": "个人智能体",
+      "personalSection": "个人助理",
       "personalToggle": "设为这台电脑的个人助理",
       "personalToggleHint": "开启后会固定在 Bot 列表第一行，作为统一收件与派活入口。",
       "personalSwitchHint": "当前由「{{name}}」担任，开启后将切换为这个 Bot。",
@@ -1051,8 +1062,8 @@
       "routingSection": "自动路由范围与标签",
       "routingAccept": "允许个人助理自动派活给它",
       "routingAcceptHint": "开启后，个人助理遇到对口的活会优先转交给 {{name}}。",
-      "routingBlockedPrivate": "隐私 Bot 不会进入自动派活范围。如果希望个人助理能转交，请先把它加进上方的白名单。",
-      "routingBlockedHandoff": "请先开启上方的「允许其他 Bot 交接工作」，再启用自动派活。",
+      "routingBlockedPrivate": "私密 Bot 不会进入自动派活范围。如果希望个人助理能转交，请先在上方「例外」里添加个人助理。",
+      "routingBlockedHandoff": "请先开启上方的「你在场时，别的 Bot 能交活过来」，再启用自动派活。",
       "specialtiesLabel": "擅长领域标签",
       "specialtiesHint": "加上几个短标签，帮助助理快速判断哪些活该交给它（{{count}}/{{max}}）。",
       "specialtiesPlaceholder": "输入标签后回车，如：周报、客户报价",
@@ -1070,10 +1081,10 @@
       "defaultTargetNoGrants": "还没有已授权的项目。",
       "defaultTargetAddGrant": "去添加项目授权",
       "scopeOverviewTitle": "当前可自动派活的常驻 Bot",
-      "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；隐私或关闭自动派活的 Bot 会跳过。",
+      "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；私密或关闭自动派活的 Bot 会跳过。",
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
-      "scopeOverviewSkipped_one": "另有 {{count}} 个 Bot 未加入自动派活（隐私或已关闭）",
-      "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（隐私或已关闭）"
+      "scopeOverviewSkipped_one": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）",
+      "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
     }
   }
 }
