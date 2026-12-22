@@ -24,6 +24,7 @@ struct RoutinePage: View {
   @State private var openSession: RoutineRunRef?
   @State private var editingSchedule = false
   @State private var confirmingAccess: Routine?
+  @State private var grantingFullAccess = false
 
   private var routine: Routine? { store.routine(host.id, routineId) }
   private var readOnly: Bool { !host.state.isConnected }
@@ -87,13 +88,19 @@ struct RoutinePage: View {
           }
         }
         schedule(routine)
+        let displayedFullAccess = routine.displayedBotFullAccess(connected: !readOnly, features: host.features)
         Section {
           RoutineScopeRows(
             scope: routine.scope, projectName: routine.projectPath.map(host.projectName),
             timeLimitMinutes: routine.timeLimitMinutes,
-            botFullAccess: routine.supportsBotFullAccess(features: host.features) ? routine.hasBotFullAccess : nil,
+            botFullAccess: displayedFullAccess,
             set: { scope, full in
-              if full == true { confirmingAccess = routine } else { save(.scope(scope, botFullAccess: full)) }
+              if full == true {
+                confirmingAccess = routine
+              } else {
+                let fullChange = routine.supportsBotFullAccess(features: host.features) ? full : nil
+                save(.scope(scope, botFullAccess: fullChange))
+              }
             },
             setTimeLimit: { save(.timeLimitMinutes($0)) }
           )
@@ -102,7 +109,7 @@ struct RoutinePage: View {
           Text("Permissions")
         } footer: {
           FormFootnoteMark {
-            if routine.supportsBotFullAccess(features: host.features) {
+            if displayedFullAccess != nil {
               Text(
                 "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
               )
@@ -114,6 +121,12 @@ struct RoutinePage: View {
           }
         }
         runsSection(routine)
+      } else if readOnly {
+        Section {
+          Text("Computer offline, status unknown.", tableName: "Yuyu")
+            .font(Typography.scaled(15, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
+        }
       } else {
         FormLoadingRow()
       }
@@ -142,17 +155,11 @@ struct RoutinePage: View {
       presenting: confirmingAccess
     ) { target in
       Button("Allow Full access", role: .destructive) {
-        Task {
-          guard await AppLock.mayChooseFullAccess(), !readOnly, let current = routine,
-            current.botId == target.botId, current.updatedAt == target.updatedAt,
-            current.supportsBotFullAccess(features: host.features)
-          else { return }
-          save(.scope(PermissionScope(level: .commands, web: current.scope.web), botFullAccess: true))
-        }
+        Task { await confirmFullAccess(for: target) }
       }
       Button("Cancel", role: .cancel) {}
     } message: { _ in
-      Text(RoutineScopeRows.fullWarning)
+      Text(RoutineScopeRows.fullConfirmWarning)
     }
     .alert(
       "Something went wrong",
@@ -406,14 +413,55 @@ struct RoutinePage: View {
   // MARK: Actions
 
   private func open() async {
-    if routine == nil { await store.load(host) }
-    prompt = routine?.prompt ?? ""
+    let updates = host.updates()
+    if host.state.isConnected { await store.load(host) }
+    if !promptFocused, let saved = routine?.prompt { prompt = saved }
     markSeen()
     await loadRuns()
-    for await event in host.events() {
-      if event["type"]?.stringValue == "routine.run", event["run"]?["routineId"]?.stringValue == routineId {
+    for await update in updates {
+      switch update {
+      case .connected, .resumed, .foreground:
+        guard host.state.isConnected else { continue }
+        await store.load(host)
+        if !promptFocused, let saved = routine?.prompt { prompt = saved }
+        markSeen()
         await loadRuns()
+      case .event(let event):
+        if event["type"]?.stringValue == "routine.run", event["run"]?["routineId"]?.stringValue == routineId {
+          await loadRuns()
+        }
       }
+    }
+  }
+
+  private func confirmFullAccess(for target: Routine) async {
+    guard !grantingFullAccess else { return }
+    grantingFullAccess = true
+    defer { grantingFullAccess = false }
+
+    let result = await BotRoutineFullAccessGrant.execute(
+      confirmed: target,
+      verify: { await AppLock.mayChooseFullAccess() },
+      isConnected: { host.state.isConnected },
+      features: { host.features },
+      reload: { try await host.client.routines() },
+      applySnapshot: { store.apply(host.id, list: $0) },
+      update: { id, changes in try await host.client.updateRoutine(id, changes) },
+      errorMessage: { host.words(for: $0) ?? "" }
+    )
+
+    switch result {
+    case .granted(let updated):
+      store.put(host.id, updated)
+    case .cancelled:
+      break
+    case .modified, .unsupported:
+      if !promptFocused, let saved = routine?.prompt { prompt = saved }
+      store.actionError = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
+    case .hostUnavailable:
+      store.actionError = String(localized: "\(host.displayName) is offline.")
+    case .reloadFailed(let message), .updateFailed(let message):
+      if !message.isEmpty { store.actionError = message }
     }
   }
 

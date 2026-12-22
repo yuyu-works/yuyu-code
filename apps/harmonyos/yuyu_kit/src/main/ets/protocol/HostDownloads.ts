@@ -1,5 +1,5 @@
-import { encodeBase64Url, utf8Decode } from '../crypto/BaseEncoding';
-import { MAX_CHANNEL_MESSAGE } from './Channel';
+import { encodeBase64Url } from '../crypto/BaseEncoding';
+import { decodeChannelText, MAX_CHANNEL_MESSAGE } from './Channel';
 import type { ChannelCompression } from './Channel';
 
 type DownloadKind = 'field' | 'response';
@@ -292,7 +292,7 @@ export class HostDownloads {
         }
         payload = inflated;
       }
-      const parsed: unknown = JSON.parse(utf8Decode(payload));
+      const parsed: unknown = JSON.parse(await decodeChannelText(payload));
       this.deliver(JSON.stringify({ type: 'response', id: item.request, result: parsed }));
     } catch {
       this.fail(item.request, { code: 'stream', message: 'Malformed streamed response' });

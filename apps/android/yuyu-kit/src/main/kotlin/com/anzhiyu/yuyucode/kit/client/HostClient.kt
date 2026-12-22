@@ -16,6 +16,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -326,6 +327,20 @@ class HostClient(
         })
     }
 
+    /** Moves a queued prompt before [beforeItemId], or to the end when [beforeItemId] is null. */
+    suspend fun moveQueued(
+        sessionId: String,
+        itemId: String,
+        beforeItemId: String?,
+    ): MoveQueuedResult {
+        val result = channel.request("sessions.moveQueued", buildJsonObject {
+            put("sessionId", sessionId)
+            put("itemId", itemId)
+            put("beforeItemId", beforeItemId?.let { JsonPrimitive(it) } ?: JsonNull)
+        }) as? JsonObject
+        return MoveQueuedResult(moved = result?.bool("moved") ?: false)
+    }
+
     suspend fun resumeQueue(sessionId: String) {
         send("sessions.resumeQueue", buildJsonObject { put("sessionId", sessionId) })
     }
@@ -526,6 +541,11 @@ class HostClient(
         })
     }
 }
+
+/** Result of `sessions.moveQueued`. */
+data class MoveQueuedResult(
+    val moved: Boolean,
+)
 
 /** `sessionsAndRunState` 返回结果。 */
 data class SessionsWithRunState(

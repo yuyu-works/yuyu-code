@@ -305,7 +305,7 @@ export struct HomeBotsStrip {
     .alignItems(HorizontalAlign.Center)
     .accessibilityText(this.store.isPersonalBot(bot)
       ? `${bot.name}, ${personalAgentCopy(this.lang).assistantBadge}`
-      : bot.name)
+      : '')
     .onClick((): void => this.onOpenBot(bot.hostId, bot.id))
     .bindContextMenu(this.BotContextMenu(bot), ResponseType.LongPress);
   }

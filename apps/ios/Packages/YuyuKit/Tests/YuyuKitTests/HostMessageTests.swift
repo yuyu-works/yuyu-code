@@ -1,0 +1,291 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+/// What a computer set to English sends, on a phone in Chinese.
+@Suite(.serialized) struct HostMessageTests {
+  private func inChinese(_ body: () throws -> Void) async throws {
+    try await ShownLanguageTestGate.withLanguage("zh-Hans", body: body)
+  }
+
+  private func inEnglish(_ body: () throws -> Void) async throws {
+    try await ShownLanguageTestGate.withLanguage("en", body: body)
+  }
+
+  private func notice(_ fields: JSONObject) throws -> NoticeEntry {
+    let entry: JSONObject = ["kind": "notice", "id": "n:1", "severity": "error", "cause": "turn_failed"]
+    return try JSONValue.object(entry.merging(changes: fields)).decode()
+  }
+
+  private func push(_ fields: JSONObject) throws -> PushContent {
+    let sealed: JSONObject = [
+      "v": 1, "host": .string(Relay.hostId(publicKey: Data("host-messages".utf8))), "hostName": "Studio",
+      "at": 1_762_560_000_000, "tag": "t",
+    ]
+    return try #require(PushContent(json: .object(sealed.merging(changes: fields))))
+  }
+
+  private let offline: JSONObject = [
+    "title": "Could not reach DeepSeek",
+    "description": .string(
+      "Check the network or proxy, then choose Retry."
+        + " You can also pick another route in Settings › Model providers › DeepSeek.\nHTTP 502 · Bad gateway"),
+    "failureKind": "offline",
+    "titleTemplate": ["key": "turnFailure.offline.title", "params": ["provider": "DeepSeek", "model": "chat"]],
+    "descriptionTemplate": ["key": "turnFailure.offline.next", "params": ["provider": "DeepSeek", "model": "chat"]],
+    "routeTemplate": ["key": "turnFailure.offline.route", "params": ["provider": "DeepSeek", "model": "chat"]],
+    "link": nil, "detail": "HTTP 502 · Bad gateway",
+  ]
+
+  @Test func wordsAFailureAndFollowsASwitchOfLanguage() async throws {
+    let entry = try notice(offline)
+    let link = try notice(
+      offline.merging(changes: ["routeTemplate": nil, "link": "https://platform.deepseek.com/top_up"]))
+    try await inChinese {
+      #expect(entry.shownTitle == "连不上 DeepSeek")
+      #expect(
+        entry.shownDescription
+          == "检查网络或代理后点「重试」。也可以在「设置 › 模型 API › DeepSeek」里换一条线路。\nHTTP 502 · Bad gateway")
+      #expect(
+        link.shownDescription
+          == "检查网络或代理后点「重试」。\nhttps://platform.deepseek.com/top_up\nHTTP 502 · Bad gateway")
+    }
+    try await inEnglish {
+      #expect(entry.shownTitle == entry.title)
+      #expect(entry.shownDescription == entry.description)
+    }
+  }
+
+  @Test func keepsTheComputersWordsForWhatItCannotWord() async throws {
+    let changes: [JSONObject] = [
+      // An older computer, and a notice updated to one without templates.
+      ["titleTemplate": nil, "descriptionTemplate": nil, "routeTemplate": nil, "detail": nil],
+      // A newer computer's messages.
+      [
+        "titleTemplate": ["key": "turnFailure.melted.title"], "descriptionTemplate": ["key": "turnFailure.melted.next"],
+      ],
+      ["titleTemplate": ["key": "turnFailure.offline.title"], "routeTemplate": ["key": "turnFailure.offline.route"]],
+      ["titleTemplate": "turnFailure.offline.title", "descriptionTemplate": ["params": ["provider": "DeepSeek"]]],
+    ]
+    let entries = try changes.map { try notice(offline.merging(changes: $0)) }
+    let bare = try notice(["title": "The turn failed"])
+    try await inChinese {
+      for entry in entries {
+        #expect(entry.shownTitle == entry.title)
+        #expect(entry.shownDescription == entry.description)
+      }
+      #expect(bare.shownTitle == "The turn failed")
+      #expect(bare.shownDescription == nil)
+    }
+  }
+
+  @Test func wordsAPushAndKeepsAHiddenOneHidden() async throws {
+    let ended: JSONObject = [
+      "kind": "turn-ended", "sessionId": "s-1", "title": "Fix login · done",
+      "titleTemplate": ["key": "attention.done", "params": ["title": "Fix login"]],
+      "body": "Tests pass. 1,234 files changed.",
+      "bodyTemplate": ["key": "attention.withChanges", "params": ["text": "Tests pass.", "count": 1234]],
+    ]
+    try await inChinese {
+      let content = try push(ended)
+      let shown = try #require(PushPresentation(content))
+      #expect(shown.title == "Fix login · 已完成")
+      #expect(shown.body == "Tests pass.改动了 1,234 个文件。")
+
+      let newer = try push(ended.merging(changes: ["bodyTemplate": ["key": "attention.melted"]]))
+      #expect(newer.body == "Tests pass. 1,234 files changed.")
+      let hidden = try push(ended.merging(changes: ["title": nil, "body": nil]))
+      #expect(hidden.title == nil && hidden.body == nil)
+    }
+    try await inEnglish {
+      let one: JSONValue = ["key": "attention.withChanges", "params": ["text": "Tests pass.", "count": 1]]
+      let shown = try push(ended.merging(changes: ["bodyTemplate": one]))
+      #expect(shown.body == "Tests pass. 1 file changed.")
+    }
+  }
+
+  @Test func wordsAWaitingLiveActivityAndItsAnswers() async throws {
+    let waiting: JSONObject = [
+      "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1", "title": "Fix login",
+      "body": "Wants to run pnpm test",
+      "bodyTemplate": ["key": "attention.wantsToRun", "params": ["command": "pnpm test"]],
+      "quickOptions": [
+        "target": "permission", "total": 3,
+        "items": [
+          ["id": "allow-once", "label": "Allow once", "style": "allow"],
+          ["id": "reject", "label": "Deny, and say what to do instead", "style": "deny"],
+          ["id": "allow-with-updates", "label": "Always allow `pnpm test` in this project", "style": "recommended"],
+        ],
+      ],
+    ]
+    try await inChinese {
+      let shown = LiveActivityShown(try push(waiting))
+      #expect(shown.text == "想运行 pnpm test")
+      // The host sends no template for what an always-allow remembers.
+      #expect(
+        shown.facts.quickOptions?.items.map(\.label) == ["允许一次", "拒绝", "Always allow `pnpm test` in this project"])
+    }
+  }
+
+  @Test func wordsAPauseByItsWindowAndTime() async throws {
+    // Noon on 5 March 2099 in UTC.
+    let far: JSONValue = 4_076_395_200_000
+    let pauses: [(key: String, params: JSONObject, words: String)] = [
+      (
+        "routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8, "time": far],
+        "5 小时限额剩余 8% · 3月5日 重置"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "seven_day_opus", "label": "Weekly · Opus", "percent": 100],
+        "Opus 每周限额已用完"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "gpt_5_monthly", "label": "Monthly · GPT-5", "percent": 100],
+        "GPT-5 每月限额已用完"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "org_resource_pack", "label": "Org resource pack", "percent": 100],
+        "组织资源包限额已用完"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "new_window", "label": "Credits", "percent": 100],
+        "Credits限额已用完"
+      ),
+      ("routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8], "In the computer's words"),
+    ]
+    try await inChinese {
+      for pause in pauses {
+        let shown = try push([
+          "kind": "routine-paused", "agentId": "claude-code", "title": "Routines paused for Claude Code",
+          "titleTemplate": ["key": "routines.pausedTitle", "params": ["agent": "Claude Code"]],
+          "body": "In the computer's words",
+          "bodyTemplate": ["key": .string(pause.key), "params": .object(pause.params)],
+        ])
+        #expect(shown.body == pause.words)
+      }
+    }
+  }
+
+  @Test func namesWhatAnAlwaysAllowRemembers() async throws {
+    func option(_ id: String, _ name: String, _ ruleMeta: JSONValue?) throws -> PendingPermission.Option {
+      var json: JSONObject = ["id": .string(id), "name": .string(name), "kind": "allow_always"]
+      json["ruleMeta"] = ruleMeta
+      return try JSONValue.object(json).decode()
+    }
+    func claude(_ place: String) throws -> PendingPermission.Option {
+      try option(
+        "allow-with-updates", "Always allow `pnpm dev`, `pnpm test` in this project",
+        [
+          "label": ["key": "permission.allowAlways"],
+          "changes": [
+            [
+              "label": ["key": "permission.addRules"], "place": ["key": .string(place)],
+              "items": ["`pnpm dev`", "`pnpm test`"],
+            ]
+          ],
+        ])
+    }
+    func write(_ mode: String) throws -> PendingPermission.Option {
+      try option(
+        "allow-with-updates", "Always allow access to `/tmp` for this session; switch to Accept edits",
+        [
+          "label": ["key": "permission.allowAlways"],
+          "changes": [
+            [
+              "label": ["key": "permission.addDirectories"], "place": ["key": "permission.place.session"],
+              "items": ["`/tmp`"],
+            ],
+            ["label": ["key": "permission.setMode", "params": ["mode": .string(mode)]]],
+          ],
+        ])
+    }
+    let codex = try option(
+      "accept_execpolicy_amendment", "Always allow `git push`",
+      ["label": ["key": "codex.approval.allowPrefix", "params": ["command": "git push"]]])
+    let known = try claude("permission.place.project")
+    let newer = try claude("permission.place.melted")
+    let older = try option("allow-with-updates", "Always allow `pnpm dev` in this project", nil)
+    let writes = try write("acceptEdits")
+    let newerMode = try write("melt")
+    try await inChinese {
+      #expect(PermissionOptionCopy.title(for: codex) == "始终允许 `git push`")
+      #expect(PermissionOptionCopy.title(for: known) == "始终允许本项目中的 `pnpm dev`、`pnpm test`")
+      #expect(PermissionOptionCopy.title(for: newer) == newer.name)
+      #expect(PermissionOptionCopy.title(for: older) == older.name)
+      #expect(PermissionOptionCopy.title(for: writes) == "始终允许在本会话中访问 `/tmp`；切换到 接受编辑")
+      #expect(PermissionOptionCopy.title(for: newerMode) == newerMode.name)
+    }
+    try await inEnglish {
+      #expect(PermissionOptionCopy.title(for: known) == known.name)
+      #expect(PermissionOptionCopy.title(for: writes) == writes.name)
+    }
+  }
+
+  @Test func wordsARefusalByItsReason() async throws {
+    func refusal(_ message: String, _ data: JSONValue) -> any Error {
+      HostRequestError.from(
+        hostError: ["code": "busy", "message": .string(message), "data": data], fallbackMessage: "")
+    }
+    let busy = refusal(
+      "The session is running", ["status": "running", "reason": "session.busy", "params": ["status": "running"]])
+    let newer = refusal("The session is melting", ["reason": "session.melting"])
+    let older = refusal("The session is running", ["status": "running"])
+    // The Marketplace's name their text by the service's code, and an agent's have a number.
+    let withdrawn = refusal("Its publisher withdrew this version", ["code": "withdrawn", "problems": []])
+    let unclear = refusal("The Marketplace answered 500", ["code": "failed"])
+    let agent = refusal("Not signed in", ["code": -32000])
+    try await inChinese {
+      #expect(busy.localizedDescription == "会话当前状态：正在运行")
+      #expect((busy as? HostRequestError)?.message == "The session is running")
+      #expect(newer.localizedDescription == "The session is melting")
+      #expect(older.localizedDescription == "The session is running")
+      #expect(withdrawn.localizedDescription == "这个版本已被撤回。")
+      #expect(unclear.localizedDescription == "The Marketplace answered 500")
+      #expect(agent.localizedDescription == "Not signed in")
+    }
+  }
+
+  @Test func wordsTheCodesOfWorkThatFailed() async throws {
+    let job: JSONObject = [
+      "id": "r-1", "botId": "b-1", "status": "expired", "error": "No one answered within 24 hours.",
+    ]
+    let older: BotRequest = try JSONValue.object(job).decode()
+    let request: BotRequest = try JSONValue.object(
+      job.merging(changes: ["errorCode": "bot_no_answer", "errorParams": ["hours": 24]])
+    ).decode()
+    let problem: JSONValue = [
+      "at": "steps[0].id", "message": "must be kebab-case, up to 64 characters", "code": "workflowFile.idFormat",
+      "params": ["max": 64],
+    ]
+    let file: WorkflowProblem = try problem.decode()
+    let need: JSONValue = [
+      "kind": "end_merge", "stepId": "review", "conflicts": [], "error": "The merge is not committed yet.",
+      "errorCode": "merge_uncommitted",
+    ]
+    let merge: TaskNeed = try need.decode()
+    try await inChinese {
+      #expect(request.shownError == "24 小时内无人回应。")
+      #expect(older.shownError == "No one answered within 24 hours.")
+      #expect(file.shownMessage == "必须是用短横线连接的小写形式（kebab-case），最多 64 个字符")
+      guard case .endMerge(_, _, let error, let code) = merge else {
+        Issue.record("Not the need of a merge")
+        return
+      }
+      #expect(HostMessage.worded(error, code: code) == "请先解决合并冲突并提交，然后重试。")
+    }
+  }
+
+  @Test func asksTheMarketplaceInTheShownLanguage() async throws {
+    let calls = CallRecorder()
+    let client = HostClient(channel: calls)
+    try await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      try await client.reportCommunity("l-1", message: "Broken")
+      #expect(calls.last?.params == ["id": "l-1", "message": "Broken", "locale": "zh-CN"])
+      // An older host refuses params on a request that takes none.
+      _ = try? await client.marketPublished()
+      #expect(calls.last?.method == "market.published")
+      #expect(calls.last?.params == .null)
+    }
+  }
+}

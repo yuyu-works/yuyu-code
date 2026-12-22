@@ -42,6 +42,7 @@ import type {
   SurfaceAccessEntry,
   SwarmReceiptEntry,
 } from './ThreadRequestModels';
+import type { FromHandoff } from './PersonalAgentModels';
 import type { PullRequestRef, SessionTaskRef, TaskDeliveryEntry } from './WorkflowModels';
 import type { RoutineChangeEntry, RoutineRef } from './RoutineModels';
 import type { SshAccessEntry, SshAlertEntry, SshExecEntry } from './SshSessionModels';
@@ -721,6 +722,7 @@ export interface ThreadEntry {
   fromSessionReport?: boolean;
   fromSessionEnded?: FromSessionEnd;
   fromBot?: FromBotInfo;
+  fromHandoff?: FromHandoff;
   singleTextPart?: boolean;
   approval?: boolean;
   kettu?: boolean;

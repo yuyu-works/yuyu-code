@@ -14,7 +14,6 @@ import {
   artifactDaysLeftInTrash,
   buildArtifactCsp,
   buildArtifactFrameUrl,
-  buildRevisionPromptForDeliverable,
   isCanvasArtifactContent,
   isHostOfflineErrorCode,
   isSheetArtifactContent,
@@ -32,6 +31,7 @@ import type {
   ArtifactConsentAsk,
   ArtifactExportFormat,
   ArtifactSummary,
+  BotDeliverableArtifact,
   PublishedArtifact,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
@@ -70,9 +70,11 @@ import {
 } from '../components/ArtifactSheets';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
-import { DeliverableSendBackSheet } from '../components/PersonalAgentSheets';
+import { BotJobSheet } from '../components/PersonalAgentSheets';
+import type { SendBackContent } from '../components/PersonalAgentSheets';
 import { TurnDots } from '../components/TurnDots';
-import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
+import { personalAgentCopy, revisionPrompt, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 const NO_PEERS_SCRIPT: string =
   "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
@@ -281,11 +283,10 @@ export struct ArtifactViewerPage {
   }
 
   private sourceHostLabel(): string {
-    if (this.isRemoteProxiedDeliverable()) {
-      const remoteId = this.art.deliverableSourceHostId!;
-      return this.store.hostById(remoteId)?.name ?? (this.art.hostName.length > 0 ? this.art.hostName : remoteId);
-    }
-    return this.art.hostName.length > 0 ? this.art.hostName : this.art.hostId;
+    // The Bot's own computer stands between when it is the one that is away.
+    const source = this.isRemoteProxiedDeliverable() && this.store.isHostConnected(this.art.hostId)
+      ? this.art.deliverableSourceHostId! : this.art.hostId;
+    return this.store.hostById(source)?.name ?? this.art.hostName;
   }
 
   private knownArtifactKindLabel(): string {
@@ -305,36 +306,35 @@ export struct ArtifactViewerPage {
       this.store.hostSupportsPersonalAgent(this.art.hostId);
   }
 
-  private currentArtifactSummary(): ArtifactSummary {
-    return {
-      id: this.art.id,
-      title: this.displayTitle(),
-      hostId: this.art.hostId,
-      hostName: this.art.hostName,
-      kind: this.art.kind,
+  private sendBackContent(): SendBackContent {
+    const shown: BotDeliverableArtifact = {
+      kind: 'artifact',
+      artifactId: this.art.id,
       version: this.shownVersion,
-      project: this.art.project,
-      sessionId: this.art.sessionId,
-      writing: this.art.writing,
-      updatedAt: this.art.updatedAt,
-      deliverableSourceHostId: this.art.deliverableSourceHostId,
-      deliverableSessionId: this.art.deliverableSessionId,
+      title: this.displayTitle(),
+      artifactType: this.resolvedKind(),
+      hostId: this.art.deliverableSourceHostId ?? null,
+      projectPath: this.art.project,
+    };
+    return {
+      hostId: this.art.hostId,
+      botId: this.revisionTargetBotId(),
+      title: '',
+      summary: '',
+      deliverables: [shown],
+      parentSessionId: this.art.deliverableSessionId ?? '',
     };
   }
 
   @Builder
   private SendBackSheetBuilder() {
-    DeliverableSendBackSheet({
+    BotJobSheet({
       store: this.store,
-      hostId: this.art.hostId,
-      botId: this.revisionTargetBotId(),
-      jobTitle: this.displayTitle(),
-      standaloneArtifact: this.currentArtifactSummary(),
-      standaloneVersion: this.shownVersion,
+      request: { kind: 'send_back', content: this.sendBackContent() },
       palette: this.palette,
       lang: this.language,
       isDark: this.isDark,
-      onDismiss: (): void => { this.sendBackOpen = false; },
+      onClose: (): void => { this.sendBackOpen = false; },
     });
   }
 
@@ -550,12 +550,19 @@ export struct ArtifactViewerPage {
       }
     } catch (err) {
       if (gen === this.loadGen) {
-        if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
+        const handedBack = this.art.deliverableSourceHostId !== undefined;
+        if ((err instanceof HostCallError && isHostOfflineErrorCode(err.code)) ||
+          (handedBack && !this.store.isHostConnected(this.art.hostId))) {
           this.sourceOffline = true;
           this.errorText = '';
         } else {
           this.sourceOffline = false;
           this.errorText = err instanceof Error ? err.message : String(err);
+          if (handedBack) {
+            this.errorText = botActionErrorWords(
+              err instanceof Error ? err : new Error(''), '', this.paCopy().resultFileOpenFailed, this.language,
+              this.store.hostById(this.art.hostId)?.name);
+          }
         }
       }
     } finally {
@@ -792,6 +799,7 @@ export struct ArtifactViewerPage {
       });
     }
     const remoteProxy = this.isRemoteProxiedDeliverable();
+    const exportsPdf = this.store.hostSupportsPersonalAgent(this.art.hostId);
     if (!remoteProxy && this.store.isHostCloudEnabled(this.art.hostId)) {
       items.push({ value: copy.shareEllipsis, action: (): void => { this.shareOpen = true; } });
     }
@@ -799,10 +807,10 @@ export struct ArtifactViewerPage {
     if (kind === 'document') {
       items.push({ value: copy.exportWord, action: (): void => { void this.handleExport('docx'); } });
       items.push({ value: copy.exportMarkdown, action: (): void => { void this.handleExport('md'); } });
-      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+      if (exportsPdf) items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'slides') {
       items.push({ value: copy.exportPowerPoint, action: (): void => { void this.handleExport('pptx'); } });
-      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+      if (exportsPdf) items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'sheet') {
       items.push({ value: copy.exportExcel, action: (): void => { void this.handleExport('xlsx'); } });
       items.push({ value: copy.exportCsv, action: (): void => { void this.handleExport('csv'); } });
@@ -1131,9 +1139,11 @@ export struct ArtifactViewerPage {
               Text(`${this.knownArtifactKindLabel()} · v${this.shownVersion}`)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
-              Text(`${this.paCopy().artifactOfflineSourceLabel}：${this.sourceHostLabel()}`)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3);
+              if (this.sourceHostLabel().length > 0) {
+                Text(`${this.paCopy().artifactOfflineSourceLabel}${this.zh() ? '：' : ': '}${this.sourceHostLabel()}`)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+              }
             }
             .width('100%')
             .constraintSize({ maxWidth: 320 })
@@ -1245,13 +1255,13 @@ export struct ArtifactViewerPage {
             });
         }
 
-        // Bottom floating actions: Personal Agent forward/export + revise bar, or legacy Published / Share pill
+        // With a personal assistant these take the pill's place, and publishing stays in the menu.
         if (this.showPersonalAgentActionBar()) {
           Row({ space: 8 }) {
             if (this.revisionTargetBotId().length > 0 && this.onAskAssistantToRevise !== undefined) {
               Row({ space: 5 }) {
                 YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.ink });
-                Text(this.paCopy().artifactContinueWithAssistant)
+                Text(this.paCopy().resultAskToRevise)
                   .fontSize(13)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
@@ -1267,14 +1277,14 @@ export struct ArtifactViewerPage {
               })
               .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
               .clip(true)
-              .accessibilityText(this.paCopy().artifactContinueWithAssistant)
+              .accessibilityText(this.paCopy().resultAskToRevise)
               .onClick((): void => {
                 const targetBotId = this.revisionTargetBotId();
                 if (targetBotId.length > 0 && this.onAskAssistantToRevise !== undefined) {
                   this.onAskAssistantToRevise(
                     this.art.hostId,
                     targetBotId,
-                    buildRevisionPromptForDeliverable(this.displayTitle(), this.zh()),
+                    revisionPrompt(this.displayTitle(), this.language),
                   );
                 }
               });
@@ -1337,13 +1347,14 @@ export struct ArtifactViewerPage {
       Column().width(0).height(0).bindSheet($$this.commentsOpen, this.CommentsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.versionsOpen, this.VersionsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.shareOpen, this.ShareSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.sendBackOpen, this.SendBackSheetBuilder, {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        dragBar: true,
+        showClose: false,
+        backgroundColor: this.palette.desk,
+      });
     }
     .width('100%')
-    .height('100%')
-    .bindContentCover(this.sendBackOpen, this.SendBackSheetBuilder(), {
-      modalTransition: ModalTransition.NONE,
-      backgroundColor: Color.Transparent,
-      onDisappear: (): void => { this.sendBackOpen = false; },
-    });
+    .height('100%');
   }
 }

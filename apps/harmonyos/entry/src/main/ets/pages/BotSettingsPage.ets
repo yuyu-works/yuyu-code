@@ -43,7 +43,6 @@ import {
   sanitizeBotHandleInput,
   standardBotCollab,
   standardBotNotify,
-  standardBotRoutingProfile,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
@@ -59,6 +58,7 @@ import type {
   BotLimits,
   BotMemoryProposal,
   BotNotify,
+  BotRoutingMode,
   BotRoutingProfile,
   BotSshGrantLevel,
   BotView,
@@ -100,6 +100,7 @@ import {
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotNewWebhookSheet, BotWebhookSecretSheet } from './BotWebhookDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -130,6 +131,7 @@ const CONCURRENT_LIMIT_CHOICES: number[] = [1, 2, 3, 4, 5, 6, 8, 10];
 const DAILY_LIMIT_CHOICES: number[] = [10, 20, 50, 100, 200, 500];
 const TIME_LIMIT_CHOICES: number[] = [15, 30, 60, 120, 240];
 const UNATTENDED_ROUND_CHOICES: number[] = [5, 10, 20, 50];
+const ROUTING_MODES: BotRoutingMode[] = ['auto', 'confirm'];
 
 @Component
 export struct BotSettingsPage {
@@ -322,37 +324,59 @@ export struct BotSettingsPage {
         'check-circle',
       );
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.showPersonalError(error as Error, bot);
     } finally {
       this.savingPersonal = false;
     }
   }
 
-  private async toggleAutoRoute(bot: BotView, enable: boolean): Promise<void> {
-    if (!this.online() || this.savingRouting) return;
-    this.savingRouting = true;
-    const next: BotRoutingProfile = buildRoutingProfileForAutoRouteToggle(bot, enable);
+  /** Undefined until the computer has said which one it uses. */
+  private routingMode(): BotRoutingMode | undefined {
+    return this.store.personalRoutingModeByHost[this.hostId];
+  }
+
+  private routingModeName(mode: BotRoutingMode): string {
+    return mode === 'confirm'
+      ? this.personalCopy().settingsRoutingModeConfirm : this.personalCopy().settingsRoutingModeAuto;
+  }
+
+  private async saveRoutingMode(bot: BotView, mode: BotRoutingMode): Promise<void> {
+    if (!this.online() || this.savingPersonal || mode === this.routingMode()) return;
+    this.savingPersonal = true;
     try {
-      await this.patchBot({ routing: next });
+      await this.store.setPersonalBot(this.hostId, bot.id, mode);
+    } catch (error) {
+      this.showPersonalError(error as Error, bot);
+    } finally {
+      this.savingPersonal = false;
+    }
+  }
+
+  private showPersonalError(error: Error, bot: BotView): void {
+    this.store.showToast(botActionErrorWords(
+      error, bot.name, this.personalCopy().jobActionFailed, this.lang(), this.store.hostById(this.hostId)?.name),
+      '', undefined, 'alert');
+  }
+
+  private async saveRouting(bot: BotView, routing: BotRoutingProfile): Promise<boolean> {
+    if (!this.online() || this.savingRouting) return false;
+    this.savingRouting = true;
+    try {
+      await this.store.updateBot(this.hostId, this.botId, { routing });
+      return true;
+    } catch (error) {
+      this.showPersonalError(error as Error, bot);
+      return false;
     } finally {
       this.savingRouting = false;
     }
   }
 
   private async saveSpecialties(bot: BotView): Promise<void> {
-    if (!this.online() || this.savingRouting) return;
-    this.savingRouting = true;
     const parsed = this.parseSpecialtiesInput(this.specialtiesDraft);
-    const next: BotRoutingProfile = buildRoutingProfileForSpecialtiesSave(bot, parsed);
-    try {
-      const ok = await this.patchBot({ routing: next });
-      if (ok) {
-        this.specialtiesDraft = parsed.join(this.lang() === 'zh-CN' ? '、' : ', ');
-        this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
-      }
-    } finally {
-      this.savingRouting = false;
-    }
+    if (!await this.saveRouting(bot, buildRoutingProfileForSpecialtiesSave(bot, parsed))) return;
+    this.specialtiesDraft = parsed.join(this.lang() === 'zh-CN' ? '、' : ', ');
+    this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
   }
 
   private specialtiesDirty(bot: BotView): boolean {
@@ -361,14 +385,12 @@ export struct BotSettingsPage {
     return saved !== draft;
   }
 
-  private async patchBot(changes: BotChanges): Promise<boolean> {
-    if (!this.online()) return false;
+  private async patchBot(changes: BotChanges): Promise<void> {
+    if (!this.online()) return;
     try {
       await this.store.updateBot(this.hostId, this.botId, changes);
-      return true;
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
-      return false;
     }
   }
 
@@ -774,6 +796,16 @@ export struct BotSettingsPage {
             void this.patchBot({ agentId: agent.id, clearModel: true, clearEffort: true });
           });
       }, (a: LiveAgent): string => a.id);
+    }
+  }
+
+  @Builder
+  private RoutingModeMenu(bot: BotView) {
+    Menu() {
+      ForEach(ROUTING_MODES, (mode: BotRoutingMode) => {
+        MenuItem({ content: (this.routingMode() === mode ? '✓ ' : '') + this.routingModeName(mode) })
+          .onClick((): void => { void this.saveRoutingMode(bot, mode); });
+      }, (mode: BotRoutingMode): string => `rm-${mode}`);
     }
   }
 
@@ -1453,7 +1485,7 @@ export struct BotSettingsPage {
       .borderRadius(15)
       .border({ width: 0.5, color: this.palette.line });
 
-      // Personal Agent & Routing controls (hidden completely when host lacks personal-agent-v1)
+      // Hidden while the computer does not offer a personal assistant.
       if (this.store.hostSupportsPersonalAgent(this.hostId)) {
         Column({ space: 0 }) {
           Row({ space: 12 }) {
@@ -1483,7 +1515,36 @@ export struct BotSettingsPage {
           .padding(14)
           .alignItems(VerticalAlign.Center);
 
-          if (!this.store.isPersonalBot(bot)) {
+          if (this.store.isPersonalBot(bot)) {
+            if (this.routingMode() !== undefined) {
+              Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(this.personalCopy().settingsRoutingModeTitle)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  Text(this.routingMode() === 'confirm'
+                    ? this.personalCopy().settingsRoutingModeConfirmDesc
+                    : this.personalCopy().settingsRoutingModeAutoDesc)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start);
+                Text(this.routingModeName(this.routingMode()!))
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+                YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
+              }
+              .width('100%')
+              .padding(14)
+              .alignItems(VerticalAlign.Center)
+              .enabled(this.online() && !this.savingPersonal)
+              .bindMenu((): void => { this.RoutingModeMenu(bot); });
+            }
+          } else {
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
             Row({ space: 12 }) {
@@ -1506,7 +1567,7 @@ export struct BotSettingsPage {
                 .onChange((isOn: boolean): void => {
                   const cur = effectiveAcceptAutoRoute(bot);
                   if (isOn !== cur) {
-                    void this.toggleAutoRoute(bot, isOn);
+                    void this.saveRouting(bot, buildRoutingProfileForAutoRouteToggle(bot, isOn));
                   }
                 });
             }

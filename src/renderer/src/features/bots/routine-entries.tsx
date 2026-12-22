@@ -2,13 +2,7 @@
 // an inline detail/edit page with recent run history, and a streamlined creation page that
 // defaults to inheriting the Bot's agent, model, effort, workspace, grants, and guardrails.
 
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -22,7 +16,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import {
+  botRoutineRunSessionPath,
+  botRoutineWorkspaceName,
+  botRoutineWorkspaces,
+  botRoutineWorkspaceValue,
+} from '@shared/bot-routine-workspace'
 import type { BotView } from '@shared/bots'
+import { activeRoutineEditingError, displayedRoutineFields } from '@shared/routine-editing-draft'
 import {
   BOT_ROUTINE_LEVELS,
   DEFAULT_KEPT_RUN_SESSIONS,
@@ -41,7 +42,7 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
-import type { ScheduleProblem } from '@shared/schedule'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -78,7 +79,6 @@ import { RunMark } from '@renderer/features/routines/run-mark'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
-  CONFIRM,
   DangerButton,
   Pill,
   SetButton,
@@ -94,14 +94,16 @@ import {
   ItemRow,
   RowGroup,
 } from '@renderer/features/settings/rows'
-import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
-import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { hostTimeZoneOf, useRoutinesStore } from '@renderer/stores/routines'
+import {
+  acquireRoutineDraftSaver,
+  hostTimeZoneOf,
+  useRoutinesStore,
+} from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openSession } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
@@ -151,10 +153,6 @@ function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
 }
 
-function blurOnEnter(event: ReactKeyboardEvent<HTMLInputElement>) {
-  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
-}
-
 /** Whether a Bot-bound routine currently follows its Bot's agent/model/effort rather than an explicit override. */
 function isFollowingBotAgent(bot: BotView, routine: RoutineView): boolean {
   return (
@@ -197,48 +195,6 @@ function useRoutineAgentSummary(routine: RoutineView, home: string | null): stri
           ?.choices?.find((c) => c.value === modelValue)?.name ?? modelValue)
       : null
   return [agentName(routine.agentId, home), modelName].filter(Boolean).join(' · ')
-}
-
-interface WorkspaceChoice {
-  path: string
-  name: string
-}
-
-/** Local authorized projects and folders on the Bot's home host for routine workspace selection. */
-function botRoutineWorkspaces(
-  bot: BotView,
-  projects: readonly Project[],
-  home: string | null,
-  currentPath: string | null,
-): WorkspaceChoice[] {
-  const out: WorkspaceChoice[] = []
-  const seen = new Set<string>()
-  const add = (rawPath: string, label?: string) => {
-    const clean = hostPath(rawPath)
-    if (!clean || seen.has(clean)) return
-    seen.add(clean)
-    out.push({ path: clean, name: label || basename(clean) || clean })
-  }
-  if (currentPath !== null) {
-    const matched = projects.find((p) => hostPath(p.path) === hostPath(currentPath))
-    add(currentPath, matched?.name)
-  }
-  const hasHomeComputerGrant = bot.grants.some(
-    (grant) => grant.kind === 'computer' && grant.hostId === home,
-  )
-  if (hasHomeComputerGrant) {
-    for (const project of projects) {
-      if (hostOfPath(project.path) !== home) continue
-      add(project.path, project.name)
-    }
-  }
-  for (const grant of bot.grants) {
-    if ((grant.kind === 'project' || grant.kind === 'folder') && grant.hostId === home) {
-      const matched = projects.find((p) => hostPath(p.path) === hostPath(grant.path))
-      add(grant.path, grant.name ?? matched?.name)
-    }
-  }
-  return out
 }
 
 function RoutineStatePill({ routine }: { routine: RoutineView }) {
@@ -316,10 +272,7 @@ export function BotRoutineRows({
   const workspaceLabel = (routine: RoutineView): string => {
     if (routine.projectPath === null)
       return t('manage.routineWorkspaceOwnShort', { name: bot.name })
-    const matched = projects.find(
-      (p) => hostOfPath(p.path) === home && hostPath(p.path) === hostPath(routine.projectPath!),
-    )
-    return matched?.name ?? basename(routine.projectPath)
+    return botRoutineWorkspaceName(routine.projectPath, projects, home, bot.grants)
   }
 
   return (
@@ -447,6 +400,7 @@ export function NewBotRoutinePage({
   const [prompt, setPrompt] = useState('')
   const [schedule, setSchedule] = useState<Schedule>(() => cloneSchedule(DEFAULT_SCHEDULE))
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
+  const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const [projectPath, setProjectPath] = useState<string | null>(null)
   const [scope, setScope] = useState<PermissionScope>(() => ({ ...DEFAULT_SCOPE }))
   const [botFullAccess, setBotFullAccess] = useState(false)
@@ -466,6 +420,14 @@ export function NewBotRoutinePage({
 
   const create = async () => {
     if (!canCreate) return
+    const submitNow = Date.now()
+    const liveProblem = validateSchedule(schedule, submitNow)
+    if (liveProblem !== null) {
+      setScheduleProblem(liveProblem)
+      setScheduleValidatedAt(submitNow)
+      setError(tr('routine.createMissingSchedule'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -570,8 +532,16 @@ export function NewBotRoutinePage({
             schedule={schedule}
             saved={null}
             {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
+            {...(scheduleValidatedAt !== undefined ? { validatedAt: scheduleValidatedAt } : {})}
             onSchedule={setSchedule}
-            onProblem={setScheduleProblem}
+            onProblem={(nextProblem) => {
+              setScheduleProblem(nextProblem)
+              if (nextProblem === null) {
+                setError((current) =>
+                  current === tr('routine.createMissingSchedule') ? null : current,
+                )
+              }
+            }}
           />
         </section>
 
@@ -585,13 +555,15 @@ export function NewBotRoutinePage({
           >
             <SettingSelect
               label={t('manage.routineWorkspace')}
-              value={projectPath ?? ''}
+              value={botRoutineWorkspaceValue(projectPath)}
               className="kbm-select"
               options={[
                 { value: '', label: t('manage.routineWorkspaceOwn', { name: bot.name }) },
                 ...workspaces.map((item) => ({ value: item.path, label: item.name })),
               ]}
-              onChange={(next) => setProjectPath(next === '' ? null : next)}
+              onChange={(next) => {
+                setProjectPath(next === '' ? null : next)
+              }}
             />
           </PlainRow>
           <RoutineScopeRow
@@ -763,15 +735,16 @@ function BotRoutineBody({
   onBack: () => void
 }) {
   const { t } = useTranslation('bots')
-  const [nameDraft, setNameDraft] = useState<string | null>(null)
-  const [promptDraft, setPromptDraft] = useState<string | null>(null)
+  const [saver] = useState(() => acquireRoutineDraftSaver(routine.id))
+  const draftState = useSyncExternalStore(saver.subscribe, saver.getState)
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const [openingRun, setOpeningRun] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const name = nameDraft ?? routine.name
-  const prompt = promptDraft ?? routine.prompt
+  const [pageError, setPageError] = useState<string | null>(null)
+  const nameCancelled = useRef(false)
+  const { name, prompt } = displayedRoutineFields(draftState, routine)
+  const error = activeRoutineEditingError(draftState) ?? pageError
   const routineAgentSummary = useRoutineAgentSummary(routine, home)
   const followingBot = isFollowingBotAgent(bot, routine)
   const workspaces = useMemo(
@@ -789,42 +762,51 @@ function BotRoutineBody({
   const timeLimitCapped =
     bot.limits.timeLimitMinutes !== null && routine.timeLimitMinutes > bot.limits.timeLimitMinutes
 
+  // Keep external editingDrafts reconciled with live saved routine fields when the host updates.
+  useEffect(() => {
+    saver.syncDraft()
+  }, [saver, routine.name, routine.prompt])
+
+  const setNonDraftError = (message: string | null) => {
+    saver.clearErrors()
+    setPageError(message)
+  }
+
   const save = (changes: RoutineChanges) => {
-    setError(null)
-    return useRoutinesStore
+    setNonDraftError(null)
+    useRoutinesStore
       .getState()
       .update(routine.id, changes)
-      .then(
-        () => true,
-        (failure: unknown) => {
-          setError(errorMessage(failure))
-          return false
-        },
-      )
+      .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
   }
 
   const saveName = () => {
-    const next = name.trim()
-    if (!next || next === routine.name) return setNameDraft(null)
-    void save({ name: next }).then(() => setNameDraft(null))
+    if (nameCancelled.current) {
+      nameCancelled.current = false
+      setPageError(null)
+      void saver.cancelName()
+      return
+    }
+    if (saver.getState().name.draft !== null) setPageError(null)
+    void saver.commit('name')
   }
 
   const savePrompt = () => {
-    if (!prompt.trim() || prompt === routine.prompt) return setPromptDraft(null)
-    void save({ prompt }).then(() => setPromptDraft(null))
+    if (saver.getState().prompt.draft !== null) setPageError(null)
+    void saver.commit('prompt')
   }
 
   const runNow = () => {
-    setError(null)
+    setNonDraftError(null)
     void useRoutinesStore
       .getState()
       .runNow(routine.id)
-      .catch((failure: unknown) => setError(errorMessage(failure)))
+      .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
   }
 
   const openRun = () => {
     if (!activeRun?.sessionId || openingRun) return
-    setError(null)
+    setNonDraftError(null)
     setOpeningRun(true)
     closeBotManage()
     openActiveRun(routine)
@@ -834,20 +816,20 @@ function BotRoutineBody({
 
   const stopRun = () => {
     if (!activeRun || stopping) return
-    setError(null)
+    setNonDraftError(null)
     setStoppingRunId(activeRun.id)
     void useRoutinesStore
       .getState()
       .cancelRun(routine.id, activeRun.id)
       .catch((failure: unknown) => {
         setStoppingRunId(null)
-        setError(errorMessage(failure))
+        setNonDraftError(errorMessage(failure))
       })
   }
 
   const saveKept = (keptRunSessions: KeptRunSessions) => {
     if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else void save({ keptRunSessions })
+    else save({ keptRunSessions })
   }
 
   const entries = useMemo(() => runEntries(runsState?.items ?? []), [runsState?.items])
@@ -868,9 +850,18 @@ function BotRoutineBody({
             spellCheck={false}
             autoComplete="off"
             aria-label={t('manage.routineName')}
-            onChange={(e) => setNameDraft(e.target.value)}
+            onChange={(e) => saver.edit('name', e.target.value)}
             onBlur={saveName}
-            onKeyDown={blurOnEnter}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.currentTarget.blur()
+              } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                nameCancelled.current = true
+                event.currentTarget.blur()
+              }
+            }}
           />
         }
         actions={
@@ -911,7 +902,7 @@ function BotRoutineBody({
                 { name: routine.name },
               )}
               checked={routine.enabled}
-              onChange={(enabled) => void save({ enabled })}
+              onChange={(enabled) => save({ enabled })}
             />
           </span>
         }
@@ -961,7 +952,7 @@ function BotRoutineBody({
               className="kbn-role__text"
               value={prompt}
               aria-label={t('manage.routinePrompt')}
-              onChange={(e) => setPromptDraft(e.target.value)}
+              onChange={(e) => saver.edit('prompt', e.target.value)}
               onBlur={savePrompt}
             />
             <div className="kbn-role__foot">
@@ -984,7 +975,7 @@ function BotRoutineBody({
             saved={routine.trigger.schedule}
             done={routine.state === 'done'}
             {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
-            onSchedule={(schedule) => void save({ trigger: { kind: 'schedule', schedule } })}
+            onSchedule={(schedule) => save({ trigger: { kind: 'schedule', schedule } })}
           />
         </section>
 
@@ -1010,7 +1001,7 @@ function BotRoutineBody({
                 <Fact>{routineAgentSummary}</Fact>
                 <SetButton
                   onClick={() =>
-                    void save({
+                    save({
                       agentId: bot.agentId,
                       options: [],
                       inheritBotAgent: true,
@@ -1033,13 +1024,13 @@ function BotRoutineBody({
           >
             <SettingSelect
               label={t('manage.routineWorkspace')}
-              value={routine.projectPath ?? ''}
+              value={botRoutineWorkspaceValue(routine.projectPath)}
               className="kbm-select"
               options={[
                 { value: '', label: t('manage.routineWorkspaceOwn', { name: bot.name }) },
                 ...workspaces.map((item) => ({ value: item.path, label: item.name })),
               ]}
-              onChange={(next) => void save({ projectPath: next === '' ? null : next })}
+              onChange={(next) => save({ projectPath: next === '' ? null : next })}
             />
           </PlainRow>
           <RoutineScopeRow
@@ -1052,7 +1043,7 @@ function BotRoutineBody({
             <SettingSwitch
               label={t('manage.routineWeb')}
               checked={routine.scope.web}
-              onChange={(web) => void save({ scope: { ...routine.scope, web } })}
+              onChange={(web) => save({ scope: { ...routine.scope, web } })}
             />
           </PlainRow>
           <PlainRow
@@ -1062,7 +1053,7 @@ function BotRoutineBody({
             <SettingSwitch
               label={t('manage.routineAllowSubsessions')}
               checked={routine.allowSubsessions === true}
-              onChange={(allowSubsessions) => void save({ allowSubsessions })}
+              onChange={(allowSubsessions) => save({ allowSubsessions })}
             />
           </PlainRow>
           <PlainRow
@@ -1084,7 +1075,7 @@ function BotRoutineBody({
                 value: String(minutes) as `${TimeLimitMinutes}`,
                 label: minutesLabel(minutes),
               }))}
-              onChange={(next) => void save({ timeLimitMinutes: Number(next) as TimeLimitMinutes })}
+              onChange={(next) => save({ timeLimitMinutes: Number(next) as TimeLimitMinutes })}
             />
           </PlainRow>
           <PlainRow name={t('manage.routineKeptRuns')} line={t('manage.routineKeptRunsHint')}>
@@ -1171,13 +1162,13 @@ function BotRoutineBody({
         }}
       >
         {trimming !== null && (
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {tr('routine.keptConfirmTitle', { count: trimming })}
+                {tr('routine.keptConfirmTitle', { count: routine.sessions - trimming })}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {tr('routine.keptConfirm', { count: routine.sessions - trimming })}
+                {tr('routine.keptConfirm', { count: trimming })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -1185,7 +1176,7 @@ function BotRoutineBody({
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => {
-                  void save({ keptRunSessions: trimming })
+                  save({ keptRunSessions: trimming })
                   setTrimming(null)
                 }}
               >
@@ -1235,9 +1226,12 @@ function BotRoutineRunRow({
           tile={mark}
           name={summary}
           onOpen={() => {
-            useSessionsStore.getState().upsert(session)
+            const projectPath = botRoutineRunSessionPath(home, session.projectPath)
+            useSessionsStore
+              .getState()
+              .upsert(projectPath === session.projectPath ? session : { ...session, projectPath })
             closeBotManage()
-            openSession(session.id, onHost(home, session.projectPath))
+            openSession(session.id, projectPath)
           }}
         >
           <ItemLine>{line}</ItemLine>

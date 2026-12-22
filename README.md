@@ -1,123 +1,123 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/hero-dark.webp">
-    <img src="./assets/readme/hero-light.webp" alt="Yuyu Code. One workbench for agents on every machine. The same session on an iPad, an iPhone, a Mac, and an iPhone Duo, with its approval request on an Apple Watch." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/hero-zh-dark.webp">
+    <img src="./assets/readme/hero-zh-light.webp" alt="鱼鱼 Code：一个工作台，管好每台电脑上的 Agent。iPad、iPhone、Mac 和 iPhone Duo 显示同一个会话，Apple Watch 上是这个会话的审批通知。" width="100%">
   </picture>
-  <h1>Yuyu Code</h1>
-  <p>A desktop workbench for coding agents. Run sessions side by side, review changes line by line, and approve requests from your phone.</p>
-  <p><a href="https://code.anzhiyu.com/en/download/">Download</a> · <a href="https://code.anzhiyu.com/en/">Website</a> · <a href="https://code.anzhiyu.com/en/#community">QQ group</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.zh-CN.md">简体中文</a></p>
+  <h1>鱼鱼 Code</h1>
+  <p>鱼鱼 Code 是一款编程 Agent 桌面工作台。你可以在一个窗口里并排运行多个会话，逐行审阅改动，出门后用手机审批。</p>
+  <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.en.md">English</a></p>
 </div>
 
-_One session on every screen. The iPhone and iPad app has no release yet. You can [build it from source](./apps/ios/README.md). HarmonyOS is a community preview. Apple Watch shows notifications from your iPhone and has no app of its own._
+_同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版还没有发布，可以先[从源码编译](./apps/ios/README.md)。鸿蒙版为社区预览。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
 
-<a href="https://code.anzhiyu.com/en/">
+<a href="https://code.anzhiyu.com/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/cover-dark.webp">
-  <img src="./assets/readme/cover-light.webp" alt="Watch the 45-second Yuyu Code tour. Run agents side by side on your desktop and approve changes from your phone." width="100%">
+  <img src="./assets/readme/cover-light.webp" alt="观看鱼鱼 Code 45 秒演示，了解如何在桌面并排运行多个 Agent、用手机审批改动。" width="100%">
 </picture>
 </a>
 
-_The walkthrough and screenshots use a sample project and simulated sessions._
+_画面使用模拟项目和会话数据。_
 
-## Install
+## 安装
 
-On a Mac with [Homebrew](https://brew.sh/), run this command. The app updates itself afterwards.
+Mac 上装了 [Homebrew](https://brew.sh/zh-cn/) 的话，运行这条命令就能安装，以后应用会自己更新。
 
 ```sh
 brew install --cask yuyu-works/tap/yuyu-code
 ```
 
-Installers for macOS, Windows, Linux and Android are on the [download page](https://code.anzhiyu.com/en/download/).
+macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.anzhiyu.com/download/)。
 
-The [HarmonyOS community preview](./apps/harmonyos/README.md) requires HarmonyOS NEXT 6.1.0 (API 23) or later. Use developer mode and sign the HAP for your own device. It is distributed outside AppGallery. Remote Desktop is included as a preview while physical-device verification continues; Huawei Push Kit and App Linking are unavailable.
+[鸿蒙版（社区预览）](./apps/harmonyos/README.md) 需要 HarmonyOS NEXT 6.1.0（API 23）及以上，不在华为应用市场提供。请自行签名后用开发者模式安装。远程桌面已随预览版接入，真机仍在验证；不支持华为推送和 App Linking。
 
-## Inside the workbench
+## 工作台里能做什么
 
-### Run multiple sessions in one window
+### 在一个窗口里并排运行多个 Agent
 
-Run different agents side by side in up to nine panes, depending on the size of your window. The sidebar shows which sessions need your attention. Give each session its own Git worktree when you want to work on separate branches.
+把不同 Agent 的会话并排打开，侧栏会标出哪些在等你确认。窗口空间足够时，最多能同时显示 9 个会话。要在不同分支上工作，可以给每个会话单独创建 Git 工作树。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workbench-dark.webp">
-  <img src="./assets/readme/workbench-light.webp" alt="Split view with three sessions. An orange dot in the sidebar marks the session waiting for approval." width="100%">
+  <img src="./assets/readme/workbench-light.webp" alt="分屏工作台并排显示三个会话，侧栏用橙点标出等待审批的会话。" width="100%">
 </picture>
 
-### Review edits before you approve them
+### 先看差异，再决定是否批准
 
-When an edit request includes a diff, expand it to see the file and each line being added or removed. Review the change, then allow or deny the edit. Options vary by agent and permission settings.
+展开带有代码差异的编辑请求，逐行查看哪些内容会新增、哪些会删除，再决定允许或拒绝。可选操作取决于 Agent 和权限设置。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/approval-dark.webp">
-  <img src="./assets/readme/approval-light.webp" alt="Edit approval panel with a line-by-line diff and the options Deny and Allow once." width="100%">
+  <img src="./assets/readme/approval-light.webp" alt="改动审批面板逐行显示代码差异，下方可选「拒绝」或「允许一次」。" width="100%">
 </picture>
 
-### Continue from a phone or browser
+### 在手机或浏览器上继续会话
 
-Pair a phone or browser with your computer to follow progress, reply, and handle approval requests in the same session. Keep the computer online. Your code still runs there.
+把手机或浏览器与电脑配对，就能在同一个会话里查看进度、回复消息、批准或拒绝请求。远程访问时，电脑需要保持在线，代码仍在那台电脑上运行。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/remote-dark.webp">
-  <img src="./assets/readme/remote-light.webp" alt="Remote access to the same session. A phone shows a pending edit and a browser shows the session after approval." width="100%">
+  <img src="./assets/readme/remote-light.webp" alt="远程访问同一个会话，左侧手机显示待审批的改动，右侧浏览器显示审批后的进度。" width="100%">
 </picture>
 
-## Workflows, extensions, and bots
+## 工作流、扩展与 Bot
 
-### Run workflows across computers
+### 把工作流分给多台电脑
 
-Assign each automated step to an agent and a computer. Run a review on one machine and tests on another paired machine. Each computer uses its own project directory, so make sure the version you want to test is on the second machine. Turn on review for a step to pause the workflow until you approve the result or send it back.
+为每个自动步骤指定 Agent 和电脑，让一台电脑复查改动，另一台已配对的电脑跑测试。每台电脑使用独立的项目目录，请先确认跑测试的电脑上已有待测版本。启用人工审阅后，工作流会在指定步骤停下来，等你批准或退回。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workflow-dark.webp">
-  <img src="./assets/readme/workflow-light.webp" alt="Workflow across two computers. The flowchart highlights the step awaiting review, with Send back and Approve in the side panel." width="100%">
+  <img src="./assets/readme/workflow-light.webp" alt="跨电脑工作流在审阅点暂停，流程图标出当前步骤，右侧可以退回或批准。" width="100%">
 </picture>
 
-### Install extensions from the Marketplace
+### 从市场安装和管理扩展
 
-Install skills, plugins, MCP servers, and workflows from the official catalog. Open **Installed** to manage them. This version does not accept uploads or new listings.
+你可以从官方目录安装技能、插件、MCP 服务器和工作流，再到「已安装」里管理它们。当前版本不开放上传或发布。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/market-dark.webp">
-  <img src="./assets/readme/market-light.webp" alt="Skill management in the Marketplace. The Installed tab shows one skill enabled and one disabled." width="100%">
+  <img src="./assets/readme/market-light.webp" alt="在市场管理已安装的技能，两个本地技能的开关一开一关。" width="100%">
 </picture>
 
-### Set a role and project permissions for each bot
+### 为常驻 Bot 设置职责和项目权限
 
-Create a persistent bot, choose its agent, and describe its responsibilities in `ROLE.md`. Select the projects it can access and the permissions it needs for each one.
+为常驻 Bot 选择 Agent，在 `ROLE.md` 里写明职责。你可以指定它能访问哪些项目，并分别设置权限。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/bot-dark.webp">
-  <img src="./assets/readme/bot-light.webp" alt="Bot configuration with a role description and read-only access to a single project." width="100%">
+  <img src="./assets/readme/bot-light.webp" alt="常驻 Bot 的设置页显示角色说明，以及对一个项目的只读授权。" width="100%">
 </picture>
 
-## Supported agents
+## 支持的 Agent
 
-Yuyu Code works with over 40 coding agents, including **Claude Code, Codex, OpenCode, Gemini CLI, Pi, and Cline**. Pick one when you start a session and follow its installation or sign-in requirements.
+鱼鱼 Code 可以接入 40 多种编程 Agent，包括 **Claude Code、Codex、OpenCode、Gemini CLI、Pi 和 Cline**。在新会话里选择要用的 Agent，按它的要求完成安装或登录。
 
-To use Doubao, choose **TRAE CLI** — ByteDance’s official coding CLI, which on TRAE CN works with Doubao accounts and Doubao (Seed) models — or select **Volcengine Ark** or **Ark Coding Plan** under **Settings › Model providers** in any compatible agent.
+想用豆包，可以直接选择 **Doubao CLI**（字节跳动官方豆包命令行 `@bytedance/doubao-cli`）或 **TRAE CLI**（字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型），也可以在「设置 › 模型 API」里添加 **火山方舟** 或 **方舟 Coding Plan**，供任意兼容的智能体使用。
 
-To hand off a session, let the current turn finish. Choose another agent for your next message and carry over the conversation context.
+你还可以把当前会话交给另一个 Agent。等这一轮结束，发送下一条消息时切换 Agent，就能沿用之前的对话上下文。
 
-## Run from source
+## 从源码运行
 
-Install **Node.js 22.13 or later** and **pnpm 10**. Clone this repository, then run these commands from its root.
+准备好 **Node.js 22.13 或更高版本**和 **pnpm 10**。克隆仓库后，在仓库根目录运行以下命令。
 
 ```sh
 pnpm install
 pnpm dev
 ```
 
-The setup wizard hides `Fake agent`. Finish setup or choose **Skip for now** if offered. To try an offline session in the development build, open a project, start a new session, select `Fake agent`, and send `/basic-turn`.
+首次启动向导里不会显示 `Fake agent`。请先完成初始化。如果看到「先跳过」，也可以选它。然后在开发版里打开项目，新建会话，选择 `Fake agent` 并发送 `/basic-turn`，就能体验一次离线会话。
 
-To build and preview the desktop client, use the commands for your platform. The renderer type check can exceed the default Node.js heap limit, so these commands raise it to 8 GiB.
+要在本机构建并预览桌面客户端，请按系统运行以下命令。渲染器类型检查可能超出 Node.js 默认的堆内存上限，因此构建时将上限设为 8 GiB。
 
-**macOS and Linux**
+**macOS 和 Linux**
 
 ```sh
 NODE_OPTIONS=--max-old-space-size=8192 pnpm build
 pnpm preview
 ```
 
-**Windows (PowerShell)**
+**Windows（PowerShell）**
 
 ```powershell
 $env:NODE_OPTIONS="--max-old-space-size=8192"
@@ -125,18 +125,18 @@ pnpm build
 pnpm preview
 ```
 
-## Community and feedback
+## 社区与反馈
 
-- **Questions and tips** — Join the QQ group from the [community section](https://code.anzhiyu.com/en/#community).
-- **Something went wrong?** Use **Report a Problem…** in the app or **Report an issue** in the [website footer](https://code.anzhiyu.com/en/). Remove sensitive details from the report and attachments before sending.
-- **Bugs and feature requests** — Use the [GitHub issue forms](https://github.com/yuyu-works/yuyu-code/issues/new/choose). Pull requests are not accepted from outside at present; issues are welcome, and collaborators' pull requests target `dev`. See [Contributing](./CONTRIBUTING.md).
-- **Security issues** — Email the address in [SECURITY.md](./SECURITY.md) privately with the version, what happened, and steps to reproduce it. Keep details out of public issues, pull requests, and discussions.
+- **提问和交流**　从[官网社区](https://code.anzhiyu.com/#community)加入 QQ 群。
+- **报告问题**　使用客户端里的「报告问题…」，或点[官网](https://code.anzhiyu.com/)页脚的「反馈问题」。提交前请检查描述和附件，移除敏感内容。
+- **提交错误或功能建议**　使用 [GitHub 议题表单](https://github.com/yuyu-works/yuyu-code/issues/new/choose)。目前不接受外部 PR，欢迎提交议题；协作者的 PR 目标分支是 `dev`，详见[贡献指南](./CONTRIBUTING.md)。
+- **安全问题**　请向[安全政策](./SECURITY.md)中列出的邮箱私下报告，附上版本、现象和复现步骤。请勿公开发到议题、PR 或讨论区。
 
-## Contributors
+## 贡献者
 
 <!-- contributors:start -->
 
-Thank you to everyone helping shape Yuyu Code, whether through merged changes, accepted bug reports, ideas, or feedback.
+感谢每一位帮助打磨鱼鱼 Code 的人——无论是合并的提交、被采纳的问题反馈，还是想法和建议，都在共同塑造这款产品。
 
 <p>
   <a href="https://github.com/anzhiyu-c" title="@anzhiyu-c"><img src="https://avatars.githubusercontent.com/u/73864136?v=4&amp;s=96" width="48" height="48" alt="@anzhiyu-c"></a>
@@ -144,8 +144,8 @@ Thank you to everyone helping shape Yuyu Code, whether through merged changes, a
 
 <!-- contributors:end -->
 
-### Brand assets
+### 品牌素材
 
-The Yuyu Code name, logos, app icons, mascot, and original brand illustrations, including assets derived from the brand source files, are outside the scope of AGPL-3.0. You may not use them to establish another product’s brand identity. Third-party assets and upstream brands belong to their respective rights holders.
+鱼鱼 Code 的名称、标识、应用图标、吉祥物和原创品牌插画（包括由品牌源文件生成的衍生素材）不在 AGPL-3.0 许可范围内，不得用于建立其他产品的品牌身份。第三方素材和上游项目的品牌归各自权利人所有。
 
-If you distribute an independent fork, replace the Yuyu Code branding with your own. These branding restrictions do not affect your rights to copy, modify, and redistribute the code under AGPL-3.0.
+独立发行 fork 时，请将鱼鱼 Code 的品牌资源替换为自己的品牌资源。这些品牌限制不影响你按 AGPL-3.0 复制、修改和再分发代码的权利。

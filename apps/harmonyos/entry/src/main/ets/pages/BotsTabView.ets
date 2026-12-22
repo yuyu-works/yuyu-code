@@ -3,9 +3,12 @@
 // - Populated state with N Bots header, BotNeedsApprovalCard, Active now / Quiet sections, compact flat rows
 //   with swipe-to-pause and long-press actions, and bottom Channel plugins card.
 
-import { botSortTimestamp, orderBotsWithPersonalFirst, standardBotLimits } from '@yuyu/kit';
+import {
+  botSortTimestamp, orderBotsWithPersonalFirst, pickPersonalHandle, standardBotLimits,
+} from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, QueuedBotShare } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
   loadStoredStringListPref,
@@ -32,6 +35,7 @@ import type { BotStarterTemplate } from '../components/BotBadges';
 import { BotChannelsGroupCard } from '../components/BotChannelCardView';
 import { BotChannelConfigSheet } from '../components/BotChannelConfigSheet';
 import { BotCompactRow } from '../components/BotCompactRow';
+import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 
@@ -159,7 +163,9 @@ export struct BotsTabView {
         ? copy.personalBotUpdatedToast.replace('{name}', bot.name)
         : copy.personalBotClearedToast);
     } catch (error) {
-      this.store.showToast(error instanceof Error ? error.message : String(error), '', undefined, 'alert');
+      this.store.showToast(botActionErrorWords(
+        error instanceof Error ? error : new Error(''), bot.name, copy.jobActionFailed, this.strings.language,
+        this.store.hostById(bot.hostId)?.name), '', undefined, 'alert');
     }
   }
 
@@ -170,7 +176,9 @@ export struct BotsTabView {
     const copy = personalAgentCopy(this.strings.language);
     const prefill: NewBotPrefill = {
       name: copy.assistantDefaultName,
-      handle: 'me',
+      handle: pickPersonalHandle(this.store.bots
+        .filter((b: BotView): boolean => b.hostId === host.id)
+        .map((b: BotView): string => b.handle)),
       description: copy.personalEmptyHeadline,
       avatar: { kind: 'preset', preset: 'fox', palette: 'indigo' },
       agentId: '',
@@ -732,72 +740,6 @@ export struct BotsTabView {
   }
 
   @Builder
-  private OfflineShareQueueBanner() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: 'clock', iconSize: 15, tint: this.palette.warning });
-        Text(this.scopedOfflineShares().length === 1
-          ? personalAgentCopy(this.strings.language).shareOfflineQueueBannerOne
-          : personalAgentCopy(this.strings.language).shareOfflineQueueBannerMany.replace(
-            '{n}',
-            String(this.scopedOfflineShares().length),
-          ))
-          .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.warning)
-          .layoutWeight(1);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
-
-      ForEach(this.scopedOfflineShares(), (item: QueuedBotShare) => {
-        Row({ space: 8 }) {
-          Column({ space: 1 }) {
-            Text(`${item.botName} · ${item.previewTitle}`)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
-            if (item.error !== undefined && item.error.length > 0) {
-              Text(item.error)
-                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                .fontColor(this.palette.danger)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start);
-
-          if (item.status === 'failed' && this.store.isHostConnected(item.hostId)) {
-            Text(personalAgentCopy(this.strings.language).shareOfflineQueueRetry)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .borderRadius(8)
-              .backgroundColor(this.palette.controlTint)
-              .onClick((): void => { void this.store.retryOfflineBotShare(item.id); });
-          }
-
-          Text(personalAgentCopy(this.strings.language).shareOfflineQueueCancel)
-            .fontSize(scaledFont(12, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-            .onClick((): void => this.store.cancelOfflineBotShare(item.id));
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
-      }, (s: QueuedBotShare): string => `${s.id}:${s.status}:${s.error ?? ''}`);
-    }
-    .width('100%')
-    .padding(12)
-    .backgroundColor(this.palette.warningTint)
-    .borderRadius(14)
-    .border({ width: 0.5, color: this.palette.warning });
-  }
-
-  @Builder
   private ChannelConfigSheetBuilder() {
     if (this.selectedChannel !== undefined) {
       BotChannelConfigSheet({
@@ -828,7 +770,12 @@ export struct BotsTabView {
           if (this.scopedOfflineShares().length > 0) {
             ListItem() {
               Column() {
-                this.OfflineShareQueueBanner();
+                BotShareQueueCard({
+                  store: this.store,
+                  shares: this.scopedOfflineShares(),
+                  palette: this.palette,
+                  lang: this.strings.language,
+                });
               }
               .padding({ left: 16, right: 16, bottom: 8 });
             }

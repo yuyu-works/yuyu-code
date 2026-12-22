@@ -374,10 +374,7 @@ export struct SshServersPage {
 
   private async exportAudit(): Promise<void> {
     try {
-      const jsonl = await exportSshAuditJsonl(this.rpc(), {
-        search: this.auditSearch.trim().length > 0 ? this.auditSearch.trim() : undefined,
-        action: this.auditActionFilter !== 'all' ? this.auditActionFilter : undefined,
-      });
+      const jsonl = await exportSshAuditJsonl(this.rpc());
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, jsonl);
       await pasteboard.getSystemPasteboard().setData(data);
       this.store.showToast(providersThemesStrings(this.lang).sshAuditExported, '', undefined, 'copy');

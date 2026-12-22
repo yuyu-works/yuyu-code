@@ -10,12 +10,14 @@
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
+  closedShareSheet,
   initialAccountState,
   parseArtifactLink,
   planExternalSession,
   resolveAdaptiveLayout,
   resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
+  ShareIntake,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -27,8 +29,6 @@ import type {
   ExternalNavTab,
   ExternalSessionContext,
   HostSummary,
-  IncomingShareItem,
-  IncomingSharePayload,
   MarketplaceCategory,
   MarketplaceSpace,
   PairingQueueNotificationSummary,
@@ -38,6 +38,9 @@ import type {
   Routine,
   RoutineExample,
   SessionSummary,
+  ShareArrival,
+  ShareEnding,
+  ShareSheetView,
   SwarmPendingApproval,
   TeamUnsupportedTarget,
   ThemeMode,
@@ -67,7 +70,6 @@ import type {
   DemoLaunchConfig,
   FoldPostureName,
   PendingDeepLinkEnvelope,
-  PendingSystemShareEnvelope,
 } from '../entryability/EntryAbility';
 import {
   DEMO_BOT_PRIMARY_ID,
@@ -282,6 +284,7 @@ interface NavRoute {
   botId?: string;
   chatId?: string;
   draftQuote?: string;
+  revealRequestId?: string;
   panelTab?: BotPanelTab;
   settingsTab?: BotSettingsTab;
   channelKey?: string;
@@ -372,10 +375,11 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
-  @State shareSheetOpen: boolean = false;
-  @State shareSheetLoading: boolean = false;
-  @State shareSheetPayload: IncomingSharePayload | null = null;
-  @State shareSheetError: string = '';
+  @State shareView: ShareSheetView = closedShareSheet();
+  private shareIntake: ShareIntake = new ShareIntake(
+    (uris: string[]): void => cleanupStagedShareFiles(uris),
+    (view: ShareSheetView): void => { this.shareView = view; },
+  );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
@@ -720,19 +724,8 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
-    if (this.shareSheetOpen) {
-      if (this.shareSheetPayload !== null) {
-        const uris: string[] = [];
-        for (let i = 0; i < this.shareSheetPayload.fileItems.length; i++) {
-          const u = this.shareSheetPayload.fileItems[i].uri ?? '';
-          if (u.length > 0) uris.push(u);
-        }
-        cleanupStagedShareFiles(uris);
-      }
-      this.shareSheetOpen = false;
-      this.shareSheetLoading = false;
-      this.shareSheetPayload = null;
-      this.shareSheetError = '';
+    if (this.shareView.open) {
+      this.shareIntake.close('cancelled');
       return true;
     }
     if (this.teamUnsupportedTarget !== null) {
@@ -1091,6 +1084,28 @@ struct Index {
       chatId,
       draftQuote,
     });
+  }
+
+  /** Opens a Bot's chat at the result of a finished request, in place of that chat if it is open. */
+  private openBotResult(hostId: string, botId: string, chatId: string, requestId: string): void {
+    const top = this.topRoute();
+    const shown = top?.kind === 'bot_chat' && top.hostId === hostId && top.botId === botId && top.chatId === chatId;
+    const route: NavRoute = {
+      id: this.nextRouteId(),
+      kind: 'bot_chat',
+      hostId,
+      botId,
+      chatId,
+      revealRequestId: requestId,
+    };
+    this.activeBotHostId = hostId;
+    this.activeBotId = botId;
+    this.navStack = (shown ? this.navStack.slice(0, this.navStack.length - 1) : this.navStack).concat([route]);
+  }
+
+  private askBotToRevise(hostId: string, botId: string, prompt: string): void {
+    this.store.addRevisionToBotDraft(hostId, botId, prompt);
+    this.openBotChat(hostId, botId, this.store.botDefaultChatId(hostId, botId));
   }
 
   private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab): void {
@@ -1459,8 +1474,9 @@ struct Index {
     this.syncActiveMainTab();
     this.syncHostNetwork();
     this.syncHostAccount();
-    this.store.restoreHosts();
+    // Before the computers connect, or the first to come online would find nothing to send.
     this.store.loadOfflineBotShares();
+    this.store.restoreHosts();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
@@ -1735,28 +1751,20 @@ struct Index {
     if (this.security.locked || this.pendingSystemShare.length === 0) return;
     const raw = this.pendingSystemShare;
     this.pendingSystemShare = '';
-    let envelope: PendingSystemShareEnvelope | null = null;
+    let arrival: ShareArrival | null = null;
     try {
-      envelope = JSON.parse(raw) as PendingSystemShareEnvelope;
+      arrival = JSON.parse(raw) as ShareArrival;
     } catch {
       return;
     }
-    if (envelope === null) return;
-    if (this.shareSheetOpen && this.shareSheetPayload !== null) {
-      const prevUris = this.shareSheetPayload.fileItems
-        .map((item: IncomingShareItem): string => item.uri ?? '')
-        .filter((u: string): boolean => u.length > 0);
-      if (prevUris.length > 0) cleanupStagedShareFiles(prevUris);
-    }
-    this.shareSheetLoading = envelope.loading === true;
-    this.shareSheetPayload = envelope.payload ?? null;
-    this.shareSheetError = envelope.error ?? '';
-    this.shareSheetOpen = true;
+    if (arrival !== null) this.shareIntake.arrived(arrival);
   }
 
   private async openArtifactDeepLink(link: ExternalDeepLink): Promise<void> {
     if (link.hostId === undefined || link.artifactId === undefined) return;
-    const hostNameFor = (hId: string): string => this.store.hostById(hId)?.name ?? hId;
+    const homeId = link.hostId;
+    const hostNameFor = (hId: string): string => this.store.hostById(hId)?.name ??
+      (this.store.botTargetsByHost[homeId] ?? []).find((target): boolean => target.hostId === hId)?.name ?? '';
     let resolved = resolveArtifactDeepLinkTarget(
       link,
       this.store.artifacts,
@@ -1811,7 +1819,10 @@ struct Index {
       return;
     }
     if (link.kind === 'bot' && link.hostId !== undefined && link.botId !== undefined) {
-      if (link.chatId !== undefined && link.chatId.length > 0) {
+      if (link.requestId !== undefined && link.requestId.length > 0) {
+        const chatId = link.chatId ?? this.store.botDefaultChatId(link.hostId, link.botId);
+        this.openBotResult(link.hostId, link.botId, chatId, link.requestId);
+      } else if (link.chatId !== undefined && link.chatId.length > 0) {
         this.openBotChat(link.hostId, link.botId, link.chatId);
       } else {
         this.openBot(link.hostId, link.botId);
@@ -2068,7 +2079,7 @@ struct Index {
         },
         onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
           this.popRoute();
-          this.openBotChat(hId, bId, 'main', prompt);
+          this.askBotToRevise(hId, bId, prompt);
         },
         onOpenArtifactLink: (rawUrl: string): void => {
           void this.openArtifactLink(rawUrl, route.artifact?.hostId ?? route.hostId);
@@ -2245,15 +2256,6 @@ struct Index {
         onNavigate: (dest: HostManageDestination, span?: RecordedSpan): void =>
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
-      });
-    } else if (route.kind === 'host_desktop') {
-      RemoteDesktopPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
@@ -2702,6 +2704,7 @@ struct Index {
         botId: route.botId,
         chatId: route.chatId ?? 'main',
         draftQuote: route.draftQuote ?? '',
+        revealRequestId: route.revealRequestId ?? '',
         palette: this.palette(),
         strings: this.strings(),
         showBackButton: true,
@@ -2852,9 +2855,8 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-          this.openBotChat(hId, bId, 'main', prompt);
-        },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
+          this.askBotToRevise(hId, bId, prompt),
       });
     }
   }
@@ -2908,6 +2910,7 @@ struct Index {
             sidebarContent: (): void => { this.SplitSidebarSlot(); },
             detailContent: (): void => { this.SplitDetailSlot(); },
             workbenchContent: (): void => { this.SplitWorkbenchSlot(); },
+            fullScreenContent: (): void => { this.FullScreenSlot(); },
             onToggleSidebar: (): void => {
               if (this.layoutMetrics().canDockSidebar) {
                 this.sidebarOpenWide = !this.sidebarOpenWide;
@@ -3071,27 +3074,24 @@ struct Index {
           .height('100%');
         }
 
-        // System Share intake bottom sheet (#408 Personal Agent)
-        if (this.shareSheetOpen && !this.security.locked) {
+        // System Share intake bottom sheet (#408 Personal Agent). It stays under the app lock, so that
+        // locking the app ends no upload and loses no note.
+        if (this.shareView.open) {
           SystemShareSheet({
             store: this.store,
-            loading: this.shareSheetLoading,
-            payload: this.shareSheetPayload,
-            loadError: this.shareSheetError,
+            loading: this.shareView.loading,
+            payload: this.shareView.payload,
+            loadError: this.shareView.error,
             palette: this.palette(),
             lang: this.strings().language,
             isDark: this.isDark(),
-            onClose: (): void => {
-              this.shareSheetOpen = false;
-              this.shareSheetLoading = false;
-              this.shareSheetPayload = null;
-              this.shareSheetError = '';
-            },
+            onClose: (ending: ShareEnding): void => { this.shareIntake.close(ending); },
+            onBusyChange: (busy: boolean): void => this.shareIntake.setBusy(busy),
             onPairComputer: (): void => {
               this.store.openPairingSheet();
             },
             onOpenBot: (hId: string, bId: string): void => {
-              this.openBotChat(hId, bId, 'main');
+              this.openBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
             },
             onOpenSession: (fullSessionId: string): void => {
               this.openSessionWithExternalPlan(fullSessionId);
@@ -3196,6 +3196,22 @@ struct Index {
     } else {
       this.MainTabs();
     }
+  }
+
+  // Turning a phone swaps the compact and split slots. A page in one of them is rebuilt, which ends its desktop session.
+  @Builder
+  private FullScreenSlot() {
+    ForEach(this.navStack.slice(this.navStack.length - 1)
+      .filter((route: NavRoute): boolean => route.kind === 'host_desktop'), (route: NavRoute) => {
+      RemoteDesktopPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
+    }, (route: NavRoute): string => `${route.id}:${route.kind}`);
   }
 
   @Builder
@@ -3694,9 +3710,8 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-          this.openBotChat(hId, bId, 'main', prompt);
-        },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
+          this.askBotToRevise(hId, bId, prompt),
       });
     } else if (this.showsNarrowSplitHomeRoot()) {
       this.NarrowSplitHomeDetail();

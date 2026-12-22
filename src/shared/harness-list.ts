@@ -6,6 +6,7 @@ export interface HarnessListEntry {
 }
 
 const HARNESS_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  doubao: ['豆包', 'doubao-cli', 'bytedance', '字节跳动', '字节'],
   trae: ['doubao', '豆包', 'bytedance', '字节跳动', '字节'],
 }
 

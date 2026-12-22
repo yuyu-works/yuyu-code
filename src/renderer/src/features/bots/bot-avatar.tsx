@@ -2,13 +2,12 @@
 // (a geometric monster or a plush blob), a monogram in one of eight palettes, or an uploaded
 // square image in a squircle (26% corner radius).
 
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { parseStoredAvatarRig, type AvatarRig } from '@shared/avatar-rig'
 import {
-  botAvatarOutfit,
   botAvatarPreset,
   botAvatarSet,
   type BotAvatar as BotAvatarSpec,
-  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
   type BotAvatarSet,
@@ -16,12 +15,17 @@ import {
 } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useFigureCues, type Scene } from './yuyu/cues'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
+import { BotRig } from './bot-rig'
+import { watchOnScreen } from './yuyu/seen'
+import { useStage, type Stage } from './yuyu/stage'
+import { useFigureTouch } from './yuyu/touch'
 
 export type BotAvatarSize =
-  12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
+  12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -45,14 +49,12 @@ export function BotPresetGlyph({
   preset,
   palette,
   set = 'geo',
-  outfit = 'none',
   size,
   className,
 }: {
   preset: BotAvatarPreset
   palette: BotAvatarPalette
   set?: BotAvatarSet
-  outfit?: BotAvatarOutfit
   /** The glyph's size in px, which decides how much of the figure is drawn. */
   size: number
   className?: string
@@ -63,15 +65,7 @@ export function BotPresetGlyph({
       className={cn('relative block overflow-hidden rounded-[26%]', className)}
       style={figureStyle(palette)}
     >
-      <BotFigure
-        preset={preset}
-        set={set}
-        outfit={outfit}
-        state="idle"
-        size={size}
-        marks={false}
-        quiet
-      />
+      <BotFigure preset={preset} set={set} state="idle" size={size} marks={false} quiet />
     </span>
   )
 }
@@ -91,9 +85,11 @@ function useFigureState(
   botId: string | undefined,
   status: BotStatus | undefined,
   unread: boolean,
+  scene: Scene | null,
 ): FigureState {
   const [seen, setSeen] = useState({ botId, status })
   const [done, setDone] = useState(false)
+  const [spoiled, setSpoiled] = useState(false)
   if (seen.botId !== botId || seen.status !== status) {
     setSeen({ botId, status })
     setDone(seen.botId === botId && seen.status === 'running' && status === 'idle')
@@ -103,6 +99,21 @@ function useFigureState(
     const timer = window.setTimeout(() => setDone(false), DONE_MS)
     return () => window.clearTimeout(timer)
   }, [done])
+  // A turn that failed or was cut short is no reason for it. Word of that comes a moment before the
+  // status or after it.
+  if (done && spoiled) setDone(false)
+  useEffect(
+    () =>
+      scene?.listen((cue) => {
+        if (cue === 'failed' || cue === 'stopped') setSpoiled(true)
+      }),
+    [scene],
+  )
+  useEffect(() => {
+    if (!spoiled) return
+    const timer = window.setTimeout(() => setSpoiled(false), DONE_MS)
+    return () => window.clearTimeout(timer)
+  }, [spoiled])
   if (done) return 'done'
   if (unread && (status === 'idle' || status === undefined)) return 'unread'
   return FIGURE_STATE[status ?? 'idle'] ?? 'idle'
@@ -132,10 +143,15 @@ export interface BotAvatarProps {
    */
   surface?: 'app' | 'sidebar'
   /**
-   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to a click, three
-   * quick clicks and a long press, and its eyes follow the pointer.
+   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to pokes, strokes, a
+   * long press and a drag, its eyes follow the pointer, and left alone it dozes off. In a button it
+   * leaves the clicks and the keys to the button; in a card that opens something, only the keys.
    */
-  interactive?: boolean
+  interactive?: boolean | 'in-button' | 'in-card'
+  /** What the avatar follows its Bot's work by, and on the Bot's own page the user as well. */
+  scene?: Scene | null
+  /** The avatars it shares a page with, which it notices and which notice it. */
+  stage?: Stage | null
   className?: string
 }
 
@@ -152,79 +168,162 @@ export function BotAvatar({
   unread,
   surface = 'app',
   interactive = false,
+  scene = null,
+  stage = null,
   className,
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
   const name = typeof rawName === 'string' ? rawName : ''
-  const imageKey =
-    botId && avatar.kind === 'image' && typeof avatar.file === 'string'
-      ? `${botId}:${avatar.file}`
-      : null
-  const cachedUrl = useBotsStore((s) => (imageKey ? s.avatars[imageKey] : undefined))
-  const ensureAvatarLoaded = useBotsStore((s) => s.ensureAvatarLoaded)
-
-  useEffect(() => {
-    if (
-      botId &&
-      avatar.kind === 'image' &&
-      typeof avatar.file === 'string' &&
-      !imageDataUrl &&
-      !cachedUrl
-    ) {
-      void ensureAvatarLoaded(botId, avatar.file)
-    }
-  }, [botId, avatar, imageDataUrl, cachedUrl, ensureAvatarLoaded])
-
   const hasUnread = useBotsStore(
     (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
   )
-  const figureState = useFigureState(botId, status, hasUnread)
+  const figureState = useFigureState(botId, status, hasUnread, scene)
+  const packState = figureState === 'unread' ? 'idle' : figureState
+  const animate = size >= 32
+  const packStateFile =
+    avatar.kind === 'pack' ? (avatar.stateFiles?.[packState] ?? avatar.file) : null
+  const primaryFile = avatar.kind === 'image' || avatar.kind === 'pack' ? avatar.file : null
+  const rigFile = avatar.kind === 'pack' && avatar.rigFile ? avatar.rigFile : null
+  const rigAssetFiles = avatar.kind === 'pack' ? (avatar.rigAssets ?? undefined) : undefined
+  const imageKey =
+    botId && packStateFile
+      ? `${botId}:${packStateFile}`
+      : botId && primaryFile && typeof primaryFile === 'string'
+        ? `${botId}:${primaryFile}`
+        : null
+  const fallbackKey =
+    botId && avatar.kind === 'pack' && primaryFile && packStateFile !== primaryFile
+      ? `${botId}:${primaryFile}`
+      : null
+  const rigKey = botId && rigFile ? `${botId}:${rigFile}` : null
+  const cachedUrl = useBotsStore((s) => (imageKey ? s.avatars[imageKey] : undefined))
+  const fallbackUrl = useBotsStore((s) => (fallbackKey ? s.avatars[fallbackKey] : undefined))
+  const cachedRigRaw = useBotsStore((s) => (rigKey ? s.avatars[rigKey] : undefined))
+  const allAvatars = useBotsStore((s) =>
+    rigAssetFiles && rigAssetFiles.length > 0 ? s.avatars : null,
+  )
+  const ensureAvatarLoaded = useBotsStore((s) => s.ensureAvatarLoaded)
+
+  useEffect(() => {
+    if (!botId || imageDataUrl) return
+    const targetFile = packStateFile ?? primaryFile
+    if (targetFile && !cachedUrl) {
+      void ensureAvatarLoaded(botId, targetFile)
+    }
+    if (fallbackKey && primaryFile && !fallbackUrl) {
+      void ensureAvatarLoaded(botId, primaryFile)
+    }
+    if (rigFile && !cachedRigRaw) {
+      void ensureAvatarLoaded(botId, rigFile)
+    }
+    if (rigAssetFiles) {
+      for (const file of rigAssetFiles) {
+        if (!allAvatars?.[`${botId}:${file}`]) {
+          void ensureAvatarLoaded(botId, file)
+        }
+      }
+    }
+  }, [
+    botId,
+    packStateFile,
+    primaryFile,
+    rigFile,
+    rigAssetFiles,
+    imageDataUrl,
+    cachedUrl,
+    fallbackKey,
+    fallbackUrl,
+    cachedRigRaw,
+    allAvatars,
+    ensureAvatarLoaded,
+  ])
+
+  const parsedRig: AvatarRig | null = useMemo(
+    () => (cachedRigRaw ? parseStoredAvatarRig(cachedRigRaw) : null),
+    [cachedRigRaw],
+  )
+  const rigAssetUrls = useMemo(() => {
+    if (!botId || !rigAssetFiles || rigAssetFiles.length === 0 || !allAvatars) return undefined
+    const map: Record<string, string> = {}
+    for (const file of rigAssetFiles) {
+      const url = allAvatars[`${botId}:${file}`]
+      if (url) map[file] = url
+    }
+    return map
+  }, [botId, rigAssetFiles, allAvatars])
+  const rigReady =
+    parsedRig !== null && (!rigAssetFiles || rigAssetFiles.every((f) => Boolean(rigAssetUrls?.[f])))
+
   const { fontSize } = boxGeometry(size)
-  const resolvedImage = imageDataUrl ?? cachedUrl ?? null
+  const resolvedImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
   // Older hosts still send the ids from before these presets.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
   const paletteStyle =
     avatar.kind === 'image'
       ? PALETTE_STYLE.slate
-      : preset
-        ? figureStyle(avatar.palette)
-        : (PALETTE_STYLE[avatar.palette] ?? PALETTE_STYLE.fox)
+      : avatar.kind === 'pack'
+        ? avatar.mode === 'tinted'
+          ? figureStyle(avatar.palette ?? 'fox')
+          : PALETTE_STYLE.slate
+        : preset
+          ? figureStyle(avatar.palette)
+          : (PALETTE_STYLE[avatar.palette] ?? PALETTE_STYLE.fox)
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
   const set = botAvatarSet(avatar)
-  const outfit = botAvatarOutfit(avatar)
-  const {
-    ref: figureRef,
-    mood,
-    particles,
-    bind,
-  } = useFigureMotion({
+  const { attach, actor, live, mood, particles } = useFigureMotion({
     state: figureState,
     size,
     enabled: preset !== null && size >= 20,
     quiet,
-    interactive,
   })
-  // Keep the sidebar quiet. From 32 px the figure's props say what it is doing, so only 28 and
-  // 30 px avatars need the corner mark.
-  const marks = !quiet && preset !== null && size >= 28 && size <= 30
+  const on = live && !!interactive
+  const dozes = figureState === 'idle' || figureState === 'unread'
+  useFigureCues(actor, { on, scene, state: figureState, dozes, size })
+  const box = useRef<HTMLSpanElement>(null)
+  useStage(actor, { on, stage, avatar: box, state: figureState })
+  const inCard = interactive === 'in-card'
+  const touch = useFigureTouch(actor, {
+    on,
+    within: inCard ? 'card' : interactive === 'in-button' ? 'button' : null,
+    avatar: box,
+    stage,
+    dozes,
+    mood,
+    set,
+    preset: preset ?? 'fox',
+    palette: avatar.kind === 'preset' ? avatar.palette : null,
+    size,
+  })
+  const pressable = touch !== undefined && interactive === true
+  // Keep the sidebar quiet. Elsewhere the corner mark says what the Bot is doing from 28 px, except
+  // on a plush blob from 32 px, whose props say it.
+  const marks = !quiet && preset !== null && size >= 28 && (set === 'geo' || size <= 30)
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
   const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
   // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
-      className={cn('relative inline-flex shrink-0 select-none', className)}
-      data-interactive={bind ? '' : undefined}
-      {...(bind && { role: 'button', tabIndex: 0, 'aria-label': name })}
-      {...bind}
+      ref={box}
+      className={cn(
+        'relative inline-flex shrink-0 select-none',
+        // A page of cards still scrolls by a finger that lands on one.
+        touch && (inCard ? 'touch-pan-y' : 'touch-none'),
+        touch && interactive !== 'in-button' && 'cursor-grab active:cursor-grabbing',
+        className,
+      )}
+      data-interactive={touch ? '' : undefined}
+      data-no-swipe={touch ? '' : undefined}
+      {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
+      {...touch}
       style={
         {
           '--bot-avatar-base': `${size}px`,
           width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
           height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-          ...(bind && { borderRadius: radius }),
+          ...(pressable && { borderRadius: radius }),
         } as CSSProperties
       }
     >
@@ -236,27 +335,48 @@ export function BotAvatar({
         )}
         style={{ ...paletteStyle, borderRadius: radius }}
       >
-        {avatar.kind === 'image' && resolvedImage ? (
-          <img
-            src={resolvedImage}
-            alt={name}
-            draggable={false}
-            className="h-full w-full object-cover"
-            style={
-              avatar.crop
-                ? {
-                    transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
-                  }
-                : undefined
-            }
-          />
+        {avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+          <span role="img" aria-label={name} className="relative block h-full w-full">
+            <BotRig
+              rig={parsedRig}
+              state={packState}
+              animate={animate}
+              assets={rigAssetUrls}
+              className={cn(paused && marks && 'opacity-65')}
+            />
+          </span>
+        ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
+          <span
+            className={cn(
+              'relative block h-full w-full',
+              avatar.kind === 'pack' && 'kba-pack-live',
+            )}
+            data-state={avatar.kind === 'pack' ? figureState : undefined}
+            data-live={avatar.kind === 'pack' && animate ? '' : undefined}
+          >
+            <img
+              src={resolvedImage}
+              alt={name}
+              draggable={false}
+              className={cn(
+                avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
+                paused && marks && 'opacity-65',
+              )}
+              style={
+                avatar.kind === 'image' && avatar.crop
+                  ? {
+                      transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
+                    }
+                  : undefined
+              }
+            />
+          </span>
         ) : preset ? (
           <span role="img" aria-label={name} className="relative block h-full w-full">
             <BotFigure
-              ref={figureRef}
+              ref={attach}
               preset={preset}
               set={set}
-              outfit={outfit}
               state={figureState}
               mood={mood}
               size={size}
@@ -272,6 +392,13 @@ export function BotAvatar({
           </span>
         )}
       </span>
+
+      {mood === 'asleep' && (
+        <span ref={watchOnScreen} aria-hidden className="ym-zz">
+          <i>z</i>
+          <i>z</i>
+        </span>
+      )}
 
       {particles.length > 0 && (
         <span aria-hidden className="ym-burst">

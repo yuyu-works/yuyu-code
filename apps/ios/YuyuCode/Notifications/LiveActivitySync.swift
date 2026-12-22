@@ -563,11 +563,13 @@ enum LiveActivityPicker {
       "questionCount": 1,
       "multiSelect": false,
       "items": .array([
-        .object(["id": .string(allowOnce.id), "label": .string(String(allowOnce.name.prefix(48))), "style": "allow"]),
-        .object(["id": .string(deny.id), "label": .string(String(deny.name.prefix(48))), "style": "deny"]),
+        .object([
+          "id": .string(allowOnce.id), "label": .string(String(allowOnce.shownName.prefix(48))), "style": "allow",
+        ]),
+        .object(["id": .string(deny.id), "label": .string(String(deny.shownName.prefix(48))), "style": "deny"]),
         .object([
           "id": .string(allowAlways.id),
-          "label": .string(String(allowAlways.name.prefix(64))),
+          "label": .string(String(allowAlways.shownName.prefix(64))),
           "style": "recommended",
         ]),
       ]),

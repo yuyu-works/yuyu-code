@@ -1,6 +1,17 @@
-import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import type {
+  HostEvent,
+  HostMethod,
+  HostParams,
+  HostResult,
+  SessionSummary,
+} from '@shared/agent-host'
 import { filterValidAgentStatuses } from '@shared/agents'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import {
+  resolveRemoteDispatchTargetHostId,
+  type ExecuteCrossHostDelegationInput,
+} from '@shared/cross-host-delegation'
+import type { Platform } from '@shared/platform'
 import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type {
@@ -368,8 +379,13 @@ export function forgetBotHost(id: string, hostId: string | null): void {
   if (hosts.size === 0) remoteBotHosts.delete(raw)
 }
 
+/** The other host a Bot's work request is kept on, or null for this computer's and the unknown. */
+export function botRequestHost(id: string): string | null {
+  return botRequestHosts.get(id) ?? null
+}
+
 /** Remembers the host a Bot's work request is kept on: its Bot's. */
-function learnBotRequestHost(id: string, hostId: string | null): void {
+export function learnBotRequestHost(id: string, hostId: string | null): void {
   if (hostId === null) botRequestHosts.delete(id)
   else botRequestHosts.set(id, hostId)
 }
@@ -449,7 +465,7 @@ export function routeOf(method: string, params: unknown): string | null {
   // Everything of a Bot is kept on its home host, even a request naming a session elsewhere.
   if (method.startsWith('bots.')) {
     if (typeof fields.botId === 'string') return botHost(fields.botId)
-    if (typeof fields.requestId === 'string') return botRequestHosts.get(fields.requestId) ?? null
+    if (typeof fields.requestId === 'string') return botRequestHost(fields.requestId)
   }
   if (method.startsWith('memory.')) {
     const scope = fields.scope
@@ -463,6 +479,9 @@ export function routeOf(method: string, params: unknown): string | null {
       if (layer === 'project' && typeof project === 'string') return pathHost(project)
     }
     if (typeof fields.project === 'string') return pathHost(fields.project)
+  }
+  if (method.startsWith('files.') && typeof fields.projectPath === 'string') {
+    return pathHost(fields.projectPath)
   }
   if (typeof fields.sessionId === 'string') return sessionHost(fields.sessionId)
   if (method.startsWith('attachments.') && typeof fields.id === 'string') {
@@ -629,6 +648,18 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
       Array.isArray(value)
     ) {
       copy[key] = value.map((item) => (typeof item === 'string' ? hostPath(item) : item))
+    } else if (
+      key === 'worktree' &&
+      method === 'sessions.create' &&
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
+      const wt = value as Record<string, unknown>
+      copy[key] = {
+        ...(toHost(method, wt, depth + 1) as Record<string, unknown>),
+        ...(typeof wt.path === 'string' ? { path: hostPath(wt.path) } : {}),
+      }
     } else {
       copy[key] = toHost(method, value, depth + 1)
     }
@@ -663,6 +694,7 @@ export function fromHost(
     learnBots(hostId, result)
     return result
   }
+  if (method.startsWith('avatarPacks.')) return result
   if (
     method === 'projects.list' ||
     method === 'projects.add' ||
@@ -692,6 +724,12 @@ export function fromHost(
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.list') {
     qualifySessions(hostId, result)
+    return result
+  }
+  // A remote host's `sessions.dispatchRemote` returns the target host's SessionSummary, which may
+  // live on this computer or a third paired host rather than `hostId`. Leave it raw so the caller
+  // normalizes all path fields and `sessionHosts` against the true target host.
+  if (method === 'sessions.dispatchRemote') {
     return result
   }
   if (method === 'sessions.snapshot' || method === 'sessions.open') {
@@ -804,6 +842,33 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
   return event
 }
 
+function qualifyReassignRefRecord(hostId: string | null, value: unknown): void {
+  const ref = value as { botId?: unknown } | null | undefined
+  if (typeof ref?.botId === 'string' && ref.botId.length > 0) {
+    ref.botId = botKey(hostId, ref.botId)
+  }
+}
+
+function qualifyBotHandoffRecord(hostId: string | null, value: unknown): void {
+  const h = value as {
+    fromBotId?: unknown
+    toBotId?: unknown
+    reassignedTo?: unknown
+    reassignedFrom?: unknown
+    deliverables?: unknown
+  } | null
+  if (!h || typeof h !== 'object') return
+  if (typeof h.fromBotId === 'string' && h.fromBotId.length > 0) {
+    h.fromBotId = botKey(hostId, h.fromBotId)
+  }
+  if (typeof h.toBotId === 'string' && h.toBotId.length > 0) {
+    h.toBotId = botKey(hostId, h.toBotId)
+  }
+  qualifyReassignRefRecord(hostId, h.reassignedTo)
+  qualifyReassignRefRecord(hostId, h.reassignedFrom)
+  if (hostId !== null) hintDeliverableArtifacts(hostId, h.deliverables)
+}
+
 /** Qualifies a BotView's ID and same-host Bot references for `hostId` (in place, idempotent). */
 export function qualifyBotRecord(hostId: string | null, value: unknown): void {
   const item = value as {
@@ -823,18 +888,19 @@ export function qualifyBotRecord(hostId: string | null, value: unknown): void {
     }
   }
   if (Array.isArray(item.handoffs)) {
-    for (const handoff of item.handoffs) {
-      const h = handoff as { fromBotId?: unknown; toBotId?: unknown } | null
-      if (!h) continue
-      if (typeof h.fromBotId === 'string') h.fromBotId = botKey(hostId, h.fromBotId)
-      if (typeof h.toBotId === 'string') h.toBotId = botKey(hostId, h.toBotId)
-    }
+    for (const handoff of item.handoffs) qualifyBotHandoffRecord(hostId, handoff)
   }
 }
 
-/** Qualifies a BotRequest's `botId` and `handoffChain` for `hostId` (in place, idempotent). */
+/** Qualifies a BotRequest's `botId`, `handoffChain`, and reassignment refs for `hostId` (in place, idempotent). */
 export function qualifyBotRequestRecord(hostId: string | null, value: unknown): void {
-  const item = value as { botId?: unknown; handoffChain?: unknown } | null
+  const item = value as {
+    botId?: unknown
+    handoffChain?: unknown
+    reassignedTo?: unknown
+    reassignedFrom?: unknown
+    deliverables?: unknown
+  } | null
   if (typeof item?.botId !== 'string') return
   item.botId = botKey(hostId, item.botId)
   if (Array.isArray(item.handoffChain)) {
@@ -842,6 +908,9 @@ export function qualifyBotRequestRecord(hostId: string | null, value: unknown): 
       typeof entry === 'string' ? botKey(hostId, entry) : entry,
     )
   }
+  qualifyReassignRefRecord(hostId, item.reassignedTo)
+  qualifyReassignRefRecord(hostId, item.reassignedFrom)
+  if (hostId !== null) hintDeliverableArtifacts(hostId, item.deliverables)
 }
 
 /** Qualifies channel `defaultBotId` and per-Bot connection `botId`s for `hostId` (in place). */
@@ -1043,6 +1112,8 @@ function learnBots(hostId: string, value: unknown): void {
     bot?: unknown
     bots?: unknown
     botId?: unknown
+    personalBotId?: unknown
+    handoff?: unknown
     channels?: unknown
     displayPath?: unknown
     request?: unknown
@@ -1080,6 +1151,12 @@ function learnBots(hostId: string, value: unknown): void {
       learnBotWorkspaceHost(record.botId, record.displayPath, hostId)
     }
     record.botId = botKey(hostId, record.botId)
+  }
+  if (typeof record.personalBotId === 'string' && record.personalBotId.length > 0) {
+    record.personalBotId = botKey(hostId, record.personalBotId)
+  }
+  if (record.handoff && typeof record.handoff === 'object') {
+    qualifyBotHandoffRecord(hostId, record.handoff)
   }
   const requests = Array.isArray(record.requests) ? record.requests : [record.request ?? value]
   for (const request of requests) {
@@ -1131,6 +1208,7 @@ function qualifyProjects(hostId: string, value: unknown): void {
       folders?: unknown
       missingFolders?: unknown
       repositories?: unknown
+      worktreeRepositories?: unknown
       suggestedFolders?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
@@ -1153,6 +1231,11 @@ function qualifyProjects(hostId: string, value: unknown): void {
           entry.path = onHost(hostId, entry.path)
         }
       }
+    }
+    if (Array.isArray(record?.worktreeRepositories)) {
+      record.worktreeRepositories = record.worktreeRepositories.map((item) =>
+        typeof item === 'string' && hostOfPath(item) === null ? onHost(hostId, item) : item,
+      )
     }
     if (Array.isArray(record?.suggestedFolders)) {
       for (const suggested of record.suggestedFolders) {
@@ -1222,8 +1305,24 @@ function qualifySessions(hostId: string, value: unknown): void {
   qualifySession(hostId, value)
 }
 
+function hintDeliverableArtifacts(hostId: string, deliverables: unknown): void {
+  if (!Array.isArray(deliverables)) return
+  for (const item of deliverables) {
+    const rec = item as { kind?: unknown; artifactId?: unknown; hostId?: unknown } | null
+    if (rec?.kind !== 'artifact' || typeof rec.artifactId !== 'string') continue
+    const artifactOwner =
+      typeof rec.hostId === 'string' && rec.hostId.length > 0
+        ? knownRemoteHost(rec.hostId)
+          ? rec.hostId
+          : null
+        : hostId
+    hintArtifactHost(rec.artifactId, artifactOwner)
+  }
+}
+
 function qualifyHandoff(hostId: string, value: unknown): void {
-  const handoff = value as { botId?: unknown; name?: unknown } | null | undefined
+  const handoff = value as
+    { botId?: unknown; name?: unknown; deliverables?: unknown } | null | undefined
   if (
     typeof handoff?.botId === 'string' &&
     handoff.botId.length > 0 &&
@@ -1231,6 +1330,7 @@ function qualifyHandoff(hostId: string, value: unknown): void {
   ) {
     handoff.botId = botKey(hostId, handoff.botId)
   }
+  hintDeliverableArtifacts(hostId, handoff?.deliverables)
 }
 
 /**
@@ -1277,6 +1377,7 @@ function qualifyThreadEntry(
     case 'subagent':
     case 'session_started':
     case 'session_message':
+    case 'remote_delegation':
     case 'notice':
       return
     case 'user': {
@@ -1416,6 +1517,149 @@ function qualifyWorktree(hostId: string, value: unknown): void {
   }
 }
 
+function retargetPath(targetHostId: string | null, value: string): string {
+  const raw = hostPath(value)
+  return targetHostId !== null ? onHost(targetHostId, raw) : raw
+}
+
+function retargetNonEmptyPath(targetHostId: string | null, value: string): string {
+  return value === '' ? '' : retargetPath(targetHostId, value)
+}
+
+function retargetWorktree(
+  targetHostId: string | null,
+  worktree: NonNullable<SessionSummary['worktree']>,
+): NonNullable<SessionSummary['worktree']> {
+  return {
+    ...worktree,
+    path: retargetNonEmptyPath(targetHostId, worktree.path),
+    ...(typeof worktree.cwd === 'string'
+      ? { cwd: retargetNonEmptyPath(targetHostId, worktree.cwd) }
+      : {}),
+    ...(Array.isArray(worktree.repositories)
+      ? {
+          repositories: worktree.repositories.map((entry) => ({
+            ...entry,
+            repo: retargetNonEmptyPath(targetHostId, entry.repo),
+            path: retargetNonEmptyPath(targetHostId, entry.path),
+          })),
+        }
+      : {}),
+    ...(Array.isArray(worktree.kept)
+      ? {
+          kept: worktree.kept.map((entry) => ({
+            ...entry,
+            repo: retargetNonEmptyPath(targetHostId, entry.repo),
+            path: retargetNonEmptyPath(targetHostId, entry.path),
+          })),
+        }
+      : {}),
+  }
+}
+
+/**
+ * Re-qualifies every host-scoped path field on a `SessionSummary` (`projectPath`, `projectOwner`,
+ * `folders`, `worktree`, `agentWorktree`) to match `targetHostId` (unqualified when null).
+ * Strips any prior `kettu-host:<other>:` prefix first so summaries forwarded through a different
+ * origin host never keep that host's prefix.
+ */
+export function retargetSessionSummary(
+  targetHostId: string | null,
+  summary: SessionSummary,
+): SessionSummary {
+  return {
+    ...summary,
+    projectPath: retargetPath(targetHostId, summary.projectPath),
+    ...(typeof summary.projectOwner === 'string'
+      ? { projectOwner: retargetPath(targetHostId, summary.projectOwner) }
+      : {}),
+    ...(Array.isArray(summary.folders)
+      ? { folders: summary.folders.map((folder) => retargetPath(targetHostId, folder)) }
+      : {}),
+    ...(summary.worktree ? { worktree: retargetWorktree(targetHostId, summary.worktree) } : {}),
+    ...(summary.agentWorktree
+      ? {
+          agentWorktree: {
+            ...summary.agentWorktree,
+            path: retargetNonEmptyPath(targetHostId, summary.agentWorktree.path),
+          },
+        }
+      : {}),
+  }
+}
+
+export interface DispatchManualCrossHostDelegationDeps {
+  requestAt?: typeof hostAt
+  getSelfHostId?: () => string | null
+  upsertSession?: (summary: SessionSummary) => void
+  learnSessionHost?: (hostId: string, sessionId: string) => void
+  forgetSessionHost?: (sessionId: string) => void
+  language?: () => string | undefined
+  emptyTaskError?: () => string
+  localHostUnavailableError?: () => string
+}
+
+/**
+ * Core manual cross-host delegation dispatcher: translates `(originHostId, targetHostId)` into the
+ * origin host's perspective (resolving this computer's paired `selfHostId` when delegating from a
+ * remote session back to this computer), invokes `sessions.dispatchRemote`, and re-normalizes every
+ * host-scoped path field and `sessionHosts` entry against the true target host.
+ */
+export async function dispatchManualCrossHostDelegation(
+  input: ExecuteCrossHostDelegationInput,
+  deps: DispatchManualCrossHostDelegationDeps = {},
+): Promise<{ delegationId: string; summary: SessionSummary }> {
+  const promptText = input.promptText.trim()
+  if (!promptText) {
+    throw new Error(deps.emptyTaskError?.() ?? i18n.t('composer:crossHostDelegation.emptyTask'))
+  }
+  const requestAt = deps.requestAt ?? hostAt
+  const selfHostId = input.selfHostId ?? deps.getSelfHostId?.() ?? null
+  const targetHostId = resolveRemoteDispatchTargetHostId({
+    originHostId: input.originHostId,
+    targetHostId: input.targetHostId,
+    selfHostId,
+  })
+  if (targetHostId === undefined) {
+    throw new Error(
+      deps.localHostUnavailableError?.() ??
+        i18n.t('composer:crossHostDelegation.localHostUnavailable'),
+    )
+  }
+  const rawProjectPath = input.targetProjectPath === null ? null : hostPath(input.targetProjectPath)
+  const language = deps.language ? deps.language() : i18n.language || undefined
+  const result = await requestAt(input.originHostId, 'sessions.dispatchRemote', {
+    originSessionId: input.originSessionId,
+    targetHostId,
+    targetHostName: input.targetHostName,
+    ...(input.targetHostPlatform
+      ? { targetHostPlatform: input.targetHostPlatform as Platform }
+      : {}),
+    targetProjectPath: rawProjectPath,
+    targetProjectName: input.targetProjectName,
+    targetAgentId: input.targetAgentId,
+    targetAgentName: input.targetAgentName,
+    taskText: input.taskText,
+    promptText,
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.worktree ? { worktree: true } : {}),
+    ...(language ? { language } : {}),
+  })
+
+  const effectiveTargetHostId = input.targetHostId
+  const qualifiedSummary = retargetSessionSummary(effectiveTargetHostId, result.summary)
+
+  if (effectiveTargetHostId !== null) {
+    if (deps.learnSessionHost) deps.learnSessionHost(effectiveTargetHostId, qualifiedSummary.id)
+    else learnSessionHosts(effectiveTargetHostId, [qualifiedSummary.id])
+  } else {
+    if (deps.forgetSessionHost) deps.forgetSessionHost(qualifiedSummary.id)
+    else forgetSessionHost(qualifiedSummary.id)
+  }
+  deps.upsertSession?.(qualifiedSummary)
+  return { delegationId: result.delegationId, summary: qualifiedSummary }
+}
+
 function qualifyAgentInboxItem(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const record = value as {
@@ -1470,7 +1714,13 @@ function qualify(
   }
   const record = value as Record<string, unknown>
   if (record.kind === 'artifact' && typeof record.artifactId === 'string') {
-    hintArtifactHost(record.artifactId, hostId)
+    const owner =
+      typeof record.hostId === 'string' && record.hostId.length > 0
+        ? knownRemoteHost(record.hostId)
+          ? record.hostId
+          : null
+        : hostId
+    hintArtifactHost(record.artifactId, owner)
   }
   if (
     typeof record.botId === 'string' &&
@@ -1482,6 +1732,11 @@ function qualify(
     if (typeof record.botId === 'string' && record.botId.length > 0) {
       record.botId = botKey(hostId, record.botId)
     }
+    if (typeof record.requestId === 'string' && record.requestId.length > 0) {
+      learnBotRequestHost(record.requestId, hostId)
+    }
+    qualifyReassignRefRecord(hostId, record.reassignedTo)
+    qualifyReassignRefRecord(hostId, record.reassignedFrom)
     if (record.kind === 'bot_change') {
       const proposer = record.proposer as { botId?: unknown } | null | undefined
       if (typeof proposer?.botId === 'string' && proposer.botId.length > 0) {
@@ -1497,6 +1752,8 @@ function qualify(
       }
     }
   }
+  if (record.reassignedTo !== undefined) qualifyReassignRefRecord(hostId, record.reassignedTo)
+  if (record.reassignedFrom !== undefined) qualifyReassignRefRecord(hostId, record.reassignedFrom)
   if (record.from !== undefined && typeof record.from === 'object' && record.from !== null) {
     qualifyFromSession(hostId, record.from, fallbackHomeHostId)
   }

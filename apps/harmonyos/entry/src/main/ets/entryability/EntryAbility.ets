@@ -13,6 +13,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
 import BuildProfile from 'BuildProfile';
 import {
+  isForeignShareUri,
   normalizeIncomingShareRecords,
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
@@ -21,8 +22,8 @@ import type {
   AccountViewState,
   AdaptiveWidthTier,
   ExternalDeepLink,
-  IncomingSharePayload,
   RawIncomingShareRecord,
+  ShareArrival,
 } from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
@@ -30,7 +31,7 @@ import { accountSession, initializeAccount, observeAccountState, refreshAccount 
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
-import { initializeOfflineShares, stageSharedFileUri } from '../state/OfflineShareStore';
+import { cleanupStagedShareFiles, initializeOfflineShares, stageSharedFileUri } from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
@@ -51,6 +52,7 @@ export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
 export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
 export const TOP_INSET_KEY = 'kettu_top_inset';
 export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
+export const SIDE_INSET_KEY = 'kettu_side_inset';
 export const NAV_INDICATOR_INSET_KEY = 'kettu_nav_indicator_inset';
 export const SYSTEM_BOTTOM_INSET_KEY = 'kettu_system_bottom_inset';
 export const WINDOW_WIDTH_KEY = 'kettu_window_width';
@@ -78,13 +80,6 @@ export type FoldPostureName = 'unknown' | 'expanded' | 'folded' | 'half_folded';
 export interface PendingDeepLinkEnvelope {
   seq: number;
   link: ExternalDeepLink;
-}
-
-export interface PendingSystemShareEnvelope {
-  seq: number;
-  loading: boolean;
-  payload: IncomingSharePayload | null;
-  error?: string;
 }
 
 const SYSTEM_SHARE_ACTION: string = 'ohos.want.action.sendData';
@@ -329,6 +324,15 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<number>(NAV_INDICATOR_INSET_KEY, navBottomVp);
       AppStorage.setOrCreate<number>(SYSTEM_BOTTOM_INSET_KEY, systemBottomVp);
       AppStorage.setOrCreate<number>(BOTTOM_INSET_KEY, Math.max(navBottomVp, systemBottomVp));
+      // In landscape the camera sits at one side. Reserve its width at both, so that pages stay centered.
+      const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      const left = cutout.leftRect;
+      const right = cutout.rightRect;
+      const windowWidth = win.getWindowProperties().windowRect.width;
+      AppStorage.setOrCreate<number>(SIDE_INSET_KEY, this.pxToVp(win, Math.max(
+        left.width > 0 ? left.left + left.width : 0,
+        right.width > 0 ? windowWidth - right.left : 0,
+      )));
     } catch {
       // Keep the previous insets when the window is gone.
     }
@@ -466,10 +470,15 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  /** Of a record that names anything else only its text is taken. */
+  private isOtherAppsFile(uri: string): boolean {
+    return isForeignShareUri(uri, this.context.abilityInfo.bundleName);
+  }
+
   private async captureSystemShare(want: Want): Promise<void> {
     this.shareSeq += 1;
     const seq = this.shareSeq;
-    const loadingEnvelope: PendingSystemShareEnvelope = {
+    const loadingEnvelope: ShareArrival = {
       seq,
       loading: true,
       payload: null,
@@ -487,7 +496,7 @@ export default class EntryAbility extends UIAbility {
           const rec = records[i];
           const recordSource = (rec.uri ?? '').trim();
           const preferredName = (rec.title ?? '').trim() || `shared-${i + 1}`;
-          if (recordSource !== '') {
+          if (this.isOtherAppsFile(recordSource)) {
             const staged = await stageSharedFileUri(recordSource, preferredName);
             if (staged !== null) {
               rawRecords.push({
@@ -532,7 +541,7 @@ export default class EntryAbility extends UIAbility {
         ? (params['ohos.intent.param.TEXT'] as string)
         : (params !== undefined && typeof params['text'] === 'string' ? (params['text'] as string) : '');
       const directType = (want.type ?? '').trim();
-      if (directUri.length > 0) {
+      if (this.isOtherAppsFile(directUri)) {
         const staged = await stageSharedFileUri(directUri, 'shared-file');
         rawRecords.push({
           utd: directType.length > 0 ? directType : undefined,
@@ -548,15 +557,18 @@ export default class EntryAbility extends UIAbility {
       }
     }
 
+    if (this.shareSeq !== seq) {
+      // Another share came in meanwhile, so nobody will see this one.
+      cleanupStagedShareFiles(rawRecords.map((rec: RawIncomingShareRecord): string => rec.uri ?? ''));
+      return;
+    }
     const payload = normalizeIncomingShareRecords(`share-${seq}-${Date.now()}`, Date.now(), rawRecords);
-    const doneEnvelope: PendingSystemShareEnvelope = {
+    const doneEnvelope: ShareArrival = {
       seq,
       loading: false,
       payload,
       error: payload === null ? readError : undefined,
     };
-    if (this.shareSeq === seq) {
-      AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(doneEnvelope));
-    }
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(doneEnvelope));
   }
 }

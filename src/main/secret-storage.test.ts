@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { sealToken } from './account/store'
-import { desktopCipher, openSecretJson } from './secret-storage'
+import { describe, expect, it, vi } from 'vitest'
+import { prepareRotation, sealToken } from './account/store'
+import { canProtectSecrets, desktopCipher, openSecretJson } from './secret-storage'
 
 describe('desktop credential storage', () => {
   it('rejects new v10 writes only on Linux and still reads existing v10 data', async () => {
@@ -64,4 +64,56 @@ describe('desktop credential storage', () => {
       expect(encrypted).toBe(state === 'downgrade')
     },
   )
+
+  describe('saying that the keyring is locked (#321)', () => {
+    // A locked keyring still reports its backend and that it can encrypt.
+    const setup = (state: { reads: boolean; writes: 'v10' | 'v11'; backend?: 'basic_text' }) => ({
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => state.backend ?? ('gnome_libsecret' as const),
+      encryptStringAsync: async () => Buffer.from(`${state.writes}-fixture`),
+      decryptStringAsync: async () => {
+        if (!state.reads) throw new Error('refused')
+        return { result: '{}', shouldReEncrypt: false }
+      },
+    })
+    const LOCKED = { reads: false, writes: 'v10' } as const
+    const saved = Buffer.from('v11-fixture').toString('base64')
+
+    it.each([
+      ['is locked', LOCKED],
+      ['is not in use', { ...LOCKED, backend: 'basic_text' }],
+    ] as const)('says so when saved data stays shut as the keyring %s', async (_, state) => {
+      const locked = vi.fn()
+      const cipher = desktopCipher(setup(state), 'linux', locked)
+      expect(await openSecretJson(cipher, saved, 1024)).toEqual({ kind: 'unavailable' })
+      expect(locked).toHaveBeenCalled()
+    })
+
+    it('says so when a sign-in kept in plain text cannot be renewed', async () => {
+      const locked = vi.fn()
+      const cipher = desktopCipher(setup(LOCKED), 'linux', locked)
+      await expect(prepareRotation(cipher, 'fake-account')).rejects.toThrow('keyring')
+      expect(locked).toHaveBeenCalled()
+    })
+
+    it.each([
+      ['the keyring works', 'linux', { reads: true, writes: 'v11' }],
+      ['only the data is damaged', 'linux', { reads: false, writes: 'v11' }],
+      ['the computer runs macOS', 'darwin', LOCKED],
+      ['the computer runs Windows', 'win32', LOCKED],
+    ] as const)('says nothing when %s', async (_, platform, state) => {
+      const locked = vi.fn()
+      await openSecretJson(desktopCipher(setup(state), platform, locked), saved, 1024)
+      expect(locked).not.toHaveBeenCalled()
+    })
+
+    it('says nothing on a system without a keyring until something needs one', async () => {
+      const locked = vi.fn()
+      const cipher = desktopCipher(setup({ ...LOCKED, backend: 'basic_text' }), 'linux', locked)
+      expect(await canProtectSecrets(cipher)).toBe(false)
+      expect(locked).not.toHaveBeenCalled()
+      await expect(sealToken('fake-token', cipher)).rejects.toThrow('keyring')
+      expect(locked).toHaveBeenCalled()
+    })
+  })
 })

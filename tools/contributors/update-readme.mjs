@@ -1,6 +1,6 @@
 // @ts-check
 // 从 GitHub API 拉取鱼鱼 Code 自己的公开仓库（主仓库、native-plugins 等）
-// 的代码提交者、已合并 PR 与有效公开 Issue，按综合贡献值排序后幂等更新 README.md 与 README.zh-CN.md 中的贡献者墙。
+// 的代码提交者、已合并 PR 与有效公开 Issue，按综合贡献值排序后幂等更新 README.md 与 README.en.md 中的贡献者墙。
 //
 // 用法：
 //   node tools/contributors/update-readme.mjs
@@ -29,8 +29,8 @@ import {
 } from './core.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
-const README_EN = resolve(REPO_ROOT, 'README.md')
-const README_ZH = resolve(REPO_ROOT, 'README.zh-CN.md')
+const README_ZH = resolve(REPO_ROOT, 'README.md')
+const README_EN = resolve(REPO_ROOT, 'README.en.md')
 
 /** 并发扫描仓库上限，避免短时间突发请求触发 GitHub 二次限流。 */
 const MAX_REPO_CONCURRENCY = 4
@@ -349,8 +349,8 @@ async function main() {
 
   /** @type {Array<{ path: string, locale: 'en' | 'zh-CN' }>} */
   const targets = [
-    { path: README_EN, locale: 'en' },
     { path: README_ZH, locale: 'zh-CN' },
+    { path: README_EN, locale: 'en' },
   ]
 
   // 写入前先校验所有目标，避免权限缺失或异常响应误清空 README 贡献者墙

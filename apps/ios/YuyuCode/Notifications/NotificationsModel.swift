@@ -525,6 +525,11 @@ final class NotificationsModel {
     let mute = UNNotificationAction(
       identifier: PushNotice.muteAction, title: String(localized: "Mute session"), options: [],
       icon: UNNotificationActionIcon(templateImageName: "bell-off"))
+    let viewArtifact = UNNotificationAction(
+      identifier: PushNotice.viewArtifactAction,
+      title: String(localized: "View artifact", table: "Yuyu"),
+      options: [.foreground],
+      icon: UNNotificationActionIcon(templateImageName: "doc"))
     let openUsage = UNNotificationAction(
       identifier: PushNotice.openAction, title: String(localized: "Open Usage"), options: [.foreground],
       icon: UNNotificationActionIcon(templateImageName: "usage"))
@@ -565,6 +570,9 @@ final class NotificationsModel {
         identifier: PushNotice.questionReplyCategory, actions: [replyText, open], intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.sessionCategory, actions: [open, mute], intentIdentifiers: [], options: []),
+      UNNotificationCategory(
+        identifier: PushNotice.deliverableCategory, actions: [viewArtifact, open, mute], intentIdentifiers: [],
+        options: []),
       UNNotificationCategory(
         identifier: PushNotice.planLimitCategory, actions: [openUsage], intentIdentifiers: [], options: []),
     ]

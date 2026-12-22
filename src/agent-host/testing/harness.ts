@@ -330,6 +330,8 @@ export interface TestHostOptions {
   startedSessions?: HostSettings['startedSessions']
   /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
   hostBridge?: HostOptions['hostBridge']
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?: boolean
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
 }
@@ -548,6 +550,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     ...(options.usageReaders ? { usageReaders: options.usageReaders } : {}),
     ...(options.cacheTtl ? { cacheTtl: options.cacheTtl } : {}),
     ...(options.hostBridge ? { hostBridge: options.hostBridge } : {}),
+    ...(options.personalAgentV1 !== undefined ? { personalAgentV1: options.personalAgentV1 } : {}),
     homeDir: dir,
   })
   started = host

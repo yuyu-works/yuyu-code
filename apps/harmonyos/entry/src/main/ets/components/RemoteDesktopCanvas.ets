@@ -1,6 +1,6 @@
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
-import { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
 import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
 
 function modifier(event: KeyEvent, name: string): boolean {
@@ -21,6 +21,8 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('syncMode') imeOpen: boolean = false;
   @Prop @Watch('syncCursor') cursorX: number = -1;
   @Prop @Watch('syncCursor') cursorY: number = -1;
+  // canControl also drops while the app is inactive, which must not flash the pointer.
+  @Prop controlling: boolean = false;
   @Prop cursorIncluded: boolean = false;
   @Prop cursorVisible: boolean = true;
   @Prop @Watch('resetView') resetId: number = 0;
@@ -195,7 +197,8 @@ export struct RemoteDesktopCanvas {
       Canvas(this.context2d)
         .width(44).height(44)
         .position({ x: this.pointerX - 15, y: this.pointerY - 15 })
-        .visibility(this.inView && this.cursorVisible && (this.trackpad || !this.cursorIncluded)
+        .visibility(this.inView && this.cursorVisible &&
+          showsDesktopPointer(this.trackpad, this.controlling, this.cursorIncluded)
           ? Visibility.Visible : Visibility.Hidden)
         .hitTestBehavior(HitTestMode.None)
         .onReady((): void => {

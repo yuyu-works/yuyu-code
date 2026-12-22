@@ -119,8 +119,8 @@ describe('BotDeliverable collection, allowlist, and cross-host read proxy', () =
     sessionId: string
     entryId: string
     changes: {
-      status: 'sent' | 'completed' | 'failed'
-      summary: string | null
+      status?: 'sent' | 'completed' | 'failed'
+      summary?: string | null
       endedAt?: number
       deliverables?: BotDeliverable[]
     }
@@ -170,6 +170,7 @@ describe('BotDeliverable collection, allowlist, and cross-host read proxy', () =
     }
     manager = new BotManager({
       userDataPath: dir,
+      personalAgentV1: true,
       platform: process.platform,
       hostName: () => 'Home Mac',
       agents: () => [claudeCode()],
@@ -586,6 +587,16 @@ describe('BotDeliverable collection, allowlist, and cross-host read proxy', () =
 
     const finished = (await manager.list()).requests.find((r) => r.id === req.id)
     expect(finished?.deliverables).toEqual([remoteDeliverable])
+
+    // The chat's next notification names the computer, so a device opens the artifact from there.
+    await expect
+      .poll(() => manager.peekTurnEndedPushMeta(bot.id, main.sessionId)?.primaryDeliverable)
+      .toEqual({
+        kind: 'artifact',
+        title: 'Remote Analysis',
+        artifactId: remoteArtId,
+        hostId: 'host-mac-pro',
+      })
 
     // 1. Registered remote deliverable can be proxied read-only.
     const proxied = (await manager.proxyRemoteArtifact({

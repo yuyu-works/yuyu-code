@@ -664,6 +664,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
             <div className="mt-4">
               <BrowserSignInCard
                 loginHost={targetLoginHost}
+                certificate={targetInstance?.certificate}
                 signInUrl={targetSession?.signInUrl}
                 startedAt={targetSession?.signInStartedAt}
                 openFailed={targetSession?.failure === 'local'}

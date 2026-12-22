@@ -26,6 +26,7 @@ import {
   type PluginStatus,
 } from '@shared/plugin-host'
 import { hasPermission } from '@shared/plugins'
+import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
 import { missingPermission, optionalPermission, type PluginApiCall } from './call'
@@ -372,12 +373,17 @@ export class PluginHostClient {
   ): void {
     if (!isPluginId(pluginId)) return
     const normalizedLevel: PluginLogLevel = LOG_LEVELS.has(level) ? level : 'info'
+    // Masking reads no more than it needs: the part that is kept, and as much again so that a
+    // secret across the cut is still masked whole.
+    const read = text.slice(0, 2 * PLUGIN_LOG_LINE_CHARS)
     const redacted = this.options.redact
-      ? this.options.redact(pluginId, text)
-      : this.defaultRedact(text)
+      ? this.options.redact(pluginId, read)
+      : this.defaultRedact(read)
+    const kept = redacted.slice(0, PLUGIN_LOG_LINE_CHARS)
     const bounded =
-      redacted.length > PLUGIN_LOG_LINE_CHARS
-        ? `${redacted.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
+      redacted.length > PLUGIN_LOG_LINE_CHARS || text.length > read.length
+        ? // A copy, because a slice keeps all of the text it was cut from in memory.
+          `${Buffer.from(kept, 'utf16le').toString('utf16le')}...`
         : redacted
     let buffer = this.logBuffers.get(pluginId)
     if (!buffer) {
@@ -576,9 +582,10 @@ export class PluginHostClient {
     const fail = (error: PluginCallFailure): void =>
       port.send({ type: 'function-result', callId, error })
     const functions = this.options.functions
+    const plugin = this.plugins.get(pluginId)
     if (
       !isPluginId(pluginId) ||
-      !this.plugins.has(pluginId) ||
+      !plugin ||
       typeof name !== 'string' ||
       !Array.isArray(args) ||
       !Object.hasOwn(functions, name)
@@ -624,6 +631,7 @@ export class PluginHostClient {
         })
       return
     }
+    const syncBackend = hasSyncBackendActivation(plugin.activation)
     const missing = missingPermission(call.permission, permissions)
     if (missing !== null) {
       const denied = `"${name}" needs the permission "${missing}", which this plugin does not have`
@@ -639,7 +647,10 @@ export class PluginHostClient {
     Promise.race([
       Promise.resolve().then(() => {
         if (stale()) throw new PluginCallError(STALE_CALL.code, STALE_CALL.message)
-        return call.run({ pluginId, permissions }, args)
+        return call.run(
+          { pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) },
+          args,
+        )
       }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(

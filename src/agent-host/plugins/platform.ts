@@ -16,6 +16,7 @@ import {
   type PlatformTool,
   type PluginPlatform,
 } from '@shared/plugin-platform'
+import { entryNameProblem, isReservedEntryIcon } from '@shared/plugin-pages'
 import { isPluginViewIcon, PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
 import {
   appRelease,
@@ -146,7 +147,16 @@ function icon(value: unknown, at: string) {
   if (value === undefined) return {}
   if (value !== 'image' && value !== 'images' && !isPluginViewIcon(value))
     throw badField(`${at}.icon`)
+  // An entry must not wear the icon of settings, an account, signing in or an approval.
+  if (isReservedEntryIcon(value)) throw badField(`${at}.icon`)
   return { icon: value }
+}
+
+/** A page's or sidebar entry's name, in every language, must not pass for the app's own. */
+function entryTitle(value: unknown, at: string): PluginTexts {
+  const localized = title(value, at)
+  if (Object.values(localized).some(entryNameProblem)) throw badField(`${at}.title`)
+  return localized
 }
 
 function secret(value: unknown, at: string): PlatformSecret {
@@ -374,7 +384,7 @@ export function parsePlatform(raw: Record<string, unknown>): PluginPlatform {
   unique([...permissions, ...optionalPermissions], `${WHERE}.optionalPermissions`)
   const pages = list(raw.pages, PLATFORM_LIMITS.pages, `${WHERE}.pages`, (entry, at) => {
     const row = object(entry, PLATFORM_FIELDS['yuyu.pages'], at)
-    return { id: id(row.id, at), title: title(row.title, at), ...icon(row.icon, at) }
+    return { id: id(row.id, at), title: entryTitle(row.title, at), ...icon(row.icon, at) }
   })
   const ids = pages.map((row) => row.id)
   unique(ids, `${WHERE}.pages`)
@@ -384,7 +394,7 @@ export function parsePlatform(raw: Record<string, unknown>): PluginPlatform {
     return {
       id: id(row.id, at),
       page: row.page,
-      ...(row.title !== undefined && { title: title(row.title, at) }),
+      ...(row.title !== undefined && { title: entryTitle(row.title, at) }),
       ...icon(row.icon, at),
     }
   })

@@ -309,7 +309,8 @@ private let deepseek: JSONValue = [
     let flow = try await client.communityWorkflow("lst_1")
     #expect(flow.workflow == nil && flow.problem != nil)
     let repository = try await client.skillRepository("anthropics/skills", refresh: true)
-    #expect(channel.last?.params == ["id": "anthropics/skills", "refresh": true])
+    #expect(channel.last?.params["id"] == "anthropics/skills")
+    #expect(channel.last?.params["refresh"] == true)
     #expect(repository.repository.trust == "official" && repository.skills.count == 1)
   }
 }

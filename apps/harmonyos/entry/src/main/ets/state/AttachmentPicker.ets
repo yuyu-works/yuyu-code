@@ -126,6 +126,17 @@ export async function prepareAttachment(uri: string, source: AttachmentSource): 
   }
 }
 
+/** The copy of a shared file on this device can no longer be read. */
+export class SharedFileError extends Error {}
+
+export async function prepareSharedFile(uri: string, source: AttachmentSource): Promise<PreparedAttachment> {
+  try {
+    return await prepareAttachment(uri, source);
+  } catch (error) {
+    throw new SharedFileError((error as Error).message);
+  }
+}
+
 async function readBytes(fd: number, size: number, limit: number): Promise<Uint8Array> {
   if (size > limit) {
     throw new Error('This file is too large to send.');

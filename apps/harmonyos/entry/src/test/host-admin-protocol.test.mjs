@@ -142,6 +142,128 @@ test('LiveSessions tracks session-list-delta revisions across listSessions(since
   assert.equal(wire.listRevision, undefined);
 });
 
+test('LiveSessions freezes delta cursor across reconnect until sessions.list completes and advances across coalesced rev jumps once synced', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const fullReq = wire.listSessions();
+  wire.receive({
+    type: 'response',
+    id: fullReq.id,
+    result: {
+      revision: 10,
+      full: true,
+      changed: [{ id: 's1', agentId: 'claude', status: 'running', updatedAt: 100 }],
+      removed: [],
+    },
+  });
+  assert.equal(wire.listRevision, 10);
+  assert.equal(wire.needsSessionsSync, false);
+
+  // Non-resumed reconnect marks baseline sync needed; s1 finished at rev 11 while offline.
+  wire.identify('dev-1', false);
+  assert.equal(wire.needsSessionsSync, true);
+
+  // Live event for s2 (rev 12) arriving before sessions.list must NOT advance listRevision.
+  wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      rev: 12,
+      summary: { id: 's2', agentId: 'codex', status: 'running', updatedAt: 200 },
+    },
+  });
+  assert.equal(wire.listRevision, 10);
+
+  // Reconnect delta using since: 10 brings s1 back to closed (idle).
+  const deltaReq = wire.listSessions(wire.listRevision);
+  assert.deepEqual(deltaReq.params, { since: 10 });
+  const deltaRes = wire.receive({
+    type: 'response',
+    id: deltaReq.id,
+    result: {
+      revision: 12,
+      full: false,
+      changed: [{ id: 's1', agentId: 'claude', status: 'closed', updatedAt: 150 }],
+      removed: [],
+    },
+  });
+  assert.equal(wire.listRevision, 12);
+  assert.equal(wire.needsSessionsSync, false);
+  assert.equal(deltaRes.sessions.find(s => s.id === 's1')?.phase, 'idle');
+
+  // Once synced, coalesced revision jumps (e.g. rev 13 coalesced into rev 14) advance normally.
+  wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      rev: 14,
+      summary: { id: 's2', agentId: 'codex', status: 'ready', updatedAt: 300 },
+    },
+  });
+  assert.equal(wire.listRevision, 14);
+});
+
+// A host whose list holds one session, and what the phone sent to it.
+async function hostWithSession(summary) {
+  const sent = [];
+  const client = new HostSessions('h1', 'Mac', async raw => { sent.push(JSON.parse(raw)); }, () => {});
+  const answer = (id, result) => client.receive({ type: 'response', id, result });
+  const summarize = (rev, next) => client.receive({ type: 'event', event: { type: 'session.summary', rev, summary: next } });
+  const list = client.call(client.wire.listSessions());
+  answer(sent.at(-1).id, { revision: 5, full: true, changed: [summary], removed: [] });
+  await list;
+  return { client, sent, answer, summarize, row: update => update.sessions.find(session => session.id === summary.id) };
+}
+
+test('content read before a session ended does not bring its old state back to the list', async () => {
+  const session = { id: 's1', agentId: 'claude', projectPath: '/repo', title: 'Fix', origin: 'user', createdAt: 1 };
+  const reads = [
+    ['running', wire => wire.snapshotSession('s1')],
+    ['awaiting_permission', wire => wire.snapshotSession('s1')],
+    ['running', wire => wire.request('sessions.snapshot', { sessionId: 's1' })],
+    ['running', wire => wire.openSession('s1')[1]],
+  ];
+  for (const [status, read] of reads) {
+    const waiting = status === 'awaiting_permission';
+    const h = await hostWithSession({ ...session, status, attention: waiting ? 'permission' : 'none',
+      permissionCount: waiting ? 1 : 0, turnStartedAt: 90, updatedAt: 100 });
+    const reading = h.client.call(read(h.client.wire));
+    const request = h.sent.at(-1);
+
+    // The session ends while the long answer is on its way, and the short summary overtakes it.
+    h.summarize(6, { ...session, status: 'closed', attention: 'none', permissionCount: 0, turnStartedAt: null, updatedAt: 120 });
+    h.answer(request.id, {
+      session: { ...session, status, turnStartedAt: 90, updatedAt: 100, usage: { used: 50, size: 200 } },
+      entries: [{ kind: 'agent', id: 'e1', at: 95, markdown: 'Working on it' }],
+      seq: 4,
+    });
+    const late = await reading;
+    assert.equal(late.thread.entries.length, 1);
+    assert.equal(h.row(late).status, 'closed', `${request.method} brought back ${status}`);
+    assert.equal(h.row(late).phase, 'idle');
+    assert.equal(h.row(late).startedAt, undefined);
+    assert.equal(h.row(late).updatedAt, 120);
+    assert.equal(h.row(late).contextPercent, 25);
+
+    // Nothing has changed on the host since, so a sync of the list could not put it right.
+    const syncing = h.client.call(h.client.wire.listSessions(h.client.wire.listRevision));
+    assert.deepEqual(h.sent.at(-1).params, { since: 6 });
+    h.answer(h.sent.at(-1).id, { revision: 6, full: false, changed: [], removed: [] });
+    assert.equal(h.row(await syncing).phase, 'idle');
+  }
+});
+
+test('content still corrects a row that no summary has changed since it was asked for', async () => {
+  const session = { id: 's1', agentId: 'claude', projectPath: '/repo', title: 'Fix', origin: 'user', createdAt: 1 };
+  const h = await hostWithSession({ ...session, status: 'ready', updatedAt: 100 });
+  h.summarize(6, { ...session, status: 'running', turnStartedAt: 105, updatedAt: 105 });
+  const reading = h.client.call(h.client.wire.snapshotSession('s1'));
+  const request = h.sent.at(-1);
+  // Another session's summary says nothing about this one.
+  h.summarize(7, { ...session, id: 's2', status: 'running', updatedAt: 110 });
+  h.answer(request.id, { session: { ...session, status: 'closed', turnStartedAt: null, updatedAt: 120 }, entries: [], seq: 4 });
+  assert.equal(h.row(await reading).phase, 'idle');
+});
+
 test('LiveSessions decodes diagnostics, report, computer, updates, host.load, sharing, plugins, remote, notifications, agents, and repo folders', () => {
   const wire = new LiveSessions('h1', 'Mac');
 

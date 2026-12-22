@@ -100,7 +100,6 @@ import type {
   BotRequestStatus,
   BotRoutineSchedule,
   BotRoutineSummary,
-  BotRoutingMeta,
   BotRoutingMode,
   BotRoutingProfile,
   BotRoutingTarget,
@@ -143,7 +142,7 @@ import type {
   PermissionScopeLevel,
   PluginSetting,
   PluginSettingOption,
-  PushPrimaryDeliverable,
+  FromHandoff,
   SessionConfig,
   SshVaultSnapshot,
   ToolKind,
@@ -677,6 +676,12 @@ export function parseBotReassignRef(value: unknown): BotReassignRef | undefined 
   return ref;
 }
 
+/** Whether a path stays inside the Bot's space it is read from. */
+function isBotSpacePath(path: string): boolean {
+  if (path.length === 0 || path.includes('\\') || path.includes('\0')) return false;
+  return path.split('/').every((part: string): boolean => part !== '' && part !== '.' && part !== '..');
+}
+
 export function parseBotDeliverable(value: unknown): BotDeliverable | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -707,7 +712,7 @@ export function parseBotDeliverable(value: unknown): BotDeliverable | undefined 
   if (kind === 'file') {
     const name = str(raw.name).trim();
     const relativePath = str(raw.relativePath).trim();
-    if (name.length === 0 && relativePath.length === 0) return undefined;
+    if (!isBotSpacePath(relativePath)) return undefined;
     const fallbackName = relativePath.split('/').pop() ?? 'file';
     const file: BotDeliverableFile = {
       kind: 'file',
@@ -757,39 +762,30 @@ export function parseBotDeliverables(value: unknown): BotDeliverable[] | undefin
   return Array.from(byKey.values()).slice(0, BOT_MAX_DELIVERABLES);
 }
 
-export function parseBotRoutingMeta(value: unknown): BotRoutingMeta | undefined {
+/** The result of a job handed to a Bot, which its computer adds to the chat as a message from it. */
+export function parseFromHandoff(value: unknown): FromHandoff | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
-  const reason = optStr(raw.reason)?.trim();
-  const matchedBy = optStr(raw.matchedBy)?.trim();
-  const hostName = optStr(raw.hostName)?.trim();
-  const projectName = optStr(raw.projectName)?.trim();
-  const visibleScope = optStr(raw.visibleScope)?.trim();
-  const suggestedReply = optStr(raw.suggestedReply)?.trim();
-  const replyTo = optStr(raw.replyTo)?.trim();
-  const tookMs = optNum(raw.tookMs);
-  if (
-    (reason === undefined || reason.length === 0) &&
-    (matchedBy === undefined || matchedBy.length === 0) &&
-    (hostName === undefined || hostName.length === 0) &&
-    (projectName === undefined || projectName.length === 0) &&
-    (visibleScope === undefined || visibleScope.length === 0) &&
-    (suggestedReply === undefined || suggestedReply.length === 0) &&
-    (replyTo === undefined || replyTo.length === 0) &&
-    tookMs === undefined
-  ) {
-    return undefined;
-  }
-  const meta: BotRoutingMeta = {};
-  if (reason !== undefined && reason.length > 0) meta.reason = reason;
-  if (matchedBy !== undefined && matchedBy.length > 0) meta.matchedBy = matchedBy;
-  if (hostName !== undefined && hostName.length > 0) meta.hostName = hostName;
-  if (projectName !== undefined && projectName.length > 0) meta.projectName = projectName;
-  if (visibleScope !== undefined && visibleScope.length > 0) meta.visibleScope = visibleScope;
-  if (suggestedReply !== undefined && suggestedReply.length > 0) meta.suggestedReply = suggestedReply;
-  if (replyTo !== undefined && replyTo.length > 0) meta.replyTo = replyTo;
-  if (tookMs !== undefined && tookMs >= 0) meta.tookMs = Math.round(tookMs);
-  return meta;
+  const id = str(raw.id);
+  const botId = str(raw.botId);
+  const status = str(raw.status);
+  if (id.length === 0 || botId.length === 0 || (status !== 'completed' && status !== 'failed')) return undefined;
+  const files: WireObj[] = asArr(raw.files).map((item: unknown): WireObj => {
+    const file = asObj(item);
+    return { kind: 'file', name: file?.name, relativePath: file?.path, bytes: file?.bytes, hostId: null };
+  });
+  const result: FromHandoff = {
+    id,
+    botId,
+    name: str(raw.name),
+    title: str(raw.title),
+    failed: status === 'failed',
+    result: str(raw.result),
+    tookMs: Math.max(0, num(raw.tookMs, 0)),
+    deliverables: parseBotDeliverables(raw.deliverables) ?? parseBotDeliverables(files) ?? [],
+  };
+  if (asObj(raw.avatar) !== undefined) result.avatar = parseBotAvatar(raw.avatar);
+  return result;
 }
 
 export function parseBotPersonalState(value: unknown): BotPersonalState | undefined {
@@ -839,71 +835,6 @@ export function parseBotReassignResult(value: unknown, hostId: string): BotReass
     handoff,
     originalPromptUnavailable,
     rememberedMemoryId,
-  };
-}
-
-export interface ParsedPushTurnEndedPersonalMeta {
-  botId?: string;
-  botName?: string;
-  requestId?: string;
-  deliverableCount?: number;
-  primaryDeliverable?: PushPrimaryDeliverable;
-}
-
-export function parsePushTurnEndedPersonalMeta(value: unknown): ParsedPushTurnEndedPersonalMeta | undefined {
-  const raw = asObj(value);
-  if (raw === undefined) return undefined;
-  const botId = optStr(raw.botId)?.trim();
-  const botName = optStr(raw.botName)?.trim();
-  const requestId = optStr(raw.requestId)?.trim();
-  const rawCount = optNum(raw.deliverableCount);
-  const deliverableCount = rawCount !== undefined && rawCount >= 0 ? Math.round(rawCount) : undefined;
-  let primaryDeliverable: PushPrimaryDeliverable | undefined;
-  const rawPrimary = asObj(raw.primaryDeliverable);
-  if (rawPrimary !== undefined) {
-    const pKind = str(rawPrimary.kind);
-    const pTitle = str(rawPrimary.title).trim();
-    if ((pKind === 'artifact' || pKind === 'file') && pTitle.length > 0) {
-      const rawArtType = optStr(rawPrimary.artifactType);
-      const artifactType = rawArtType !== undefined && isBotDeliverableArtifactType(rawArtType)
-        ? rawArtType
-        : undefined;
-      const rawVer = optNum(rawPrimary.version);
-      let parsedHostId: string | null | undefined;
-      if (rawPrimary.hostId === null) {
-        parsedHostId = null;
-      } else {
-        const hostStr = optStr(rawPrimary.hostId)?.trim();
-        if (hostStr !== undefined && hostStr.length > 0) parsedHostId = hostStr;
-      }
-      primaryDeliverable = {
-        kind: pKind,
-        title: pTitle,
-        artifactId: optStr(rawPrimary.artifactId)?.trim() || undefined,
-        artifactType,
-        version: rawVer !== undefined && rawVer >= 1 ? Math.round(rawVer) : undefined,
-        relativePath: optStr(rawPrimary.relativePath)?.trim() || undefined,
-        mimeType: rawPrimary.mimeType === null ? null : optStr(rawPrimary.mimeType) ?? null,
-        hostId: parsedHostId,
-        projectPath: optStr(rawPrimary.projectPath),
-      };
-    }
-  }
-  if (
-    (botId === undefined || botId.length === 0) &&
-    (botName === undefined || botName.length === 0) &&
-    (requestId === undefined || requestId.length === 0) &&
-    deliverableCount === undefined &&
-    primaryDeliverable === undefined
-  ) {
-    return undefined;
-  }
-  return {
-    botId: botId !== undefined && botId.length > 0 ? botId : undefined,
-    botName: botName !== undefined && botName.length > 0 ? botName : undefined,
-    requestId: requestId !== undefined && requestId.length > 0 ? requestId : undefined,
-    deliverableCount,
-    primaryDeliverable,
   };
 }
 
@@ -1104,6 +1035,10 @@ export function parseBotDelivery(value: unknown): BotDelivery | undefined {
     stoppedAt: optNum(raw.stoppedAt),
     reportedAt: num(raw.reportedAt, 0),
   };
+}
+
+function emptyBotDelivery(): BotDelivery {
+  return { summary: '', checks: [], steps: [], empty: true, reportedAt: 0 };
 }
 
 function parseBotChannelConnectionSpec(value: unknown): BotChannelConnectionSpec | undefined {
@@ -1702,7 +1637,6 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
     deliverables: parseBotDeliverables(raw.deliverables),
     routingReason: cleanRoutingReason(raw.routingReason),
-    routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
 
@@ -1984,7 +1918,6 @@ export function parseBotHandoffEntry(raw: WireObj): BotHandoffEntry | undefined 
     projectPath: typeof raw.projectPath === 'string' ? raw.projectPath : undefined,
     projectName: optStr(raw.projectName),
     workspace: optBool(raw.workspace),
-    routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
 
@@ -2079,12 +2012,9 @@ function parseBotReceiptJob(value: unknown): BotReceiptJob | undefined {
     sessionId: optStr(raw.sessionId),
     status: str(raw.status, 'queued') as BotRequestStatus,
     waitsFor: optStr(raw.waitsFor),
-    targetBotId: optStr(raw.targetBotId),
-    targetBotName: optStr(raw.targetBotName),
     reassignedTo: parseBotReassignRef(raw.reassignedTo),
     reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
     routingReason: cleanRoutingReason(raw.routingReason),
-    routingMeta: parseBotRoutingMeta(raw.routingMeta),
     deliverables: parseBotDeliverables(raw.deliverables),
   };
 }
@@ -2107,7 +2037,9 @@ export function parseBotReceiptEntry(raw: WireObj): BotReceiptEntry | undefined 
 
 export function parseBotDeliveryEntry(raw: WireObj): BotDeliveryEntry | undefined {
   const id = str(raw.id);
-  const delivery = parseBotDelivery(raw.delivery);
+  const deliverables = parseBotDeliverables(raw.deliverables);
+  // Work that only left files has no steps to show, also once those files are gone.
+  const delivery = parseBotDelivery(raw.delivery) ?? (deliverables !== undefined ? emptyBotDelivery() : undefined);
   if (id.length === 0 || delivery === undefined) return undefined;
   return {
     id,
@@ -2121,8 +2053,7 @@ export function parseBotDeliveryEntry(raw: WireObj): BotDeliveryEntry | undefine
     sessionId: optStr(raw.sessionId),
     delivery,
     after: optStr(raw.after),
-    deliverables: parseBotDeliverables(raw.deliverables),
-    routingMeta: parseBotRoutingMeta(raw.routingMeta),
+    deliverables,
   };
 }
 

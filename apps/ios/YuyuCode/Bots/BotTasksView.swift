@@ -1354,7 +1354,7 @@ private struct BotTaskErrorCard: View {
   @State private var copyResetTask: Task<Void, Never>?
 
   private var rawError: String {
-    (request.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    (request.shownError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private var isTimeout: Bool {

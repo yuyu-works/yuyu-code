@@ -1,5 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  botJobOfResult,
   canonicalMediaFileKey,
   decisionEntryOf,
   FILE_ACCESS_TOOL,
@@ -17,6 +18,7 @@ import {
 import type {
   ArtifactSummary,
   AttachmentRecord,
+  BotJob,
   ComputerAppChoice,
   ControlAskAnswer,
   ConversationRow,
@@ -25,6 +27,7 @@ import type {
   ElicitationFormValue,
   ExtensionChangeDecision,
   ExtensionChangeRpcOutcome,
+  FromHandoff,
   GenUiStateMap,
   ImageBlobRef,
   MarketPublishDecision,
@@ -79,6 +82,8 @@ import { ElicitationCard } from './ElicitationCards';
 import { ExtensionChangeCard } from './ExtensionChangeCards';
 import { MarkdownText } from './MarkdownText';
 import { NoticeCard } from './NoticeCard';
+import { PersonalAgentReceipts, PersonalAgentResultCard } from './PersonalAgentCards';
+import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { ProblemReportCard, PublishCard } from './PublishReportCards';
 import { QuestionCard } from './QuestionCard';
@@ -492,6 +497,8 @@ export struct StoreThreadEntryView {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = true;
   @Prop isDark: boolean = false;
+  /** The entry the chat was just scrolled to. */
+  @Prop highlightedEntryId: string = '';
   onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -502,7 +509,10 @@ export struct StoreThreadEntryView {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onOpenBotChat?: (hostId: string, botId: string, chatId: string) => void;
   onAskToRevise?: (prompt: string) => void;
+  onShowEntry?: (entryId: string) => void;
+  onOpenJobSheet?: (request: BotJobSheetRequest) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
@@ -537,6 +547,25 @@ export struct StoreThreadEntryView {
       }
     }
     return false;
+  }
+
+  /** Work given to a Bot, in the chat of the Bot that gave it. */
+  private showsReceipts(): boolean {
+    const entry = this.row.entries[0];
+    if (entry.kind !== 'bot_receipt' && entry.kind !== 'bot_handoff') return false;
+    if (!this.store.hostSupportsPersonalAgent(this.hostId)) return false;
+    if (entry.kind === 'bot_receipt') return entry.botReceipt !== undefined;
+    return entry.botHandoff !== undefined && (entry.botHandoff.fromBot === true ||
+      this.store.botJobContext(this.hostId, this.sessionId).chatBotId.length > 0);
+  }
+
+  private resultJob(result: FromHandoff): BotJob {
+    return botJobOfResult(
+      result, this.store.activeThread.entries, this.store.botJobContext(this.hostId, this.sessionId));
+  }
+
+  private isHighlighted(): boolean {
+    return this.highlightedEntryId.length > 0 && this.highlightedEntryId === this.row.entries[0].id;
   }
 
   private sessionModeLabel(): string {
@@ -834,22 +863,58 @@ export struct StoreThreadEntryView {
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
           onOpenArtifactLink: this.onOpenArtifactLink,
         });
+      } else if (this.row.entries[0].fromHandoff !== undefined) {
+        PersonalAgentResultCard({
+          store: this.store,
+          hostId: this.hostId,
+          result: this.row.entries[0].fromHandoff,
+          job: this.resultJob(this.row.entries[0].fromHandoff),
+          parentSessionId: this.sessionId,
+          highlighted: this.isHighlighted(),
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onOpenArtifactLink: this.onOpenArtifactLink,
+          onAskToRevise: (prompt: string): void => {
+            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
+          },
+          onOpenSheet: this.onOpenJobSheet,
+        });
+      } else if (this.showsReceipts()) {
+        PersonalAgentReceipts({
+          store: this.store,
+          hostId: this.hostId,
+          sessionId: this.sessionId,
+          entry: this.row.entries[0],
+          highlighted: this.isHighlighted(),
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenBotChat: (hId: string, bId: string, chatId: string): void => {
+            if (this.onOpenBotChat !== undefined) this.onOpenBotChat(hId, bId, chatId);
+          },
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onShowResult: (entryId: string): void => {
+            if (this.onShowEntry !== undefined) this.onShowEntry(entryId);
+          },
+          onOpenSheet: this.onOpenJobSheet,
+        });
       } else if (this.row.entries[0].kind === 'bot_handoff' && this.row.entries[0].botHandoff !== undefined) {
         BotHandoffRow({
           store: this.store,
           hostId: this.hostId,
-          parentSessionId: this.sessionId,
           entry: this.row.entries[0].botHandoff,
           palette: this.palette,
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
-          onOpenArtifact: (art: ArtifactSummary): void => {
-            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
-          },
-          onAskToRevise: (prompt: string): void => {
-            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
-          },
         });
       } else if (this.row.entries[0].kind === 'bot_change' && this.row.entries[0].botChange !== undefined) {
         BotChangeCard({
@@ -868,19 +933,12 @@ export struct StoreThreadEntryView {
         BotReceiptCard({
           store: this.store,
           hostId: this.hostId,
-          parentSessionId: this.sessionId,
           entry: this.row.entries[0].botReceipt,
           palette: this.palette,
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
           onOpenBotTasks: (hId: string, bId: string): void => this.onOpenBotTasks(hId, bId),
-          onOpenArtifact: (art: ArtifactSummary): void => {
-            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
-          },
-          onAskToRevise: (prompt: string): void => {
-            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
-          },
         });
       } else if (this.row.entries[0].kind === 'bot_delivery' && this.row.entries[0].botDelivery !== undefined) {
         BotDeliveryCard({
@@ -889,16 +947,13 @@ export struct StoreThreadEntryView {
           parentSessionId: this.sessionId,
           entry: this.row.entries[0].botDelivery,
           online: this.online,
+          highlighted: this.isHighlighted(),
           palette: this.palette,
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
-          onOpenArtifact: (art: ArtifactSummary): void => {
-            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
-          },
-          onAskToRevise: (prompt: string): void => {
-            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
-          },
+          onOpenArtifact: this.onOpenArtifact,
+          onOpenSheet: this.onOpenJobSheet,
         });
       } else if (this.row.entries[0].kind === 'bot_notice' && this.row.entries[0].botNotice !== undefined) {
         BotNoticeCard({

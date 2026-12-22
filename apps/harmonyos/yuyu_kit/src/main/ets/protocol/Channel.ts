@@ -8,6 +8,26 @@ import type { TransportCiphers } from '../crypto/Noise';
 
 export const MAX_CHANNEL_MESSAGE = 32 * 1024 * 1024;
 
+// Yield between large UTF-8 slices so a snapshot cannot monopolize the UI event loop.
+export async function decodeChannelText(bytes: Uint8Array): Promise<string> {
+  const sliceSize = 64 * 1024;
+  if (bytes.length <= sliceSize) return utf8Decode(bytes);
+  const parts: string[] = [];
+  let start = 0;
+  while (start < bytes.length) {
+    let end = Math.min(start + sliceSize, bytes.length);
+    if (end < bytes.length) {
+      // A valid code point has at most three continuation bytes.
+      const min = end - 3;
+      while (end > min && (bytes[end] & 0xc0) === 0x80) end--;
+    }
+    parts.push(utf8Decode(bytes.subarray(start, end)));
+    start = end;
+    if (start < bytes.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  return parts.join('');
+}
+
 export class ChannelMessageTooLarge extends RangeError {
   constructor() {
     super('Channel message exceeds 32 MiB');
@@ -294,7 +314,7 @@ export class EncryptedChannel {
       }
       jsonBytes = inflated;
     }
-    const text = utf8Decode(jsonBytes);
+    const text = await decodeChannelText(jsonBytes);
     return { kind: 'json', value: JSON.parse(text) };
   }
 

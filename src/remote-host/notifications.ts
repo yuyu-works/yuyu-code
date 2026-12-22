@@ -3,6 +3,7 @@
 // senders between them, the push gateway's for APNs and Web Push's for browsers. Only a host with
 // its Ed25519 key has them, since every push is signed.
 
+import { BOT_NAME_CHARS, isBotId } from '@shared/bots'
 import { template, type MessageTemplate } from '@shared/message-templates'
 import { t } from '@shared/hosts-text'
 import type {
@@ -26,6 +27,7 @@ import {
   type NotificationsState,
   type NotificationsUpdate,
   type PushActions,
+  type PushPrimaryDeliverable,
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
 import { MAX_WITHDRAWN, type NotificationsWithdrawn } from '@shared/remote/web-push'
@@ -158,8 +160,23 @@ function readTemplate(value: unknown): MessageTemplate | undefined {
  */
 export function parseAttention(value: unknown): Attention | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, sessionId, agentId, changedFiles, level, key, title, body, request, front } =
-    value as Record<string, unknown>
+  const {
+    kind,
+    sessionId,
+    agentId,
+    changedFiles,
+    botId,
+    botName,
+    requestId,
+    deliverableCount,
+    primaryDeliverable,
+    level,
+    key,
+    title,
+    body,
+    request,
+    front,
+  } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
   if (title.length > MAX_TEXT || body.length > MAX_TEXT) return null
@@ -191,6 +208,23 @@ export function parseAttention(value: unknown): Attention | null {
       changedFiles <= 10_000
     ) {
       attention.changedFiles = changedFiles
+    }
+    if (kind === 'turn-ended') {
+      if (isBotId(botId)) attention.botId = botId
+      if (typeof botName === 'string' && botName.trim().length > 0) {
+        attention.botName = botName.trim().slice(0, BOT_NAME_CHARS)
+      }
+      if (isId(requestId)) attention.requestId = requestId
+      if (
+        typeof deliverableCount === 'number' &&
+        Number.isInteger(deliverableCount) &&
+        deliverableCount >= 0 &&
+        deliverableCount <= 1_000
+      ) {
+        attention.deliverableCount = deliverableCount
+      }
+      const parsedPrimary = parsePrimaryDeliverable(primaryDeliverable)
+      if (parsedPrimary) attention.primaryDeliverable = parsedPrimary
     }
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {
@@ -228,6 +262,25 @@ export function parseAttention(value: unknown): Attention | null {
     }
   }
   return attention
+}
+
+function parsePrimaryDeliverable(value: unknown): PushPrimaryDeliverable | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const o = value as Record<string, unknown>
+  if (o.kind !== 'artifact' && o.kind !== 'file') return null
+  if (typeof o.title !== 'string' || o.title.trim().length === 0) return null
+  const title = o.title.trim().slice(0, 120)
+  const where = o.hostId === null || isId(o.hostId) ? { hostId: o.hostId } : {}
+  if (o.kind === 'artifact') {
+    if (o.artifactId !== undefined && !isId(o.artifactId)) return null
+    return {
+      kind: 'artifact',
+      title,
+      ...(typeof o.artifactId === 'string' ? { artifactId: o.artifactId } : {}),
+      ...where,
+    }
+  }
+  return { kind: 'file', title, ...where }
 }
 
 /** What waits for an answer by session, as the parent passes it on; null when it is not that. */

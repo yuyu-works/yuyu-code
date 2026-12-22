@@ -67,6 +67,7 @@ import {
   BotChannelConfigPatch,
   BotChannelTestResult,
   BotChannelView,
+  botChatForSessionId,
   BotChatStart,
   BotCheckFolderDenied,
   BotCheckFolderResult,
@@ -78,18 +79,23 @@ import {
   BotGrantLevel,
   BotHostProjectMode,
   BotHostTarget,
+  BotJobContext,
+  botJobEnding,
   BotMemoryProposal,
   BotNewChatResult,
   BotPairingCode,
   BotPersonalState,
   BotReassignParams,
   BotReassignResult,
+  BotReassignTarget,
+  botReportPlace,
   BotRequest,
   BotRoutineSummary,
   BotRoutingMode,
   BotScreens,
   BotSendMainResult,
   BotSessionRef,
+  BotShareQueue,
   BotShowTransport,
   BotSpaceList,
   BotSshAccessDecision,
@@ -103,11 +109,11 @@ import {
   BotWorkspaceEntry,
   BotWorkspaceFileContent,
   BotWorkspaceList,
+  classifyReassignResult,
   defaultBotChat,
   deliverablesOfRequest,
   emptyBotSpaceList,
   emptySshVaultSnapshot,
-  enqueueOfflineShare,
   findBotWorkRequest,
   hostBotsShowOrigamiSupport,
   hostSupportsOrigamiBotAvatars,
@@ -115,6 +121,7 @@ import {
   isInvalidBotAvatarError,
   isUnknownMethodError,
   ManagedSshServer,
+  markdownPlainText,
   MemoryBackendStatusResponse,
   MemoryDraft,
   MemoryEntry,
@@ -126,16 +133,17 @@ import {
   MemoryProvidersConfig,
   MemoryScope,
   MEMORY_QUERY_DEFAULT_LIMIT,
-  pendingOfflineSharesForHost,
-  PERSONAL_AGENT_V1_FEATURE,
-  planSaveSharedDraft,
-  primaryArtifactDeliverable,
-  primaryFileDeliverable,
-  PushPrimaryDeliverable,
+  otherSourceHostId,
+  primaryDeliverableOf,
+  PrimaryDeliverable,
   QueuedBotShare,
-  removeOfflineShare,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
+  ShareAccount,
+  shareAccountOf,
+  ShareAttemptError,
+  sharedDraftState,
+  SharedDraftState,
   SharedItemKind,
   shouldFallbackFromBotWorkDirectError,
   shouldSuppressBotWorkCompletionNotification,
@@ -147,7 +155,7 @@ import {
   SshVaultSnapshot,
   sshLeaseIsActive,
   threadHasGrantedSshLease,
-  updateOfflineShareStatus,
+  undoReassignParams,
   wireBotAvatarForHost,
   withBotUnread,
   buildHarmonyHello,
@@ -183,7 +191,6 @@ import {
   GenUiStateMap,
   GitHubStarState,
   GitPanelStatus,
-  HarnessUninstallPlan,
   HarmonyTransportDialer,
   healPairedHostRelay,
   HOST_LOAD_RENEW_MS,
@@ -483,9 +490,12 @@ import type { RelayRegionRow } from './RelayRegionStore';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { AttachmentDraft, restoredTile } from './AttachmentDraft';
+import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
-import { pickAttachments, prepareAttachment, attachmentName, isImageAttachment, releaseCameraCapture } from './AttachmentPicker';
+import {
+  pickAttachments, prepareAttachment, prepareSharedFile, attachmentName, isImageAttachment, releaseCameraCapture,
+  SharedFileError,
+} from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
@@ -505,7 +515,9 @@ import {
   parseRawFileChunkReadResult,
 } from './DeliverableFileLoader';
 import type { RawFileChunkReadResult } from './DeliverableFileLoader';
-import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { personalAgentCopy, shareFailureText } from '../yuyu/YuyuPersonalAgentText';
+import type { YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import {
   buildFilesCopyParams,
   buildFilesCreateParams,
@@ -595,7 +607,6 @@ import {
   buildAcceptMcpToolsParams,
   buildLegacyMcpFullPatchParams,
   buildMarketplaceSetKeysParams,
-  buildMcpAddParams,
   buildMcpCallsParams,
   buildMcpConnectParams,
   buildMcpEditPutParams,
@@ -606,7 +617,6 @@ import {
   buildMcpOpenConnectParams,
   buildMcpPreviewParams,
   buildMcpServerIdParams,
-  buildMcpStopInstanceParams,
   buildMcpTargetParams,
   buildMcpTerminalOnParams,
   buildMcpTerminalResolveParams,
@@ -654,17 +664,17 @@ import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
+import { finishInBackground } from './BackgroundWork';
 import { withSessionChanges, withThread } from './SessionUpdates';
 import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
 import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftStore';
-import { normalizeLoadedDraft } from './DraftTypes';
+import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
-import { parsePushTurnEndedPersonalMeta } from './BotProtocol';
 import type { OptimisticReceipt } from './OptimisticSend';
 import { SessionSendCoordinator } from './SessionSendCoordinator';
 import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
@@ -740,10 +750,11 @@ export interface AppTurnCompletedEvent {
   parentId?: string;
   routineId?: string;
   botId?: string;
+  chatId?: string;
   botName?: string;
   requestId?: string;
   deliverableCount?: number;
-  primaryDeliverable?: PushPrimaryDeliverable;
+  primaryDeliverable?: PrimaryDeliverable;
   supportsPersonalAgent?: boolean;
 }
 
@@ -998,11 +1009,13 @@ export class AppStore {
   // The last order on its way to each computer; the answer to an earlier one is out of date.
   private botOrderSends: Map<string, number> = new Map();
   private botOrderSendCount: number = 0;
+  /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   offlineBotShares: QueuedBotShare[] = [];
-  private pendingBotDraftByKey: Map<string, PendingBotDraft> = new Map();
+  private botShares: BotShareQueue | null = null;
+  /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
+  private botListsRead: Set<string> = new Set();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
-  private flushingOfflineShareHosts: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
   sshLeasesByHost: Record<string, SshAccessLease[]> = {};
   private sshLeasesLoadedHosts: Set<string> = new Set();
@@ -1138,9 +1151,8 @@ export class AppStore {
     const rawSid = art.deliverableSessionId !== undefined && art.deliverableSessionId.length > 0
       ? rawSessionIdOf(art.deliverableSessionId)
       : '';
-    return rawSid.length > 0
-      ? { hostId: art.deliverableSourceHostId, sessionId: rawSid }
-      : { hostId: art.deliverableSourceHostId };
+    const hostId = otherSourceHostId(art.deliverableSourceHostId, art.hostId);
+    return rawSid.length > 0 ? { hostId, sessionId: rawSid } : { hostId };
   }
 
   async readArtifact(art: ArtifactSummary): Promise<ArtifactContent> {
@@ -3080,6 +3092,7 @@ export class AppStore {
       agentId: routine.agentId,
       projectPath: routine.projectPath,
       botId: routine.botId,
+      botFullAccess: routine.botFullAccess,
       options: routine.options,
       trigger: routine.trigger,
       scope: routine.scope,
@@ -3162,6 +3175,20 @@ export class AppStore {
       }
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
+  }
+
+  async fetchFreshRoutine(hostId: string, routineId: string): Promise<Routine | undefined> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const res = await client.call(client.wire.listRoutines());
+    if (this.clients.get(hostId) !== client) throw new Error('Host connection changed');
+    if (res.fullRoutines === undefined) throw new Error('Missing routines');
+    this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
+    this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
+    this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+    this.routinesFallbackErrorByHost.delete(hostId);
+    this.refreshPendingAsks();
+    return res.fullRoutines.find((r: Routine): boolean => r.id === routineId);
   }
 
   async createRoutine(hostId: string, draft: RoutineDraft): Promise<Routine> {
@@ -4505,6 +4532,8 @@ export class AppStore {
       this.botAvatars = nextAvatars;
     }
     this.botAvatarImages?.evictBot(hostId, botId);
+    this.botShareQueue().removeBot(hostId, botId);
+    this.discardSessionDraft(this.botFirstDraftId(hostId, botId));
     this.saveListsToCache(hostId);
   }
 
@@ -4533,45 +4562,22 @@ export class AppStore {
     }
     const bot = this.botById(req.hostId, req.botId);
     const hostName = this.hostById(req.hostId)?.name ?? req.hostId;
-    const primaryArt = primaryArtifactDeliverable(deliverables);
-    const primaryFile = primaryFileDeliverable(deliverables);
-    let primaryDeliverable: PushPrimaryDeliverable | undefined;
-    if (primaryArt !== undefined) {
-      primaryDeliverable = {
-        kind: 'artifact',
-        title: primaryArt.title,
-        artifactId: primaryArt.artifactId,
-        artifactType: primaryArt.artifactType,
-        version: primaryArt.version,
-        hostId: primaryArt.hostId,
-        projectPath: primaryArt.projectPath,
-      };
-    } else if (primaryFile !== undefined) {
-      primaryDeliverable = {
-        kind: 'file',
-        title: primaryFile.name,
-        relativePath: primaryFile.relativePath,
-        mimeType: primaryFile.mimeType,
-        hostId: primaryFile.hostId,
-      };
-    }
-    const mainSessionId = bot?.mainSessionId !== undefined && bot.mainSessionId.length > 0
-      ? `${req.hostId}/${bot.mainSessionId}`
-      : (req.sessionId !== undefined && req.sessionId.length > 0 ? `${req.hostId}/${req.sessionId}` : '');
+    const place = botReportPlace(req, this.bots);
     hook({
       hostId: req.hostId,
       hostName,
-      sessionId: mainSessionId,
+      sessionId: place.sessionId.length > 0 ? `${req.hostId}/${place.sessionId}` : '',
       sessionTitle: req.title.length > 0 ? req.title : (bot?.name ?? hostName),
-      summaryText: req.summary ?? '',
+      summaryText: botJobEnding(req.summary) === undefined ? markdownPlainText(req.summary ?? '') : '',
       isError: false,
       isBot: true,
       sessionOrigin: 'bot_main',
-      botId: req.botId,
+      botId: place.botId.length > 0 ? place.botId : undefined,
+      chatId: place.chatId.length > 0 ? place.chatId : undefined,
       botName: bot?.name,
       requestId: req.id,
       deliverableCount: deliverables.length,
-      primaryDeliverable,
+      primaryDeliverable: primaryDeliverableOf(deliverables),
       supportsPersonalAgent: true,
     }, this.foreground, this.activeSessionId);
   }
@@ -4729,108 +4735,184 @@ export class AppStore {
     }
   }
 
-  setPendingBotDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[] = []): void {
-    const key = `${hostId}/${botId}`;
-    const clean = text.trim();
-    if (clean.length === 0 && attachments.length === 0) {
-      this.pendingBotDraftByKey.delete(key);
-    } else {
-      const prev = this.pendingBotDraftByKey.get(key);
-      const mergedText = prev !== undefined && prev.text.length > 0 && clean.length > 0
-        ? `${prev.text}\n\n${clean}`
-        : (clean.length > 0 ? clean : (prev?.text ?? ''));
-      const mergedAttachments = (prev?.attachments ?? []).concat(attachments);
-      this.pendingBotDraftByKey.set(key, {
-        text: mergedText,
-        attachments: mergedAttachments,
+  /** Where the draft of a Bot without a chat is stored, beside the drafts of the sessions. */
+  private botFirstDraftId(hostId: string, botId: string): string {
+    return `${hostId}/bot:${botId}`;
+  }
+
+  /** What was put into the draft of a Bot without a chat, which stays stored until it is sent. */
+  botFirstDraft(hostId: string, botId: string): PendingBotDraft | null {
+    const draft = this.loadDraft(this.botFirstDraftId(hostId, botId));
+    const attachments = draft.attachments ?? [];
+    return draft.text.length === 0 && attachments.length === 0 ? null : { text: draft.text, attachments };
+  }
+
+  setBotFirstDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[]): void {
+    const id = this.botFirstDraftId(hostId, botId);
+    this.updateDraft(id, withSessionChanges(this.loadDraft(id), { text, attachments, attachmentHost: hostId }));
+    this.scheduleDraftWrite(id);
+  }
+
+  /** Once the Bot has a chat, what waited for it belongs there. */
+  moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): void {
+    const draft = this.botFirstDraft(hostId, botId);
+    if (draft === null) return;
+    void this.addToSessionDraft(fullSessionId, draft.text, draft.attachments);
+    this.setBotFirstDraft(hostId, botId, '', []);
+  }
+
+  /** Adds to a session's draft; resolves once that is stored. The files are with its computer already. */
+  async addToSessionDraft(fullSessionId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+    if (files.length > 0) {
+      const box = this.attachmentBox(fullSessionId, fullSessionId.split('/')[0]);
+      for (let i = 0; i < files.length; i++) box.addRecord(files[i]);
+    }
+    this.setDraft(fullSessionId, joinDraftText(this.loadDraft(fullSessionId).text, text));
+    await this.persistDraft(fullSessionId);
+  }
+
+  /** Adds to the draft of a Bot's default chat, also when that chat has not begun. */
+  async addToBotDraft(hostId: string, botId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+    const sessionId = this.botDefaultSessionId(hostId, botId);
+    if (sessionId.length > 0) {
+      await this.addToSessionDraft(`${hostId}/${sessionId}`, text, files);
+      return;
+    }
+    const before = this.botFirstDraft(hostId, botId);
+    this.setBotFirstDraft(
+      hostId, botId, joinDraftText(before?.text ?? '', text), (before?.attachments ?? []).concat(files));
+    await this.persistDraft(this.botFirstDraftId(hostId, botId));
+  }
+
+  /** Asks a Bot to change what it made: a prompt in its draft, once however often the user taps. */
+  addRevisionToBotDraft(hostId: string, botId: string, prompt: string): void {
+    const sessionId = this.botDefaultSessionId(hostId, botId);
+    if (sessionId.length > 0) {
+      this.addToDraft(`${hostId}/${sessionId}`, prompt);
+    } else if (this.botFirstDraft(hostId, botId)?.text.includes(prompt) !== true) {
+      void this.addToBotDraft(hostId, botId, prompt);
+    }
+  }
+
+  /** The chat that shares and drafts for a Bot go to. */
+  botDefaultChatId(hostId: string, botId: string): string {
+    const bot = this.botById(hostId, botId);
+    return (bot !== undefined ? defaultBotChat(bot)?.id : undefined) ?? 'main';
+  }
+
+  private botDefaultSessionId(hostId: string, botId: string): string {
+    const bot = this.botById(hostId, botId);
+    const chat = bot !== undefined ? defaultBotChat(bot) : undefined;
+    return chat?.sessionId ?? bot?.mainSessionId ?? '';
+  }
+
+  /** Whether shared files can go into the draft of a Bot, or of a session when `botId` is empty. */
+  sharedDraftStateFor(hostId: string, botId: string, fullSessionId: string, fileCount: number): SharedDraftState {
+    const botSessionId = botId.length > 0 ? this.botDefaultSessionId(hostId, botId) : '';
+    const draftId = botId.length === 0
+      ? fullSessionId
+      : (botSessionId.length > 0 ? `${hostId}/${botSessionId}` : this.botFirstDraftId(hostId, botId));
+    const held = this.attachmentDrafts.get(draftId)?.items.length ?? this.loadDraft(draftId).attachments?.length ?? 0;
+    return sharedDraftState(
+      this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount, ATTACHMENT_COUNT - held);
+  }
+
+  /** Built on first use from the observed store, so that what it reports reaches the screen. */
+  private botShareQueue(): BotShareQueue {
+    if (this.botShares === null) {
+      this.botShares = new BotShareQueue({
+        save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
+        changed: (items: QueuedBotShare[]): void => { this.offlineBotShares = items; },
+        discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
+        online: (hostId: string): boolean => this.hostOnline(hostId),
+        account: (): ShareAccount => shareAccountOf(accountSession.state),
+        botGone: (hostId: string, botId: string): boolean =>
+          this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
+        deliver: (item: QueuedBotShare, onDispatch: () => void): Promise<void> =>
+          finishInBackground((): Promise<void> => this.deliverShare(item, onDispatch)),
+        describe: (error: Error): ShareAttemptError => this.describeShareError(error),
+        delivered: (item: QueuedBotShare): void => this.showToast(
+          this.shareCopy().shareSentToast.replace('{name}', this.shareBotName(item)), '', undefined, 'check-circle'),
+        stopped: (item: QueuedBotShare): void => this.showToast(
+          shareFailureText(item, this.shareBotName(item), this.effectiveAppLanguage()),
+          '', undefined, 'alert'),
+        dropped: (items: QueuedBotShare[]): void => this.showToast(
+          this.shareCopy().shareBotGoneToast.replace('{name}', items[0].botName), '', undefined, 'alert'),
       });
     }
+    return this.botShares;
   }
 
-  consumePendingBotDraft(hostId: string, botId: string): PendingBotDraft | null {
-    const key = `${hostId}/${botId}`;
-    const draft = this.pendingBotDraftByKey.get(key);
-    if (draft !== undefined) {
-      this.pendingBotDraftByKey.delete(key);
-      return draft;
-    }
-    return null;
+  private shareCopy(): YuyuPersonalAgentCopy {
+    return personalAgentCopy(this.effectiveAppLanguage());
   }
 
-  appendPendingBotDraftToSession(fullId: string, hostId: string, draft: PendingBotDraft): void {
-    const existing = this.loadDraft(fullId);
-    const nextText = existing.text.trim().length > 0 && draft.text.trim().length > 0
-      ? (existing.text.includes(draft.text) ? existing.text : `${existing.text}\n${draft.text}`)
-      : (draft.text.trim().length > 0 ? draft.text : existing.text);
-    const mergedAttachments = (existing.attachments ?? []).concat(draft.attachments);
-    if (draft.attachments.length > 0 && this.attachmentDrafts.has(fullId)) {
-      this.attachmentBox(fullId, hostId).replaceRecords(mergedAttachments);
+  private shareBotName(item: QueuedBotShare): string {
+    return this.botById(item.hostId, item.botId)?.name ?? item.botName;
+  }
+
+  private describeShareError(error: Error): ShareAttemptError {
+    if (error instanceof SharedFileError) return { fileMissing: true };
+    if (error instanceof HostCallError) {
+      return { code: error.code, reason: error.reason, message: error.sentence };
     }
-    this.updateDraft(fullId, withSessionChanges(existing, {
-      text: nextText,
-      attachments: mergedAttachments,
-      attachmentHost: mergedAttachments.length > 0 ? hostId : existing.attachmentHost,
-    }));
-    this.scheduleDraftWrite(fullId);
+    return { message: error.message };
+  }
+
+  /** Why shared content could not be put where the user wanted it. */
+  shareErrorText(error: Error, target: string, hostId: string): string {
+    if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
+    if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
+    return botActionErrorWords(
+      error, target, this.shareCopy().shareFailedToast, this.effectiveAppLanguage(), this.hostById(hostId)?.name);
   }
 
   loadOfflineBotShares(): void {
-    this.offlineBotShares = readOfflineShares();
+    this.botShareQueue().load(readOfflineShares() ?? []);
   }
 
-  enqueueOfflineBotShare(item: QueuedBotShare): void {
-    this.offlineBotShares = enqueueOfflineShare(this.offlineBotShares, item, Date.now());
-    void writeOfflineShares(this.offlineBotShares);
+  /**
+   * Hands shared content to a Bot: false when too much waits already, rejects when it could not be
+   * stored. From then on the queue owns the staged files, and sends once the computer is online.
+   */
+  async handOverToBot(
+    bot: BotView,
+    promptText: string,
+    previewTitle: string,
+    fileUris: string[],
+    fileNames: string[],
+    fileKinds: SharedItemKind[],
+  ): Promise<boolean> {
+    const item: QueuedBotShare = {
+      id: util.generateRandomUUID(),
+      hostId: bot.hostId,
+      botId: bot.id,
+      botName: bot.name,
+      promptText,
+      previewTitle,
+      fileUris,
+      fileNames,
+      fileKinds,
+      createdAt: Date.now(),
+      status: 'waiting_host',
+    };
+    const account = shareAccountOf(accountSession.state);
+    if (account.id.length > 0) item.accountId = account.id;
+    if (!(await this.botShareQueue().add(item))) return false;
+    void this.flushOfflineBotShares(bot.hostId);
+    return true;
   }
 
-  cancelOfflineBotShare(shareId: string): void {
-    const target = this.offlineBotShares.find((item: QueuedBotShare): boolean => item.id === shareId);
-    if (target !== undefined) {
-      cleanupStagedShareFiles(target.fileUris);
-    }
-    this.offlineBotShares = removeOfflineShare(this.offlineBotShares, shareId);
-    void writeOfflineShares(this.offlineBotShares);
+  cancelOfflineBotShare(shareId: string): boolean {
+    return this.botShareQueue().cancel(shareId);
   }
 
   async retryOfflineBotShare(shareId: string): Promise<void> {
-    const target = this.offlineBotShares.find((item: QueuedBotShare): boolean => item.id === shareId);
-    if (target === undefined) return;
-    this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, shareId, 'waiting_host', undefined);
-    void writeOfflineShares(this.offlineBotShares);
-    await this.flushOfflineBotShares(target.hostId);
+    await this.botShareQueue().retry(shareId);
   }
 
   async flushOfflineBotShares(hostId: string): Promise<void> {
-    if (!this.hostOnline(hostId) || this.flushingOfflineShareHosts.has(hostId)) return;
-    const due = pendingOfflineSharesForHost(this.offlineBotShares, hostId, Date.now());
-    if (due.length === 0) return;
-    this.flushingOfflineShareHosts.add(hostId);
-    try {
-      for (let i = 0; i < due.length; i++) {
-        const item = due[i];
-        if (!this.hostOnline(hostId)) break;
-        this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, item.id, 'sending', undefined);
-        try {
-          await this.sendSharedToBot(
-            item.hostId,
-            item.botId,
-            item.promptText,
-            item.fileUris,
-            item.fileNames,
-            item.fileKinds,
-          );
-          cleanupStagedShareFiles(item.fileUris);
-          this.offlineBotShares = removeOfflineShare(this.offlineBotShares, item.id);
-          void writeOfflineShares(this.offlineBotShares);
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, item.id, 'failed', msg);
-          void writeOfflineShares(this.offlineBotShares);
-        }
-      }
-    } finally {
-      this.flushingOfflineShareHosts.delete(hostId);
-    }
+    await this.botShareQueue().flush(hostId);
   }
 
   async uploadSharedFiles(
@@ -4841,130 +4923,61 @@ export class AppStore {
   ): Promise<AttachmentRecord[]> {
     const records: AttachmentRecord[] = [];
     if (fileUris.length === 0) return records;
+    if (!this.hostOnline(hostId)) throw new Error('offline');
     if (!this.canUpload(hostId)) {
-      throw new Error('This computer does not support file uploads.');
+      throw new HostCallError('unsupported', 'This computer does not support file uploads.');
     }
     const client = this.clientFor(hostId);
-    for (let i = 0; i < fileUris.length; i++) {
-      const uri = fileUris[i];
-      if (uri.length === 0) continue;
-      const isImage = fileKinds[i] === 'image';
-      const prepared = await prepareAttachment(uri, isImage ? 'photos' : 'files');
-      const fallbackName = attachmentName(uri);
-      const name = (fileNames[i] !== undefined && fileNames[i].length > 0) ? fileNames[i] : fallbackName;
-      const uploaded = await client.call(
-        client.wire.addAttachment(name, prepared.mimeType, prepared.thumb),
-        prepared.bytes,
-      );
-      if (uploaded.attachment !== undefined) {
+    try {
+      for (let i = 0; i < fileUris.length; i++) {
+        const uri = fileUris[i];
+        const prepared = await prepareSharedFile(uri, fileKinds[i] === 'image' ? 'photos' : 'files');
+        const name = (fileNames[i] ?? '').length > 0 ? fileNames[i] : attachmentName(uri);
+        const uploaded = await client.call(
+          client.wire.addAttachment(name, prepared.mimeType, prepared.thumb),
+          prepared.bytes,
+        );
+        // Sending without it would lose the file and still say that everything was handed over.
+        if (uploaded.attachment === undefined) {
+          throw new HostCallError('invalid_message', 'The computer did not keep this file.');
+        }
         records.push(uploaded.attachment);
       }
+    } catch (error) {
+      for (let i = 0; i < records.length; i++) this.discardAttachment(hostId, records[i].id);
+      throw error as Error;
     }
     return records;
   }
 
-  async sendSharedToBot(
-    hostId: string,
-    botId: string,
-    promptText: string,
-    fileUris: ReadonlyArray<string>,
-    fileNames: ReadonlyArray<string>,
-    fileKinds: ReadonlyArray<SharedItemKind>,
-  ): Promise<BotSendMainResult> {
-    const bot = this.botById(hostId, botId);
-    const records = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-    const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
-    if (bot !== undefined && bot.chats !== undefined && bot.chats.length > 0 && defaultChat !== undefined) {
-      return await this.sendBotChat(hostId, botId, defaultChat.id, promptText, records);
+  private async deliverShare(item: QueuedBotShare, onDispatch: () => void): Promise<void> {
+    const records = await this.uploadSharedFiles(item.hostId, item.fileUris, item.fileNames, item.fileKinds);
+    const bot = this.botById(item.hostId, item.botId);
+    const chat = bot !== undefined && (bot.chats ?? []).length > 0 ? defaultBotChat(bot) : undefined;
+    // Throws while nothing was sent yet when the computer went away during the uploads.
+    this.requireBotClient(item.hostId);
+    onDispatch();
+    if (chat !== undefined) {
+      await this.sendBotChat(item.hostId, item.botId, chat.id, item.promptText, records);
+    } else {
+      await this.sendBotMain(item.hostId, item.botId, item.promptText, records);
     }
-    return await this.sendBotMain(hostId, botId, promptText, records);
   }
 
-  async saveSharedToBotDraft(
+  /** Puts shared content into a draft; its files go to the computer first, which keeps them. */
+  async saveSharedToDraft(
     hostId: string,
     botId: string,
-    promptText: string,
-    fileUris: ReadonlyArray<string>,
-    fileNames: ReadonlyArray<string>,
-    fileKinds: ReadonlyArray<SharedItemKind>,
-  ): Promise<string> {
-    const bot = this.botById(hostId, botId);
-    const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
-    const rawSessionId = defaultChat?.sessionId ?? bot?.mainSessionId ?? '';
-    const plan = planSaveSharedDraft(
-      rawSessionId.length > 0,
-      this.hostOnline(hostId),
-      this.canUpload(hostId),
-      fileUris.length,
-    );
-    if (plan.mode === 'blocked_offline_attachments') {
-      throw new Error(personalAgentCopy(this.effectiveAppLanguage()).shareDraftAttachmentsOfflineError);
-    }
-    if (rawSessionId.length > 0) {
-      const fullId = `${hostId}/${rawSessionId}`;
-      const existing = this.loadDraft(fullId);
-      const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
-        ? `${existing.text}\n\n${promptText}`
-        : (promptText.trim().length > 0 ? promptText : existing.text);
-      let attachments = existing.attachments ?? [];
-      if (plan.mode === 'upload_to_session') {
-        const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-        attachments = attachments.concat(uploaded);
-        if (uploaded.length > 0 && this.attachmentDrafts.has(fullId)) {
-          this.attachmentBox(fullId, hostId).replaceRecords(attachments);
-        }
-      }
-      this.updateDraft(fullId, withSessionChanges(existing, {
-        text: nextText,
-        attachments,
-        attachmentHost: attachments.length > 0 ? hostId : existing.attachmentHost,
-      }));
-      this.scheduleDraftWrite(fullId);
-      return fullId;
-    }
-    let uploaded: AttachmentRecord[] = [];
-    if (plan.mode === 'upload_to_bot_pending') {
-      uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-    }
-    this.setPendingBotDraft(hostId, botId, promptText, uploaded);
-    return '';
-  }
-
-  async saveSharedToSessionDraft(
     fullSessionId: string,
     promptText: string,
     fileUris: ReadonlyArray<string>,
     fileNames: ReadonlyArray<string>,
     fileKinds: ReadonlyArray<SharedItemKind>,
   ): Promise<void> {
-    const hostId = fullSessionId.split('/')[0];
-    const plan = planSaveSharedDraft(
-      true,
-      this.hostOnline(hostId),
-      this.canUpload(hostId),
-      fileUris.length,
-    );
-    if (plan.mode === 'blocked_offline_attachments') {
-      throw new Error(personalAgentCopy(this.effectiveAppLanguage()).shareDraftAttachmentsOfflineError);
-    }
-    const existing = this.loadDraft(fullSessionId);
-    const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
-      ? `${existing.text}\n\n${promptText}`
-      : (promptText.trim().length > 0 ? promptText : existing.text);
-    let attachments = existing.attachments ?? [];
-    if (plan.mode === 'upload_to_session') {
-      const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-      attachments = attachments.concat(uploaded);
-      if (uploaded.length > 0 && this.attachmentDrafts.has(fullSessionId)) {
-        this.attachmentBox(fullSessionId, hostId).replaceRecords(attachments);
-      }
-    }
-    this.updateDraft(fullSessionId, withSessionChanges(existing, {
-      text: nextText,
-      attachments,
-      attachmentHost: attachments.length > 0 ? hostId : existing.attachmentHost,
-    }));
-    this.scheduleDraftWrite(fullSessionId);
+    const files = await finishInBackground((): Promise<AttachmentRecord[]> =>
+      this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds));
+    if (botId.length > 0) await this.addToBotDraft(hostId, botId, promptText, files);
+    else await this.addToSessionDraft(fullSessionId, promptText, files);
   }
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {
@@ -5029,6 +5042,7 @@ export class AppStore {
               }
             }
             this.botAvatarImages?.reconcileHost(id, liveImageBotIds);
+            this.botListsRead.add(id);
             for (let i = 0; i < normalizedBots.length; i++) {
               this.syncBotAvatarForBot(normalizedBots[i]);
             }
@@ -5048,6 +5062,8 @@ export class AppStore {
               console.warn('bots.list failed:', (error as Error).message);
             }
           }
+          // After the list, so that nothing is uploaded for a Bot that is gone.
+          void this.flushOfflineBotShares(id);
         })(),
         this.refreshBotTargets(id),
         this.refreshHostBotMeta(id),
@@ -5319,6 +5335,44 @@ export class AppStore {
     }
     void this.refreshBots(hostId);
     return res.botReassignResult;
+  }
+
+  /**
+   * Gives a reassigned job back to who had it and forgets the rule the reassignment left. False
+   * when the computer kept the job where it went.
+   */
+  async undoBotReassign(
+    hostId: string,
+    done: BotReassignResult,
+    previous: BotReassignTarget,
+    originBotId: string,
+  ): Promise<boolean> {
+    const params = undoReassignParams(done, previous);
+    if (params === undefined) return false;
+    const undone = await this.reassignBotJob(hostId, params);
+    if (classifyReassignResult(undone) !== 'succeeded') return false;
+    if (done.rememberedMemoryId !== null && originBotId.length > 0) {
+      // The job is back either way, and the rule can still be removed in the Bot's memory.
+      await this.removeMemory(hostId, { layer: 'bot', botId: originBotId }, done.rememberedMemoryId)
+        .catch((): void => {});
+    }
+    return true;
+  }
+
+  /** What is known around the jobs in a chat. */
+  botJobContext(hostId: string, fullSessionId: string): BotJobContext {
+    const sessionId = rawSessionIdOf(fullSessionId, hostId);
+    const chatBotId = this.findSession(fullSessionId)?.bot?.botId ??
+      this.bots.find((bot: BotView): boolean =>
+        bot.hostId === hostId && botChatForSessionId(bot, sessionId) !== undefined)?.id ?? '';
+    return {
+      hostId,
+      bots: this.bots,
+      requests: this.botRequests,
+      chatBotId,
+      personalBotId: this.personalBotIdForHost(hostId) ?? '',
+      sessionId,
+    };
   }
 
   async dispatchBot(hostId: string, params: BotDispatchParams): Promise<BotRequest> {
@@ -7506,6 +7560,12 @@ export class AppStore {
     this.scheduleDraftWrite(id);
   }
 
+  /** Adds to what the user already wrote there instead of replacing it. */
+  addToDraft(id: string, text: string): void {
+    const current = this.loadDraft(id).text;
+    if (!current.includes(text)) this.setDraft(id, joinDraftText(current, text));
+  }
+
   private updateDraft(id: string, draft: SessionDraft): void {
     this.drafts.set(id, draft);
     if (id === this.activeSessionId) {
@@ -7585,6 +7645,7 @@ export class AppStore {
     this.attachmentDrafts.forEach((_box: AttachmentDraft, id: string): void => {
       if (id.startsWith(prefix)) ids.add(id);
     });
+    for (const b of this.bots) if (b.hostId === hostId) ids.add(this.botFirstDraftId(hostId, b.id));
     for (const s of this.sessions) if (s.hostId === hostId) ids.add(s.id);
     for (const s of this.subSessions) if (s.hostId === hostId) ids.add(s.id);
     for (const s of this.archivedSessions) if (s.hostId === hostId) ids.add(s.id);
@@ -8132,9 +8193,13 @@ export class AppStore {
     for (const link of this.connections.values()) link.setForeground(foreground);
     if (returning) {
       this.notifyHostAvailabilityChanged('');
-      for (const id of this.failedListHosts) {
+      const toReload: Set<string> = new Set(this.failedListHosts);
+      for (const id of this.clients.keys()) {
+        if (this.clients.get(id)?.wire.needsSessionsSync === true) toReload.add(id);
+      }
+      for (const id of toReload) {
         const client = this.clients.get(id);
-        if (client && !this.listRequests.has(id) && this.hostOnline(id)) void this.loadHostList(id, client);
+        if (client && (this.listRequests.get(id) ?? 0) === 0 && this.hostOnline(id)) void this.loadHostList(id, client);
       }
     }
     const active = this.activeSessionId;
@@ -8157,6 +8222,8 @@ export class AppStore {
   }
 
   accountChanged(): void {
+    // Before the comparison below, which cannot tell a sign-in still being read from none.
+    this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     if (account === this.signedInAccount) return;
     this.signedInAccount = account;
@@ -8556,38 +8623,6 @@ export class AppStore {
           }
         }
       }
-      if (ev.type === 'host:attention') {
-        const rawObj = ev.raw as Record<string, Object | null | undefined> | null | undefined;
-        if (rawObj !== null && rawObj !== undefined && rawObj['kind'] === 'turn-ended') {
-          const personalMeta = parsePushTurnEndedPersonalMeta(rawObj);
-          if (personalMeta !== undefined && (personalMeta.botId !== undefined || personalMeta.primaryDeliverable !== undefined)) {
-            const hook = this.onTurnCompleted;
-            const dedupKey = personalMeta.requestId !== undefined ? `${hostId}/${personalMeta.requestId}` : '';
-            if (hook !== null && (dedupKey.length === 0 || !this.notifiedBotRequestIds.has(dedupKey))) {
-              if (dedupKey.length > 0) this.notifiedBotRequestIds.add(dedupKey);
-              const rawSid = typeof rawObj['sessionId'] === 'string' ? (rawObj['sessionId'] as string) : '';
-              const titleText = typeof rawObj['title'] === 'string' ? (rawObj['title'] as string) : '';
-              const bodyText = typeof rawObj['body'] === 'string' ? (rawObj['body'] as string) : '';
-              hook({
-                hostId,
-                hostName: this.hostById(hostId)?.name ?? hostId,
-                sessionId: rawSid.length > 0 ? `${hostId}/${rawSid}` : '',
-                sessionTitle: titleText,
-                summaryText: bodyText,
-                isError: rawObj['isError'] === true,
-                isBot: true,
-                sessionOrigin: 'bot_main',
-                botId: personalMeta.botId,
-                botName: personalMeta.botName,
-                requestId: personalMeta.requestId,
-                deliverableCount: personalMeta.deliverableCount,
-                primaryDeliverable: personalMeta.primaryDeliverable,
-                supportsPersonalAgent: this.hostSupportsPersonalAgent(hostId),
-              }, this.foreground, this.activeSessionId);
-            }
-          }
-        }
-      }
       this.hostEventListeners.forEach((listener: HostEventListener): void => {
         try {
           listener(hostId, ev);
@@ -8710,10 +8745,12 @@ export class AppStore {
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
       const botId = next.bot?.botId;
       const botView = botId !== undefined ? this.botById(hostId, botId) : undefined;
+      const chatSessionId = rawSessionIdOf(next.id, hostId);
       const latestReq = selectTurnCompletionRequest(
-        botId,
+        chatSessionId,
         next.bot?.requestId,
         this.botRequests,
+        this.bots,
         hostId,
         prev.updatedAt,
         this.notifiedDeliverableRequestIds,
@@ -8729,28 +8766,12 @@ export class AppStore {
         }
       }
       const reqDeliverables = deliverablesOfRequest(latestReq);
-      const primaryArt = primaryArtifactDeliverable(reqDeliverables);
-      const primaryFile = primaryFileDeliverable(reqDeliverables);
-      let primaryDeliverable: PushPrimaryDeliverable | undefined;
-      if (primaryArt !== undefined) {
-        primaryDeliverable = {
-          kind: 'artifact',
-          title: primaryArt.title,
-          artifactId: primaryArt.artifactId,
-          artifactType: primaryArt.artifactType,
-          version: primaryArt.version,
-          hostId: primaryArt.hostId,
-          projectPath: primaryArt.projectPath,
-        };
-      } else if (primaryFile !== undefined) {
-        primaryDeliverable = {
-          kind: 'file',
-          title: primaryFile.name,
-          relativePath: primaryFile.relativePath,
-          mimeType: primaryFile.mimeType,
-          hostId: primaryFile.hostId,
-        };
-      }
+      // Work reports to the chat that asked for it, which is where its notification leads.
+      const work = next.origin === 'bot_work' ? this.botRequests.find((r: BotRequest): boolean =>
+        r.hostId === hostId && r.id === next.bot?.requestId) : undefined;
+      const place = work !== undefined ? botReportPlace(work, this.bots) : undefined;
+      const chatId = place?.chatId ??
+        (botView !== undefined ? botChatForSessionId(botView, chatSessionId)?.id : undefined);
       hook({
         hostId,
         hostName,
@@ -8765,11 +8786,12 @@ export class AppStore {
         sessionOrigin: next.origin,
         parentId: next.parentId,
         routineId: next.routine?.routineId,
-        botId,
+        botId: place !== undefined && place.botId.length > 0 ? place.botId : botId,
+        chatId,
         botName: next.bot?.botName ?? botView?.name,
         requestId: next.bot?.requestId ?? latestReq?.id,
         deliverableCount: reqDeliverables.length > 0 ? reqDeliverables.length : undefined,
-        primaryDeliverable,
+        primaryDeliverable: primaryDeliverableOf(reqDeliverables),
         supportsPersonalAgent: supportsPersonal,
       }, this.foreground, this.activeSessionId);
     }
@@ -10457,11 +10479,15 @@ export class AppStore {
           return;
         }
         const active = this.activeSessionId;
-        if (value['type'] === 'resync' && active?.startsWith(id + '/')) {
+        if (value['type'] === 'resync') {
           const sessionId = value['sessionId'];
           const seq = value['seq'];
-          if (sessionId === undefined) this.requestResync(active);
-          else if (typeof sessionId === 'string' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
+          if (sessionId === undefined) {
+            const client = this.clients.get(id);
+            client?.wire.markSessionsNeedSync?.(true);
+            if (client && this.hostOnline(id)) void this.loadHostList(id, client);
+            if (active?.startsWith(id + '/')) this.requestResync(active);
+          } else if (active?.startsWith(id + '/') && typeof sessionId === 'string' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
             this.requestResync(id + '/' + sessionId, seq);
           }
         } else {
@@ -10536,7 +10562,7 @@ export class AppStore {
       account: accountSession.state.reading?.account.id,
       getAccount: (): string | undefined => accountSession.state.status === 'signedIn'
         ? accountSession.state.reading?.account.id : undefined,
-      features: [RELAY_REGIONS_FEATURE, PERSONAL_AGENT_V1_FEATURE],
+      features: [RELAY_REGIONS_FEATURE],
       getRelayToken: async (refused?: string): Promise<string | null> =>
         (await accountSession.relayToken(refused ?? ''))?.token ?? null,
       getMainRelayToken: (refused?: string): Promise<string | null> =>
@@ -10641,12 +10667,14 @@ export class AppStore {
         this.scheduleHeld(active);
       }
     }
-    if (!resumed || (!wasOnline && !this.listRequests.has(host.id))) void this.loadHostList(host.id, client);
+    if (!resumed || (!wasOnline && !this.listRequests.has(host.id)) ||
+        (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0)) {
+      void this.loadHostList(host.id, client);
+    }
     void this.refreshTasks(host.id);
     void this.refreshRoutines(host.id);
     void this.refreshWorkflows(host.id);
     void this.refreshBots(host.id);
-    void this.flushOfflineBotShares(host.id);
     void this.refreshSshServers(host.id);
     this.agentInboxUnsupportedHosts.delete(host.id);
     void this.refreshAgentInbox(host.id);
@@ -11119,14 +11147,8 @@ export class AppStore {
     this.botOrderByHost = recordDropKey(this.botOrderByHost, hostId);
     this.botOrderSends.delete(hostId);
     this.setBotOrderUnsent(hostId, false);
-    const droppedShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId === hostId);
-    for (let i = 0; i < droppedShares.length; i++) {
-      cleanupStagedShareFiles(droppedShares[i].fileUris);
-    }
-    if (droppedShares.length > 0) {
-      this.offlineBotShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId !== hostId);
-      void writeOfflineShares(this.offlineBotShares);
-    }
+    this.botShareQueue().removeHost(hostId);
+    this.botListsRead.delete(hostId);
     this.sshServersByHost = recordDropKey(this.sshServersByHost, hostId);
     this.sshLeasesByHost = recordDropKey(this.sshLeasesByHost, hostId);
     this.sshLeasesLoadedHosts.delete(hostId);
@@ -11491,9 +11513,9 @@ export class AppStore {
     return res.diagnosticsStatus;
   }
 
-  async startDiagnosticsRecording(hostId: string, sessionId?: string): Promise<HostDiagnosticsStatus | undefined> {
+  async startDiagnosticsRecording(hostId: string): Promise<HostDiagnosticsStatus | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.diagnosticsStartRecording(sessionId));
+    const res = await client.call(client.wire.diagnosticsStartRecording());
     return res.diagnosticsStatus;
   }
 
@@ -11914,7 +11936,7 @@ export class AppStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  async setHostPluginSetting(hostId: string, pluginId: string, key: string, value: boolean | string | null): Promise<void> {
+  async setHostPluginSetting(hostId: string, pluginId: string, key: string, value: boolean | string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.setPluginSetting(pluginId, key, value));
     await this.refreshHostPlugins(hostId).catch((): void => {});
@@ -12149,12 +12171,6 @@ export class AppStore {
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async fetchAgentUninstallPlan(hostId: string, agentId: string): Promise<HarnessUninstallPlan | undefined> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.uninstallAgentPlan(agentId));
-    return res.harnessUninstallPlan;
-  }
-
   async uninstallHostAgent(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.uninstallAgent(agentId));
@@ -12185,9 +12201,9 @@ export class AppStore {
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async skipHostAgentUpdate(hostId: string, agentId: string, version: string): Promise<void> {
+  async skipHostAgentUpdate(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.skipAgentUpdate(agentId, version));
+    await client.call(client.wire.skipAgentUpdate(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
@@ -12233,19 +12249,15 @@ export class AppStore {
 
   async setHostAgentApiKey(hostId: string, agentId: string, key: string, providerId?: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.setAgentApiKey(agentId, key, providerId));
+    await client.call(providerId !== undefined
+      ? client.wire.setAgentProviderKey(agentId, providerId, key)
+      : client.wire.setAgentApiKey(agentId, key));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async clearHostAgentApiKey(hostId: string, agentId: string, providerId?: string): Promise<void> {
+  async clearHostAgentApiKey(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.clearAgentApiKey(agentId, providerId));
-    await this.refreshHostAgents(hostId).catch((): void => {});
-  }
-
-  async runHostAgentProviderAction(hostId: string, agentId: string, providerId: string, action: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.agentProviderAction(agentId, providerId, action));
+    await client.call(client.wire.clearAgentApiKey(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
@@ -12787,10 +12799,6 @@ export class AppStore {
     return parseMcpStatus(raw);
   }
 
-  async retryMcpServer(hostId: string, serverId: string): Promise<void> {
-    await this.requestHost(hostId, 'mcp.retry', buildMcpServerIdParams(serverId));
-  }
-
   async fetchMcpLibraryServers(hostId: string): Promise<McpLibraryServer[]> {
     const raw = await this.requestHost(hostId, 'settings.get', null);
     return parseMcpLibraryServersFromSettings(raw);
@@ -12846,8 +12854,8 @@ export class AppStore {
     return parseMcpPreviewRows(raw);
   }
 
-  async addMcp(hostId: string, text: string, choices: McpImportChoice[]): Promise<void> {
-    await this.requestHost(hostId, 'market.addMcp', buildMcpAddParams(text, choices));
+  async addMcp(hostId: string, choices: McpImportChoice[]): Promise<void> {
+    await this.requestHost(hostId, 'market.addMcp', buildMcpImportChoicesParams(choices));
   }
 
   async checkMcp(hostId: string, serverId: string): Promise<McpCheck | null> {
@@ -12866,9 +12874,8 @@ export class AppStore {
     return parseMcpInsights(raw);
   }
 
-  async fetchMcpInstances(hostId: string, serverId?: string): Promise<McpInstanceInfo[]> {
-    const params = serverId !== undefined && serverId.length > 0 ? buildMcpServerIdParams(serverId) : null;
-    const raw = await this.requestHost(hostId, 'market.mcpInstances', params);
+  async fetchMcpInstances(hostId: string, serverId: string): Promise<McpInstanceInfo[]> {
+    const raw = await this.requestHost(hostId, 'market.mcpInstances', buildMcpServerIdParams(serverId));
     return parseMcpInstances(raw);
   }
 
@@ -12883,14 +12890,9 @@ export class AppStore {
     return parseMcpCallsResponse(raw);
   }
 
-  async fetchMcpLogs(hostId: string, serverId?: string): Promise<McpServerLog[]> {
-    const params = serverId !== undefined && serverId.length > 0 ? buildMcpServerIdParams(serverId) : null;
-    const raw = await this.requestHost(hostId, 'market.mcpLogs', params);
+  async fetchMcpLogs(hostId: string, serverId: string): Promise<McpServerLog[]> {
+    const raw = await this.requestHost(hostId, 'market.mcpLogs', buildMcpServerIdParams(serverId));
     return parseMcpLogs(raw);
-  }
-
-  async stopMcpInstance(hostId: string, instanceId: string): Promise<void> {
-    await this.requestHost(hostId, 'market.mcpStop', buildMcpStopInstanceParams(instanceId));
   }
 
   async fetchMcpToolChanges(hostId: string): Promise<McpToolChangesFull[]> {

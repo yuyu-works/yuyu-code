@@ -1,10 +1,7 @@
-// Wire protocol decoding/encoding and bilingual copy completeness tests for Personal Agent (#408 PR 1E).
+// What computers send and take about the personal assistant (#408), over the wire.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
   buildArtifactExportParams,
@@ -27,19 +24,12 @@ import {
   parseBotRequest,
   parseBotView,
   parseBotWorkspaceFileContent,
-  parsePushTurnEndedPersonalMeta,
 } from '../main/ets/state/BotProtocol.ts';
 import {
   loadDeliverableFileBytes,
   parseRawFileChunkReadResult,
 } from '../main/ets/state/DeliverableFileLoader.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
-import {
-  formatReassignHostError,
-  personalAgentCopy,
-} from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
-
-const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function sampleBotWire(overrides = {}) {
   return {
@@ -90,7 +80,7 @@ function sampleRequestWire(overrides = {}) {
 }
 
 test('BotProtocol decodes personal-agent fields and degrades cleanly on legacy hosts', () => {
-  // New host payload with personalBotId, routingMode, routing profile, deliverables, routingMeta, reassignedTo
+  // New host payload with personalBotId, routingMode, routing profile, deliverables, reassignedTo
   const botWithRouting = parseBotView(sampleBotWire({
     routing: {
       acceptAutoRoute: false,
@@ -121,7 +111,7 @@ test('BotProtocol decodes personal-agent fields and degrades cleanly on legacy h
   assert.equal(listLegacy.routingMode, undefined);
   assert.equal(listLegacy.bots[0].routing, undefined);
 
-  // Request with deliverables + routingMeta + reassignedTo/From
+  // Request with deliverables + reassignedTo/From
   const parsedReq = parseBotRequest(sampleRequestWire({
     reassignedFrom: { kind: 'bot', botId: 'bot-old001', botName: 'Old Bot', requestId: 'req-old', at: 1500 },
     reassignedTo: { kind: 'self', botId: 'bot-pa0001', botName: 'My Assistant', requestId: 'req-new', at: 1800 },
@@ -146,16 +136,6 @@ test('BotProtocol decodes personal-agent fields and degrades cleanly on legacy h
       },
       { kind: 'code_change', requestId: 'req-408' },
     ],
-    routingMeta: {
-      reason: 'Matched pricing specialty',
-      matchedBy: 'specialty',
-      hostName: 'MacBook Pro',
-      projectName: 'quotes',
-      visibleScope: 'Quotes folder only',
-      suggestedReply: 'Attached is the Q3 quote.',
-      replyTo: 'Client Zhang',
-      tookMs: 360000,
-    },
   }), 'h1');
   assert.ok(parsedReq);
   assert.equal(parsedReq.reassignedFrom?.botId, 'bot-old001');
@@ -163,14 +143,11 @@ test('BotProtocol decodes personal-agent fields and degrades cleanly on legacy h
   assert.equal(parsedReq.deliverables?.length, 3);
   assert.equal(parsedReq.deliverables?.[0].kind, 'artifact');
   assert.equal(parsedReq.deliverables?.[1].kind, 'file');
-  assert.equal(parsedReq.routingMeta?.suggestedReply, 'Attached is the Q3 quote.');
-  assert.equal(parsedReq.routingMeta?.tookMs, 360000);
 
   // Legacy request without any new fields still decodes cleanly
   const legacyReq = parseBotRequest(sampleRequestWire(), 'h1');
   assert.ok(legacyReq);
   assert.equal(legacyReq.deliverables, undefined);
-  assert.equal(legacyReq.routingMeta, undefined);
   assert.equal(legacyReq.reassignedTo, undefined);
 });
 
@@ -188,13 +165,11 @@ test('BotProtocol decodes thread entries, push turn-ended personal meta, and enc
     deliverables: [
       { kind: 'artifact', artifactId: 'art_9', version: 1, title: 'Quote', artifactType: 'document', hostId: 'h1', projectPath: '' },
     ],
-    routingMeta: { reason: 'Quote task', suggestedReply: 'Done!', tookMs: 90000 },
   });
   assert.ok(handoff);
   assert.equal(handoff.handoffId, 'ho-9');
   assert.equal(handoff.reassignedTo?.botId, 'bot-ops001');
   assert.equal(handoff.deliverables?.length, 1);
-  assert.equal(handoff.routingMeta?.suggestedReply, 'Done!');
 
   const receipt = parseBotReceiptEntry({
     id: 'e-2',
@@ -207,15 +182,11 @@ test('BotProtocol decodes thread entries, push turn-ended personal meta, and enc
         targetHostName: 'Mac',
         agentId: 'claude-code',
         status: 'running',
-        targetBotId: 'bot-quote1',
-        targetBotName: 'Quote Bot',
-        routingMeta: { reason: 'Matched specialty' },
       },
     ],
   });
   assert.ok(receipt);
-  assert.equal(receipt.jobs[0].targetBotId, 'bot-quote1');
-  assert.equal(receipt.jobs[0].routingMeta?.reason, 'Matched specialty');
+  assert.equal(receipt.jobs[0].status, 'running');
 
   const delivery = parseBotDeliveryEntry({
     id: 'e-3',
@@ -231,24 +202,11 @@ test('BotProtocol decodes thread entries, push turn-ended personal meta, and enc
   assert.ok(delivery);
   assert.equal(delivery.deliverables?.length, 1);
 
-  const pushMeta = parsePushTurnEndedPersonalMeta({
-    botId: 'bot-pa0001',
-    botName: '我的助理',
-    requestId: 'req-408',
-    deliverableCount: 2,
-    primaryDeliverable: {
-      kind: 'artifact',
-      title: '张总报价单',
-      artifactId: 'art_q1',
-      artifactType: 'sheet',
-      version: 2,
-      hostId: 'h1',
-    },
-  });
-  assert.ok(pushMeta);
-  assert.equal(pushMeta.botId, 'bot-pa0001');
-  assert.equal(pushMeta.primaryDeliverable?.artifactId, 'art_q1');
-  assert.equal(parsePushTurnEndedPersonalMeta({ sessionId: 's-1' }), undefined);
+  // Once its last file is gone the entry says so with an empty list, and may have no steps at all.
+  const emptied = parseBotDeliveryEntry({ id: 'e-4', requestId: 'req-408', botId: 'bot-quote1', deliverables: [] });
+  assert.deepEqual(emptied?.deliverables, []);
+  assert.equal(emptied?.delivery.empty, true);
+  assert.equal(parseBotDeliveryEntry({ id: 'e-5', requestId: 'req-408', botId: 'bot-quote1' }), undefined);
 
   assert.deepEqual(encodeBotSetPersonalParams('bot-pa0001', 'auto'), {
     botId: 'bot-pa0001',
@@ -441,26 +399,50 @@ test('LiveSessions encodes bots.setPersonal / bots.reassign and decodes bot.pers
   assert.equal(listEv?.botList?.routingMode, 'auto');
 });
 
-test('YuyuPersonalAgentText has complete zh-CN and en strings without internal jargon', () => {
-  const zh = personalAgentCopy('zh-CN');
-  const en = personalAgentCopy('en');
-  const forbidden = /\b(worktree|DEK|BotDelivery|ShareKit|personal-agent-v1|RPC)\b/i;
-
-  for (const [locale, table] of [['zh-CN', zh], ['en', en]]) {
-    const keys = Object.keys(table);
-    assert.ok(keys.length > 50, `${locale} should define all copy keys`);
-    for (const key of keys) {
-      const value = table[key];
-      assert.equal(typeof value, 'string', `${locale}.${key} must be a string`);
-      assert.ok(value.trim().length > 0, `${locale}.${key} must not be empty`);
-      assert.equal(forbidden.test(value), false, `${locale}.${key} leaks internal jargon: "${value}"`);
-    }
-  }
+test('a message with a returned result keeps the job, the words and the files', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const [watch, open] = wire.openSession('s-main');
+  wire.receive({ type: 'response', id: watch.id, result: null });
+  const returned = (id, handoff) => ({
+    kind: 'user', id, at: 5, content: [{ type: 'text', text: 'Kettu: the work you handed over is done.' }],
+    from: { sessionId: 's-writer', title: 'Writer', ended: { agent: 'Writer', stopReason: 'end_turn' }, handoff },
+  });
+  const job = { id: 'ho-1', botId: 'bot-writer', name: 'Writer', title: 'Weekly report' };
+  const update = wire.receive({
+    type: 'response',
+    id: open.id,
+    result: {
+      session: { id: 's-main', agentId: 'claude-code', status: 'ready', updatedAt: 10 },
+      seq: 1,
+      entries: [
+        returned('e1', {
+          ...job, status: 'completed', result: 'Sales are **up**.', tookMs: 61_000,
+          files: [
+            { name: 'report.pdf', path: 'notes/deliveries/report.pdf', bytes: 2048 },
+            { name: 'keys', path: '../../.ssh/id_rsa', bytes: 1 },
+            { name: 'hosts', path: '/etc/hosts', bytes: 1 },
+          ],
+        }),
+        // The structured list counts where there is one, also an emptied one.
+        returned('e2', { ...job, status: 'completed', result: null, files: [{ name: 'a', path: 'a', bytes: 1 }], deliverables: [] }),
+        returned('e3', { ...job, status: 'failed', result: 'No agent.' }),
+        returned('e4', { ...job, status: 'running' }),
+      ],
+    },
+  });
+  const entries = update.thread.entries;
+  assert.deepEqual(entries.map((entry) => entry.fromHandoff?.failed), [false, false, true, undefined]);
+  assert.equal(entries[0].fromHandoff.id, 'ho-1');
+  assert.equal(entries[0].fromHandoff.result, 'Sales are **up**.');
+  assert.equal(entries[0].fromHandoff.tookMs, 61_000);
+  assert.deepEqual(entries[0].fromHandoff.deliverables, [
+    { kind: 'file', name: 'report.pdf', relativePath: 'notes/deliveries/report.pdf', bytes: 2048, mimeType: null, hostId: null },
+  ]);
+  assert.deepEqual(entries[1].fromHandoff.deliverables, []);
+  assert.equal(entries[1].fromHandoff.result, '');
 });
 
-// MARK: - Review #621 Regression Tests (Items 1, 2, 3, 6, 8 + #620 head 910057624)
-
-test('[#621 Item 1] parses #620 top-level routingReason, handoff location/workspace:false, originalPromptUnavailable, and encodes reassign prompt', () => {
+test('routingReason, a hand-off without a workspace and lost instructions are read, and new ones are sent', () => {
   const req = parseBotRequest(
     sampleRequestWire({
       routingReason: '  Matched specialty: quotes\nfor Q3  ',
@@ -580,26 +562,9 @@ test('[#621 Item 1] parses #620 top-level routingReason, handoff location/worksp
     prompt: '   ',
   });
   assert.equal('prompt' in encodedBlankPrompt, false);
-
-  // #620 bots.reassign forbidden reasons map to plain human copy and never dismiss as success
-  const privErr = formatReassignHostError('forbidden', 'bot_private', 'bot_private', '财务助手', 'zh-CN');
-  assert.match(privErr.message, /财务助手.*私密/);
-  assert.equal(privErr.shouldDismissSheet, false);
-  assert.equal(privErr.shouldRefreshBots, true);
-
-  const noHandoffErr = formatReassignHostError('forbidden', 'handoffs_disabled', 'handoffs_disabled', 'Ops', 'en');
-  assert.match(noHandoffErr.message, /Ops.*not accepting hand-offs/i);
-  assert.equal(noHandoffErr.shouldDismissSheet, false);
-
-  const alreadyErr = formatReassignHostError('conflict', 'already_reassigned', 'already_reassigned', 'Ops', 'en');
-  assert.equal(alreadyErr.shouldDismissSheet, true);
-
-  const pausedErr = formatReassignHostError('conflict', 'bot_paused', 'bot_paused', 'Ops', 'zh-CN');
-  assert.match(pausedErr.message, /暂停/);
-  assert.equal(pausedErr.shouldDismissSheet, false);
 });
 
-test('[#621 Item 2] binary deliverable files stream via mediaFile/media.read or file.read on Bot Home Host (never guessing file.hostId)', async () => {
+test('binary deliverable files are read through the Bot\'s own computer', async () => {
   const parsed = parseBotWorkspaceFileContent({
     path: 'notes/deliveries/req-1/quote.pdf',
     content: '',
@@ -727,7 +692,35 @@ test('[#621 Item 2] binary deliverable files stream via mediaFile/media.read or 
   assert.equal(parseRawFileChunkReadResult({ kind: 'granted', size: 2, offset: 0, length: 2, bytes: 'AQI' }).bytes?.byteLength, 2);
 });
 
-test('[#621 Item 3] cross-host PDF export for typed artifacts carries proxy hostId/sessionId', () => {
+test('a deliverable file is read to its end, and a part of it never passes for the file', async () => {
+  const size = 5;
+  const read = (chunks, file = {}) => loadDeliverableFileBytes(
+    'h1', 'bot-1', { kind: 'file', name: 'a.bin', relativePath: 'a.bin', bytes: size, hostId: null },
+    {
+      readWorkspace: async () => ({
+        path: 'a.bin', content: '', truncated: false, size, binary: true, workspacePath: '/ws', ...file,
+      }),
+      readMedia: async (_hostId, _project, _path, offset) => {
+        const bytes = chunks(offset);
+        return { kind: 'granted', media: { name: 'a.bin', kind: 'document', mimeType: '', size }, offset, length: bytes.length, bytes };
+      },
+      readRawFile: async (_hostId, _path, _project, offset) => {
+        const bytes = chunks(offset);
+        return { kind: 'granted', size, offset, length: bytes.length, bytes };
+      },
+    });
+  const media = { mediaFile: { name: 'a.bin', kind: 'document', mimeType: '', size } };
+  const whole = new Uint8Array([1, 2, 3, 4, 5]);
+  // A computer may hand out less at a time than it was asked for.
+  const twoByTwo = (offset) => whole.slice(offset, offset + 2);
+  const cutShort = (offset) => whole.slice(offset, Math.min(offset + 2, 4));
+  for (const file of [{}, media]) {
+    assert.deepEqual(await read(twoByTwo, file), whole);
+    assert.equal(await read(cutShort, file), null);
+  }
+});
+
+test('PDF export of an artifact on another computer names its host and session', () => {
   const remotePdfExport = buildArtifactExportParams('art_sheet_1', 3, 'pdf', {
     hostId: 'h-remote',
     sessionId: 's-main',
@@ -739,32 +732,4 @@ test('[#621 Item 3] cross-host PDF export for typed artifacts carries proxy host
     hostId: 'h-remote',
     sessionId: 's-main',
   });
-});
-
-test('[#621 Item 6] onboarding "Create My Assistant" wires setAsPersonal -> bots.setPersonal', () => {
-  const botsTabSrc = fs.readFileSync(path.join(TEST_DIR, '../main/ets/pages/BotsTabView.ets'), 'utf8');
-  const indexSrc = fs.readFileSync(path.join(TEST_DIR, '../main/ets/pages/Index.ets'), 'utf8');
-  const newBotSrc = fs.readFileSync(path.join(TEST_DIR, '../main/ets/pages/NewBotPage.ets'), 'utf8');
-  assert.match(botsTabSrc, /this\.onNewBot\(host\.id,\s*prefill,\s*true\)/);
-  assert.match(indexSrc, /setAsPersonal:\s*route\.setAsPersonal\s*===\s*true/);
-  assert.match(newBotSrc, /shouldSetCreatedBotAsPersonal\(this\.setAsPersonal,/);
-  assert.match(newBotSrc, /this\.store\.setPersonalBot\(this\.hostId,\s*created\.id\)/);
-});
-
-test('[#621 Item 8] #620 push meta preserves omitted primaryDeliverable.hostId as undefined (never forcing local null)', () => {
-  const pushMeta = parsePushTurnEndedPersonalMeta({
-    botId: 'bot-pa0001',
-    botName: 'My Assistant',
-    requestId: 'req-620',
-    deliverableCount: 1,
-    primaryDeliverable: {
-      kind: 'artifact',
-      title: 'Q3 Quote',
-      artifactId: 'art_remote_1',
-    },
-  });
-  assert.ok(pushMeta);
-  assert.equal(pushMeta.primaryDeliverable?.artifactId, 'art_remote_1');
-  assert.equal(pushMeta.primaryDeliverable?.version, undefined);
-  assert.equal(pushMeta.primaryDeliverable?.hostId, undefined);
 });

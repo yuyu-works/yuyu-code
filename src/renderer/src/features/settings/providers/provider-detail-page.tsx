@@ -2,7 +2,7 @@
 // connection card (API key, 3 protocol rows with last results, balance or dashboard link,
 // error alert when unhealthy), and Remove action. No "Used in" section.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   ArrowLeft01Icon,
@@ -14,6 +14,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota, resolveConvertedProtocolProbe } from '@shared/agent-providers'
+import { providerQuotaSourceKey } from '@shared/external-quotas'
+import {
+  applyProviderModelDelete,
+  applyProviderModelToggle,
+  applyProviderModelUpsert,
+  applyProviderModelsBatchInvert,
+  applyProviderModelsBatchSet,
+} from '@shared/provider-mutation-queue'
 import {
   PROVIDER_PROTOCOLS,
   needsHeldKey,
@@ -44,13 +52,15 @@ import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { refreshExternalQuotas, useHostExternalQuotas } from '@renderer/stores/external-quotas'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
-import { openProviderSettings } from '@renderer/stores/view'
+import { setUsageView } from '@renderer/stores/usage'
+import { openProviderSettings, openUsage } from '@renderer/stores/view'
 import { ControlError, IconAction, SetButton, WindowRevokedNotice } from '../controls'
 import { EmptyCard, PendingCard } from '../rows'
 import {
@@ -69,7 +79,7 @@ import {
   type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ConvertedProtocolStatus, ProviderErrorAlert, ProviderKeyHeldAlert } from './provider-alert'
+import { ConvertedProtocolStatus, ProviderKeyHeldAlert, ProviderErrorAlert } from './provider-alert'
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -149,9 +159,17 @@ function ProviderDetailBody({
   windowRevoked: boolean
 }) {
   const { t } = useTranslation('settings')
+  const scope = useHostScope()
   const now = useNow()
   const testRefresh = useRefresh()
   const balanceRefresh = useRefresh()
+  const externalQuotas = useHostExternalQuotas(scope.hostId)
+  const quotaSourceKey = providerQuotaSourceKey(provider.id)
+  const quotaSource =
+    externalQuotas.snapshot?.sources.find((s) => s.sourceKey === quotaSourceKey) ?? null
+  const quotaCardCount =
+    externalQuotas.snapshot?.cards.filter((c) => c.sourceKey === quotaSourceKey).length ?? 0
+  const hasQuotaSpec = Boolean(provider.quotaSpec && provider.quotaSpec.mode !== 'off')
 
   const [actionError, setActionError] = useState<string | null>(null)
   const [keyDialogOpen, setKeyDialogOpen] = useState(false)
@@ -167,6 +185,16 @@ function ProviderDetailBody({
   const [removeOpen, setRemoveOpen] = useState(false)
   const [modelQuery, setModelQuery] = useState('')
   const [modelTab, setModelTab] = useState<ModelPickerFilterTab>('all')
+  const mountedRef = useRef(true)
+  const syncSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      syncSeqRef.current += 1
+    }
+  }, [])
 
   const currency =
     provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
@@ -257,60 +285,71 @@ function ProviderDetailBody({
   }
 
   const openSync = () => {
+    const seq = ++syncSeqRef.current
     setSyncOpen(true)
     setSyncLoading(true)
     setSyncPreview(null)
     setSyncError(null)
     void actions
       .syncModels(provider.id)
-      .then((preview) => setSyncPreview(preview))
-      .catch((e: unknown) => setSyncError(errorMessage(e)))
-      .finally(() => setSyncLoading(false))
+      .then((preview) => {
+        if (mountedRef.current && syncSeqRef.current === seq) setSyncPreview(preview)
+      })
+      .catch((e: unknown) => {
+        if (mountedRef.current && syncSeqRef.current === seq) setSyncError(errorMessage(e))
+      })
+      .finally(() => {
+        if (mountedRef.current && syncSeqRef.current === seq) setSyncLoading(false)
+      })
   }
 
   const toggleModelEnabled = (modelId: string, enabled: boolean) => {
     setActionError(null)
-    const nextModels = provider.models.map((m) =>
-      m.id === modelId ? { ...m, enabled, isNew: undefined, userModified: true } : m,
-    )
     void actions
-      .updateProvider(provider.id, { models: nextModels })
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelToggle(models, modelId, enabled),
+        provider,
+      )
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
   const batchSetModelsEnabled = (modelIds: readonly string[], enabled: boolean) => {
     setActionError(null)
-    const target = new Set(modelIds)
-    const nextModels = provider.models.map((m) =>
-      target.has(m.id) ? { ...m, enabled, isNew: undefined, userModified: true } : m,
-    )
     void actions
-      .updateProvider(provider.id, { models: nextModels })
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelsBatchSet(models, modelIds, enabled),
+        provider,
+      )
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
   const batchInvertModels = (modelIds: readonly string[]) => {
     setActionError(null)
-    const target = new Set(modelIds)
-    const nextModels = provider.models.map((m) =>
-      target.has(m.id) ? { ...m, enabled: !m.enabled, isNew: undefined, userModified: true } : m,
-    )
     void actions
-      .updateProvider(provider.id, { models: nextModels })
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelsBatchInvert(models, modelIds),
+        provider,
+      )
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
   const upsertModel = async (nextModel: ProviderModel) => {
-    const exists = provider.models.some((m) => m.id === nextModel.id)
-    const nextModels = exists
-      ? provider.models.map((m) => (m.id === nextModel.id ? nextModel : m))
-      : [...provider.models, nextModel]
-    await actions.updateProvider(provider.id, { models: nextModels })
+    await actions.updateProviderModels(
+      provider.id,
+      (models) => applyProviderModelUpsert(models, nextModel),
+      provider,
+    )
   }
 
   const deleteModel = async (modelId: string) => {
-    const nextModels = provider.models.filter((m) => m.id !== modelId)
-    await actions.updateProvider(provider.id, { models: nextModels })
+    await actions.updateProviderModels(
+      provider.id,
+      (models) => applyProviderModelDelete(models, modelId),
+      provider,
+    )
   }
 
   const maskedKey = (() => {
@@ -378,8 +417,8 @@ function ProviderDetailBody({
         <div className="kmp-hero__t">
           <h1>{provider.name}</h1>
           {hostLabel && (
-            <p>
-              <span className="k-mono">{hostLabel}</span>
+            <p className="kmp-host-line">
+              <span className="k-mono kmp-host-line__text">{hostLabel}</span>
             </p>
           )}
         </div>
@@ -810,6 +849,65 @@ function ProviderDetailBody({
                 </div>
               )
             })()}
+
+          {/* Row 6: Open HTTP plan quota query (also supported for explicit local/loopback gateways) */}
+          <div className="kmp-row">
+            <span className="kmp-row__l">{t('providers.detail.quota.group')}</span>
+            <span className="kmp-row__r">
+              {hasQuotaSpec ? (
+                <>
+                  {quotaSource?.state === 'error' ? (
+                    <span className="kmp-meta kmp-warn" title={quotaSource.error ?? undefined}>
+                      {quotaSource.error || t('providers.test.failedShort')}
+                    </span>
+                  ) : quotaCardCount > 0 ? (
+                    <span className="kmp-num">
+                      {t('providers.detail.quota.cardsCount', { count: quotaCardCount })}
+                    </span>
+                  ) : (
+                    <span className="kmp-meta">
+                      {provider.quotaSpec?.mode === 'kettu-v1'
+                        ? t('providers.add.quotaModeCustom')
+                        : t('providers.add.quotaModeAuto')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="kmp-link"
+                    onClick={() => {
+                      setUsageView('quota')
+                      openUsage()
+                    }}
+                  >
+                    {t('providers.detail.quota.openUsage')}
+                    <Icon icon={ArrowUpRight01Icon} size={12} />
+                  </button>
+                  <IconAction
+                    label={t('providers.detail.quota.refresh')}
+                    icon={RefreshIcon}
+                    busy={externalQuotas.loading}
+                    onClick={() =>
+                      void refreshExternalQuotas(scope.hostId, {
+                        sourceKey: quotaSourceKey,
+                        force: true,
+                      })
+                    }
+                  />
+                </>
+              ) : (
+                <>
+                  <span className="kmp-meta">{t('providers.detail.quota.notConfigured')}</span>
+                  <button
+                    type="button"
+                    className="kmp-link"
+                    onClick={() => setEndpointsDialogOpen(true)}
+                  >
+                    {t('providers.detail.balance.configure')}
+                  </button>
+                </>
+              )}
+            </span>
+          </div>
         </div>
       </section>
 
@@ -828,7 +926,7 @@ function ProviderDetailBody({
         onOpenChange={setSyncOpen}
         onApply={async (input) => {
           await actions.applyModelSync(input)
-          toast(t('providers.toast.modelsSynced'))
+          if (mountedRef.current) toast(t('providers.toast.modelsSynced'))
         }}
       />
 
@@ -838,7 +936,10 @@ function ProviderDetailBody({
         onOpenChange={setKeyDialogOpen}
         onSetKey={async (apiKey) => {
           await actions.setKey(provider.id, apiKey)
-          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
+          void actions
+            .test({ providerId: provider.id })
+            .then(() => actions.refresh())
+            .catch(() => {})
         }}
         onClearKey={async () => {
           await actions.clearKey(provider.id)
@@ -852,7 +953,7 @@ function ProviderDetailBody({
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
           const updated = await actions.updateProvider(provider.id, patch)
-          void testSavedProvider(actions, updated)
+          void testSavedProvider(actions, updated).catch(() => {})
         }}
       />
 
@@ -871,6 +972,7 @@ function ProviderDetailBody({
         onOpenChange={setRemoveOpen}
         onConfirm={async () => {
           await actions.removeProvider(provider.id)
+          if (!mountedRef.current) return
           toast(t('providers.toast.providerRemoved'))
           openProviderSettings(null)
         }}

@@ -12,9 +12,11 @@ import {
   type BotDraft,
   type BotView,
 } from '@shared/bots'
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { REPORT_DELIVERY } from './delivery'
 import {
+  BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
   botToolsForRole,
   BotTools,
@@ -23,11 +25,14 @@ import {
   GET_BOT,
   HANDOFF_TO_BOT,
   isBotToolAllowedForRole,
+  LIST_BOT_CHANNEL_TARGETS,
   LIST_BOTS,
+  MAX_BOT_CHANNEL_SENDS_PER_TURN,
   MAX_OPEN_BOT_CHATS_PER_TURN,
   OPEN_BOT_CHAT,
   OPEN_BOT_CHAT_BRIEF_CHARS,
   REQUEST_BOT_TARGET_ACCESS,
+  SEND_BOT_CHANNEL_MESSAGE,
   UNREGISTER_PROJECT,
   UPDATE_BOT,
   type BotAnswer,
@@ -36,6 +41,8 @@ import {
   type BotTargetAccessAsk,
   type BotToolsDeps,
 } from './tools'
+import { BOT_CHANNEL_SEND_MAX_BODY_CHARS } from './channels/manager'
+import type { ChannelPairedTarget } from './channels/types'
 
 function makeAgent(id: 'claude-code' | 'codex'): AgentStatus {
   return {
@@ -734,6 +741,92 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     }
   })
 
+  it('gates handoff_to_bot routing reason behind personalAgentV1 and forwards it when enabled', async () => {
+    const weekly = makeBotView({ id: 'bot-weekly1', handle: 'weekly', name: 'Weekly' })
+    const handoffSpy = vi.fn(async () => ({
+      botSessionId: 'work-weekly-1',
+      entryId: 'entry-1',
+      requestId: 'req-1',
+      status: 'running' as const,
+    }))
+    const baseDeps: BotToolsDeps = {
+      list: async () => ({ bots: [weekly], requests: [], channels: [] }),
+      get: async () => weekly,
+      findByHandle: (h) => (h === 'weekly' ? weekly : null),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-personal1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    }
+
+    // Default (PERSONAL_AGENT_V1 disabled): hides `reason` in schema and refuses it at call time,
+    // while legacy handoff_to_bot calls without `reason` continue working normally.
+    const disabledHandoffTool = botToolsForRole({ origin: 'bot_main', isDerived: false }).find(
+      (tool) => tool.name === HANDOFF_TO_BOT,
+    )
+    expect(disabledHandoffTool?.inputSchema.properties).not.toHaveProperty('reason')
+    const disabledTools = new BotTools(baseDeps)
+    const refused = await disabledTools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+        reason: 'Matches Weekly Bot specialty.',
+      },
+    )
+    expect(refused.isError).toBe(true)
+    expect(JSON.stringify(refused.content)).toContain(PERSONAL_AGENT_V1_DISABLED_MESSAGE)
+    expect(handoffSpy).not.toHaveBeenCalled()
+
+    const legacyOk = await disabledTools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+      },
+    )
+    expect(legacyOk.isError).toBeUndefined()
+    expect(handoffSpy).toHaveBeenCalledTimes(1)
+
+    // Enabled: exposes `reason` and forwards cleaned routingReason.
+    const enabledHandoffTool = botToolsForRole({
+      origin: 'bot_main',
+      isDerived: false,
+      personalAgentV1: true,
+    }).find((tool) => tool.name === HANDOFF_TO_BOT)
+    expect(enabledHandoffTool?.inputSchema.properties).toHaveProperty('reason')
+    const enabledTools = new BotTools({ ...baseDeps, personalAgentV1: () => true })
+    const res = await enabledTools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+        reason: '  Matches Weekly Bot   specialty.  ',
+      },
+    )
+    expect(res.isError).toBeUndefined()
+    expect(handoffSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        botId: weekly.id,
+        routingReason: 'Matches Weekly Bot specialty.',
+      }),
+    )
+  })
+
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
     const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
     const handoffSpy = vi.fn()
@@ -761,6 +854,71 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     })
     expect(res.isError).toBe(true)
     expect(resultText(res)).toContain('cannot hand off work to itself')
+    expect(handoffSpy).not.toHaveBeenCalled()
+  })
+
+  it('forwards optional mode in handoff_to_bot and rejects malformed mode inputs (#6722)', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
+    const handoffSpy = vi.fn(async () => ({
+      botSessionId: 'work-dev-1',
+      entryId: 'entry-1',
+      requestId: 'req-1',
+      status: 'running' as const,
+    }))
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot], requests: [], channels: [] }),
+      get: async () => devBot,
+      findByHandle: (h) => (h === 'dev' ? devBot : null),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-coord-1',
+      sessionAgent: () => 'codex',
+      agents: () => [makeAgent('codex'), makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    }
+    const tools = new BotTools(deps)
+    const handoffTool = botToolsForRole({ origin: 'bot_main', isDerived: false }).find(
+      (tool) => tool.name === HANDOFF_TO_BOT,
+    )
+    const props = handoffTool?.inputSchema.properties as Record<string, { type?: string }>
+    expect(props.mode?.type).toBe('string')
+
+    const ok = await tools.call({ sessionId: 'main-coord', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+      bot: '@dev',
+      title: 'Review change',
+      text: 'Inspect diff carefully',
+      mode: '  accept-edits  ',
+    })
+    expect(ok.isError).toBeFalsy()
+    expect(handoffSpy).toHaveBeenCalledWith({
+      botId: devBot.id,
+      sessionId: 'main-coord',
+      text: 'Inspect diff carefully',
+      contextSummary: undefined,
+      title: 'Review change',
+      mode: 'accept-edits',
+    })
+
+    handoffSpy.mockClear()
+    for (const badMode of ['', '   ', 42, 'x'.repeat(100)]) {
+      const bad = await tools.call(
+        { sessionId: 'main-coord', project: '/tmp/ws' },
+        HANDOFF_TO_BOT,
+        {
+          bot: '@dev',
+          text: 'Inspect diff',
+          mode: badMode,
+        },
+      )
+      expect(bad.isError).toBe(true)
+      expect(resultText(bad)).toContain('mode must be a non-empty string')
+    }
     expect(handoffSpy).not.toHaveBeenCalled()
   })
 
@@ -2335,5 +2493,336 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(res.isError).toBeUndefined()
     expect(createSpy).toHaveBeenCalledTimes(1)
     expect(res.structuredContent).toMatchObject({ outcome: 'done' })
+  })
+
+  it('validates, updates, inspects, and clears flat inactivityLimitMinutes on Bots (#7708)', async () => {
+    const h = createHarness()
+
+    const invalidZero = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: 0,
+    })
+    expect(invalidZero.isError).toBe(true)
+    expect(resultText(invalidZero)).toContain('inactivityLimitMinutes must be null or an integer')
+
+    const invalidStr = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: '15',
+    })
+    expect(invalidStr.isError).toBe(true)
+    expect(resultText(invalidStr)).toContain('inactivityLimitMinutes must be null or an integer')
+
+    // Setting inactivityLimitMinutes applies cleanly after confirmation.
+    const setPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: 15,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(1)
+    expect(h.asks[0]?.bot.limits).toEqual({
+      ...DEFAULT_BOT_LIMITS,
+      inactivityLimitMinutes: 15,
+    })
+    h.resolveCard({ decision: 'confirm' })
+    const setRes = await setPromise
+    expect(setRes.isError).toBeUndefined()
+    expect(h.getBot().limits.inactivityLimitMinutes).toBe(15)
+
+    // get_bot surfaces inactivityLimitMinutes once configured.
+    const inspected = await h.tools.call(h.caller, GET_BOT, { bot: '@dev', includeRole: false })
+    expect(inspected.isError).toBeUndefined()
+    expect(resultText(inspected)).toContain('inactivityLimitMinutes=15')
+    expect(
+      (inspected.structuredContent as { bot: { limits: Record<string, unknown> } }).bot.limits,
+    ).toMatchObject({ inactivityLimitMinutes: 15 })
+
+    // Clearing inactivityLimitMinutes back to null removes the cap.
+    const clearPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: null,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(2)
+    expect(h.asks[1]?.bot.limits).toEqual(DEFAULT_BOT_LIMITS)
+    h.resolveCard({ decision: 'confirm' })
+    const clearRes = await clearPromise
+    expect(clearRes.isError).toBeUndefined()
+    expect(h.getBot().limits.inactivityLimitMinutes ?? null).toBeNull()
+  })
+})
+
+describe('list_bot_channel_targets and send_bot_channel_message (#7500)', () => {
+  const sampleTarget: ChannelPairedTarget = {
+    botId: 'bot-dev-1',
+    channelKey: 'plugin:p111111111111:telegram',
+    channelId: 'telegram',
+    channelTitle: 'Telegram',
+    channelShortLabel: 'TG',
+    connectionId: 'bcc_12345678',
+    sendAs: '@dev_bot',
+    chatId: 'dm-owner-1',
+    threadId: null,
+    chatTitle: 'Alice',
+    isDirect: true,
+    active: true,
+    proactiveSend: true,
+  }
+
+  function createChannelPushHarness(options?: {
+    callerBotId?: string | null
+    canSend?: (sessionId: string) => boolean
+    omitCanSend?: boolean
+    targetsByBot?: Record<string, ChannelPairedTarget[]>
+    sendImpl?: BotToolsDeps['sendBotChannelMessage']
+  }) {
+    const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev Bot' })
+    const opsBot = makeBotView({ id: 'bot-ops-2', handle: 'ops', name: 'Ops Bot' })
+    const bots = [devBot, opsBot]
+    const sendSpy = vi.fn(
+      options?.sendImpl ??
+        (async (params) => ({
+          ok: true,
+          messageId: 'tg-msg-1',
+          target: { ...sampleTarget, botId: params.botId, chatId: params.chatId },
+          auditId: 'push_audit1',
+          recordedInChannelChat: params.recordInChannelChat !== false,
+          channelChatSessionId: params.recordInChannelChat !== false ? 'chan-chat-1' : null,
+        })),
+    )
+    const listSpy = vi.fn(
+      async (botId: string) =>
+        options?.targetsByBot?.[botId] ?? (botId === devBot.id ? [sampleTarget] : []),
+    )
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots, requests: [], channels: [] }),
+      get: async (id) => {
+        const found = bots.find((b) => b.id === id)
+        if (!found) throw new Error(`Bot ${id} not found`)
+        return found
+      },
+      findByHandle: (h) => bots.find((b) => b.handle === h) ?? null,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () =>
+        options && 'callerBotId' in options ? (options.callerBotId ?? null) : devBot.id,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+      ...(options?.omitCanSend
+        ? {}
+        : { canSendBotChannelMessage: options?.canSend ?? (() => true) }),
+      listBotChannelTargets: listSpy,
+      sendBotChannelMessage: sendSpy,
+    }
+    return { tools: new BotTools(deps), sendSpy, listSpy, devBot, opsBot }
+  }
+
+  it('exposes channel push tools only to bot_main and top-level user roles and excludes send_bot_channel_message from auto-allow', () => {
+    expect(BOT_AUTO_ALLOW_TOOLS).toContain(LIST_BOT_CHANNEL_TARGETS)
+    expect(BOT_AUTO_ALLOW_TOOLS).not.toContain(SEND_BOT_CHANNEL_MESSAGE)
+
+    for (const origin of ['bot_main', 'user'] as const) {
+      const names = botToolsForRole({ origin, isDerived: false }).map((t) => t.name)
+      expect(names).toContain(LIST_BOT_CHANNEL_TARGETS)
+      expect(names).toContain(SEND_BOT_CHANNEL_MESSAGE)
+      expect(isBotToolAllowedForRole(SEND_BOT_CHANNEL_MESSAGE, { origin, isDerived: false })).toBe(
+        true,
+      )
+    }
+
+    for (const origin of ['bot_work', 'routine', 'subagent', 'task'] as const) {
+      const names = botToolsForRole({ origin, isDerived: false }).map((t) => t.name)
+      expect(names).not.toContain(LIST_BOT_CHANNEL_TARGETS)
+      expect(names).not.toContain(SEND_BOT_CHANNEL_MESSAGE)
+      expect(isBotToolAllowedForRole(SEND_BOT_CHANNEL_MESSAGE, { origin, isDerived: false })).toBe(
+        false,
+      )
+    }
+
+    expect(
+      isBotToolAllowedForRole(SEND_BOT_CHANNEL_MESSAGE, { origin: 'user', isDerived: true }),
+    ).toBe(false)
+    expect(
+      isBotToolAllowedForRole(SEND_BOT_CHANNEL_MESSAGE, {
+        origin: 'user',
+        isDerived: false,
+        isSubsession: true,
+      }),
+    ).toBe(false)
+  })
+
+  it('fails closed when caller authorization denies or is omitted', async () => {
+    const denied = createChannelPushHarness({ canSend: () => false })
+    const deniedList = await denied.tools.call(
+      { sessionId: 'ext-chan-1', project: '' },
+      LIST_BOT_CHANNEL_TARGETS,
+      {},
+    )
+    expect(deniedList.isError).toBe(true)
+    expect(deniedList.structuredContent).toMatchObject({ code: 'unauthorized' })
+
+    const deniedSend = await denied.tools.call(
+      { sessionId: 'ext-chan-1', project: '' },
+      SEND_BOT_CHANNEL_MESSAGE,
+      { channelKey: sampleTarget.channelKey, chatId: sampleTarget.chatId, body: 'hi' },
+    )
+    expect(deniedSend.isError).toBe(true)
+    expect(deniedSend.structuredContent).toMatchObject({ code: 'unauthorized' })
+    expect(denied.sendSpy).not.toHaveBeenCalled()
+
+    const omitted = createChannelPushHarness({ omitCanSend: true })
+    const omittedRes = await omitted.tools.call(
+      { sessionId: 'bot-main-1', project: '' },
+      SEND_BOT_CHANNEL_MESSAGE,
+      { channelKey: sampleTarget.channelKey, chatId: sampleTarget.chatId, body: 'hi' },
+    )
+    expect(omittedRes.isError).toBe(true)
+    expect(omittedRes.structuredContent).toMatchObject({ code: 'unauthorized' })
+    expect(omitted.sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('scopes Bot sessions to own Bot, requires bot in top-level user sessions, and validates arguments', async () => {
+    const botH = createChannelPushHarness({ callerBotId: 'bot-dev-1' })
+    const caller = { sessionId: 'bot-main-1', project: '' }
+
+    // Bot session lists its own targets without naming bot, and refuses another Bot.
+    const listed = await botH.tools.call(caller, LIST_BOT_CHANNEL_TARGETS, {})
+    expect(listed.isError).toBeUndefined()
+    expect(resultText(listed)).toContain('dm-owner-1')
+    expect(botH.listSpy).toHaveBeenCalledWith('bot-dev-1')
+
+    const crossList = await botH.tools.call(caller, LIST_BOT_CHANNEL_TARGETS, { bot: '@ops' })
+    expect(crossList.isError).toBe(true)
+    expect(crossList.structuredContent).toMatchObject({ code: 'unauthorized' })
+
+    const crossSend = await botH.tools.call(caller, SEND_BOT_CHANNEL_MESSAGE, {
+      bot: '@ops',
+      channelKey: sampleTarget.channelKey,
+      chatId: sampleTarget.chatId,
+      body: 'Spoofed',
+    })
+    expect(crossSend.isError).toBe(true)
+    expect(crossSend.structuredContent).toMatchObject({ code: 'unauthorized' })
+    expect(botH.sendSpy).not.toHaveBeenCalled()
+
+    // Invalid payloads are refused before hitting sendBotChannelMessage.
+    for (const badArgs of [
+      { channelKey: 'bad\nkey', chatId: 'dm-1', body: 'hi' },
+      { channelKey: sampleTarget.channelKey, chatId: 'bad\rid', body: 'hi' },
+      { channelKey: sampleTarget.channelKey, chatId: 'dm-1', body: '   ' },
+      {
+        channelKey: sampleTarget.channelKey,
+        chatId: 'dm-1',
+        body: 'x'.repeat(BOT_CHANNEL_SEND_MAX_BODY_CHARS + 1),
+      },
+      { channelKey: sampleTarget.channelKey, chatId: 'dm-1', body: 'hi', extra: 1 },
+    ]) {
+      const res = await botH.tools.call(caller, SEND_BOT_CHANNEL_MESSAGE, badArgs)
+      expect(res.isError).toBe(true)
+    }
+    expect(botH.sendSpy).not.toHaveBeenCalled()
+
+    // Top-level Owner user session requires bot for send_bot_channel_message and accepts @handle.
+    const userH = createChannelPushHarness({ callerBotId: null })
+    const userCaller = { sessionId: 'user-top-1', project: '/repo' }
+    const missingBot = await userH.tools.call(userCaller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: sampleTarget.channelKey,
+      chatId: sampleTarget.chatId,
+      body: 'Owner push',
+    })
+    expect(missingBot.isError).toBe(true)
+    expect(resultText(missingBot)).toMatch(/bot \(id or @handle\) is required/i)
+
+    const userSend = await userH.tools.call(userCaller, SEND_BOT_CHANNEL_MESSAGE, {
+      bot: '@dev',
+      channelKey: sampleTarget.channelKey,
+      chatId: sampleTarget.chatId,
+      title: 'Status',
+      body: 'All services healthy.',
+    })
+    expect(userSend.isError).toBeUndefined()
+    expect(userSend.structuredContent).toMatchObject({
+      ok: true,
+      botId: 'bot-dev-1',
+      messageId: 'tg-msg-1',
+      recordedInChannelChat: true,
+    })
+  })
+
+  it('enforces per-turn burst cap including concurrent calls, resets on turnEnded, and refunds unsupported responses', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const h = createChannelPushHarness({
+      sendImpl: async (params) => {
+        if (params.body.startsWith('slow')) await gate
+        if (params.body === 'unsupported-plugin') {
+          return {
+            ok: false,
+            messageId: null,
+            unsupported: true,
+            code: 'unsupported',
+            error: 'Plugin does not support botChannel.send',
+            recordedInChannelChat: false,
+            channelChatSessionId: null,
+          }
+        }
+        return {
+          ok: true,
+          messageId: `id-${params.body}`,
+          target: sampleTarget,
+          auditId: 'push_1',
+          recordedInChannelChat: false,
+          channelChatSessionId: null,
+        }
+      },
+    })
+    const caller = { sessionId: 'bot-main-rate', project: '' }
+
+    // Unsupported responses do not burn the per-turn quota.
+    const unsup = await h.tools.call(caller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: sampleTarget.channelKey,
+      chatId: sampleTarget.chatId,
+      body: 'unsupported-plugin',
+    })
+    expect(unsup.isError).toBe(true)
+    expect(unsup.structuredContent).toMatchObject({
+      ok: false,
+      code: 'unsupported',
+      unsupported: true,
+    })
+
+    // Fire MAX + 1 parallel sends in one turn: exactly MAX succeed and the extra one is rate-limited.
+    const calls = Array.from({ length: MAX_BOT_CHANNEL_SENDS_PER_TURN + 1 }, (_, i) =>
+      h.tools.call(caller, SEND_BOT_CHANNEL_MESSAGE, {
+        channelKey: sampleTarget.channelKey,
+        chatId: sampleTarget.chatId,
+        body: `slow-${i}`,
+      }),
+    )
+    release()
+    const results = await Promise.all(calls)
+    for (let i = 0; i < MAX_BOT_CHANNEL_SENDS_PER_TURN; i++) {
+      expect(results[i]?.isError).toBeUndefined()
+    }
+    const overflow = results[MAX_BOT_CHANNEL_SENDS_PER_TURN]!
+    expect(overflow.isError).toBe(true)
+    expect(overflow.structuredContent).toMatchObject({ ok: false, code: 'rate_limited' })
+
+    // Ending the turn resets the per-turn quota.
+    h.tools.turnEnded(caller.sessionId)
+    const nextTurn = await h.tools.call(caller, SEND_BOT_CHANNEL_MESSAGE, {
+      channelKey: sampleTarget.channelKey,
+      chatId: sampleTarget.chatId,
+      body: 'next-turn',
+    })
+    expect(nextTurn.isError).toBeUndefined()
   })
 })
