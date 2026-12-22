@@ -50,6 +50,11 @@ export const MCP_SERVER_NAME = 'yuyu'
 /** Publisher of the local official catalog before a signed plugin manifest is available. */
 export const MARKETPLACE_PUBLISHER = '@yuyu-works'
 
+/** Whether a Marketplace handle, without its `@`, is the team's own. */
+export function isOwnHandle(handle: string): boolean {
+  return `@${handle}` === MARKETPLACE_PUBLISHER
+}
+
 /**
  * The daemon's command, Kettu's `kettu`: ~/.local/bin/yuyu links to the version installed in the
  * `versions` folder of the daemon's XDG data folder, so it never takes the place of Kettu's.

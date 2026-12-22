@@ -202,6 +202,10 @@ public struct WorktreeFailure: Codable, Hashable, Sendable {
   /// Nil when the command did not exit on its own.
   public var exitCode: Int?
   public var message: String
+  /// Names what the message says, where the computer wrote it.
+  public var reason: String?
+
+  public var shownMessage: String { HostMessage.worded(message, code: reason) ?? message }
 }
 
 /// How far a session's latest plan got, as its summary carries it.
@@ -717,6 +721,8 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var updateSkipped: Bool?
   /// An install hint or an error message.
   public var detail: String?
+  public var detailTemplate: HostMessage?
+  public var shownDetail: String? { detailTemplate?.text ?? detail }
   /// The latest output lines while it is `installing` or `starting`, outside a task.
   public var progress: [String]?
   /// The providers a harness that signs in to each one itself has models from, with how many

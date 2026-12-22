@@ -63,12 +63,13 @@ import {
   routineMark,
   routinesSummary,
   trayPages,
+  trayUsageBounds,
   type LimitCell,
   type TrayUsageBar,
   type TrayUsageRange,
 } from './model'
 import { ControllerContext, PanelApiContext, useTip } from './context'
-import { useTrayStore } from './store'
+import { trayUsageDisplay, usageScopeOf, useTrayStore } from './store'
 import { productName } from '@shared/yuyu/brand-text'
 
 const cx = (...parts: (string | false | null | undefined)[]): string =>
@@ -614,11 +615,12 @@ function UsageWidget({
   now: number
 }) {
   const api = useContext(PanelApiContext)!
+  const controller = useContext(ControllerContext)!
   const agents = useTrayStore((s) => s.agents)
-  const usageWeek = useTrayStore((s) => s.usageWeek)
-  const usageTodayHours = useTrayStore((s) => s.usageTodayHours)
+  const scope = useTrayStore((s) => usageScopeOf(s.settings))
+  const todaySlice = useTrayStore((s) => s.usageToday)
+  const weekSlice = useTrayStore((s) => s.usageWeek)
   const usageStatus = useTrayStore((s) => s.usageStatus)
-  const usageLoading = useTrayStore((s) => s.usageLoading)
   const tokenUnit = useTrayStore((s) => s.settings!.usage.tokenUnit)
   const addedAgents = useTrayStore((s) => s.settings?.addedAgents)
 
@@ -627,17 +629,30 @@ function UsageWidget({
   }
 
   const scanning = Boolean(usageStatus?.scanning)
+  const todayStart = trayUsageBounds(now).todayStart
+  const todayInfo = trayUsageDisplay(todaySlice, scope, todayStart)
+  const weekInfo = trayUsageDisplay(weekSlice, scope, todayStart)
   const todayView = buildTrayUsageView(
     'today',
-    usageWeek,
-    usageTodayHours,
+    weekInfo.summary,
+    todayInfo.summary,
     agents,
-    now,
+    todayInfo.todayStart ?? todayStart,
     addedAgents,
   )
-  const weekView = buildTrayUsageView('7d', usageWeek, usageTodayHours, agents, now, addedAgents)
+  const weekView = buildTrayUsageView(
+    '7d',
+    weekInfo.summary,
+    todayInfo.summary,
+    agents,
+    weekInfo.todayStart ?? todayStart,
+    addedAgents,
+  )
   const active = size === '4x2' && range === '7d' ? weekView : todayView
-  const showingLoading = (usageLoading || scanning) && active.empty
+  const activeInfo = size === '4x2' && range === '7d' ? weekInfo : todayInfo
+  const activeError = activeInfo.error !== null && activeInfo.summary === null
+  const todayError = todayInfo.error !== null && todayInfo.summary === null
+  const showingLoading = (activeInfo.loading || scanning) && active.empty && !activeError
 
   // 2x2 compact Bento tile (108px high, aligns flush with two 50px switch rows)
   if (size === '2x2') {
@@ -649,7 +664,14 @@ function UsageWidget({
           ? compactTokens(todayView.tokens, tokenUnit)
           : costsText(todayView.costs)
     return (
-      <button type="button" onClick={openUsage} className="tray-tile tray-click tray-usage-2x2">
+      <button
+        type="button"
+        onClick={() => {
+          if (todayError && !editing) controller.refreshUsage()
+          else openUsage()
+        }}
+        className="tray-tile tray-click tray-usage-2x2"
+      >
         <div>
           <div className="tray-usage-2x2-head">
             <span>{t('usage.title')}</span>
@@ -666,7 +688,9 @@ function UsageWidget({
             {primary}
           </div>
           <div className="tray-usage-2x2-sub tabular">
-            {todayView.empty ? (
+            {todayError ? (
+              <span>{t('usage.loadError')}</span>
+            ) : todayView.empty ? (
               <span>{t('usage.today')}</span>
             ) : (
               <>
@@ -705,6 +729,21 @@ function UsageWidget({
         </div>
       )
     }
+    if (todayError) {
+      return (
+        <button
+          type="button"
+          onClick={() => !editing && controller.refreshUsage()}
+          className="tray-tile tray-click tray-usage-4x1"
+        >
+          <div>
+            <div className="tray-empty-title">{t('usage.loadError')}</div>
+            <div className="tray-empty-sub">{t('usage.retry')}</div>
+          </div>
+          <Glyph icon={ArrowUpRight01Icon} size={13} />
+        </button>
+      )
+    }
     if (todayView.empty) {
       return (
         <button type="button" onClick={openUsage} className="tray-tile tray-click tray-usage-4x1">
@@ -716,17 +755,16 @@ function UsageWidget({
         </button>
       )
     }
+    const tokensUnit = todayView.unpricedOnly
     return (
       <button type="button" onClick={openUsage} className="tray-tile tray-click tray-usage-4x1">
         <div>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
             <span className="tray-usage-4x1-val tabular">
-              {todayView.unpricedOnly
-                ? compactTokens(todayView.tokens, tokenUnit)
-                : costsText(todayView.costs)}
+              {tokensUnit ? compactTokens(todayView.tokens, tokenUnit) : costsText(todayView.costs)}
             </span>
             <span style={{ fontSize: 11, color: 'var(--tray-ink-3)' }}>
-              {todayView.unpricedOnly ? t('usage.tokensToday') : t('usage.today')}
+              {tokensUnit ? t('usage.tokensToday') : t('usage.today')}
             </span>
             {todayView.saved && todayView.saved.amount >= 0.01 && (
               <span className="tray-save-txt tabular" style={{ fontSize: 10.5 }}>
@@ -735,8 +773,10 @@ function UsageWidget({
             )}
           </div>
           <div style={{ fontSize: 11, color: 'var(--tray-ink-3)' }} className="tabular">
-            {todayView.unpricedOnly
-              ? t('usage.unpricedHint')
+            {tokensUnit
+              ? todayView.unpricedOnly
+                ? t('usage.unpricedHint')
+                : t('usage.partlyUnpriced')
               : `${compactTokens(todayView.tokens, tokenUnit)} · ${t('usage.turns', {
                   count: todayView.turns || todayView.requests,
                 })}`}
@@ -784,6 +824,45 @@ function UsageWidget({
           </div>
         </div>
         <div className="tray-skel" style={{ width: '100%', height: 3, marginTop: 11 }} />
+      </section>
+    )
+  }
+
+  if (activeError) {
+    return (
+      <section className="tray-tile tray-card">
+        <div className="tray-card-head" style={{ marginBottom: 6 }}>
+          <span className="tray-card-title">{t('usage.title')}</span>
+          <div className="tray-tabs">
+            <button
+              type="button"
+              className={range === 'today' ? 'is-active' : undefined}
+              onClick={() => !editing && onRange('today')}
+            >
+              {t('usage.today')}
+            </button>
+            <button
+              type="button"
+              className={range === '7d' ? 'is-active' : undefined}
+              onClick={() => !editing && onRange('7d')}
+            >
+              {t('usage.week')}
+            </button>
+          </div>
+        </div>
+        <div className="tray-empty">
+          <div>
+            <div className="tray-empty-title">{t('usage.loadError')}</div>
+            <div className="tray-empty-sub">{t('usage.loadErrorSub')}</div>
+          </div>
+          <button
+            type="button"
+            className="tray-empty-btn"
+            onClick={() => controller.refreshUsage()}
+          >
+            {t('usage.retry')}
+          </button>
+        </div>
       </section>
     )
   }
@@ -879,7 +958,7 @@ function UsageWidget({
           <div className="tray-usage-sub tabular">
             <span>
               {active.unpricedOnly
-                ? t('usage.tokensOnly')
+                ? t('usage.unpricedHint')
                 : compactTokens(active.tokens, tokenUnit)}
             </span>
             {active.cachePct !== null && (
@@ -900,6 +979,29 @@ function UsageWidget({
           tokenUnit={tokenUnit}
         />
       </div>
+
+      {activeInfo.error && activeInfo.summary && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            marginTop: 6,
+            fontSize: 10.5,
+            color: 'var(--tray-ink-3)',
+          }}
+        >
+          <span>{t('usage.staleData', { time: clockTime(activeInfo.readAt ?? now, now) })}</span>
+          <button
+            type="button"
+            className="tray-card-link"
+            onClick={() => controller.refreshUsage()}
+          >
+            {t('usage.retry')}
+          </button>
+        </div>
+      )}
 
       {active.agents.length > 0 && (
         <>

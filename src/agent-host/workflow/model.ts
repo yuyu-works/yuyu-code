@@ -1,6 +1,7 @@
 // A task as the agent host keeps it in the thread database, and the database calls on it. Only the
 // host writes these records; the check on reading guards what the engine relies on.
 
+import { isContinuePausedInfo } from '@shared/agent-host'
 import type { ErrorTemplate, ReviewReason } from '@shared/message-templates'
 import { isAgentId } from '@shared/agents'
 import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
@@ -17,6 +18,7 @@ import {
   isPickedBy,
   isStepMode,
   isStepOutput,
+  isStepPermissionCap,
   isStepPick,
   isStepUserInput,
   isTaskCircuitBreaker,
@@ -304,7 +306,12 @@ function isBlocked(value: unknown): value is BlockedReason {
   if (!isRecord(value)) return false
   switch (value.kind) {
     case 'limit':
-      return isAgentId(value.agentId) && isNullableTime(value.resetsAt)
+      return (
+        isAgentId(value.agentId) &&
+        isNullableTime(value.resetsAt) &&
+        (value.continuePaused === undefined || isContinuePausedInfo(value.continuePaused)) &&
+        (value.limitResetsAt === undefined || isNullableTime(value.limitResetsAt))
+      )
     case 'unusable':
       return isAgentId(value.agentId) && isString(value.why)
     case 'tools':
@@ -318,6 +325,8 @@ function isBlocked(value: unknown): value is BlockedReason {
       return isString(value.host) && isNullableString(value.hostId)
     case 'host_unknown':
       return isString(value.host)
+    case 'project_unknown':
+      return isString(value.host) && isString(value.project)
     case 'pool_unavailable':
       return (
         typeof value.empty === 'boolean' &&
@@ -495,6 +504,8 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         (step.role === undefined || isString(step.role)) &&
         (step.host === undefined || isString(step.host)) &&
         (step.project === undefined || isString(step.project)) &&
+        (step.permission === undefined || isStepPermissionCap(step.permission)) &&
+        (step.allowedPaths === undefined || isStringList(step.allowedPaths)) &&
         Array.isArray(step.outcomes) &&
         step.outcomes.every(
           (outcome) =>

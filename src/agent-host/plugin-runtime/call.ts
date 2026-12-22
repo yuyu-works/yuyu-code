@@ -34,6 +34,8 @@ export interface PluginCallContext {
   permissions: readonly string[]
   /** Present only while handling a live user page action or trusted tool call. */
   invocation?: PluginInvocationContext
+  /** Whether the installed plugin declares `syncBackend`. */
+  syncBackend?: boolean
 }
 
 export interface PluginApiCall {

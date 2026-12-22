@@ -22,6 +22,10 @@ import {
 } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import type {
+  ArchivedBotWorkPruneOptions,
+  ArchivedBotWorkPruneSummary,
+} from '@shared/storage-cleanup'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import {
@@ -99,7 +103,8 @@ import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
-import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
+import { stopAgentTrees, treeRoot } from '../agent-host/doubao-service'
+import { processControl, type TreeRoot } from '../agent-host/process-tree'
 import { ContentCache } from './artifacts/content-cache'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
@@ -211,6 +216,8 @@ export interface AgentHostDeps {
   ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
   /** 在宿主机系统默认浏览器中打开经 http/https 校验的 OAuth 登录页（默认 `shell.openExternal`）。 */
   openBrowser?: (url: string) => Promise<void>
+  /** Brings the main desktop window back to the foreground after a browser OAuth callback settles. */
+  focusWindow?: () => void
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
   renderDecisionPreview?: (
     target:
@@ -220,7 +227,7 @@ export interface AgentHostDeps {
   /** Relaunches Kettu to apply a newly granted macOS Full Disk Access permission. */
   reopenForFileAccess?: () => boolean
   /** An agent's settings tool reads or changes the settings. */
-  settingsCall?: (call: unknown) => SettingsCallAnswer
+  settingsCall?: (call: unknown) => SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via ThemeStore. */
   themeCall?: (call: unknown) => Promise<ThemeCallAnswer>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -523,9 +530,14 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
 /** Main's side of the agent host: supervision, ports, and what the host asks main to do. */
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
-  private agentProcesses: ProcessId[] = []
+  private agentProcesses: TreeRoot[] = []
   private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
+  private readonly deviceLeaseReconcileRequests = new Map<
+    number,
+    (endedSessionIds: string[] | null) => void
+  >()
+  private nextDeviceLeaseReconcileId = 1
   private readonly updateResumeRequests = new Map<
     number,
     (sessions: UpdateResumeSession[]) => void
@@ -555,6 +567,12 @@ export class AgentHost {
     (result: { ok: boolean; error?: string }) => void
   >()
   private nextRebuildSearchId = 1
+  /** Pending archived bot_work retention prune requests answered by host:storage-prune-bot-work. */
+  private readonly pruneBotWorkRequests = new Map<
+    number,
+    (result: { ok: boolean; summary?: ArchivedBotWorkPruneSummary; error?: string }) => void
+  >()
+  private nextPruneBotWorkId = 1
   /** 最近一次由 agent-host 同步上来的插件同步后端列表与权限快照。 */
   private pluginSyncBackends: PluginSyncBackendInfo[] = []
   private pluginPermissions: Record<string, string[]> = {}
@@ -844,6 +862,32 @@ export class AgentHost {
   }
 
   /**
+   * Asks the agent host which persisted device lease holders are archived, deleted, or ended.
+   * Returns null while the agent host is not ready or fails to answer in time.
+   */
+  reconcileDeviceLeases(sessionIds: string[], timeoutMs = 5_000): Promise<string[] | null> {
+    if (sessionIds.length === 0) return Promise.resolve([])
+    if (this.host.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextDeviceLeaseReconcileId++
+    return new Promise((resolve) => {
+      const done = (result: string[] | null): void => {
+        clearTimeout(timer)
+        this.deviceLeaseReconcileRequests.delete(requestId)
+        resolve(result)
+      }
+      const timer = setTimeout(() => {
+        log.warn(`No device lease reconcile answer within ${timeoutMs} ms`)
+        done(null)
+      }, timeoutMs)
+      timer.unref?.()
+      this.deviceLeaseReconcileRequests.set(requestId, done)
+      if (!this.host.post({ type: 'host:reconcile-device-leases', requestId, sessionIds })) {
+        done(null)
+      }
+    })
+  }
+
+  /**
    * Running user sessions that would be interrupted by an immediate update restart, or none if the
    * host is unavailable or does not answer within `timeoutMs`.
    */
@@ -940,6 +984,41 @@ export class AgentHost {
           error: 'Agent host is not ready',
         })
         this.rebuildSearchRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** Asks agent-host to prune expired archived `bot_work` history safely beyond retention. */
+  pruneArchivedBotWork(
+    options?: ArchivedBotWorkPruneOptions,
+    timeoutMs = 120_000,
+  ): Promise<ArchivedBotWorkPruneSummary> {
+    if (this.host.state !== 'ready') {
+      return Promise.reject(new Error('Agent host is not ready'))
+    }
+    const requestId = this.nextPruneBotWorkId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pruneBotWorkRequests.delete(requestId)
+        reject(new Error(`Archived bot_work retention prune timed out after ${timeoutMs} ms`))
+      }, timeoutMs)
+      this.pruneBotWorkRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        if (result.ok && result.summary) resolve(result.summary)
+        else reject(new Error(result.error ?? 'Failed to prune archived bot_work history'))
+      })
+      if (
+        !this.host.post({
+          type: 'host:storage-prune-bot-work-request',
+          requestId,
+          ...(options ? { options } : {}),
+        })
+      ) {
+        this.pruneBotWorkRequests.get(requestId)?.({
+          ok: false,
+          error: 'Agent host is not ready',
+        })
+        this.pruneBotWorkRequests.delete(requestId)
       }
     })
   }
@@ -1579,6 +1658,10 @@ export class AgentHost {
       case 'host:plugin-job-abort':
         if (typeof message.callId === 'string') this.deps.jobRunner?.abort(message.callId)
         break
+      case 'host:focus-window': {
+        this.deps.focusWindow?.()
+        break
+      }
       case 'host:decision-render': {
         const { callId, target } = message
         if (!Number.isSafeInteger(callId)) break
@@ -1767,11 +1850,13 @@ export class AgentHost {
         const { callId } = message
         if (!Number.isSafeInteger(callId)) break
         const run = this.deps.settingsCall
-        this.host.post({
-          type: 'settings-result',
-          callId,
-          answer: run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
-        })
+        void Promise.resolve(
+          run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
+        )
+          .catch((error: unknown): SettingsCallAnswer => ({
+            error: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'settings-result', callId, answer }))
         break
       }
       case 'host:theme-call': {
@@ -1825,7 +1910,7 @@ export class AgentHost {
         if (Array.isArray(message.processes)) {
           this.agentProcesses = message.processes.flatMap((entry) =>
             Number.isSafeInteger(entry?.pid) && entry.pid > 1 && Number.isFinite(entry.startedAt)
-              ? [{ pid: entry.pid, startedAt: entry.startedAt }]
+              ? [treeRoot(entry.agentId, entry)]
               : [],
           )
         }
@@ -1951,6 +2036,17 @@ export class AgentHost {
         resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
         break
       }
+      case 'host:storage-prune-bot-work': {
+        const resolve = this.pruneBotWorkRequests.get(message.requestId)
+        if (!resolve) break
+        this.pruneBotWorkRequests.delete(message.requestId)
+        resolve({
+          ok: message.ok,
+          ...(message.summary ? { summary: message.summary } : {}),
+          ...(message.error ? { error: message.error } : {}),
+        })
+        break
+      }
       case 'host:granted':
         this.grants.answered(message.requestId)
         break
@@ -2016,6 +2112,12 @@ export class AgentHost {
         ) {
           this.deps.onOriginDecided?.(sessionId, requestId, decision)
         }
+        break
+      }
+      case 'host:device-leases-reconciled': {
+        const resolve = this.deviceLeaseReconcileRequests.get(message.requestId)
+        if (!resolve) break
+        resolve(isStringList(message.endedSessionIds) ? message.endedSessionIds : [])
         break
       }
       case 'host:device-turn-ended':
@@ -2145,6 +2247,8 @@ export class AgentHost {
       resolve({ ok: false, reason: 'unavailable' })
     }
     this.busyRequests.clear()
+    for (const resolve of this.deviceLeaseReconcileRequests.values()) resolve(null)
+    this.deviceLeaseReconcileRequests.clear()
     for (const resolve of this.updateResumeRequests.values()) resolve([])
     this.updateResumeRequests.clear()
     for (const resolve of this.syncSnapshotRequests.values()) resolve(null)
@@ -2163,6 +2267,10 @@ export class AgentHost {
       resolve({ ok: false, error: 'The agent host stopped before answering' })
     }
     this.rebuildSearchRequests.clear()
+    for (const resolve of this.pruneBotWorkRequests.values()) {
+      resolve({ ok: false, error: 'The agent host stopped before answering' })
+    }
+    this.pruneBotWorkRequests.clear()
     const hadPluginState =
       this.pluginSyncBackends.length > 0 || Object.keys(this.pluginPermissions).length > 0
     this.pluginSyncBackends = []
@@ -2202,7 +2310,9 @@ export class AgentHost {
     // They ran until the host died a moment ago.
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS).then(
+    stopAgentTrees(processControl(process.platform), trees, GRACE_MS, {
+      excludeDetached: true,
+    }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },

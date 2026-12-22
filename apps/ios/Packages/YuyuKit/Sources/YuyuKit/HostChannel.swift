@@ -79,6 +79,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var dataLaneFailure: DataLaneFailure?
   /// Optional cooldown wait in milliseconds before the next automatic P2P attempt.
   public var retryAfterMs: Int?
+  /// Why the Marketplace refused, where the host passes that on: its `data.code`.
+  public var marketCode: String?
   /// What a check found, with the file it is in, where the host passes the Marketplace's on.
   public var problems: [MarketPublishEntry.Problem]
 
@@ -91,6 +93,7 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     officialRelayRestricted: Bool = false,
     p2pReason: P2pFailureReason? = nil,
     retryAfterMs: Int? = nil,
+    marketCode: String? = nil,
     problems: [MarketPublishEntry.Problem] = []
   ) {
     self.code = code
@@ -104,10 +107,16 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
       || key == "remoteDesktop.mainRelayRestricted"
     self.p2pReason = p2pReason
     self.retryAfterMs = retryAfterMs
+    self.marketCode = marketCode
     self.problems = problems
   }
 
-  public var errorDescription: String? { message }
+  /// In the shown language where the reason, or the Marketplace's code, names a text this app has,
+  /// else in the host's words.
+  public var errorDescription: String? {
+    reason.flatMap { HostMessage($0, params.mapValues(JSONValue.string)).text }
+      ?? HostMessage.worded(message, code: marketCode.map { "market.code.\($0)" })
+  }
 
   /// True when Remote Desktop was blocked over an official relay (primary or regional) or P2P failed closed.
   public var isOfficialRelayRestricted: Bool {
@@ -149,6 +158,7 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
       officialRelayRestricted: officialFlag,
       p2pReason: p2pReason,
       retryAfterMs: retryAfterMs,
+      marketCode: data?["code"]?.stringValue,
       problems: (try? (data?["problems"] ?? []).decode()) ?? []
     )
   }

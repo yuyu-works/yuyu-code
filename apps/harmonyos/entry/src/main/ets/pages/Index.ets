@@ -2133,15 +2133,6 @@ struct Index {
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
       });
-    } else if (route.kind === 'host_desktop') {
-      RemoteDesktopPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
-      });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
         store: this.store,
@@ -2790,6 +2781,7 @@ struct Index {
             sidebarContent: (): void => { this.SplitSidebarSlot(); },
             detailContent: (): void => { this.SplitDetailSlot(); },
             workbenchContent: (): void => { this.SplitWorkbenchSlot(); },
+            fullScreenContent: (): void => { this.FullScreenSlot(); },
             onToggleSidebar: (): void => {
               if (this.layoutMetrics().canDockSidebar) {
                 this.sidebarOpenWide = !this.sidebarOpenWide;
@@ -3050,6 +3042,22 @@ struct Index {
     } else {
       this.MainTabs();
     }
+  }
+
+  // Turning a phone swaps the compact and split slots. A page in one of them is rebuilt, which ends its desktop session.
+  @Builder
+  private FullScreenSlot() {
+    ForEach(this.navStack.slice(this.navStack.length - 1)
+      .filter((route: NavRoute): boolean => route.kind === 'host_desktop'), (route: NavRoute) => {
+      RemoteDesktopPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
+    }, (route: NavRoute): string => `${route.id}:${route.kind}`);
   }
 
   @Builder

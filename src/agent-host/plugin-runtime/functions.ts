@@ -27,6 +27,8 @@ import { ownCalls, type PluginOwnDeps } from './own-api'
 import { jobCalls, type PluginJobsApiDeps } from './jobs-api'
 import { profileCalls, supportsProfiles, type PluginProfileDeps } from './profiles-api'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
+import { providersCalls, type PluginProvidersDeps } from './providers-api'
+import { quotaCalls, type PluginQuotaInvalidateDeps } from './quota-source'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
@@ -85,6 +87,8 @@ export interface PluginApiDeps {
   transport?: HttpTransport
   customOrigins?: (pluginId: string) => readonly string[]
   customTransport?: HttpTransport
+  /** Whether a plugin declares `syncBackend` and receives expanded `network.fetch` payload caps. */
+  isSyncBackend?: (pluginId: string) => boolean
   /** Where `network.download` keeps what it fetched, until `bots.inbound` or `remote.inbox.send` takes it. */
   files?: PluginFiles
   binaryTransport?: BinaryHttpTransport
@@ -96,6 +100,10 @@ export interface PluginApiDeps {
   remote?: PluginRemoteDeps
   /** Read-only cached per-account subscription quota snapshots (`usage.limits.list`). */
   usage?: PluginUsageDeps
+  /** Read-only sanitized Model Provider metadata (`providers.list`). */
+  providers?: PluginProvidersDeps
+  /** Throttled refresh invalidation for `quotaSource` plugins (`quota.invalidate`). */
+  quota?: PluginQuotaInvalidateDeps
   /** User-confirmed local folder project registration (`projects.add`). */
   projects?: PluginProjectsDeps
   /** What `yuyu.api.info` tells of the app and of the plugin that asks. */
@@ -164,6 +172,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     'network.fetch': networkFetch(deps.transport ?? httpsTransport, {
       customOrigins: deps.customOrigins,
       customTransport: deps.customTransport,
+      isSyncBackend: deps.isSyncBackend,
     }),
     'network.download': deps.files
       ? networkDownload(deps.binaryTransport ?? createBinaryHttpsTransport(), {
@@ -182,6 +191,8 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...connectorCalls,
     ...remoteCalls(deps.remote, deps.files),
     ...usageCalls(deps.usage),
+    ...providersCalls(deps.providers),
+    ...quotaCalls(deps.quota),
     ...projectCalls(deps.projects),
     'yuyu.pages.invalidate': {
       permission: 'yuyu.pages',

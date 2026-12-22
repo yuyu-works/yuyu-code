@@ -698,6 +698,8 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var preferred: Bool?
     /// The option goes with a note the user writes, such as what to change in a plan.
     public var note: Bool?
+    /// What an option that is remembered covers, for `shownName` to say.
+    public var ruleMeta: JSONValue?
 
     public init(
       id: String, name: String, kind: PermissionKind, description: String? = nil, preferred: Bool? = nil,
@@ -894,6 +896,13 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var title: String
   public var description: String?
   public var cause: String?
+  /// What the title and description say, for `shownTitle` and `shownDescription`; none from an
+  /// older host. A provider's failure adds another way to reach it, a page and its own words.
+  public var titleTemplate: HostMessage?
+  public var descriptionTemplate: HostMessage?
+  public var routeTemplate: HostMessage?
+  public var link: String?
+  public var detail: String?
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {

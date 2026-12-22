@@ -1,7 +1,13 @@
 // What the branch popover leads with: how far the branch is on its way to a merge, and the one
 // step to take next. Pure, so the order of the steps is tested on its own.
 
-import { isMergeRequest, type GitStatus, type GitTools, type PullRequest } from '@shared/git'
+import {
+  isMergeRequest,
+  isPullRequestReadyToMerge,
+  type GitStatus,
+  type GitTools,
+  type PullRequest,
+} from '@shared/git'
 import { planSync, pullRequestHead, pushTargetOf, type SyncReason } from './sync'
 
 type Gh = GitTools['gh']['state'] | null
@@ -148,7 +154,8 @@ export function changeCount(status: GitStatus): number {
 
 /** The commits only this computer has: those past the upstream, or all of an unpublished branch. */
 function unpushedCount(status: GitStatus): number {
-  return status.upstream ? status.upstream.ahead : status.commits.length
+  if (status.upstream) return status.upstream.ahead
+  return status.base ? Math.max(status.base.ahead, status.commits.length) : status.commits.length
 }
 
 function failingRun(pr: PullRequest): string | null {
@@ -160,15 +167,9 @@ export function failingRuns(pr: PullRequest): string[] {
   return pr.checks.runs.filter((run) => run.outcome === 'failed').map((run) => run.name)
 }
 
-/** Open, with nothing failing, nothing pending, no conflicts and no review that blocks it. */
+/** Open, with nothing failing, nothing pending, CI status known, no conflicts and no review that blocks it. */
 export function readyToMerge(pr: PullRequest): boolean {
-  return (
-    pr.state === 'open' &&
-    (pr.checks.state === 'passing' || pr.checks.state === 'none') &&
-    pr.mergeable === 'clean' &&
-    pr.review !== 'review_required' &&
-    pr.review !== 'changes_requested'
-  )
+  return isPullRequestReadyToMerge(pr)
 }
 
 function step(
@@ -326,7 +327,9 @@ export function waitingVariant(pr: PullRequest): WaitingVariant {
   if (pr.checks.state === 'pending') return 'checks'
   if (pr.review === 'review_required') return 'review'
   if (pr.review === 'changes_requested') return 'changes'
-  if (mr && pr.mergeable === 'unknown') return 'openMr'
+  if (mr && (pr.mergeable === 'unknown' || (pr.mergeable === 'clean' && pr.checks.unknown))) {
+    return 'openMr'
+  }
   return mr ? 'blockedMr' : 'blocked'
 }
 
@@ -473,13 +476,14 @@ export function nextStepOf(status: GitStatus, pr: PullRequest | null, gh: Gh): N
   }
 
   if (plan.push.kind === 'publishBranch') {
-    if (status.commits.length === 0) return afterSync(status, pr, gh)
+    const count = unpushedCount(status)
+    if (count === 0) return afterSync(status, pr, gh)
     return next(
       'publishBranch',
       'primary',
       button('publishBranch', { enabled: plan.push.enabled, reason: plan.push.reason }),
       null,
-      { values: { count: status.commits.length, remote: pushTargetOf(status)?.remote ?? '' } },
+      { values: { count, remote: pushTargetOf(status)?.remote ?? '' } },
     )
   }
 

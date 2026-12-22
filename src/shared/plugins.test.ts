@@ -6,6 +6,9 @@ import {
   describePermission,
   hasPermission,
   isPluginPermission,
+  sameConsent,
+  type PluginContents,
+  type PluginPlan,
 } from './plugins'
 
 function text(catalog: unknown, key: string): string | undefined {
@@ -143,5 +146,51 @@ describe('a permission that was split', () => {
     for (const one of PLUGIN_PERMISSIONS) {
       expect(PLUGIN_PERMISSIONS.filter((other) => hasPermission([one], other))).toEqual([one])
     }
+  })
+})
+
+describe('comparing the consent of two plans', () => {
+  const contents = {
+    name: 'demo',
+    version: '1.2.0',
+    script: { entry: 'main.js', api: 1 },
+    permissions: ['sessions.summary', 'network:api.example.com'],
+    events: ['session.start'],
+    servers: [{ name: 'files', type: 'stdio', runs: 'node server.js' }],
+    tools: [],
+    hooks: false,
+  } as unknown as PluginContents
+  const plan = (overrides: Partial<PluginContents> = {}): PluginPlan => ({
+    token: 't',
+    source: { kind: 'kettu', id: 'demo' },
+    contents: { ...contents, ...overrides },
+    replaces: null,
+    blocked: null,
+  })
+
+  it('treats the same package read on two computers as one consent, whatever its list order', () => {
+    expect(
+      sameConsent(
+        plan(),
+        plan({
+          permissions: ['network:api.example.com', 'sessions.summary'],
+          events: ['session.start'],
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  it('does not carry a consent over to a package that asks for more or runs something else', () => {
+    expect(
+      sameConsent(plan(), plan({ permissions: [...contents.permissions, 'sessions.content'] })),
+    ).toBe(false)
+    expect(sameConsent(plan(), plan({ version: '1.3.0' }))).toBe(false)
+    expect(
+      sameConsent(
+        plan(),
+        plan({ servers: [{ name: 'files', type: 'stdio', runs: 'node other.js' }] }),
+      ),
+    ).toBe(false)
+    expect(sameConsent(plan(), plan({ script: { entry: 'main.js', api: 2 } }))).toBe(false)
   })
 })

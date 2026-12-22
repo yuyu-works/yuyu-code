@@ -623,7 +623,7 @@ struct BotChannelConfigSheet: View {
           let label = result.label?.isEmpty == false ? result.label! : String(localized: "Connection verified")
           testFeedback = (true, label)
         } else {
-          testFeedback = (false, result.error ?? String(localized: "Connection test failed"))
+          testFeedback = (false, result.shownError ?? String(localized: "Connection test failed"))
         }
       } catch {
         testFeedback = (false, host.words(for: error) ?? String(localized: "Connection test failed"))

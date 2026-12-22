@@ -61,6 +61,8 @@ export function FigureCards({
   scope,
   currencies,
   onCurrency,
+  metric,
+  onMetricChange,
 }: {
   page: PageData
   /** The page's days for the agents the filter keeps, in every currency. */
@@ -74,6 +76,8 @@ export function FigureCards({
   currencies: readonly string[]
   /** Shows the charts below in a currency. */
   onCurrency: (currency: string) => void
+  metric: Metric
+  onMetricChange: (next: Metric) => void
 }) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
@@ -174,11 +178,13 @@ export function FigureCards({
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)
   return (
-    <section className="k-u-figs k-u-span-12" aria-label={t('figures.label')}>
+    <section className="k-u-card k-u-figs k-u-span-12" aria-label={t('figures.label')}>
       <Figure
         icon={Activity01Icon}
         label={t('figures.tokens')}
         caption={caption}
+        selected={metric === 'tokens'}
+        onSelect={() => onMetricChange('tokens')}
         value={used ? <Count value={facts.tokens} /> : null}
         side={
           <MiniBars
@@ -209,6 +215,8 @@ export function FigureCards({
         icon={ArrowUpRight01Icon}
         label={t(`metrics.${requestKind}`)}
         caption={caption}
+        selected={metric === 'requests'}
+        onSelect={() => onMetricChange('requests')}
         value={used ? <Count value={requests} /> : null}
         side={
           <MiniBars
@@ -457,6 +465,8 @@ function Figure({
   change,
   first,
   second,
+  selected,
+  onSelect,
 }: {
   icon: Parameters<typeof Icon>[0]['icon']
   label: string
@@ -469,9 +479,11 @@ function Figure({
   change?: Versus | null
   first?: ReactNode
   second: ReactNode
+  selected?: boolean
+  onSelect?: () => void
 }) {
-  return (
-    <div className="k-u-card k-u-fig" data-wide={wide || undefined}>
+  const inner = (
+    <>
       <FigureTop icon={icon} label={label} caption={caption} />
       <span className="k-u-fig__mid">
         <strong className="k-num" data-none={value === null || undefined}>
@@ -492,6 +504,24 @@ function Figure({
         )}
       </span>
       <span className="k-u-fig__line">{second}</span>
+    </>
+  )
+  if (onSelect) {
+    return (
+      <button
+        type="button"
+        className="k-u-card k-u-fig"
+        data-wide={wide || undefined}
+        aria-pressed={selected === true}
+        onClick={onSelect}
+      >
+        {inner}
+      </button>
+    )
+  }
+  return (
+    <div className="k-u-card k-u-fig" data-wide={wide || undefined}>
+      {inner}
     </div>
   )
 }
@@ -520,21 +550,25 @@ function MiniBars({
   }
   const point = (event: PointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect()
+    if (box.width <= 0) return
+    const scaleX = box.width / BARS_WIDTH
     const index = Math.min(
       n - 1,
       Math.max(0, Math.floor(((event.clientX - box.left) / box.width) * n)),
     )
     const { x, y } = bar(index)
-    setTip({ index, at: rectIn(event.currentTarget, x, Math.min(y, BARS_HEIGHT - 2), width, 0) })
+    setTip({
+      index,
+      at: rectIn(event.currentTarget, x * scaleX, Math.min(y, BARS_HEIGHT - 2), width * scaleX, 0),
+    })
   }
   return (
     <>
       <svg
         aria-hidden
         className="k-u-minibars"
-        width={BARS_WIDTH}
-        height={BARS_HEIGHT}
         viewBox={`0 0 ${BARS_WIDTH} ${BARS_HEIGHT}`}
+        preserveAspectRatio="none"
         onPointerMove={point}
         onPointerLeave={() => setTip(null)}
       >

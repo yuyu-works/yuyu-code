@@ -21,12 +21,12 @@ import {
   showTopLayer,
 } from '@renderer/lib/protected-surface'
 import {
-  computeClippedViewportRect,
   PROTECTED_DOCKED_ATTR,
   PROTECTED_ROOT_CLASS,
   PROTECTED_SLOT_FRAME_CLASS,
   PROTECTED_TOP_LAYER_CLASS,
-  resolveClippedVisibleRect,
+  reconcileElevatedSlotGeometry,
+  shouldBringModalToFront,
   SUPPRESSION_OBSERVED_ATTRS,
   type ProtectedSurfaceKind,
   type ProtectedSurfaceScope,
@@ -58,6 +58,7 @@ export interface ProtectedDialogState {
   open: boolean
   protected: boolean
   surface: ProtectedSurfaceKind
+  activationKey?: string | number | null
 }
 
 export const ProtectedDialogContext = createContext<ProtectedDialogState | null>(null)
@@ -168,6 +169,7 @@ export function useProtectedOverlayContainer(
   enabled: boolean,
   open: boolean,
   surface: ProtectedSurfaceKind,
+  activationKey?: string | number | null,
 ): {
   container: HTMLElement | null
   portalProbe: ReactNode
@@ -175,10 +177,14 @@ export function useProtectedOverlayContainer(
   const [container, setContainer] = useState<HTMLElement | null>(null)
   const [portalMounted, setPortalMounted] = useState(false)
   const recordRef = useRef<OverlayHostRecord | null>(null)
+  const prevOpenRef = useRef(false)
+  const prevActivationKeyRef = useRef<string | number | null | undefined>(undefined)
   const shouldLive = enabled && (open || portalMounted)
 
   useLayoutEffect(() => {
     if (!shouldLive || typeof document === 'undefined') {
+      prevOpenRef.current = false
+      prevActivationKeyRef.current = undefined
       const existing = recordRef.current
       if (existing) {
         destroyOverlayHostRecord(existing)
@@ -198,17 +204,29 @@ export function useProtectedOverlayContainer(
       record.host.setAttribute('data-protected-surface', surface)
     }
 
+    const bringToFront = shouldBringModalToFront(
+      open,
+      prevOpenRef.current,
+      activationKey,
+      prevActivationKeyRef.current,
+    )
+    prevOpenRef.current = open
+    prevActivationKeyRef.current = activationKey
+
     if (open) {
       activateTopLayer({
         id: record.layerId,
         element: record.topLayer,
         tier: 'protected-modal',
+        bringToFront,
       })
     }
-  }, [shouldLive, open, surface])
+  }, [shouldLive, open, surface, activationKey])
 
   useEffect(() => {
     return () => {
+      prevOpenRef.current = false
+      prevActivationKeyRef.current = undefined
       const existing = recordRef.current
       if (!existing) return
       destroyOverlayHostRecord(existing)
@@ -442,6 +460,14 @@ function ElevatedInlineSurface({
     const slotHost = slotHostRef.current
     if (!slotHost || typeof document === 'undefined') return
     const layerId = nextTopLayerId('protected-elevated')
+    // Lift content-visibility on the enclosing virtualized thread item while an elevated approval
+    // card is mounted so its flow slot is never skipped before initial scroll placement.
+    const scrollerItem = slotHost.closest<HTMLElement>('[data-slot="message-scroller-item"]')
+    if (scrollerItem) {
+      const count = Number(scrollerItem.dataset.elevatedOpenCount ?? '0') + 1
+      scrollerItem.dataset.elevatedOpenCount = String(count)
+      scrollerItem.setAttribute('data-elevated-open', '')
+    }
 
     // Shadow root on the flow placeholder blocks theme CSS from hiding or collapsing the slot.
     const slotShadow = slotHost.shadowRoot ?? slotHost.attachShadow({ mode: 'open' })
@@ -484,7 +510,7 @@ function ElevatedInlineSurface({
     let layerActive = false
     let topLayerShown = false
     let lastFrameWidth = ''
-    let lastSpacerHeight = ''
+    let lastSpacerHeight = spacer.style.height
     let lastTransform = ''
     let lastClipPath = ''
     let docked = false
@@ -579,6 +605,10 @@ function ElevatedInlineSurface({
 
       if (content && topLayerShown) {
         measuredHeight = Math.ceil(content.getBoundingClientRect().height)
+        if (measuredHeight <= 0) {
+          showTopLayer(topLayer)
+          measuredHeight = Math.ceil(content.getBoundingClientRect().height)
+        }
       } else if (content) {
         // Measure rendered content before hiding so an initially 0-height spacer never deadlocks.
         showTopLayer(topLayer)
@@ -590,40 +620,34 @@ function ElevatedInlineSurface({
         finishReplayedAnimations(root)
       }
 
-      const height = measuredHeight > 0 ? measuredHeight : rect.height
-      const nextRect: RectBox =
-        height !== rect.height
-          ? {
-              left: rect.left,
-              top: rect.top,
-              right: rect.right,
-              bottom: rect.top + height,
-              width: rect.width,
-              height,
-            }
-          : {
-              left: rect.left,
-              top: rect.top,
-              right: rect.right,
-              bottom: rect.bottom,
-              width: rect.width,
-              height: rect.height,
-            }
-      const geometry = computeClippedViewportRect(nextRect, clips, viewport, occlusions)
-      if (!geometry.visible) {
+      const toRectBox = (box: DOMRect): RectBox => ({
+        left: box.left,
+        top: box.top,
+        right: box.right,
+        bottom: box.bottom,
+        width: box.width,
+        height: box.height,
+      })
+      const reconciled = reconcileElevatedSlotGeometry({
+        slotRect: toRectBox(rect),
+        measuredHeight,
+        lastSpacerHeight,
+        applySpacerHeight: (heightPx) => {
+          spacer.style.height = heightPx
+          return toRectBox(slotHost.getBoundingClientRect())
+        },
+        clips,
+        viewport,
+        occlusions,
+      })
+      lastSpacerHeight = reconciled.spacerHeight
+      if (!reconciled.geometry.visible) {
         hideElevated()
         return
       }
-      setVisibleRect(resolveClippedVisibleRect(nextRect, clips, viewport, occlusions))
+      setVisibleRect(reconciled.visibleRect)
 
       // Phase 2: apply DOM writes only when values changed.
-      if (measuredHeight > 0) {
-        const nextSpacerHeight = `${measuredHeight}px`
-        if (lastSpacerHeight !== nextSpacerHeight) {
-          lastSpacerHeight = nextSpacerHeight
-          spacer.style.height = nextSpacerHeight
-        }
-      }
       if (!layerActive) {
         layerActive = true
         topLayerShown = true
@@ -635,14 +659,14 @@ function ElevatedInlineSurface({
           getRect: readVisibleRect,
         })
       }
-      const nextTransform = `translate3d(${geometry.left}px, ${geometry.top}px, 0)`
+      const nextTransform = `translate3d(${reconciled.geometry.left}px, ${reconciled.geometry.top}px, 0)`
       if (lastTransform !== nextTransform) {
         lastTransform = nextTransform
         frame.style.transform = nextTransform
       }
-      if (lastClipPath !== geometry.clipPath) {
-        lastClipPath = geometry.clipPath
-        frame.style.clipPath = geometry.clipPath
+      if (lastClipPath !== reconciled.geometry.clipPath) {
+        lastClipPath = reconciled.geometry.clipPath
+        frame.style.clipPath = reconciled.geometry.clipPath
       }
     }
 
@@ -753,6 +777,15 @@ function ElevatedInlineSurface({
       cleanupTopMirror()
       cleanupSlotMirror()
       topHost.remove()
+      if (scrollerItem) {
+        const next = Number(scrollerItem.dataset.elevatedOpenCount ?? '1') - 1
+        if (next <= 0) {
+          delete scrollerItem.dataset.elevatedOpenCount
+          scrollerItem.removeAttribute('data-elevated-open')
+        } else {
+          scrollerItem.dataset.elevatedOpenCount = String(next)
+        }
+      }
       setPortalTarget(null)
     }
   }, [surface, ownerModalId])

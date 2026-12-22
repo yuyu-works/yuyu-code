@@ -3,7 +3,7 @@
 // under Node.js.
 
 import { readFile } from 'node:fs/promises'
-import { writeLog } from '@shared/log/process-log'
+import { LOG_LIMITS, writeLog } from '@shared/log/process-log'
 import {
   isPluginId,
   isPluginScript,
@@ -17,14 +17,13 @@ import {
   type PluginError,
   type PluginHostToAgent,
   type PluginHostToMain,
-  type PluginLogSource,
 } from '@shared/plugin-host'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { LogLevel } from '@shared/log/process-log'
 import { loadEngine, type Engine } from './engine'
 import type { EnvironmentLimits } from './environment'
 import { HOST_FUNCTIONS } from './host-functions'
-import { PluginManager } from './plugins'
+import { PluginManager, type ManagerLogSource } from './plugins'
 
 export interface StartedPluginHost {
   /** The agent host's port, which replaces the one before it. */
@@ -54,10 +53,24 @@ function servePort(
   const answer = (requestId: number, run: () => unknown): void => {
     Promise.resolve()
       .then(run)
-      .then(
-        (result) => port.send({ type: 'answer', requestId, result: result ?? null }),
-        (error: unknown) => port.send({ type: 'answer', requestId, error: asError(error) }),
-      )
+      .then((result) => {
+        try {
+          port.send({ type: 'answer', requestId, result: result ?? null })
+        } catch (error) {
+          try {
+            port.send({ type: 'answer', requestId, error: asError(error) })
+          } catch {
+            // The port is already unusable, so there is nowhere to report the send failure.
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        try {
+          port.send({ type: 'answer', requestId, error: asError(error) })
+        } catch {
+          // The port is already unusable, so there is nowhere to report the send failure.
+        }
+      })
   }
   const invalid = (what: string): never => {
     throw new PluginRequestError({ code: 'invalid', message: what })
@@ -146,6 +159,7 @@ function servePort(
 
 export interface PluginServiceOptions {
   engine: Engine
+  now?(): number
   readScript(scriptPath: string): Promise<string>
   log(pluginId: string, level: LogLevel, text: string): void
   limits?: Partial<EnvironmentLimits>
@@ -164,6 +178,8 @@ const unreachable = () => new PluginCallError('unavailable', 'The host function 
 export function createPluginService(options: PluginServiceOptions): PluginService {
   let port: PortChannel<PluginHostToAgent> | null = null
   const forwarded = new Map<number, Forwarded>()
+  const logRates = new Map<string, { start: number; count: number }>()
+  const now = options.now ?? Date.now
   let nextForward = 1
 
   function dropForwarded(): void {
@@ -178,17 +194,46 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     pluginId: string,
     level: LogLevel,
     text: string,
-    source?: PluginLogSource,
+    source?: ManagerLogSource,
     context?: string,
   ): void => {
     options.log(pluginId, level, text)
-    port?.send({
+    if (!port) return
+    const at = now()
+    if (source !== 'stop') {
+      let rate = logRates.get(pluginId)
+      if (!rate || at - rate.start >= 60_000) {
+        rate = { start: at, count: 0 }
+        logRates.set(pluginId, rate)
+      }
+      if (rate.count >= LOG_LIMITS.linesPerMinute) return
+      rate.count++
+    }
+    port.send({
       type: 'log',
       pluginId,
       level,
       text: context ?? text,
-      at: Date.now(),
-      ...(source ? { source } : {}),
+      at,
+      ...(source ? { source: source === 'stop' ? 'host' : source } : {}),
+    })
+  }
+
+  // Apart from the sending, so that nothing here keeps the arguments while the answer is awaited.
+  function awaitAnswer(
+    callId: number,
+    pluginId: string,
+    name: string,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        forwarded.delete(callId)
+        const msg = `Host call "${name}" timed out after ${timeoutMs}ms`
+        emitLog(pluginId, 'error', msg, 'host')
+        reject(new PluginCallError('timeout', `"${name}" did not answer`))
+      }, timeoutMs)
+      forwarded.set(callId, { resolve, reject, timer })
     })
   }
 
@@ -198,16 +243,9 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     forward: (pluginId, name, args, invocation) => {
       const to = port
       if (!to) return Promise.reject(unreachable())
-      return new Promise((resolve, reject) => {
-        const callId = nextForward++
-        const timeoutMs = pluginCallWaitMs(name, args)
-        const timer = setTimeout(() => {
-          forwarded.delete(callId)
-          const msg = `Host call "${name}" timed out after ${timeoutMs}ms`
-          emitLog(pluginId, 'error', msg, 'host')
-          reject(new PluginCallError('timeout', `"${name}" did not answer`))
-        }, timeoutMs)
-        forwarded.set(callId, { resolve, reject, timer })
+      const callId = nextForward++
+      const answer = awaitAnswer(callId, pluginId, name, pluginCallWaitMs(name, args))
+      try {
         to.send({
           type: 'function-call',
           callId,
@@ -216,7 +254,13 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
           args,
           ...(invocation ? { invocation } : {}),
         })
-      })
+      } catch (error) {
+        const call = forwarded.get(callId)
+        forwarded.delete(callId)
+        clearTimeout(call?.timer)
+        call?.reject(error instanceof Error ? error : new Error(String(error)))
+      }
+      return answer
     },
     readScript: options.readScript,
     log: emitLog,
@@ -229,12 +273,14 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
       // A new port is a new agent host, which knows nothing of what the last one loaded.
       port?.close()
       manager.clear()
+      logRates.clear()
       dropForwarded()
       port = next
       next.onClose(() => {
         if (port !== next) return
         port = null
         manager.clear()
+        logRates.clear()
         dropForwarded()
       })
       servePort(next, manager, (callId, answer) => {
@@ -249,6 +295,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     },
     stop: () => {
       manager.clear()
+      logRates.clear()
       dropForwarded()
       port?.close()
       port = null

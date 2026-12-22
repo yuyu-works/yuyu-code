@@ -92,6 +92,7 @@ export function HiddenPagesMenu({
   activePage,
   marketplaceSignal,
   onOpenMarketplace,
+  onOpenChange,
   pluginPages = [],
   activePluginKey = null,
   pluginHostId = null,
@@ -102,13 +103,14 @@ export function HiddenPagesMenu({
   activePage: SidebarPage | null
   marketplaceSignal?: SidebarMarketplaceSignal
   onOpenMarketplace?: () => void
+  onOpenChange?: (open: boolean) => void
   pluginPages?: readonly PluginPageEntry[]
   activePluginKey?: string | null
   pluginHostId?: string | null
 }) {
   const { t } = useTranslation(['sidebar', 'plugin-pages'])
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger render={row} />
       <DropdownMenuContent side="right" align="start" sideOffset={6} className="min-w-48">
         {pages.map((page) => (

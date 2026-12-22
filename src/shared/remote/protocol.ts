@@ -117,6 +117,24 @@ export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
 /**
+ * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
+ * `projectPath` within `authorizedRoots` for remote Bot subdirectory dispatches.
+ */
+export const SESSION_AUTHORIZED_ROOT_FEATURE = 'session-authorized-root'
+
+/**
+ * The welcome's feature of a host whose `sessions.create` accepts `worktree: { path }` to start
+ * a new top-level session on an existing active worktree.
+ */
+export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
+
+/**
+ * The welcome's feature of a host whose sessions support manual settling (`settledAt` on
+ * `SessionSummary` and the `sessions.settle` RPC). Older hosts omit it and clients hide the action.
+ */
+export const SESSION_SETTLE_FEATURE = 'session-settle'
+
+/**
  * Personal Agent Phase 1 capability: host supports `bots.setPersonal`, `bots.reassign`,
  * `Bot.routing`, deliverable collection and parent-session cross-project/cross-host read proxy,
  * routing receipts/catalog, and aggregated `PushEvent` (`turn-ended`) deliverable metadata.

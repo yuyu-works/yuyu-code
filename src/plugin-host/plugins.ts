@@ -15,9 +15,14 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { Engine } from './engine'
 import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
+import { Turns } from './turns'
+
+/** `stop` is why the host stopped the plugin, which is told however much the plugin has written. */
+export type ManagerLogSource = PluginLogSource | 'stop'
 
 export interface PluginManagerOptions {
   engine: Engine
@@ -31,7 +36,7 @@ export interface PluginManagerOptions {
     pluginId: string,
     level: LogLevel,
     text: string,
-    source?: PluginLogSource,
+    source?: ManagerLogSource,
     context?: string,
   ): void
   /** Called whenever a plugin's status changed. */
@@ -43,6 +48,7 @@ export interface PluginManagerOptions {
 interface Entry {
   environment: PluginEnvironment | null
   loading: Promise<PluginEnvironment> | null
+  hostCalls: { count: number; chars: number }
   /** Bumped by whatever unloads the plugin, so a load that was under way is dropped. */
   generation: number
   crashes: number[]
@@ -56,6 +62,7 @@ function failure(code: PluginRequestError['code'], message: string): PluginReque
 
 export class PluginManager {
   private readonly entries = new Map<string, Entry>()
+  private readonly turns = new Turns()
   private readonly now: () => number
 
   constructor(private readonly options: PluginManagerOptions) {
@@ -71,9 +78,19 @@ export class PluginManager {
     if (entry.disabled) throw this.disabledError()
     if (entry.environment) return
     if (!entry.loading) {
-      const loading = this.load(plugin, entry).finally(() => {
-        if (entry.loading === loading) entry.loading = null
-      })
+      const generation = entry.generation
+      const loading = this.load(plugin, entry)
+        .catch((error: unknown) => {
+          // Only what the script did counts, not a file that could not be read. A limit it passed
+          // has already reported the crash.
+          if (error instanceof PluginScriptError && entry.generation === generation) {
+            this.crashed(plugin.id, entry, 'load')
+          }
+          throw error
+        })
+        .finally(() => {
+          if (entry.loading === loading) entry.loading = null
+        })
       entry.loading = loading
     }
     await entry.loading
@@ -88,8 +105,8 @@ export class PluginManager {
     return this.active(pluginId).call(name, args, deadline)
   }
 
-  event(pluginId: string, name: string, payload: unknown): void {
-    this.active(pluginId).event(name, payload)
+  async event(pluginId: string, name: string, payload: unknown): Promise<void> {
+    await this.active(pluginId).event(name, payload)
   }
 
   hook(
@@ -154,6 +171,7 @@ export class PluginManager {
       entry = {
         environment: null,
         loading: null,
+        hostCalls: { count: 0, chars: 0 },
         generation: 0,
         crashes: [],
         reason: null,
@@ -206,12 +224,17 @@ export class PluginManager {
       environment = await PluginEnvironment.create(
         {
           engine: this.options.engine,
+          hostCalls: entry.hostCalls,
+          turns: this.turns,
           callHost: (name, args, invocation) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
               : this.options.forward(id, name, args, invocation),
           log,
-          onCrash: (reason) => this.crashed(id, entry, reason),
+          onCrash: (reason) => {
+            if (entry.generation === generation) this.crashed(id, entry, reason)
+          },
+          syncBackend: hasSyncBackendActivation(plugin.activation),
           ...(this.options.limits ? { limits: this.options.limits } : {}),
         },
         source,
@@ -244,17 +267,22 @@ export class PluginManager {
     entry.reason = reason
     entry.crashes = entry.crashes.filter((at) => at > now - PLUGIN_CRASH_WINDOW_MS)
     entry.crashes.push(now)
-    const what = reason === 'deadline' ? 'ran past its time limit' : 'used too much memory'
+    const what = {
+      deadline: 'ran past its time limit',
+      memory: 'used too much memory',
+      calls: 'exceeded its host call limit',
+      load: 'failed to load',
+    }[reason]
     if (entry.crashes.length >= PLUGIN_CRASH_LIMIT) {
       entry.disabled = true
       this.options.log(
         id,
         'error',
         `It ${what}; disabled after ${entry.crashes.length} crashes in a minute`,
-        'host',
+        'stop',
       )
     } else {
-      this.options.log(id, 'error', `It ${what} and was stopped`, 'host')
+      this.options.log(id, 'error', `It ${what} and was stopped`, 'stop')
     }
     this.changed()
   }

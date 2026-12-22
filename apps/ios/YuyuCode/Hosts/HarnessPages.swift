@@ -417,7 +417,7 @@ struct HarnessRow: View {
     }
     // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
     if agent.uninstalled == true { return String(localized: "Not on \(host.displayName) yet") }
-    return agent.detail ?? String(localized: "Not on \(host.displayName) yet")
+    return agent.shownDetail ?? String(localized: "Not on \(host.displayName) yet")
   }
 
   /// The way the computer would install it now: the first one whose tool it found.
@@ -540,7 +540,7 @@ struct HarnessInstallSection: View {
       if methods.isEmpty, AgentGuide.installKind(agent) == .package, let name = agent.package?.name {
         Text("Kettu installs \(name) into its own data folder and runs it on your Node.js.")
           .font(Typography.facts).foregroundStyle(Palette.ink3)
-      } else if methods.isEmpty, agent.uninstalled != true, let detail = agent.detail {
+      } else if methods.isEmpty, agent.uninstalled != true, let detail = agent.shownDetail {
         // What it needs first, such as Node.js, in the host's words.
         Text(verbatim: detail).font(Typography.facts).foregroundStyle(Palette.ink3).textSelection(.enabled)
       }

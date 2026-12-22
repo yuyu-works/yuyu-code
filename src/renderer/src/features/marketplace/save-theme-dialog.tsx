@@ -26,7 +26,7 @@ import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { homeShort } from './model'
-import type { PublishSource } from './publish-dialogs'
+import type { PublishSource } from './publish-flow'
 
 type ExportedThemeInfo = Extract<ThemePackageExportResult, { status: 'exported' }> & {
   themeName: string
@@ -200,9 +200,11 @@ function SaveThemeForm({
                 </span>
               </div>
             </div>
-            <div className="mx-quiet-banner">
-              <span>{t('marketplace:themes.tweaks.saveDialog.doneReadyNote')}</span>
-            </div>
+            {onPublishExported && publishSource && (
+              <div className="mx-quiet-banner">
+                <span>{t('marketplace:themes.tweaks.saveDialog.doneReadyNote')}</span>
+              </div>
+            )}
           </div>
         </SettingsDialogBody>
         <SettingsDialogFooter
