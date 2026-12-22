@@ -37,7 +37,7 @@ interface ProjectUpdateParams {
   path: string;
   name: string | null;
   folders: string[];
-  icon: ProjectIconWireObject | null;
+  icon?: ProjectIconWireObject | null;
   ignoreRepositories: string[];
 }
 
@@ -234,9 +234,12 @@ export struct EditProjectSheet {
       path: this.project.path,
       name: trimmedName.length > 0 ? trimmedName : null,
       folders: this.foldersDraft.slice(),
-      icon: this.iconDraft !== undefined ? encodeProjectIcon(this.iconDraft) : null,
       ignoreRepositories: this.ignoredDraft.slice(),
     };
+    // Left out unless it was picked here, so an icon this app does not know stays on the computer.
+    if (!projectIconsEqual(this.iconDraft, this.project.icon)) {
+      params.icon = this.iconDraft !== undefined ? encodeProjectIcon(this.iconDraft) : null;
+    }
     try {
       await this.store.requestHost(this.hostId, 'projects.update', params);
       await this.store.refreshHostProjects(this.hostId);
