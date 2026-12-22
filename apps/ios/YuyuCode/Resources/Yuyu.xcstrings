@@ -4257,6 +4257,28 @@
         }
       }
     },
+    "Worktree and branch removed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原工作树和分支已删除"
+          }
+        }
+      }
+    },
+    "Your next message creates a new worktree from the latest default branch": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一条消息会基于最新默认分支自动新建工作树继续"
+          }
+        }
+      }
+    },
     "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.": {
       "extractionState": "manual",
       "localizations": {
