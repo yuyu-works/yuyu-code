@@ -1,5 +1,5 @@
-// Bottom bar replacing ComposerBar once a session's worktree and branch were removed (#418),
-// aligned with iOS WorktreeGoneBar.swift.
+// Once a session's worktree and branch were removed: the bar replacing ComposerBar where the session
+// takes no message (#418, aligned with iOS WorktreeGoneBar.swift), and the note above it elsewhere (#801).
 
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -8,6 +8,8 @@ import {
   archiveActionText,
   worktreeGoneCannotContinueText,
   worktreeGoneCanRetryText,
+  worktreeGoneNextMessageText,
+  worktreeGoneTitleText,
 } from '../yuyu/YuyuSessionRecoveryText';
 import { YuyuIcon } from './YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -63,5 +65,35 @@ export struct WorktreeGoneBar {
     .border({ width: 0.5, color: this.palette.line })
     .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#16000000', offsetY: 4 })
     .margin({ left: 12, right: 12, bottom: 12 + this.bottomInset });
+  }
+}
+
+@Component
+export struct WorktreeGoneNote {
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+
+  build() {
+    Row({ space: 10 }) {
+      YuyuIcon({ icon: 'branch', iconSize: 16, tint: this.palette.ink3 });
+      Column({ space: 2 }) {
+        Text(worktreeGoneTitleText(this.lang))
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(worktreeGoneNextMessageText(this.lang))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink2);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(16)
+    .backgroundColor(this.palette.card)
+    .border({ width: 1, color: this.palette.line });
   }
 }
