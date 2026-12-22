@@ -28,6 +28,8 @@ export interface YuyuInstanceCopy {
   serverEmptyCompanyBody: string;
   serverManagedLockBanner: string;
   serverManagedOnlyHint: string;
+  serverManagedAddHint: string;
+  serverManagedAddComputerHint: string;
   serverVerifyCertAction: string;
   serverRemoveAction: string;
   serverRemoveDialogTitle: string;
@@ -51,7 +53,6 @@ export interface YuyuInstanceCopy {
   addressHelper: string;
   addressChangeAction: string;
   addressHaveConfigOrQr: string;
-  actionPaste: string;
   actionScanQr: string;
   actionNext: string;
   actionConnecting: string;
@@ -66,7 +67,6 @@ export interface YuyuInstanceCopy {
   actionShowDetails: string;
   actionHideDetails: string;
   actionDone: string;
-  actionPasteAgain: string;
 
   // Step 1 loading, slow response, and plain errors
   step1DockNote: string;
@@ -85,6 +85,7 @@ export interface YuyuInstanceCopy {
   errorBadConfigText: string;
   errorOfficialAddress: string;
   errorManagedLock: string;
+  errorLimitReached: string;
   errorCameraPermission: string;
   errorScanUnavailable: string;
   errorClipboardEmpty: string;
@@ -92,6 +93,8 @@ export interface YuyuInstanceCopy {
   // Step 2: Verify Server & Certificate
   serverCardTitle: string;
   serverCompanyLabel: string;
+  serverNameNoteFingerprint: string;
+  serverNameNoteTrusted: string;
   serverSignInValue: string;
   serverSignInSeparateNote: string;
 
@@ -109,6 +112,7 @@ export interface YuyuInstanceCopy {
   certMatchMismatch: string;
   certMatchMismatchHint: string;
   certMatchInvalid: string;
+  certCopiedFromPage: string;
   certSourcePasted: string;
   certSourceScanned: string;
   certNoFingerprintToggle: string;
@@ -143,6 +147,7 @@ export interface YuyuInstanceCopy {
 
   // Sticky dock
   dockReassuranceNote: string;
+  dockBrowserNote: string;
   dockPrimaryTrustAndSignIn: string;
   dockPrimaryTrustNewCert: string;
 
@@ -180,6 +185,8 @@ export interface YuyuInstanceCopy {
   problemCertExpiredBody: string;
   problemCertNotValidYetTitle: string;
   problemCertNotValidYetBody: string;
+  problemCertUnreadableTitle: string;
+  problemCertUnreadableBody: string;
   problemUpgradeTitle: string;
   problemUpgradeBody: string;
   problemUpgradeCompanyManaged: string;
@@ -189,6 +196,8 @@ export interface YuyuInstanceCopy {
   problemMissingFeatureBody: string;
   problemDifferentServerTitle: string;
   problemDifferentServerBody: string;
+  problemDeviceOfflineTitle: string;
+  problemDeviceOfflineBody: string;
   problemOfflineServerTitle: string;
   problemOfflineServerBody: string;
   problemOfflineLastConnectedPrefix: string;
@@ -201,9 +210,9 @@ export interface YuyuInstanceCopy {
   companyHomeEmptyBody: string;
   companyHomeEmptyNote: string;
   welcomeCompanyServerTitle: string;
-  welcomeCompanyServerSubtitle: string;
   accountCompanyFallbackName: string;
   accountCompanyHeaderSubtitle: string;
+  accountCompanySignInTitle: string;
   accountCompanySignInPrompt: string;
   accountCompanySignInButton: string;
   accountCompanySignOutAction: string;
@@ -218,6 +227,23 @@ export interface YuyuInstanceCopy {
   disabledUpdatesText: string;
   disabledRelayText: string;
   disabledMarketplaceText: string;
+  managedRelayOff: string;
+  managedMarketplaceOff: string;
+  managedSharingOff: string;
+  managedCloudSyncOff: string;
+
+  // Shown instead of the app while no server may be used
+  gateChooseTitle: string;
+  gateChooseBody: string;
+  gateChooseHint: string;
+  gateCompanyTitle: string;
+  gateCompanyFilledIn: string;
+  gateCompanyAddBody: string;
+  gateUnreadableTitle: string;
+  gateUnreadableBody: string;
+  gateExpiredTitle: string;
+  gateExpiredBody: string;
+  gateVersionBody: string;
 }
 
 const ZH: YuyuInstanceCopy = {
@@ -245,6 +271,8 @@ const ZH: YuyuInstanceCopy = {
   serverEmptyCompanyBody: '拿到公司 IT 给的地址或二维码后，可以在这里添加。',
   serverManagedLockBanner: '这是公司管理的设备，只能使用指定的公司服务器。',
   serverManagedOnlyHint: '公司管理的设备，只能用{server}',
+  serverManagedAddHint: '这台设备只能用{server}',
+  serverManagedAddComputerHint: '公司管理的设备不能添加电脑',
   serverVerifyCertAction: '核对证书',
   serverRemoveAction: '移除这台服务器…',
   serverRemoveDialogTitle: '移除{server}？',
@@ -267,7 +295,6 @@ const ZH: YuyuInstanceCopy = {
   addressHelper: '公司 IT 给的地址。',
   addressChangeAction: '改地址',
   addressHaveConfigOrQr: '有配置文字或二维码？',
-  actionPaste: '粘贴',
   actionScanQr: '扫码',
   actionNext: '下一步',
   actionConnecting: '正在连接…',
@@ -282,7 +309,6 @@ const ZH: YuyuInstanceCopy = {
   actionShowDetails: '详情',
   actionHideDetails: '收起详情',
   actionDone: '完成',
-  actionPasteAgain: '重新粘贴',
 
   step1DockNote: '这一步只读服务器公开的信息，不会发送你的账号。',
   loadingConnectingTo: '正在连接 {host}…',
@@ -300,21 +326,24 @@ const ZH: YuyuInstanceCopy = {
   errorBadConfigText: '这段配置读不懂。把 IT 发来的整段原样粘贴过来。',
   errorOfficialAddress: '这是官方服务的地址，不用作为公司服务器添加。',
   errorManagedLock: '这台设备只能用指定的公司服务器。',
+  errorLimitReached: '最多能加 31 台公司服务器。先移除一台不用的，再添加。',
   errorCameraPermission: '没有相机权限。可以粘贴 IT 发来的配置文字。',
   errorScanUnavailable: '这台设备用不了扫码，可以粘贴 IT 发来的配置文字。',
   errorClipboardEmpty: '剪贴板里没有内容。',
 
   serverCardTitle: '服务器',
   serverCompanyLabel: '公司',
+  serverNameNoteFingerprint: '这个名字是服务器自己写的，指纹一样才算数。',
+  serverNameNoteTrusted: '这个名字是服务器自己写的，请认准上面的地址。',
   serverSignInValue: '公司账号，在浏览器里登录',
   serverSignInSeparateNote: '和鱼鱼 Code 账号是两回事。',
 
   certCardTitle: '核对证书',
   certSelfSignedNote: '这台服务器用的是公司自己的证书，这台设备还不认识。核对一次，确认连的是公司那台，不是别人冒充的。',
   certSystemTrustedTitle: '这台设备信任这张证书',
-  certSystemTrustedNote: '由 {issuer} 签发，{date} 到期。',
+  certSystemTrustedNote: '由{issuer}签发，{date}到期。',
   certUnchangedTitle: '证书没变',
-  certUnchangedBody: '{checked} 核对过，{expiry} 到期。',
+  certUnchangedBody: '{checked}核对过，{expiry}到期。',
   certFingerprintFromServer: '服务器给出的指纹',
   certItFingerprintLabel: 'IT 给你的指纹',
   certItFingerprintPlaceholder: '粘贴 IT 给的指纹',
@@ -323,12 +352,13 @@ const ZH: YuyuInstanceCopy = {
   certMatchMismatch: '不一样',
   certMatchMismatchHint: '不一样就别继续，可能连错了服务器。找 IT 确认。',
   certMatchInvalid: '格式不对',
+  certCopiedFromPage: '这是这个页面上的指纹，要用 IT 给你的那串。',
   certSourcePasted: '来自你粘贴的内容',
   certSourceScanned: '来自你扫的二维码',
   certNoFingerprintToggle: '没有指纹？',
   certNoFingerprintAnswer: '找公司 IT 要。没核对过的服务器，鱼鱼 Code 不会信任。',
   certHostValidityLabel: '域名和有效期',
-  certHostValiditySummary: '签给 {host}，{date} 到期。',
+  certHostValiditySummary: '签给{host}，{date}到期。',
   certHostValidityOk: '对得上',
 
   policyInternetTitle: '连不连公网',
@@ -354,6 +384,7 @@ const ZH: YuyuInstanceCopy = {
   detailReasonCodeLabel: '原因',
 
   dockReassuranceNote: '确认之前，不会发送你的账号和任何登录信息。',
+  dockBrowserNote: '如果浏览器说这个网站不安全，是这台设备还没装公司的证书。别点继续访问，找 IT 装好再来。',
   dockPrimaryTrustAndSignIn: '信任这台，去登录',
   dockPrimaryTrustNewCert: '信任新证书，继续',
 
@@ -369,7 +400,7 @@ const ZH: YuyuInstanceCopy = {
   signInTimedOutTitle: '登录没完成',
   signInTimedOutBody: '等了 10 分钟，没等到浏览器回来。',
   signInFailedTitle: '登录没完成',
-  signInServerRejectedBody: '{server} 没收下这次登录。再试一次，还不行就找 IT。',
+  signInServerRejectedBody: '{server}没收下这次登录。再试一次，还不行就找 IT。',
   signInNotNow: '先不登录',
   signInBrowserOpenFailedTitle: '打不开浏览器',
   signInBrowserOpenFailedBody: '把这个地址复制到浏览器里打开。',
@@ -386,9 +417,11 @@ const ZH: YuyuInstanceCopy = {
   problemHostMismatchTitle: '这张证书不是给这个地址的',
   problemHostMismatchBody: '证书签给 {certHost}，你连的是 {host}。可能连错了服务器，已经停下，什么都没发送。',
   problemCertExpiredTitle: '{server}的证书过期了',
-  problemCertExpiredBody: '{date} 到期。请 IT 换一张新证书，换好再试。已经停下，什么都没发送。',
+  problemCertExpiredBody: '{date}到期。请 IT 换一张新证书，换好再试。已经停下，什么都没发送。',
   problemCertNotValidYetTitle: '{server}的证书还没生效',
   problemCertNotValidYetBody: '可能是这台设备的时间不对。看看系统时间，再试一次。',
+  problemCertUnreadableTitle: '读不懂这张证书',
+  problemCertUnreadableBody: '鱼鱼 Code 读不懂这台服务器的证书，已经停下，什么都没发送。',
   problemUpgradeTitle: '先更新鱼鱼 Code',
   problemUpgradeBody: '{server}要求 {minimum} 或更新的版本，这台设备是 {current}。你自己的电脑和会话不受影响。',
   problemUpgradeCompanyManaged: '这台设备的更新由公司管理，找 IT 装新版本。',
@@ -398,20 +431,22 @@ const ZH: YuyuInstanceCopy = {
   problemMissingFeatureBody: '更新鱼鱼 Code 后再试。',
   problemDifferentServerTitle: '{host}上换了一台服务器',
   problemDifferentServerBody: '和你信任的那台不是同一台，已经停下，什么都没发送。找 IT 确认后，移除再重新添加。',
+  problemDeviceOfflineTitle: '这台设备没联网',
+  problemDeviceOfflineBody: '连上网络后，会自动重连{server}。',
   problemOfflineServerTitle: '连不上{server}',
   problemOfflineServerBody: '看看是不是连着公司内网或 VPN。连不上的时候，鱼鱼 Code 不会改走公网。',
-  problemOfflineLastConnectedPrefix: '上次连上是 {ago}。',
+  problemOfflineLastConnectedPrefix: '上次连上是{ago}。',
   problemOfflineKeepsTrying: '会自己隔一会儿再试。',
   problemServerErrorTitle: '{server}出了点问题',
   problemServerErrorBody: '不是你这边的事。过一会儿再试；一直这样就找 IT。',
 
   companyHomeEmptyTitle: '这里还没有你的团队',
-  companyHomeEmptyBody: '鸿蒙版还不能加入团队，收到邀请后先在电脑上打开。',
-  companyHomeEmptyNote: '你自己的电脑照常运行，切回去就能看到。',
+  companyHomeEmptyBody: '手机版还不能加入团队，收到邀请后先在电脑上打开。',
+  companyHomeEmptyNote: '你自己的电脑照常运行，切回去就能看到。在这边时收不到它们的通知。',
   welcomeCompanyServerTitle: '添加公司服务器…',
-  welcomeCompanyServerSubtitle: '连到公司自己的服务器，不连公网',
   accountCompanyFallbackName: '公司账号',
   accountCompanyHeaderSubtitle: '{server}的公司账号',
+  accountCompanySignInTitle: '登录{server}',
   accountCompanySignInPrompt: '用公司账号在浏览器里登录。',
   accountCompanySignInButton: '登录',
   accountCompanySignOutAction: '退出公司账号',
@@ -426,6 +461,22 @@ const ZH: YuyuInstanceCopy = {
   disabledUpdatesText: '更新由公司管理。',
   disabledRelayText: '在{server}里不走官方中继。',
   disabledMarketplaceText: '公司服务器不连公网，这里用不了市场。要装插件或技能，找公司 IT。',
+  managedRelayOff: '公司关掉了官方中继。',
+  managedMarketplaceOff: '公司关掉了市场。要装插件或技能，找公司 IT。',
+  managedSharingOff: '公司关掉了公开分享。已经分享出去的，还能在这里取消。',
+  managedCloudSyncOff: '公司关掉了云同步。',
+
+  gateChooseTitle: '读不到之前保存的公司服务器设置',
+  gateChooseBody: '为了安全，先暂停了公网连接。重新选一台服务器就能继续用。',
+  gateChooseHint: '没看到你公司的服务器？重新添加就行，要再核对一次证书。',
+  gateCompanyTitle: '连接公司服务器',
+  gateCompanyFilledIn: '公司已经替你填好了。',
+  gateCompanyAddBody: '这台设备由公司管理，不能用官方服务。用公司 IT 给的地址添加服务器。',
+  gateUnreadableTitle: '读不到这台设备的公司设置',
+  gateUnreadableBody: '为了安全，先不连任何服务器。找 IT 检查这台设备。',
+  gateExpiredTitle: '这台设备的公司设置过期了',
+  gateExpiredBody: '为了安全，先不连任何服务器。找 IT 更新设置，再检查一次。',
+  gateVersionBody: '公司要求 {minimum} 或更新的版本，这台设备是 {current}。',
 };
 
 const EN: YuyuInstanceCopy = {
@@ -449,10 +500,12 @@ const EN: YuyuInstanceCopy = {
   serverStatusGroupNotAllowed: 'Not set up for Yuyu Code',
   serverStatusSignInFailed: 'Sign-in didn’t finish',
   serverStatusSettingsPaused: 'Company settings need an update',
-  serverEmptyCompanyTitle: 'No company server added yet',
+  serverEmptyCompanyTitle: 'No company servers added yet',
   serverEmptyCompanyBody: 'Add one using the address or QR code from your company’s IT.',
   serverManagedLockBanner: 'This device is managed by your company and can only use its designated server.',
   serverManagedOnlyHint: 'Managed by your company · {server} only',
+  serverManagedAddHint: 'This device can only use {server}',
+  serverManagedAddComputerHint: 'Your company doesn’t allow adding computers here',
   serverVerifyCertAction: 'Check certificate',
   serverRemoveAction: 'Remove this server…',
   serverRemoveDialogTitle: 'Remove {server}?',
@@ -475,7 +528,6 @@ const EN: YuyuInstanceCopy = {
   addressHelper: 'The address from your company’s IT.',
   addressChangeAction: 'Change',
   addressHaveConfigOrQr: 'Have setup text or a QR code?',
-  actionPaste: 'Paste',
   actionScanQr: 'Scan QR',
   actionNext: 'Next',
   actionConnecting: 'Connecting…',
@@ -490,7 +542,6 @@ const EN: YuyuInstanceCopy = {
   actionShowDetails: 'Details',
   actionHideDetails: 'Hide details',
   actionDone: 'Done',
-  actionPasteAgain: 'Paste again',
 
   step1DockNote: 'This only reads what the server shows everyone. Your account isn’t sent.',
   loadingConnectingTo: 'Connecting to {host}…',
@@ -508,12 +559,15 @@ const EN: YuyuInstanceCopy = {
   errorBadConfigText: 'Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.',
   errorOfficialAddress: 'That’s the official service address, so you don’t need to add it as a company server.',
   errorManagedLock: 'This device can only use its designated company server.',
+  errorLimitReached: 'You can add up to 31 company servers. Remove one you don’t use, then try again.',
   errorCameraPermission: 'No camera access. You can paste the setup text from IT instead.',
   errorScanUnavailable: 'Camera scan isn’t available on this device. Paste the setup text from IT instead.',
   errorClipboardEmpty: 'Clipboard is empty.',
 
   serverCardTitle: 'Server',
   serverCompanyLabel: 'Company',
+  serverNameNoteFingerprint: 'The server chose this name. It only counts once the fingerprints match.',
+  serverNameNoteTrusted: 'The server chose this name. Go by the address above.',
   serverSignInValue: 'Company account, in your browser',
   serverSignInSeparateNote: 'Separate from your Yuyu Code account.',
 
@@ -531,11 +585,12 @@ const EN: YuyuInstanceCopy = {
   certMatchMismatch: 'They don’t match',
   certMatchMismatchHint: 'Don’t go on. This may not be your company’s server. Check with IT.',
   certMatchInvalid: 'Invalid format',
+  certCopiedFromPage: 'That’s the fingerprint from this page. Use the one IT gave you.',
   certSourcePasted: 'From what you pasted',
   certSourceScanned: 'From the QR code you scanned',
   certNoFingerprintToggle: 'Don’t have a fingerprint?',
   certNoFingerprintAnswer: 'Ask your company’s IT. Yuyu Code won’t trust a server you haven’t checked.',
-  certHostValidityLabel: 'Host & validity',
+  certHostValidityLabel: 'Domain & validity',
   certHostValiditySummary: 'Issued to {host}, valid until {date}.',
   certHostValidityOk: 'OK',
 
@@ -562,6 +617,7 @@ const EN: YuyuInstanceCopy = {
   detailReasonCodeLabel: 'Reason',
 
   dockReassuranceNote: 'Nothing about your account is sent until you confirm.',
+  dockBrowserNote: 'If your browser says the site isn’t private, this device doesn’t have your company’s certificate yet. Don’t continue there. Ask IT to install it, then try again.',
   dockPrimaryTrustAndSignIn: 'Trust and sign in',
   dockPrimaryTrustNewCert: 'Trust new certificate',
 
@@ -597,6 +653,8 @@ const EN: YuyuInstanceCopy = {
   problemCertExpiredBody: 'It expired on {date}. Ask IT to renew it, then try again. Yuyu Code stopped and sent nothing.',
   problemCertNotValidYetTitle: '{server}’s certificate isn’t valid yet',
   problemCertNotValidYetBody: 'This device’s clock may be wrong. Check the date and time, then try again.',
+  problemCertUnreadableTitle: 'Couldn’t read this certificate',
+  problemCertUnreadableBody: 'Yuyu Code couldn’t read the server’s certificate and stopped before sending anything.',
   problemUpgradeTitle: 'Update Yuyu Code first',
   problemUpgradeBody: '{server} needs version {minimum} or later. This device has {current}. Your own computers and sessions aren’t affected.',
   problemUpgradeCompanyManaged: 'Your company manages updates on this device. Ask IT for the new version.',
@@ -606,6 +664,8 @@ const EN: YuyuInstanceCopy = {
   problemMissingFeatureBody: 'Update Yuyu Code, then try again.',
   problemDifferentServerTitle: '{host} is now a different server',
   problemDifferentServerBody: 'It isn’t the one you trusted, so Yuyu Code stopped and sent nothing. Check with IT, then remove it and add it again.',
+  problemDeviceOfflineTitle: 'This device is offline',
+  problemDeviceOfflineBody: 'It reconnects to {server} once you’re back online.',
   problemOfflineServerTitle: 'Can’t connect to {server}',
   problemOfflineServerBody: 'Check that you’re on your company’s network or VPN. Yuyu Code won’t switch to the public internet meanwhile.',
   problemOfflineLastConnectedPrefix: 'Last connected {ago}. ',
@@ -614,12 +674,12 @@ const EN: YuyuInstanceCopy = {
   problemServerErrorBody: 'It’s not on your side. Try again in a bit, and tell IT if it keeps happening.',
 
   companyHomeEmptyTitle: 'No teams here yet',
-  companyHomeEmptyBody: 'You can’t join teams in the HarmonyOS app yet. Open invites on a computer for now.',
-  companyHomeEmptyNote: 'Your own computers keep running. Switch back to see them.',
+  companyHomeEmptyBody: 'You can’t join teams in the mobile app yet. Open invites on a computer for now.',
+  companyHomeEmptyNote: 'Your own computers keep running. Switch back to see them. You won’t get their notifications here.',
   welcomeCompanyServerTitle: 'Add company server…',
-  welcomeCompanyServerSubtitle: 'Connect to your company’s server, staying off the internet',
   accountCompanyFallbackName: 'Company account',
   accountCompanyHeaderSubtitle: 'Company account on {server}',
+  accountCompanySignInTitle: 'Sign in to {server}',
   accountCompanySignInPrompt: 'Use your company account, in your browser.',
   accountCompanySignInButton: 'Sign in',
   accountCompanySignOutAction: 'Sign out of company account',
@@ -634,6 +694,22 @@ const EN: YuyuInstanceCopy = {
   disabledUpdatesText: 'Your company manages updates.',
   disabledRelayText: 'Official relays aren’t used on {server}.',
   disabledMarketplaceText: 'Company servers stay off the internet, so the marketplace isn’t available. Ask IT for plugins or skills.',
+  managedRelayOff: 'Your company has turned off official relays.',
+  managedMarketplaceOff: 'Your company has turned off the marketplace. Ask IT for plugins or skills.',
+  managedSharingOff: 'Your company has turned off public sharing. You can still stop sharing what’s already out.',
+  managedCloudSyncOff: 'Your company has turned off cloud sync.',
+
+  gateChooseTitle: 'Can’t load saved company server settings',
+  gateChooseBody: 'To stay safe, public internet access is paused until you choose a server again.',
+  gateChooseHint: 'Don’t see your company’s server? Add it again. You’ll check its certificate once more.',
+  gateCompanyTitle: 'Connect to your company server',
+  gateCompanyFilledIn: 'Your company filled this in for you.',
+  gateCompanyAddBody: 'Your company manages this device, so the official service isn’t available. Add the server using the address from IT.',
+  gateUnreadableTitle: 'Can’t read your company’s settings for this device',
+  gateUnreadableBody: 'To stay safe, nothing connects for now. Ask IT to check this device.',
+  gateExpiredTitle: 'Your company’s settings for this device have expired',
+  gateExpiredBody: 'To stay safe, nothing connects for now. Ask IT to renew them, then check again.',
+  gateVersionBody: 'Your company needs version {minimum} or later. This device has {current}.',
 };
 
 export function yuyuInstanceCopy(language: string): YuyuInstanceCopy {
@@ -768,7 +844,6 @@ export interface CompanyServerStatusInput {
   isActive: boolean;
   accountStatus: string;
   accountError: string;
-  hostDisplay: string;
   lastConnectedAtMs?: number;
   nowMs?: number;
 }
@@ -834,9 +909,9 @@ export function resolveCompanyServerStatus(
     if (input.accountStatus === 'signedIn') {
       return { text: c.serverStatusNoTeams, isAlert: false, icon: 'shield-check' };
     }
-    return { text: c.serverStatusSignedOut, isAlert: false, icon: 'shield-check' };
   }
-  return { text: input.hostDisplay, isAlert: false, icon: 'shield-check' };
+  // Leaving a company server signs out there.
+  return { text: c.serverStatusSignedOut, isAlert: false, icon: 'shield-check' };
 }
 
 export interface CompanyAccountPageInput {
@@ -982,7 +1057,7 @@ export function resolveCompanyAccountPageState(
     isSignedIn: false,
     showSignOutButton: false,
     tone: 'normal',
-    title: c.serverStatusSignedOut,
+    title: formatInstanceTemplate(c.accountCompanySignInTitle, 'server', input.serverName),
     body: c.accountCompanySignInPrompt,
     primaryActionKind: 'signIn',
     primaryActionLabel: c.accountCompanySignInButton,
@@ -994,7 +1069,10 @@ export interface Step3SignInInput {
   accountError: string;
   signInTimedOut: boolean;
   signInAttempted: boolean;
-  managedLocked: boolean;
+  /** The user's own computers may be used on this device. */
+  personalAllowed: boolean;
+  /** The app may look for a new version itself. */
+  updatesAllowed: boolean;
   serverName: string;
   loginHost: string;
   minimumVersion: string;
@@ -1027,9 +1105,9 @@ export function resolveStep3SignInView(
   language: string,
 ): Step3SignInViewModel {
   const c = yuyuInstanceCopy(language);
-  const switchNote = input.managedLocked
-    ? ''
-    : formatInstanceTemplate(c.signInSwitchReassurance, 'server', input.serverName);
+  const switchNote = input.personalAllowed
+    ? formatInstanceTemplate(c.signInSwitchReassurance, 'server', input.serverName)
+    : '';
   if (input.signInTimedOut) {
     return {
       iconKind: 'warning',
@@ -1069,9 +1147,9 @@ export function resolveStep3SignInView(
       body: c.accountCompanyDisabledBody,
       reassuranceNote: '',
       bodyIsError: true,
-      primaryAction: input.managedLocked ? 'done' : 'backToMyComputer',
+      primaryAction: input.personalAllowed ? 'backToMyComputer' : 'done',
       primaryIsSecondaryStyle: false,
-      primaryLabel: input.managedLocked ? c.actionDone : c.actionBackToMyComputer,
+      primaryLabel: input.personalAllowed ? c.actionBackToMyComputer : c.actionDone,
       secondaryAction: 'none',
       secondaryLabel: '',
       showCopyUrlButton: false,
@@ -1088,8 +1166,8 @@ export function resolveStep3SignInView(
       primaryAction: 'tryAgain',
       primaryIsSecondaryStyle: false,
       primaryLabel: c.actionTryAgain,
-      secondaryAction: input.managedLocked ? 'done' : 'backToMyComputer',
-      secondaryLabel: input.managedLocked ? c.actionDone : c.actionBackToMyComputer,
+      secondaryAction: input.personalAllowed ? 'backToMyComputer' : 'done',
+      secondaryLabel: input.personalAllowed ? c.actionBackToMyComputer : c.actionDone,
       showCopyUrlButton: false,
       allowBrowserHelpToggle: false,
     };
@@ -1107,13 +1185,15 @@ export function resolveStep3SignInView(
         'current',
         input.currentVersion,
       ),
-      reassuranceNote: '',
+      reassuranceNote: input.updatesAllowed ? '' : c.problemUpgradeCompanyManaged,
       bodyIsError: false,
-      primaryAction: input.managedLocked ? 'done' : 'checkUpdates',
+      primaryAction: input.updatesAllowed ? 'checkUpdates' : (input.personalAllowed ? 'backToMyComputer' : 'done'),
       primaryIsSecondaryStyle: false,
-      primaryLabel: input.managedLocked ? c.actionDone : c.actionCheckUpdates,
-      secondaryAction: input.managedLocked ? 'none' : 'backToMyComputer',
-      secondaryLabel: input.managedLocked ? '' : c.actionBackToMyComputer,
+      primaryLabel: input.updatesAllowed
+        ? c.actionCheckUpdates
+        : (input.personalAllowed ? c.actionBackToMyComputer : c.actionDone),
+      secondaryAction: input.updatesAllowed && input.personalAllowed ? 'backToMyComputer' : 'none',
+      secondaryLabel: input.updatesAllowed && input.personalAllowed ? c.actionBackToMyComputer : '',
       showCopyUrlButton: false,
       allowBrowserHelpToggle: false,
     };

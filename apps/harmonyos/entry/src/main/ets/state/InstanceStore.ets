@@ -16,6 +16,7 @@ import {
   CanonicalOriginFail,
   CanonicalOriginOk,
   certificateHostOfOrigin,
+  displayHostOfOrigin,
   CertificateEvaluationResult,
   constantTimeHexEqual,
   createOfficialInstanceRecord,
@@ -142,8 +143,14 @@ export interface InstanceViewSnapshot {
   managedLocked: boolean;
   managedOrigin: string;
   managedName: string;
+  /** SHA-256 of the certificate the company named for its server, or ''. */
+  managedFingerprint: string;
   /** The official service, and with it the user's own computers, may be picked. */
   personalAllowed: boolean;
+  /** The app may look for a new version itself, here or after going back to the official service. */
+  updatesAllowed: boolean;
+  /** No other company server can be added. */
+  listFull: boolean;
   serverReachability: CompanyServerReachability;
   certAlert: RuntimeCertificateAlert | null;
   rev: number;
@@ -159,6 +166,7 @@ export type CompanyProbeErrorCode =
   | 'has_path_or_query'
   | 'official_domain'
   | 'managed_locked'
+  | 'limit_reached'
   | 'network'
   | 'timeout'
   | 'invalid_certificate'
@@ -209,10 +217,35 @@ export function emptyInstanceSnapshot(): InstanceViewSnapshot {
     managedLocked: false,
     managedOrigin: '',
     managedName: '',
+    managedFingerprint: '',
     personalAllowed: true,
+    updatesAllowed: true,
+    listFull: false,
     serverReachability: 'unknown',
     certAlert: null,
     rev: 0,
+  };
+}
+
+/** The outcome of a check that ended before any request went out. */
+function refusedProbe(
+  error: CompanyProbeErrorCode,
+  origin: string,
+  suggestedFingerprint: string,
+  existing: SavedInstanceRecord | null = null,
+): CompanyServerProbeOutcome {
+  return {
+    ok: false,
+    error,
+    httpStatus: 0,
+    origin,
+    suggestedFingerprint,
+    certificate: null,
+    trustedBySystem: false,
+    discovery: null,
+    existing,
+    trust: null,
+    policy: null,
   };
 }
 
@@ -404,6 +437,26 @@ export class InstanceStore {
     return this.registry.isRecoveryPending() || this.activePolicy().allowPersonalMode;
   }
 
+  private isUpdateCheckAllowed(): boolean {
+    if (this.activePolicy().allowPublicUpdateCheck) {
+      return true;
+    }
+    return this.isPersonalAllowed() &&
+      evaluateInstancePolicy(createOfficialInstanceRecord(), getAppVersionName(), Date.now(), {
+        managedPolicy: this.managedPolicy ?? undefined,
+      }).allowPublicUpdateCheck;
+  }
+
+  /**
+   * Makes way for an update check the user asked for. It needs the public internet, so from a company server the app
+   * goes back to the official service first.
+   */
+  prepareUpdateCheck(): void {
+    if (!this.activePolicy().allowPublicUpdateCheck && this.isUpdateCheckAllowed()) {
+      this.switchInstance(OFFICIAL_INSTANCE_ID);
+    }
+  }
+
   private installStoreGates(): void {
     appUpdateStore.setUpdateCheckAllowed((): boolean => this.activePolicy().allowPublicUpdateCheck);
     relayRegions.setOfficialRelayAllowed((): boolean => this.activePolicy().allowOfficialRelay);
@@ -537,52 +590,15 @@ export class InstanceStore {
   /** Probes a candidate company server (TLS leaf inspection + unauthenticated GET /api/v1/instance). */
   async probeCompanyServer(rawInput: string, nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome> {
     if (this.managedCorrupted) {
-      return {
-        ok: false,
-        error: 'managed_locked',
-        httpStatus: 0,
-        origin: '',
-        suggestedFingerprint: '',
-        certificate: null,
-        trustedBySystem: false,
-        discovery: null,
-        existing: null,
-        trust: null,
-        policy: null,
-      };
+      return refusedProbe('managed_locked', '', '');
     }
     const parsedInput = parseCompanyServerInput(rawInput);
     if (parsedInput.badConfig) {
-      return {
-        ok: false,
-        error: 'invalid_config',
-        httpStatus: 0,
-        origin: '',
-        suggestedFingerprint: '',
-        certificate: null,
-        trustedBySystem: false,
-        discovery: null,
-        existing: null,
-        trust: null,
-        policy: null,
-      };
+      return refusedProbe('invalid_config', '', '');
     }
     const canonical = canonicalizeCompanyServerOrigin(parsedInput.originRaw);
     if (canonical.ok === false) {
-      const fail = canonical as CanonicalOriginFail;
-      return {
-        ok: false,
-        error: fail.error,
-        httpStatus: 0,
-        origin: '',
-        suggestedFingerprint: parsedInput.suggestedFingerprint,
-        certificate: null,
-        trustedBySystem: false,
-        discovery: null,
-        existing: null,
-        trust: null,
-        policy: null,
-      };
+      return refusedProbe((canonical as CanonicalOriginFail).error, '', parsedInput.suggestedFingerprint);
     }
     const validOrigin = (canonical as CanonicalOriginOk).origin;
 
@@ -590,20 +606,11 @@ export class InstanceStore {
     if (this.registry.isManagedLocked()) {
       const lockedOrigin = this.registry.managedLockedOrigin();
       if (lockedOrigin !== null && lockedOrigin.toLowerCase() !== validOrigin.toLowerCase()) {
-        return {
-          ok: false,
-          error: 'managed_locked',
-          httpStatus: 0,
-          origin: validOrigin,
-          suggestedFingerprint: parsedInput.suggestedFingerprint,
-          certificate: null,
-          trustedBySystem: false,
-          discovery: null,
-          existing,
-          trust: null,
-          policy: null,
-        };
+        return refusedProbe('managed_locked', validOrigin, parsedInput.suggestedFingerprint, existing);
       }
+    }
+    if (existing === null && this.registry.isFull()) {
+      return refusedProbe('limit_reached', validOrigin, parsedInput.suggestedFingerprint);
     }
 
     const probe: InstanceProbeResult = await probeInstanceServer(validOrigin, 15000);
@@ -1100,7 +1107,10 @@ export class InstanceStore {
       managedLocked: this.isManagedLocked(),
       managedOrigin: this.registry.managedLockedOrigin() ?? '',
       managedName: this.managedPolicy?.lockedInstanceName ?? '',
+      managedFingerprint: this.lockedCertSha256() ?? '',
       personalAllowed: this.isPersonalAllowed(),
+      updatesAllowed: this.isUpdateCheckAllowed(),
+      listFull: this.registry.isFull(),
       serverReachability: this.serverReachability,
       certAlert: this.certAlert,
       rev: this.rev,
@@ -1114,6 +1124,14 @@ export class InstanceStore {
 }
 
 export const instanceStore: InstanceStore = new InstanceStore();
+
+/** What to call the server a managed device is limited to. */
+export function managedServerName(state: InstanceViewSnapshot): string {
+  if (state.managedName.length > 0) {
+    return state.managedName;
+  }
+  return state.managedOrigin.length > 0 ? displayHostOfOrigin(state.managedOrigin) : state.activeInstance.name;
+}
 
 export function initializeInstanceStore(
   context: common.Context,

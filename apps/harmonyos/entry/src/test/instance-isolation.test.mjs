@@ -1159,12 +1159,25 @@ test('a token refresh that returns after a server switch stays with the official
   await second;
   await settle();
   assert.equal(session.state.status, 'signedIn');
-  nextToken = async () => officialTokens(4);
+  nextToken = async () => officialTokens(4, 0);
   await wired.account.refreshAccount();
   assert.deepEqual(spent, ['refresh-1', 'refresh-2', 'refresh-3'], 'each refresh token is spent once');
   assert.deepEqual(revoked, []);
   assert.deepEqual(wired.pinnedRequests, []);
   assert.equal(session.state.status, 'signedIn');
+
+  // Signed out while the reply was out, then switched away: the new token goes back to the official service alone.
+  const late = heldReply();
+  nextToken = () => late.reply;
+  const unfinished = wired.account.refreshAccount();
+  await settle();
+  await session.signOut();
+  assert.equal(store.switchInstance(company.id).ok, true);
+  late.send(officialTokens(5));
+  await unfinished;
+  await settle();
+  assert.deepEqual(revoked, ['refresh-4', 'refresh-5']);
+  assert.deepEqual(wired.pinnedRequests, []);
 });
 
 test('a sign-in that returns after a server switch stays with the server it was for', async (t) => {
@@ -1835,28 +1848,28 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
   // Blocker 3: live status resolution for ComputerPickerSheet & InstanceServerPage
   const signedInStatus = resolveCompanyServerStatus({
     hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
-    deviceOffline: false, isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+    deviceOffline: false, isActive: true, accountStatus: 'signedIn', accountError: '',
   }, 'zh-CN');
   assert.equal(signedInStatus.text, yuyuInstanceCopy('zh-CN').serverStatusNoTeams);
   assert.equal(signedInStatus.isAlert, false);
 
   const expiredStatus = resolveCompanyServerStatus({
     hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
-    deviceOffline: false, isActive: true, accountStatus: 'signedOut', accountError: 'expired', hostDisplay: 'yuyu.shanque.example',
+    deviceOffline: false, isActive: true, accountStatus: 'signedOut', accountError: 'expired',
   }, 'en');
   assert.equal(expiredStatus.text, yuyuInstanceCopy('en').serverStatusSignInExpired);
   assert.equal(expiredStatus.isAlert, true);
 
   const disabledStatus = resolveCompanyServerStatus({
     hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
-    deviceOffline: false, isActive: true, accountStatus: 'signedOut', accountError: 'account_disabled', hostDisplay: 'yuyu.shanque.example',
+    deviceOffline: false, isActive: true, accountStatus: 'signedOut', accountError: 'account_disabled',
   }, 'en');
   assert.equal(disabledStatus.text, yuyuInstanceCopy('en').serverStatusAccountDisabled);
   assert.equal(disabledStatus.isAlert, true);
 
   const offlineStatus = resolveCompanyServerStatus({
     hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
-    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '',
   }, 'zh-CN');
   assert.equal(offlineStatus.text, yuyuInstanceCopy('zh-CN').serverStatusOffline);
   assert.equal(offlineStatus.isAlert, true);
@@ -1864,13 +1877,13 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
   const now = 1_800_000_000_000;
   const offlineWithAgoZh = resolveCompanyServerStatus({
     hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
-    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '',
     lastConnectedAtMs: now - 2 * 60 * 60 * 1000, nowMs: now,
   }, 'zh-CN');
   assert.equal(offlineWithAgoZh.text, '连不上 · 2 小时前');
   const offlineWithAgoEn = resolveCompanyServerStatus({
     hasCertAlert: false, clientUpgradeRequired: false, policyBlocked: false,
-    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '', hostDisplay: 'yuyu.shanque.example',
+    deviceOffline: false, serverReachability: 'offline', isActive: true, accountStatus: 'signedIn', accountError: '',
     lastConnectedAtMs: now - 2 * 60 * 60 * 1000, nowMs: now,
   }, 'en');
   assert.equal(offlineWithAgoEn.text, 'Can’t connect · 2 hr ago');
@@ -1916,7 +1929,7 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
   // Blocker 7: Step 3 maps access_denied (signedOut + empty error after sign-in launched) to neutral cancelled state, NEVER green success
   const cancelledStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: '', signInTimedOut: false, signInAttempted: true,
-    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    personalAllowed: true, updatesAllowed: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
   }, 'zh-CN');
   assert.equal(cancelledStep3.iconKind, 'neutral');
@@ -1925,7 +1938,7 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
 
   const disabledStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: 'account_disabled', signInTimedOut: false, signInAttempted: true,
-    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    personalAllowed: true, updatesAllowed: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
   }, 'zh-CN');
   assert.equal(disabledStep3.primaryAction, 'backToMyComputer');
@@ -1933,21 +1946,21 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
 
   const disabledManagedStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: 'account_disabled', signInTimedOut: false, signInAttempted: true,
-    managedLocked: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    personalAllowed: false, updatesAllowed: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
   }, 'zh-CN');
   assert.equal(disabledManagedStep3.primaryAction, 'done');
 
   const providerErrStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: 'provider_failed', signInTimedOut: false, signInAttempted: true,
-    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    personalAllowed: true, updatesAllowed: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
   }, 'zh-CN');
   assert.equal(providerErrStep3.title, yuyuInstanceCopy('zh-CN').signInFailedTitle);
 
   const timeoutStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: '', signInTimedOut: true, signInAttempted: true,
-    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    personalAllowed: true, updatesAllowed: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: false, fallbackErrorMessage: '',
   }, 'zh-CN');
   assert.equal(timeoutStep3.title, yuyuInstanceCopy('zh-CN').signInTimedOutTitle);
@@ -1955,7 +1968,7 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
 
   const browserErrStep3 = resolveStep3SignInView({
     accountStatus: 'signedOut', accountError: 'browser', signInTimedOut: false, signInAttempted: true,
-    managedLocked: false, serverName: 'Shanque', loginHost: 'sso.shanque.example',
+    personalAllowed: true, updatesAllowed: true, serverName: 'Shanque', loginHost: 'sso.shanque.example',
     minimumVersion: '0.1.20', currentVersion: '0.1.21', hasBrowserUrl: true, fallbackErrorMessage: '',
   }, 'en');
   assert.equal(browserErrStep3.showCopyUrlButton, true);

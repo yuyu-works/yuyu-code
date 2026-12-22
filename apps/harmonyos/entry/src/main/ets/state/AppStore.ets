@@ -1319,6 +1319,8 @@ export class AppStore {
   deviceCache: DeviceCache | null = null;
   onServerChosen: (() => void) | null = null;
   isOfficialRelayAllowedByPolicy: (() => boolean) | null = null;
+  /** Answers true where a computer cannot be added, after it told the user where it can. */
+  onAddComputerRefused: (() => boolean) | null = null;
   // Decoded PixelMap + disk cache bridge for Bot photo avatars. Null in isolated unit tests.
   botAvatarImages: BotAvatarImageBridge | null = null;
 
@@ -9075,6 +9077,9 @@ export class AppStore {
   }
 
   openPairingSheet(): void {
+    if (this.onAddComputerRefused?.() === true) {
+      return;
+    }
     this.closePairingSheet();
     this.pairing = { active: true, kind: 'link', step: 'input', verificationCode: '', errorMessage: '', failure: '' };
   }
