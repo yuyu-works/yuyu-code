@@ -17,7 +17,9 @@ import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
-import { HostClosedError, HostConnection, HostUploadError, parseHostAddresses } from './HostConnection';
+import {
+  HOST_SILENCE_MS, HostClosedError, HostConnection, HostUploadError, parseHostAddresses,
+} from './HostConnection';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
 import { PathTimes, rankPaths, shouldMove, SLOW_COMPARE_GAP_MS } from './PathTimes';
 import type { PathRef } from './PathTimes';
@@ -141,6 +143,10 @@ export class HostLink {
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeExpiresAt: number = 0;
   private foreground: boolean = true;
+  /** Since when the app is in the background; undefined in the foreground. */
+  private awaySince: number | undefined;
+  /** When this device last changed its network, or came back after the host gave its connections up. */
+  private leftAt: number = 0;
   private desktopLocked = false;
   private cellularOnly: boolean = false;
   private stopped: boolean = false;
@@ -624,8 +630,13 @@ export class HostLink {
     if (this.foreground === foreground) return;
     this.foreground = foreground;
     if (!foreground) {
+      this.awaySince = Date.now();
       this.retireDesktop();
       this.retireComputerLive();
+    } else {
+      // A connection silent by now closes itself below, even after a shorter time away.
+      if (this.isGivenUp || this.connection?.isSilent === true) this.leftAt = Date.now();
+      this.awaySince = undefined;
     }
     if (this.welcomed) {
       this.connection?.setForeground(foreground);
@@ -643,8 +654,16 @@ export class HostLink {
     }
   }
 
+  /** This device changed its network. No path is held back any more for what failed on the one before. */
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
+    this.leftAt = Date.now();
+    this.times.clearFailures();
+    this.checkPaths();
+  }
+
+  /** Has the connection answer within seconds and compares the paths, or dials again without one. */
+  private checkPaths(): void {
     this.retireDesktop();
     this.retireComputerLive();
     if (this.welcomed) {
@@ -720,7 +739,7 @@ export class HostLink {
       }
     }
     if (!this.welcomed) {
-      this.networkChanged(this.cellularOnly);
+      this.checkPaths();
       return;
     }
     const currentIsRelay = host?.route === 'relay' || current?.pathKey.startsWith('relay ') === true;
@@ -1005,8 +1024,26 @@ export class HostLink {
     }).catch((error: Error): void => link.disconnect(error));
   }
 
-  private recordPathFailure(pathKey: string, origin?: string): void {
-    if (pathKey.length === 0) {
+  /** Whether the app has been away for as long as a host waits to hear from it before it gives up. */
+  private get isGivenUp(): boolean {
+    return this.awaySince !== undefined && Date.now() - this.awaySince >= HOST_SILENCE_MS;
+  }
+
+  /**
+   * Whether this device left after `time`, for another network or for the background until the host
+   * gave its connections up. What last answered or was dialed before ended with that, which says
+   * nothing of its path.
+   */
+  private left(time: number): boolean {
+    return this.isGivenUp || time < this.leftAt;
+  }
+
+  /**
+   * Counts a failure of the path, which is tried after the others for a while, unless this device
+   * left since `alive`, when its connection last answered or its dial began.
+   */
+  private recordPathFailure(pathKey: string, origin: string | undefined, alive: number): void {
+    if (pathKey.length === 0 || this.left(alive)) {
       return;
     }
     this.times.failed(pathKey);
@@ -1056,6 +1093,7 @@ export class HostLink {
           this.compareSoon(0);
         }
       },
+      hasLeft: (time: number): boolean => this.left(time),
       onRelayDialUnreachable: (origin: string, sendsToken: boolean): void => {
         this.times.failed(`relay ${origin}`);
         if (!this.stopped && (!sendsToken || this.options.onRelayAttempted === undefined)) {
@@ -1063,7 +1101,7 @@ export class HostLink {
         }
       },
       onPathFailed: (pathKey: string, origin?: string): void => {
-        this.recordPathFailure(pathKey, origin);
+        this.recordPathFailure(pathKey, origin, link.answeredAt);
       },
     }, this.compression, this.times, features);
     return link;
@@ -1143,7 +1181,7 @@ export class HostLink {
       this.times.sample(candidate.pathKey, candidate.roundTrip);
       return candidate;
     } catch {
-      if (routes.length === 1) this.times.failed(routes[0].key);
+      if (routes.length === 1) this.recordPathFailure(routes[0].key, routes[0].origin, candidate.answeredAt);
       this.candidates.delete(candidate);
       candidate.disconnect();
       return null;
@@ -1397,7 +1435,7 @@ export class HostLink {
     }
     const moved = target !== undefined && await this.move(current, target, target === this.standby);
     if (moved && !failing && effectiveFailing) {
-      this.recordPathFailure(current.pathKey, currentOrigin);
+      this.recordPathFailure(current.pathKey, currentOrigin, current.answeredAt);
     }
     if (!moved && failing && this.connection === current) {
       this.localDisconnect = current;
@@ -1442,7 +1480,7 @@ export class HostLink {
       if (this.standby !== from) from.disconnect();
       return true;
     } catch {
-      this.recordPathFailure(target.pathKey, target.origin);
+      this.recordPathFailure(target.pathKey, target.origin, target.answeredAt);
       this.candidates.delete(target);
       target.disconnect();
       if (generation !== this.pathGeneration || this.connection !== from) return false;
@@ -1543,7 +1581,7 @@ export class HostLink {
             return;
           }
         } catch {
-          this.recordPathFailure(candidate.pathKey, candidate.origin);
+          this.recordPathFailure(candidate.pathKey, candidate.origin, candidate.answeredAt);
         } finally {
           this.candidates.delete(candidate);
           if (this.standby !== candidate) {
@@ -1765,7 +1803,7 @@ export class HostLink {
       this.localDisconnect = null;
     }
     if (!wasLocalDisconnect && !this.stopped && !(error instanceof HostClosedError) && link.pathKey.length > 0) {
-      this.recordPathFailure(link.pathKey, link.origin);
+      this.recordPathFailure(link.pathKey, link.origin, link.answeredAt);
     }
     const standby = this.standby;
     if (this.welcomed && standby?.isStandby && link.resumeCursor !== undefined &&
