@@ -308,4 +308,91 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     })
     env.notifications.stop()
   })
+
+  it('parses, seals, and privacy-filters Personal Agent deliverable fields on turn-ended push alerts', async () => {
+    const parsed = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      agentId: 'claude-code',
+      title: 'My Assistant finished',
+      body: 'Produced 2 deliverables',
+      botId: 'bot-aabbcc112233',
+      botName: 'My Assistant',
+      requestId: 'req-408',
+      deliverableCount: 2,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+      },
+    })
+    expect(parsed).toMatchObject({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      botId: 'bot-aabbcc112233',
+      botName: 'My Assistant',
+      requestId: 'req-408',
+      deliverableCount: 2,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+      },
+    })
+
+    // Malformed optional deliverable fields are ignored without dropping the turn-ended notice.
+    const malformed = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      title: 'Done',
+      body: 'Finished',
+      botId: 'not-a-bot',
+      deliverableCount: -5,
+      primaryDeliverable: { kind: 'code_change', title: 'Bad kind' },
+    })
+    expect(malformed).toMatchObject({ kind: 'turn-ended', sessionId: 'bot-main-1' })
+    expect(malformed?.botId).toBeUndefined()
+    expect(malformed?.deliverableCount).toBeUndefined()
+    expect(malformed?.primaryDeliverable).toBeUndefined()
+
+    // Full end-to-end sealing with details=true carries all aggregated fields; details=false strips them.
+    const delivered: PushContent[] = []
+    let env: Awaited<ReturnType<typeof setup>> | null = null
+    env = await setup(async (_input, init) => {
+      const { content } = await decodeActivity(init!.body as string, env!.deviceKey)
+      delivered.push(content)
+      return Response.json({ ok: true }, { status: 200 })
+    })
+
+    await env.notifications.update(env.paired.id, {
+      target: { apns: { token: APNS_TOKEN, environment: 'production' } },
+      choices: { onlyAway: false, details: true, turnEnded: true },
+    })
+    env.notifications.attention(parsed!)
+    await expect.poll(() => delivered.length).toBe(1)
+    expect(delivered[0]).toMatchObject({
+      kind: 'turn-ended',
+      sessionId: 'bot-main-1',
+      botId: 'bot-aabbcc112233',
+      botName: 'My Assistant',
+      requestId: 'req-408',
+      deliverableCount: 2,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+      },
+    })
+
+    await env.notifications.update(env.paired.id, {
+      choices: { details: false },
+    })
+    env.notifications.attention({ ...parsed!, sessionId: 'bot-main-2' })
+    await expect.poll(() => delivered.length).toBe(2)
+    expect(delivered[1]).toMatchObject({ kind: 'turn-ended', sessionId: 'bot-main-2' })
+    expect(delivered[1]).not.toHaveProperty('botName')
+    expect(delivered[1]).not.toHaveProperty('deliverableCount')
+    expect(delivered[1]).not.toHaveProperty('primaryDeliverable')
+    env.notifications.stop()
+  })
 })

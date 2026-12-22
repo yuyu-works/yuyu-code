@@ -45,6 +45,7 @@ import {
   BOT_MAX_GRANTS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
+  BOT_REASSIGN_PROMPT_CHARS,
   BOT_REASSIGN_RULE_NOTE_CHARS,
   BOT_ROLE_CHARS,
   BOT_ROUTING_EXAMPLE_CHARS,
@@ -263,6 +264,8 @@ import {
   type QuestionAnswer,
   type UserContent,
 } from '@shared/thread'
+import { isPersonalAgentV1Rpc } from '@shared/remote/protocol'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { FORM_FIELDS, FORM_KEY_CHARS } from './elicitation'
 import {
   validateTeamAnswerConfirmation,
@@ -275,7 +278,7 @@ import {
   validateTeamSendPrompt,
   validateTeamStartRun,
 } from './team-isolation/validate'
-import { invalidParams } from './errors'
+import { invalidParams, personalAgentV1DisabledError } from './errors'
 import { t } from './i18n'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { bundleToken } from './marketplace/bundles'
@@ -3122,7 +3125,11 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
   }
 }
 
-export function createValidators(platform: Platform): Validators {
+export function createValidators(
+  platform: Platform,
+  options?: { personalAgentV1?: boolean },
+): Validators {
+  const personalAgentV1 = options?.personalAgentV1 ?? PERSONAL_AGENT_V1
   const project = (params: unknown): { projectPath: string } => ({
     projectPath: absolutePath(fields(params), 'projectPath', platform),
   })
@@ -5338,8 +5345,16 @@ export function createValidators(platform: Platform): Validators {
           : { chatSessionId: string(o, 'chatSessionId', ID_CHARS) }),
       }
     },
-    'bots.create': (params) => botDraft(params),
+    'bots.create': (params) => {
+      if (!personalAgentV1 && isPersonalAgentV1Rpc('bots.create', params)) {
+        throw personalAgentV1DisabledError()
+      }
+      return botDraft(params)
+    },
     'bots.update': (params) => {
+      if (!personalAgentV1 && isPersonalAgentV1Rpc('bots.update', params)) {
+        throw personalAgentV1DisabledError()
+      }
       const o = fields(params)
       return {
         botId: string(o, 'botId', ID_CHARS),
@@ -5359,6 +5374,7 @@ export function createValidators(platform: Platform): Validators {
       return { botId: string(o, 'botId', ID_CHARS), paused: flag(o, 'paused') }
     },
     'bots.setPersonal': (params) => {
+      if (!personalAgentV1) throw personalAgentV1DisabledError()
       const o = fields(params)
       for (const key of Object.keys(o)) {
         if (key !== 'botId' && key !== 'routingMode') {
@@ -5381,12 +5397,14 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'bots.reassign': (params): BotReassignParams => {
+      if (!personalAgentV1) throw personalAgentV1DisabledError()
       const o = fields(params)
       for (const key of Object.keys(o)) {
         if (
           key !== 'requestId' &&
           key !== 'handoffId' &&
           key !== 'target' &&
+          key !== 'prompt' &&
           key !== 'rememberRule' &&
           key !== 'ruleNote'
         ) {
@@ -5401,6 +5419,10 @@ export function createValidators(platform: Platform): Validators {
       const requestId = hasRequest ? string(o, 'requestId', ID_CHARS) : undefined
       const handoffId = hasHandoff ? string(o, 'handoffId', ID_CHARS) : undefined
       const target = botReassignTarget(o.target)
+      const prompt =
+        o.prompt === undefined
+          ? undefined
+          : boundedText(o, 'prompt', BOT_REASSIGN_PROMPT_CHARS).trim()
       const rememberRule = o.rememberRule === undefined ? undefined : flag(o, 'rememberRule')
       const ruleNote =
         o.ruleNote === undefined
@@ -5410,6 +5432,7 @@ export function createValidators(platform: Platform): Validators {
         ...(requestId !== undefined ? { requestId } : {}),
         ...(handoffId !== undefined ? { handoffId } : {}),
         target,
+        ...(prompt ? { prompt } : {}),
         ...(rememberRule !== undefined ? { rememberRule } : {}),
         ...(ruleNote ? { ruleNote } : {}),
       }
@@ -6790,6 +6813,9 @@ export function createValidators(platform: Platform): Validators {
     },
     'artifacts.hidden': none,
     'artifacts.read': (params) => {
+      if (!personalAgentV1 && isPersonalAgentV1Rpc('artifacts.read', params)) {
+        throw personalAgentV1DisabledError()
+      }
       const o = fields(params)
       return {
         id: artifactId(o),
@@ -6798,6 +6824,9 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'artifacts.file': (params) => {
+      if (!personalAgentV1 && isPersonalAgentV1Rpc('artifacts.file', params)) {
+        throw personalAgentV1DisabledError()
+      }
       const o = fields(params)
       const path = o.path
       if (typeof path !== 'string' || artifactPathProblem(path) !== null) {
@@ -6818,6 +6847,9 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'artifacts.versions': (params) => {
+      if (!personalAgentV1 && isPersonalAgentV1Rpc('artifacts.versions', params)) {
+        throw personalAgentV1DisabledError()
+      }
       const o = fields(params)
       return {
         id: artifactId(o),
@@ -7039,6 +7071,9 @@ export function createValidators(platform: Platform): Validators {
     'artifacts.consents': none,
     'artifacts.revokeConsent': artifact,
     'artifacts.export': (params) => {
+      if (!personalAgentV1 && isPersonalAgentV1Rpc('artifacts.export', params)) {
+        throw personalAgentV1DisabledError()
+      }
       const o = fields(params)
       const format = o.format
       // The type decides which of them a version takes; the host refuses the others.

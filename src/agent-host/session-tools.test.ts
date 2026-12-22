@@ -12,6 +12,7 @@ import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { BotHostTarget } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
@@ -2909,14 +2910,32 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
   })
 
   it('routes Bot workspace Routine start_session and list_targets through Bot grants/dispatch while blocking cross-project hops from project Bot Routines (#6588)', async () => {
-    const startTool = sessionToolsForRole({
+    const defaultStartTool = sessionToolsForRole({
       origin: 'routine',
       isDerived: false,
       routineAllowSubsessions: true,
       isBotRoutine: true,
     }).find((tool) => tool.name === 'start_session')
+    expect(defaultStartTool?.inputSchema.properties).toHaveProperty('visibility')
+    expect(defaultStartTool?.inputSchema.properties).toHaveProperty('after')
+    expect(defaultStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
+
+    const startTool = sessionToolsForRole({
+      origin: 'routine',
+      isDerived: false,
+      routineAllowSubsessions: true,
+      isBotRoutine: true,
+      personalAgentV1: true,
+    }).find((tool) => tool.name === 'start_session')
     expect(startTool?.inputSchema.properties).toHaveProperty('visibility')
     expect(startTool?.inputSchema.properties).toHaveProperty('after')
+    expect(startTool?.inputSchema.properties).toHaveProperty('routing_reason')
+    const userStartTool = sessionToolsForRole({
+      origin: 'user',
+      isDerived: false,
+      personalAgentV1: true,
+    }).find((tool) => tool.name === 'start_session')
+    expect(userStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
 
     const botRoutineWorkspace = {
       ...session('rt-ws', '/bots/b1/workspace'),
@@ -3000,6 +3019,24 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     const targetText = (listed.content[0] as { text: string }).text
     expect(targetText).toContain('/Users/dev/app')
     expect(targetText).not.toContain('/Users/dev/secret')
+
+    // 1b. Passing personal-agent-v1 `routing_reason` while disabled is uniformly refused.
+    const refusedReason = await t.call(
+      { sessionId: 'rt-ws', project: '/bots/b1/workspace' },
+      'start_session',
+      {
+        title: 'Blocked reason',
+        prompt: 'Inspect app',
+        project: '/Users/dev/app',
+        routing_reason: 'Matched app project.',
+      },
+    )
+    expect(refusedReason.isError).toBe(true)
+    expect(refusedReason.structuredContent).toMatchObject({
+      code: 'not_allowed',
+      message: PERSONAL_AGENT_V1_DISABLED_MESSAGE,
+    })
+    expect(botDispatch).not.toHaveBeenCalled()
 
     // 2. Bot workspace routine dispatches granted project work via botDispatch with fromFolderWork: true.
     const dispatched = await t.call(

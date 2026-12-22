@@ -16,7 +16,7 @@ import {
   type PluginStatus,
 } from '@shared/plugin-host'
 import type { Engine } from './engine'
-import { PluginEnvironment, type EnvironmentLimits } from './environment'
+import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
 
 export interface PluginManagerOptions {
@@ -27,7 +27,13 @@ export interface PluginManagerOptions {
   forward(pluginId: string, name: string, args: unknown[], invocation?: string): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
-  log(pluginId: string, level: LogLevel, text: string, source?: PluginLogSource): void
+  log(
+    pluginId: string,
+    level: LogLevel,
+    text: string,
+    source?: PluginLogSource,
+    context?: string,
+  ): void
   /** Called whenever a plugin's status changed. */
   onStatus?(plugins: PluginStatus[]): void
   now?(): number
@@ -179,8 +185,12 @@ export class PluginManager {
   private async load(plugin: PluginScript, entry: Entry): Promise<PluginEnvironment> {
     const { id } = plugin
     const generation = entry.generation
-    const log = (level: LogLevel, text: string, source: PluginLogSource = 'plugin'): void =>
-      this.options.log(id, level, text, source)
+    const log = (
+      level: LogLevel,
+      text: string,
+      source: PluginLogSource = 'plugin',
+      context?: string,
+    ): void => this.options.log(id, level, text, source, context)
     let source: string
     try {
       source = await this.options.readScript(plugin.scriptPath)
@@ -207,7 +217,14 @@ export class PluginManager {
         source,
       )
     } catch (error) {
-      log('error', (error as Error).message, 'host')
+      const context = error instanceof PluginScriptError ? error.logContext : undefined
+      const message =
+        error instanceof PluginScriptError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error)
+      log('error', message, 'host', context)
       throw error
     }
     if (entry.generation !== generation || entry.disabled) {

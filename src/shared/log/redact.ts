@@ -18,14 +18,18 @@ const PARAM_WITH_PROSE = /^[^=]+=[\x21-\x7e]+([\p{Script=Han}\u3000-\u303f\uff00
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
-const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+// Tried only at the first `eyJ` in a run of such characters: where it fails, a later one does too.
+const JWT =
+  /\beyJ(?<!\beyJ[A-Za-z0-9_-]*?eyJ)[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
 const SIGN_IN_PARAM = /([?&](?:code|state|code_challenge)=)[^&\s"'#]+/gi
-const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
+// The scheme here and the name below have a length limit: without one, a long run of such
+// characters is scanned again from every word in it.
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,64}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
 // A name like api_key, token or password, then `=` or `:`, then its value. A quoted name is
 // matched with its closing quote, as in JSON. A value never starts an object or array, whose own
 // names are checked one by one, so masked JSON still parses.
 const NAMED_SECRET =
-  /\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)([^\s"'&,;{}[\]]+)/gi
+  /\b([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)([^\s"'&,;{}[\]]+)/gi
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
 
@@ -40,7 +44,8 @@ function maskSignedUrl(url: string): string {
 // the surrounding delimiters and skipping brackets inside quoted strings.
 function maskJsonHeaders(text: string): string {
   const header = /"(?:(?:proxy-)?authorization|x-goog-api-key|x-api-key)"\s*:\s*(?=[[{tfn\d-])/gi
-  const token = /"(?:[^"\\]|\\.)*"|[{}[\]]|[^\s"{}[\],]+/g
+  // The closing quote is optional, so that a string cut off is read once, to the end of the text.
+  const token = /"(?:[^"\\]|\\.)*"?|[{}[\]]|[^\s"{}[\],]+/g
   let out = ''
   let start = 0
   while (header.exec(text)) {

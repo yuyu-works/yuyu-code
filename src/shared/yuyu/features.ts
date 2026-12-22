@@ -29,3 +29,10 @@ export const ACCOUNT_EXPORT: boolean = false
 
 /** Company servers, certificate verification, and team invites; kept off until backend release. */
 export const TEAM_INSTANCES: boolean = false
+
+/**
+ * Personal Agent Phase 1 (`personal-agent-v1`): single host/client dark-launch gate.
+ * Defaults to false across local AgentHost, RemoteServer welcome features, main's HostsStatus.self,
+ * and clients; flip this constant to enable Phase 1 uniformly.
+ */
+export const PERSONAL_AGENT_V1: boolean = false
