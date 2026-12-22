@@ -977,7 +977,7 @@
         },
         "download_domain_blocked": {
           "title": "Download domain not approved",
-          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched."
+          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched. Use a model or service that returns the image itself."
         },
         "connection_failed": {
           "title": "Connection failed",
@@ -994,7 +994,7 @@
         },
         "service_error": {
           "title": "Service error",
-          "body": "The service rejected or failed this request."
+          "body": "The service rejected or failed this request. Check the API key, the model name and your balance."
         },
         "parse_failed": {
           "title": "Could not read service response",

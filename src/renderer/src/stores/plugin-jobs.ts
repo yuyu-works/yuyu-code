@@ -114,6 +114,12 @@ export async function loadPluginJob(pluginId: string, job: string, force = false
   }
 }
 
+/** Reads the jobs shown again: what a host changes as it starts reaches no window. */
+export async function reloadPluginJobs(): Promise<void> {
+  const shown = Object.values(usePluginJobs.getState().jobsById)
+  await Promise.all(shown.map(({ pluginId, job }) => loadPluginJob(pluginId, job, true)))
+}
+
 export async function cancelPluginJob(pluginId: string, job: string): Promise<void> {
   const { job: updated } = await hostAt(null, 'plugins.jobCancel', { pluginId, job })
   if (updated) {
