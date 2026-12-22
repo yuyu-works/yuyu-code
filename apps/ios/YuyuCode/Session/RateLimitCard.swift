@@ -72,49 +72,54 @@ struct RateLimitCard: View {
       let activeContinue = continuesAt.flatMap { $0 > now ? $0 : nil }
       let backup = model.limitBackup
       let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-      HStack(alignment: .top, spacing: 11) {
-        Circle()
-          .strokeBorder(Palette.limitBad, lineWidth: 3)
-          .frame(width: 22, height: 22)
-          .padding(.top, 2)
-          .accessibilityHidden(true)
+      // What does not fit above the composer scrolls, so that large text or the keyboard never
+      // pushes the composer off the screen.
+      MenuAdaptiveScroll {
+        HStack(alignment: .top, spacing: 11) {
+          Circle()
+            .strokeBorder(Palette.limitBad, lineWidth: 3)
+            .frame(width: 22, height: 22)
+            .padding(.top, 2)
+            .accessibilityHidden(true)
 
-        VStack(alignment: .leading, spacing: 0) {
-          Text("\(windowTitle) limit reached")
-            .font(Typography.scaled(15, .semibold, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
+          VStack(alignment: .leading, spacing: 0) {
+            Text("\(windowTitle) limit reached")
+              .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
 
-          Text(verbatim: subtitle(now: now))
-            .font(Typography.scaled(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink3)
-            .padding(.top, 1)
+            Text(verbatim: subtitle(now: now))
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+              .padding(.top, 1)
 
-          if let activeContinue {
-            HStack(spacing: 5) {
-              Image(icon: .clock)
-                .font(Typography.icon(13))
-                .foregroundStyle(Palette.ink2)
-              Text("Continues \(UsageFormat.reset(activeContinue)) · \(windowLower)")
-                .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink2)
-                .lineLimit(1)
+            if let activeContinue {
+              HStack(spacing: 5) {
+                Image(icon: .clock)
+                  .font(Typography.icon(13))
+                  .foregroundStyle(Palette.ink2)
+                Text("Continues \(UsageFormat.reset(activeContinue)) · \(windowLower)")
+                  .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink2)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              .padding(.top, 7)
             }
-            .padding(.top, 7)
+
+            guidanceText(backup)
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 6)
+
+            actionRows(hasAutoContinue: activeContinue != nil, backup: backup)
+              .padding(.top, 10)
           }
-
-          guidanceText(backup)
-            .font(Typography.scaled(13.5, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink2)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 6)
-
-          actionRows(hasAutoContinue: activeContinue != nil, backup: backup)
-            .padding(.top, 10)
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
       }
-      .padding(14)
       .background(Palette.raised, in: shape)
+      .clipShape(shape)
       .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
       .padding(.horizontal, 10)
       .padding(.bottom, 8)
@@ -189,6 +194,7 @@ struct RateLimitCard: View {
               } icon: {
                 Image(icon: .refresh)
               }
+              .wrapsLargeText()
             }
           }
           .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
@@ -204,6 +210,7 @@ struct RateLimitCard: View {
             } icon: {
               Image(icon: .refresh)
             }
+            .wrapsLargeText()
           }
           .buttonStyle(.asking(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small)))
           .disabled(model.retrying || !connected)
@@ -217,6 +224,7 @@ struct RateLimitCard: View {
           } icon: {
             Image(icon: .swap)
           }
+          .wrapsLargeText()
         }
         .buttonStyle(YuyuButtonStyle(kind: canReset || backup != nil ? .secondary : .primary, size: .small))
         .disabled(model.retrying || !connected || !hasOtherAgent)
@@ -230,6 +238,7 @@ struct RateLimitCard: View {
             } icon: {
               Image(icon: .usage)
             }
+            .wrapsLargeText()
           }
           .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
         }
@@ -244,7 +253,7 @@ struct RateLimitCard: View {
               if cancellingContinue {
                 ProgressView().controlSize(.mini)
               } else {
-                Text("Don’t continue")
+                Text("Don’t continue").wrapsLargeText()
               }
             }
             .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
@@ -254,7 +263,7 @@ struct RateLimitCard: View {
           Button {
             app.open(.usage(hostId: model.host.id))
           } label: {
-            Text("View usage")
+            Text("View usage").wrapsLargeText()
           }
           .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
         }
@@ -317,5 +326,21 @@ struct RateLimitCard: View {
         spendError = model.host.words(for: error)
       }
     }
+  }
+}
+
+extension View {
+  /// For a button's label. The shared style keeps to one line, which at the accessibility text
+  /// sizes cuts the words, such as the name of the account to retry with.
+  func wrapsLargeText() -> some View { modifier(WrapsLargeText()) }
+}
+
+private struct WrapsLargeText: ViewModifier {
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  func body(content: Content) -> some View {
+    content
+      .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+      .multilineTextAlignment(.leading)
   }
 }

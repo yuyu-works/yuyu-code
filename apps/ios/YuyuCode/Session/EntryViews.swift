@@ -970,14 +970,14 @@ struct NoticeCard: View {
         Button {
           model.resume()
         } label: {
-          Label("Resume", image: .play)
+          Label("Resume", image: .play).wrapsLargeText()
         }
         .buttonStyle(.asking(.secondary(.small)))
       } else {
         Button {
           model.retry()
         } label: {
-          Label("Retry", image: .refresh)
+          Label("Retry", image: .refresh).wrapsLargeText()
         }
         .buttonStyle(.asking(.secondary(.small)))
       }
@@ -985,7 +985,7 @@ struct NoticeCard: View {
         Button {
           choosingAgent = true
         } label: {
-          Label("Switch agent", image: .swap)
+          Label("Switch agent", image: .swap).wrapsLargeText()
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
         .disabled(model.retrying)
@@ -998,12 +998,12 @@ struct NoticeCard: View {
   }
 
   private var details: some View {
-    HStack(spacing: 8) {
+    WrapLayout(spacing: 8, lineSpacing: 8) {
       Button {
         UIPasteboard.general.string = [entry.title, entry.description].compactMap(\.self).joined(separator: "\n")
         copied = true
       } label: {
-        Label(copied ? "Copied" : "Copy details", image: copied ? .check : .copy)
+        Label(copied ? "Copied" : "Copy details", image: copied ? .check : .copy).wrapsLargeText()
       }
       .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
       .sensoryFeedback(.selection, trigger: copied)
@@ -1011,7 +1011,7 @@ struct NoticeCard: View {
         Button {
           app.open(.usage(hostId: model.host.id))
         } label: {
-          Label("View usage", image: .usage)
+          Label("View usage", image: .usage).wrapsLargeText()
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
       }
