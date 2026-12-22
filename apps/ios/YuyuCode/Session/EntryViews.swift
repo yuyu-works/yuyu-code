@@ -1824,7 +1824,7 @@ struct RunStatusLine: View {
       let running = sessions.count { host.summary($0)?.status.isRunning == true }
       if running > 0 {
         return (
-          .think, String(AttributedString(localized: "Waiting for ^[\(running) subagent](inflect: true)").characters)
+          .think, String(AttributedString(localized: "Waiting for ^[\(running) sub-agent](inflect: true)").characters)
         )
       }
     }
