@@ -143,10 +143,13 @@ export class FakeHost {
       }
       case 'openWorktree':
         return void known()
-      case 'cleanupWorktree':
-        if (!known().processesGone) refuse('conflict', 'Stop the run first')
-        this.change(known(), { worktreePreserved: false })
+      case 'cleanupWorktree': {
+        // One that it does not know can only have been left by a host before it.
+        const run = this.runs.get(runId)
+        if (run && !run.processesGone) refuse('conflict', 'Stop the run first')
+        if (run) this.change(run, { worktreePreserved: false })
         return { removed: true }
+      }
       case 'lockWorktree':
         if (this.runs.get(runId)?.endedAt === null) refuse('conflict', 'Stop the run first')
         return undefined

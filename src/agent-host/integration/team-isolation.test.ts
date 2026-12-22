@@ -977,8 +977,11 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
 
   it('lets a run that is held do nothing new until it may go on', async () => {
     const h = await setupHarness({ userChoice: 'commands' })
-    const { runId } = await h.executor.startRun(h.startParams)
-    h.executor.hold(runId, 'all')
+    const runId = randomUUID()
+    const starting = h.executor.startRun({ ...h.startParams, runId })
+    // As soon as it is there, which is before it has a way to the model.
+    await vi.waitFor(() => h.executor.hold(runId, 'all'), { interval: 1 })
+    await starting
     let net: Record<string, { status?: number }> | null = null
     const probe = { op: 'probe_net', allowedPort: h.allowedPort, disallowedPort: h.disallowedPort }
     const asked = h.executor.sendPrompt(runId, JSON.stringify(probe)).then((result) => {
@@ -1023,6 +1026,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
         return path.join(root, name)
       }),
     )
+    await createTestGitRepo(workspacePath)
     const marker = `yuyu-killed-host-${randomUUID()}`
     const code = `
       import { runnerImport } from 'vite'
@@ -1130,7 +1134,8 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect(report.egressDirWrite).toEqual({ ok: false, code: 'EROFS' })
     const rlimits = report.rlimits as { nproc: number; fsize: number; core: number }
     expect(rlimits.nproc).toBeGreaterThan(0)
-    expect(rlimits.nproc).toBeLessThanOrEqual(128)
+    // For an ordinary user the kernel counts everything that this user runs.
+    expect(rlimits.nproc).toBeLessThanOrEqual(process.getuid!() === 0 ? 128 : 1_024)
     expect(rlimits.fsize).toBeGreaterThan(0)
     expect(rlimits.fsize).toBeLessThanOrEqual(64 * 1024 * 1024)
     expect(rlimits.core).toBe(0)

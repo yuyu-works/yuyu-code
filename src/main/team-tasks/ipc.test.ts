@@ -139,11 +139,10 @@ function recorder() {
 }
 
 type Path = Array<string | number>
-/** Where every value in it is, and whether that is an object or a list. */
-function* placesIn(value: unknown, path: Path = []): Generator<{ path: Path; holds: boolean }> {
-  const holds = typeof value === 'object' && value !== null
-  if (path.length) yield { path, holds }
-  if (!holds) return
+/** Every value in it, and where it is. */
+function* placesIn(value: unknown, path: Path = []): Generator<{ path: Path; at: unknown }> {
+  if (path.length) yield { path, at: value }
+  if (typeof value !== 'object' || value === null) return
   for (const key of Object.keys(value)) yield* placesIn((value as never)[key], [...path, key])
 }
 function changed(input: unknown, path: Path, change: (holder: never, key: never) => void) {
@@ -159,9 +158,8 @@ describe('what a window asks of team tasks', () => {
     for (const input of inputs[method]) {
       const extra = { role: 'lead', accountId: id() }
       const more = structuredClone(input)
-      for (const { path, holds } of placesIn(more)) {
-        const at = path.reduce<unknown>((value, key) => value![key as never], more)
-        if (holds && !Array.isArray(at)) Object.assign(at as object, extra)
+      for (const { at } of placesIn(more)) {
+        if (typeof at === 'object' && at && !Array.isArray(at)) Object.assign(at, extra)
       }
       if (more) Object.assign(more, extra)
       expect(await ask(method, more)).toMatchObject({ ok: true })
@@ -173,16 +171,10 @@ describe('what a window asks of team tasks', () => {
     const { taken, ask } = recorder()
     const [least, most] = inputs[method] as [object, object]
     const wrong: unknown[] = [null, 'x', 7, [], [most]]
-    for (const { path } of placesIn(most)) {
-      for (const value of [
-        -1,
-        0.5,
-        Number.NaN,
-        {},
-        ['x'],
-        { length: 1 },
-        '\u{1f600}'.repeat(9_000),
-      ]) {
+    for (const { path, at } of placesIn(most)) {
+      const others = [-1, 1.5, Number.NaN, {}, ['x'], { length: 1 }, '\u{1f600}'.repeat(9_000)]
+      if (Array.isArray(at)) others.push(Array(1_000).fill(at[0]))
+      for (const value of others) {
         wrong.push(changed(most, path, (holder: never, key) => (holder[key] = value as never)))
       }
     }

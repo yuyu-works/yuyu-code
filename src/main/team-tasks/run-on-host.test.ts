@@ -64,8 +64,8 @@ function portTo(host: AgentHost, events: readonly string[]): MainPort {
 async function setup(calls: Array<{ id: string; toolName: string; input: object }>) {
   const world = await TaskWorld.create('ann')
   Object.defineProperty(world.clock, 'wall', { get: () => Date.now() })
-  let poll: (answer: Record<string, unknown>) => void = () => {}
-  world.poll = () => new Promise((resolve) => (poll = resolve))
+  const polls: Array<(answer: Record<string, unknown>) => void> = []
+  world.poll = () => new Promise((resolve) => polls.push(resolve))
 
   const asked: Array<string | undefined> = []
   const models = http.createServer((request, response) => {
@@ -140,11 +140,14 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
       if (!answer.ok) throw new Error(`${method}: ${answer.code} ${answer.message}`)
       return answer.data as Extract<Awaited<ReturnType<TeamTasksApi[M]>>, { ok: true }>['data']
     }
-    const until = (phase: TeamTaskRun['phase']) =>
-      vi.waitFor(() => {
-        expect(shown.at(-1)).toMatchObject({ phase })
-        return shown.at(-1)!
-      }, SOON)
+    const until = (phase: TeamTaskRun['phase'], timeout = SOON.timeout) =>
+      vi.waitFor(
+        () => {
+          expect(shown.at(-1)).toMatchObject({ phase })
+          return shown.at(-1)!
+        },
+        { ...SOON, timeout },
+      )
     return { desk: made, ask, shown, until }
   }
 
@@ -169,7 +172,9 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
   return {
     ...{ world, lead, ann, ref, repoId, folder, baseCommit, userDataPath, asked, opened },
     server: () => world.tasks.get(taskId)!,
-    tellChanged: () => poll({ cursor: 1, changes: [{ projectId, taskId }] }),
+    tellChanged: () => {
+      for (const answer of polls.splice(0)) answer({ cursor: 1, changes: [{ projectId, taskId }] })
+    },
     command: (now: TeamTaskDetail): TeamTaskCommandInput => ({
       ...{ ...ref, requestId: generateUuidV4(), revision: now.task.revision },
     }),
@@ -181,8 +186,9 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
       host = await startHost()
       return desk('ann', annsDir)
     },
-    /** Looks at what the run would be, and starts it. */
+    /** Opens the task, looks at what the run would be, and starts it. */
     begin: async () => {
+      await ann.ask('get', ref)
       const preview = await ann.ask('previewRun', ref)
       expect(preview.problems).toEqual([])
       const { previewId, revision } = preview
@@ -273,7 +279,8 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     await t.lead.ask('cancel', { ...t.command(seen), reason: { code: 'canceled', note: null } })
     expect(t.server().status).toBe('stopping')
     t.tellChanged()
-    expect(await t.ann.until('stopped')).toMatchObject({
+    // Her computer follows the team, so it hears of this long before it has to renew the lease.
+    expect(await t.ann.until('stopped', 12_000)).toMatchObject({
       stopReason: 'lead_cancel',
       run: { processesGone: true, pendingConfirmations: [] },
     })

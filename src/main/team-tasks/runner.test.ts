@@ -599,11 +599,13 @@ describe('a run that goes on', () => {
   it('does not know what became of a run whose host is gone', async () => {
     const task = await given()
     const ann = desk()
-    await begun(ann, task)
+    const { attemptId } = await begun(ann, task)
     ann.host.crash()
-    await world.clock.until(() => last(ann).phase === 'stopped')
+    const answer = await ann.runner.stop({ ...refTo(task), attemptId })
+    expect(failed(answer).code).toBe('service')
     await world.clock.pass(120 * SECOND)
-    expect(last(ann)).toMatchObject({ stopReason: 'adapter_error', stopConfirmed: false })
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopConfirmed: false })
+    expect(last(ann).stopReason).toBe('adapter_error')
     expect([asks('stop'), asks('stop-ack'), turns.size]).toEqual([0, 0, 1])
   })
 
@@ -616,6 +618,9 @@ describe('a run that goes on', () => {
       method === 'teamIsolation.startRun' ? open.promise : Promise.resolve()
     const { attemptId } = done(await starting(ann, task, preview))
     await world.clock.until(() => ann.host.did('startRun').length === 1)
+    // The host does not know it yet, and would take it for one of which only files are left.
+    const early = await ann.runner.removeWorktree({ runId: attemptId })
+    expect(failed(early).code).toBe('not_allowed')
     done(await ann.runner.stop({ ...refTo(task), attemptId }))
     open.resolve()
     await world.clock.until(() => last(ann).stopConfirmed)
