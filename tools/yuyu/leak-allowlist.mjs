@@ -6,8 +6,8 @@ import { CATALOGS, IOS } from './ios-strings.mjs'
 // Allow only specific uses that are not product copy. A line containing a
 // clipboard write or a verbatim label must not get the key exemption.
 const ALLOW = [
-  // Copyright notices must name the work being attributed.
-  [/\/(?:Settings\/AboutView\.swift|pages\/SettingsPage\.ets)$/, /"© 2026 Kettu"|'© 2026 Kettu'/g],
+  // The notice of the project the app is based on must name it.
+  [/\/rawfile\/licenses\/LICENSE-EXCEPTION$/, /^Kettu$/g],
   // These are the original hosts blocked as self-hosted relays, not destinations.
   [
     /\/(?:OwnRelay\.(?:swift|kt)|yuyu-hosts\.ts|YuyuBrand\.ts)$/,

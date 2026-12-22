@@ -580,6 +580,55 @@ describe('plugin-mentions', () => {
   })
 })
 
+describe('plugin-logs', () => {
+  it('masks the secret a script holds, also once the user has replaced it', async () => {
+    const host = await startTestHost({ pluginHost: true })
+    try {
+      const window = host.connect()
+      const folder = await tempFolder('kettu-plugins-logs-')
+      await mkdir(path.join(folder, 'sh.kettu'))
+      const manifest = {
+        format: 1,
+        script: './sh.kettu/main.js',
+        api: 1,
+        settings: [{ key: 'token', type: 'secret', title: { en: 'Token' } }],
+        actions: [{ id: 'log', title: { en: 'Log' } }],
+      }
+      await writeFile(
+        path.join(folder, 'plugin.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+          name: 'keeper',
+          version: '1.0.0',
+          extensions: { 'sh.kettu': manifest },
+        }),
+      )
+      await writeFile(
+        path.join(folder, 'sh.kettu', 'main.js'),
+        `let token
+         kettu.on('action.run', async () => {
+           token ??= await kettu.call('settings.secret', 'token')
+           console.log('using ' + token)
+           return { notice: 'Done' }
+         })`,
+      )
+      const plan = await window.request('plugins.inspect', {
+        source: { kind: 'local', path: folder },
+      })
+      const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+      for (const value of ['first-value-12345', 'second-value-6789']) {
+        await window.request('plugins.setSecret', { pluginId, key: 'token', value })
+        await window.request('plugins.actionRun', { pluginId, actionId: 'log' })
+      }
+      const { logs } = await window.request('plugins.logs', { pluginId })
+      const lines = logs.map((entry) => entry.text).filter((text) => text.startsWith('using'))
+      expect(lines).toEqual(['using <redacted>', 'using <redacted>'])
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
 describe('plugin-network-proxy', () => {
   const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
   const TARGET_HOST = 'api.proxy-only.example'

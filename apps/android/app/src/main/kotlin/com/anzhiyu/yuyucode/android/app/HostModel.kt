@@ -261,6 +261,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
+import com.anzhiyu.yuyucode.kit.remote.BROWSER_CONTROL_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.QUEUE_REORDER_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
@@ -324,6 +325,8 @@ data class HostUiState(
     val terminalAllowed: Boolean = false,
     /** Whether the connected host advertises `queue-reorder` in welcome features. */
     val supportsQueueReorder: Boolean = false,
+    /** Whether this phone may drive the host's browser (`browser-control`), or only watch it. */
+    val supportsBrowserControl: Boolean = false,
     val updateReadyVersion: String? = null,
     /** 主机 `host.info` 详情与能力标记（含 `updates`、`remoteUpdateFlow` 等）。 */
     val hostDetails: HostDetails? = null,
@@ -1125,6 +1128,7 @@ class HostModel(
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
+            supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -1693,7 +1697,10 @@ class HostModel(
                 }
                 val canReorder = QUEUE_REORDER_FEATURE in msg.features
                 _state.update { cur ->
-                    if (cur.supportsQueueReorder == canReorder) cur else cur.copy(supportsQueueReorder = canReorder)
+                    cur.copy(
+                        supportsQueueReorder = canReorder,
+                        supportsBrowserControl = BROWSER_CONTROL_FEATURE in msg.features,
+                    )
                 }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
@@ -1734,6 +1741,7 @@ class HostModel(
                     _state.update {
                         it.copy(
                             supportsQueueReorder = false,
+                            supportsBrowserControl = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             sshServers = emptyList(),

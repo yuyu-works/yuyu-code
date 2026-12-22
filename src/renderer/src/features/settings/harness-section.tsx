@@ -1281,9 +1281,9 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
         </>
       }
     >
-      {updating
-        ? t('agents.update.failedBody')
-        : task.error && <span data-selectable="">{task.error}</span>}
+      {task.error && <div data-selectable="">{task.error}</div>}
+      {/* yuyu: The version from before may not work either, which the notice about it says. */}
+      {updating && !harnessProblem(status) && <div>{t('agents.update.failedBody')}</div>}
     </Notice>
   )
 }

@@ -402,6 +402,10 @@ export interface ExternalDeepLink {
   chatId?: string;
   routineId?: string;
   requestId?: string;
+  artifactVersion?: number;
+  artifactType?: string;
+  artifactTitle?: string;
+  deliverableSourceHostId?: string | null;
   notificationId?: number;
   action?: NotificationActionKind;
   replyText?: string;
@@ -419,6 +423,11 @@ export interface NotificationDeepLinkParams {
   chatId?: string;
   routineId?: string;
   requestId?: string;
+  artifactId?: string;
+  artifactVersion?: number;
+  artifactType?: string;
+  artifactTitle?: string;
+  deliverableSourceHostId?: string | null;
   notificationId?: number;
   action?: NotificationActionKind;
   optionIndex?: number;
@@ -473,6 +482,9 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
     case 'bot':
       hostSegment = 'bot';
       break;
+    case 'artifact':
+      hostSegment = 'artifact';
+      break;
     case 'routine':
       hostSegment = 'routine';
       break;
@@ -500,6 +512,21 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   appendQueryPart(queryParts, 'botId', params.botId);
   appendQueryPart(queryParts, 'chatId', params.chatId);
   appendQueryPart(queryParts, 'routineId', params.routineId);
+  if (params.kind === 'artifact' || params.kind === 'bot') {
+    appendQueryPart(queryParts, 'requestId', params.requestId);
+  }
+  appendQueryPart(queryParts, 'artifactId', params.artifactId);
+  if (params.artifactVersion !== undefined && Number.isFinite(params.artifactVersion) && params.artifactVersion > 0) {
+    appendQueryPart(queryParts, 'artifactVersion', String(Math.floor(params.artifactVersion)));
+  }
+  appendQueryPart(queryParts, 'artifactType', params.artifactType);
+  appendQueryPart(queryParts, 'artifactTitle', params.artifactTitle);
+  if (params.kind === 'artifact' && params.deliverableSourceHostId !== undefined) {
+    appendQueryPart(queryParts, 'deliverable', '1');
+    if (params.deliverableSourceHostId !== null && params.deliverableSourceHostId.length > 0) {
+      appendQueryPart(queryParts, 'sourceHostId', params.deliverableSourceHostId);
+    }
+  }
   return queryParts.length > 0
     ? `${CUSTOM_SCHEME_PREFIX}${hostSegment}?${queryParts.join('&')}`
     : `${CUSTOM_SCHEME_PREFIX}${hostSegment}`;
@@ -622,6 +649,13 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
   const botId = read('kettuBotId', 'botId');
   const chatId = read('kettuChatId', 'chatId');
   const routineId = read('kettuRoutineId', 'routineId');
+  const requestId = read('kettuRequestId', 'requestId');
+  const artifactId = read('kettuArtifactId', 'artifactId');
+  const artifactVersionRaw = read('kettuArtifactVersion', 'artifactVersion');
+  const artifactType = read('kettuArtifactType', 'artifactType');
+  const artifactTitle = read('kettuArtifactTitle', 'artifactTitle');
+  const deliverableFlag = read('kettuDeliverable', 'deliverable');
+  const sourceHostId = read('kettuSourceHostId', 'sourceHostId');
 
   if (routeHost === 'notification-action') {
     routeHost = sessionId !== undefined ? 'session' : 'overview';
@@ -643,6 +677,27 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
     const link: ExternalDeepLink = { kind: 'bot', botId };
     if (hostId !== undefined) link.hostId = hostId;
     if (chatId !== undefined) link.chatId = chatId;
+    if (requestId !== undefined) link.requestId = requestId;
+    if (uri.length > 0) link.rawUri = uri;
+    return link;
+  }
+  if (routeHost === 'artifact' && artifactId !== undefined) {
+    const link: ExternalDeepLink = { kind: 'artifact', artifactId };
+    if (hostId !== undefined) link.hostId = hostId;
+    if (botId !== undefined) link.botId = botId;
+    if (requestId !== undefined) link.requestId = requestId;
+    if (sessionId !== undefined) link.sessionId = sessionId;
+    if (artifactVersionRaw !== undefined) {
+      const parsedVer = Number(artifactVersionRaw);
+      if (Number.isInteger(parsedVer) && parsedVer > 0) link.artifactVersion = parsedVer;
+    }
+    if (artifactType !== undefined) link.artifactType = artifactType;
+    if (artifactTitle !== undefined) link.artifactTitle = artifactTitle;
+    if (deliverableFlag === '1') {
+      link.deliverableSourceHostId = sourceHostId !== undefined && sourceHostId.length > 0 ? sourceHostId : null;
+    } else if (sourceHostId !== undefined && sourceHostId.length > 0) {
+      link.deliverableSourceHostId = sourceHostId;
+    }
     if (uri.length > 0) link.rawUri = uri;
     return link;
   }

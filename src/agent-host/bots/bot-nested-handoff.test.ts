@@ -279,6 +279,26 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     return endedAt
   }
 
+  /** Has the next work session end its turn before `createWorkSession` returns it. */
+  function finishNextWorkAtOnce(reply: string): void {
+    const create = vi.mocked(fake.bridge.createWorkSession)
+    const start = create.getMockImplementation()!
+    create.mockImplementationOnce(async (params) => {
+      const created = await start(params)
+      fake.runningSessions.delete(created.sessionId)
+      fake.repliesBySession.set(created.sessionId, reply)
+      fake.workStates.set(created.sessionId, {
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+      })
+      return created
+    })
+  }
+
   async function createBot(
     manager: BotManager,
     name: string,
@@ -1172,6 +1192,74 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     expect(fake.handoffEntries.find((e) => e.entryId === h1.entryId)).toMatchObject({
       status: 'completed',
       summary: 'Root cause: webhook signature mismatch.',
+    })
+  })
+
+  it('takes a job that is done before its dispatch returns as done, and one that cannot start as failed', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await createBot(manager, 'Bot A', 'bot-a')
+
+    finishNextWorkAtOnce('It is 42.')
+    const started = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-root',
+      text: 'What is the answer?',
+      title: 'Quick question',
+    })
+    expect(started.status).toBe('delivered')
+    expect(fake.handoffEntries).toMatchObject([
+      { entryId: started.entryId, status: 'completed', summary: 'It is 42.' },
+    ])
+    expect(fake.reports.map((r) => r.from.handoff)).toMatchObject([
+      { status: 'completed', result: 'It is 42.' },
+    ])
+    expect((await manager.get(bot.id)).handoffs).toMatchObject([{ status: 'completed' }])
+
+    vi.mocked(fake.bridge.createWorkSession).mockRejectedValueOnce(new Error('agent offline'))
+    await expect(
+      manager.handoff({ botId: bot.id, sessionId: 'user-root', text: 'And the question?' }),
+    ).rejects.toMatchObject({
+      message: 'Bot A could not start the work: agent offline',
+      data: { reason: 'bot_start_failed' },
+    })
+    expect(fake.handoffEntries[1]).toMatchObject({ status: 'failed', summary: 'agent offline' })
+  })
+
+  it('reassigns a job whose replacement is done before its dispatch returns', async () => {
+    const manager = makeManager({ personalAgentV1: true })
+    await manager.load()
+    const botA = await createBot(manager, 'Bot A', 'bot-a')
+    const botB = await createBot(manager, 'Bot B', 'bot-b')
+    const original = await manager.dispatch({
+      botId: botA.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Weekly report',
+      prompt: 'Compile the weekly report',
+    })
+
+    finishNextWorkAtOnce('Bot B compiled it.')
+    const toBot = await manager.reassign({
+      requestId: original.id,
+      target: { kind: 'bot', botId: botB.id },
+    })
+    expect(toBot.handoff).toMatchObject({ toBotId: botB.id, status: 'completed' })
+    expect((await manager.workOf(botA.id)).find((r) => r.id === original.id)).toMatchObject({
+      status: 'cancelled',
+      reassignedTo: { kind: 'bot', botId: botB.id, handoffId: toBot.handoff!.id },
+    })
+
+    finishNextWorkAtOnce('Bot A compiled it.')
+    const toSelf = await manager.reassign({
+      handoffId: toBot.handoff!.id,
+      target: { kind: 'self' },
+    })
+    expect(toSelf.request).toMatchObject({
+      botId: botA.id,
+      status: 'delivered',
+      summary: 'Bot A compiled it.',
+      reassignedFrom: { kind: 'bot', botId: botB.id },
     })
   })
 

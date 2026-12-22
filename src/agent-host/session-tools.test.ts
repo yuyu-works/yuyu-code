@@ -25,6 +25,7 @@ import { HostError, invalidParams } from './errors'
 import { mergeProviderToolOptions } from './providers/tool-options'
 import { SessionDispatcher } from './session-dispatcher'
 import {
+  botReach,
   canStop,
   crossHostReportText,
   reportText,
@@ -2582,6 +2583,14 @@ describe('stop_session', () => {
     expect(canStop(a, 'b', (id) => map.get(id) ?? null)).toBe(false)
     // 与环无关的普通会话可正常安全终止遍历并放行。
     expect(canStop(a, 'starter', (id) => map.get(id) ?? null)).toBe(true)
+  })
+
+  it("leaves a sub-session at the top level as unable to stop its former parent, and as much a Bot's (#735)", () => {
+    const parent = { ...session('parent', null), botId: 'bot-1' }
+    const moved = { ...session('moved', null), parentId: null, formerParentId: 'parent' }
+    const lookup = (id: string) => [parent, moved].find((s) => s.id === id) ?? null
+    expect(canStop(parent, 'moved', lookup)).toBe(false)
+    expect(botReach(moved, 'bot-1', lookup)).toBe('own')
   })
 
   it('invokes stop lifecycle hooks and drops queued reports on stop_session, rolling back on failure (#3953)', async () => {
@@ -10715,11 +10724,23 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
           parentId: 'root',
           origin: 'user',
         },
+        // The same one, shown at the top level (#735).
+        'moved-child': {
+          ...session('moved-child', null),
+          parentId: null,
+          formerParentId: 'root',
+          origin: 'user',
+        },
       },
-      directUserTurns: new Set(['derived-child', 'remote-derived', 'manual-child']),
+      directUserTurns: new Set(['derived-child', 'remote-derived', 'manual-child', 'moved-child']),
     })
 
-    for (const childId of ['derived-child', 'remote-derived', 'manual-child'] as const) {
+    for (const childId of [
+      'derived-child',
+      'remote-derived',
+      'manual-child',
+      'moved-child',
+    ] as const) {
       // 1. Non-detached child dispatch stays strictly blocked at max depth 1 even on a direct user turn.
       const nestedDefault = await h.tools.call(
         { sessionId: childId, project: '/repo' },
@@ -10751,7 +10772,7 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
         started_by_you: false,
       })
     }
-    expect(h.start).toHaveBeenCalledTimes(3)
+    expect(h.start).toHaveBeenCalledTimes(4)
   })
 
   it('strictly rejects detach: true during unattended/non-user turns, when isDirectUserTurn is omitted (fail-closed), or from non-user/Bot/external callers', async () => {

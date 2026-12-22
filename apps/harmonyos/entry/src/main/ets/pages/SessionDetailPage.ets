@@ -34,6 +34,8 @@ import type {
 } from '@yuyu/kit';
 import {
   botChatForSessionId,
+  botJobEntryId,
+  botJobResultEntryId,
   buildMediaViewerList,
   canonicalMediaFileKey,
   classifyLocalFileLink,
@@ -115,6 +117,8 @@ import { WorktreeGoneBar } from '../components/WorktreeGoneBar';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
+import { BotJobSheet } from '../components/PersonalAgentSheets';
+import type { BotJobSheetRequest } from '../components/PersonalAgentSheets';
 import { TurnDots } from '../components/TurnDots';
 import { RoutineRunBanner } from './RoutinePage';
 import { ComposerMenuLayer } from '../components/NewSessionComposer';
@@ -184,6 +188,8 @@ export struct SessionDetailPage {
   @ObjectLink store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
   @Prop @Watch('searchChanged') searchEntryId: string = '';
+  /** The finished request whose result the chat was opened for, as from its notification. */
+  @Prop @Watch('revealJob') revealRequestId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop splitDetail: boolean = false;
@@ -232,6 +238,10 @@ export struct SessionDetailPage {
   @State viewingArtifactPlace: string = '';
   @State viewingArtifactInTrash: boolean = false;
   @State viewingArtifactOpenLatest: boolean = false;
+  @State jobSheet: BotJobSheetRequest | null = null;
+  @State jobSheetOpen: boolean = false;
+  /** The entry the chat was just scrolled to for the user, while its card is outlined. */
+  @State flashEntryId: string = '';
   @State toastMessage: string = '';
   @State seenChangesKey: string = '';
   @State seenArtifactsCount: number = -1;
@@ -269,6 +279,11 @@ export struct SessionDetailPage {
   private searchDeadline: number = 0;
   private searchPages: number = 0;
   private searchBefore: number = Number.POSITIVE_INFINITY;
+  private revealEntryId: string = '';
+  private revealTimer: number = -1;
+  private revealDeadline: number = 0;
+  private receiptShown: boolean = false;
+  private flashTimer: number = -1;
   private contentHeight: number = 0;
   private watchedGitHost: string = '';
   private watchedGitFolder: string = '';
@@ -287,6 +302,8 @@ export struct SessionDetailPage {
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
+  onAskToRevise?: (prompt: string) => void;
+  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
   onModeFooterAction: () => void = () => {};
   /** Integration hooks for H3 Workbench, Swarm panel, and Computer Use live panel. */
   onOpenWorkbench?: (panel?: SessionPanelKind) => void;
@@ -321,6 +338,7 @@ export struct SessionDetailPage {
 
   aboutToAppear(): void {
     this.resetScroll();
+    this.revealJob();
     this.store.ensureSessionLimits?.(this.sessionId);
     this.store.refreshSwarmMemberAsks(this.sessionId);
   }
@@ -334,6 +352,8 @@ export struct SessionDetailPage {
     this.findMatches = [];
     this.findIndex = 0;
     this.findTargetEntryId = '';
+    this.stopRevealing();
+    this.jobSheetOpen = false;
     this.sheetOpen = false;
     this.activeSheetKind = 'none';
     this.seenChangesKey = '';
@@ -375,6 +395,7 @@ export struct SessionDetailPage {
 
   aboutToDisappear(): void {
     this.cancelSearch();
+    this.stopRevealing();
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.mentionSearchTimer);
@@ -570,6 +591,7 @@ export struct SessionDetailPage {
         this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset - 16) });
         this.cancelSearch();
         this.followReplies = false;
+        if (targetId === this.revealEntryId) this.flash(targetId);
         return;
       }
     } else if (useCache) {
@@ -592,6 +614,54 @@ export struct SessionDetailPage {
     this.scheduleSearch();
   }
 
+  /** Scrolls to an entry's card and outlines it for a moment. */
+  private revealEntry(entryId: string): void {
+    this.revealEntryId = entryId;
+    this.jumpToOutlineEntry(entryId);
+  }
+
+  private flash(entryId: string): void {
+    clearTimeout(this.flashTimer);
+    this.revealEntryId = '';
+    this.flashEntryId = entryId;
+    this.flashTimer = setTimeout((): void => { this.flashEntryId = ''; }, this.store.reduceMotion ? 1000 : 600);
+  }
+
+  /** Shows the result the chat was opened for once it is there, and until then the job's receipt. */
+  revealJob(): void {
+    this.stopRevealing();
+    if (this.revealRequestId.length === 0) return;
+    this.receiptShown = false;
+    this.revealDeadline = Date.now() + 30000;
+    this.seekJob();
+  }
+
+  private stopRevealing(): void {
+    clearTimeout(this.revealTimer);
+    clearTimeout(this.flashTimer);
+    this.revealEntryId = '';
+    this.flashEntryId = '';
+  }
+
+  private seekJob(): void {
+    if (Date.now() >= this.revealDeadline) return;
+    if (this.store.activeSessionId === this.sessionId && this.store.activeThread.sessionId === this.sessionId) {
+      const entries = this.store.activeThread.entries;
+      const result = botJobResultEntryId(this.revealRequestId, '', this.store.botRequests, entries);
+      if (result !== undefined) {
+        this.revealEntry(result);
+        return;
+      }
+      const receipt = this.receiptShown
+        ? undefined : botJobEntryId(this.revealRequestId, '', this.store.botRequests, entries);
+      if (receipt !== undefined) {
+        this.receiptShown = true;
+        this.revealEntry(receipt);
+      }
+    }
+    this.revealTimer = setTimeout((): void => this.seekJob(), 500);
+  }
+
   private toBottom(): void {
     clearTimeout(this.scrollTimer);
     const generation = this.scrollGeneration;
@@ -604,6 +674,7 @@ export struct SessionDetailPage {
     if (this.searching) return;
     if (state !== ScrollState.Idle) {
       this.cancelSearch();
+      clearTimeout(this.revealTimer);
       const atEnd = this.scroller.isAtEnd();
       this.followReplies = atEnd;
       if (atEnd) this.hasNewBelow = false;
@@ -1168,6 +1239,14 @@ export struct SessionDetailPage {
     this.card = 'none';
     this.activeSheetKind = kind;
     this.sheetOpen = true;
+  }
+
+  private openJobSheet(request: BotJobSheetRequest): void {
+    this.getUIContext().getFocusController().clearFocus();
+    this.barMenu = 'none';
+    this.card = 'none';
+    this.jobSheet = request;
+    this.jobSheetOpen = true;
   }
 
   private openPanel(panel: SessionPanelKind): void {
@@ -1970,10 +2049,20 @@ export struct SessionDetailPage {
     this.sheetOpen = false;
   }
 
+  /** What a Bot handed back, which has a card of its own in a Bot's chat or when there is something to open. */
+  private isBotResult(entry: ThreadEntry): boolean {
+    const result = entry.fromHandoff;
+    const hostId = this.resolvedHostId();
+    if (result === undefined || !this.store.hostSupportsPersonalAgent(hostId)) return false;
+    return (result.deliverables?.length ?? 0) > 0 ||
+      this.store.botJobContext(hostId, this.sessionId).chatBotId.length > 0;
+  }
+
   private isStoreBackedRow(row: ConversationRow): boolean {
     const entry = row.entries[0];
     if (entry === undefined) return false;
     const kind = entry.kind;
+    if (kind === 'user') return this.isBotResult(entry);
     if (kind === 'question') return entry.question !== undefined;
     if (kind === 'tool') return entry.workflowSuggestionId !== undefined;
     if (kind === 'unsupported') {
@@ -2196,6 +2285,7 @@ export struct SessionDetailPage {
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
                     isDark: this.isDark,
+                    highlightedEntryId: this.flashEntryId,
                     onResolvePermission: (requestId: string, optionId: string, note?: string): Promise<void> =>
                       this.store.resolvePermission(this.sessionId, requestId, optionId, note),
                     onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
@@ -2208,6 +2298,17 @@ export struct SessionDetailPage {
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenBotChat: (hId: string, bId: string, chatId: string): void =>
+                      this.onOpenBotChat(hId, bId, chatId),
+                    onAskToRevise: (prompt: string): void => {
+                      if (this.onAskToRevise !== undefined) {
+                        this.onAskToRevise(prompt);
+                      } else {
+                        this.store.addToDraft(this.sessionId, prompt);
+                      }
+                    },
+                    onShowEntry: (entryId: string): void => this.revealEntry(entryId),
+                    onOpenJobSheet: (request: BotJobSheetRequest): void => this.openJobSheet(request),
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
@@ -2964,6 +3065,18 @@ export struct SessionDetailPage {
         .height('100%')
         .hitTestBehavior(HitTestMode.None);
       }
+
+      Column()
+        .width(0)
+        .height(0)
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.jobSheetOpen, this.JobSheet, {
+          detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+          dragBar: true,
+          showClose: false,
+          backgroundColor: this.palette.desk,
+          onDisappear: (): void => { this.jobSheetOpen = false; },
+        });
     }
     .width('100%')
     .height('100%')
@@ -2977,6 +3090,20 @@ export struct SessionDetailPage {
         this.activeSheetKind = 'none';
       },
     });
+  }
+
+  @Builder
+  private JobSheet() {
+    if (this.jobSheet !== null) {
+      BotJobSheet({
+        store: this.store,
+        request: this.jobSheet,
+        palette: this.palette,
+        lang: this.strings.language,
+        isDark: this.isDark,
+        onClose: (): void => { this.jobSheetOpen = false; },
+      });
+    }
   }
 
   @Builder
@@ -3221,6 +3348,7 @@ export struct SessionDetailPage {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        associatedBotId: this.store.activeSummary?.bot?.botId ?? '',
         inTrash: this.viewingArtifactInTrash,
         palette: this.palette,
         language: this.strings.language,
@@ -3228,6 +3356,19 @@ export struct SessionDetailPage {
         initialPlace: this.viewingArtifactPlace,
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+          if (this.onAskAssistantToRevise !== undefined) {
+            this.onAskAssistantToRevise(hId, bId, prompt);
+          } else if (this.resolvedHostId() === hId &&
+            this.store.botJobContext(hId, this.sessionId).chatBotId === bId) {
+            this.store.addToDraft(this.sessionId, prompt);
+          } else {
+            this.store.addRevisionToBotDraft(hId, bId, prompt);
+            this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
+          }
+        },
         onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     }

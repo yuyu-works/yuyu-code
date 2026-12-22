@@ -331,7 +331,8 @@ internal val BotRequestStatus.waitsForUser: Boolean
     get() = this == BotRequestStatus.WaitingUser || this == BotRequestStatus.ApprovalTimeout
 
 // The computer reports a cancelled or expired hand-off as `failed`, told apart only by these sentences.
-private val CANCELLED_HANDOFF_RESULT = Regex("""Task ".*" was cancelled\.""", RegexOption.DOT_MATCHES_ALL)
+private val CANCELLED_HANDOFF_RESULT =
+    Regex("""Task ".*" was cancelled\.|Parent task was cancelled\.""", RegexOption.DOT_MATCHES_ALL)
 private val EXPIRED_HANDOFF_RESULT = Regex("""Task ".*" expired\.""", RegexOption.DOT_MATCHES_ALL)
 
 /**

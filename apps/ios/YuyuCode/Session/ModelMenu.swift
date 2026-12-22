@@ -62,6 +62,7 @@ struct ModelMenu: View {
   var canPickAgent: ((AgentStatus) -> Bool)?
   var agentTitle: LocalizedStringKey = "Switch agent"
   var agentNote: LocalizedStringKey?
+  var agentNoteText: Text?
   /// Opens on the agents, with nothing before them to go back to.
   var startsOnAgents = false
   var choose: ((String, [String: ConfigValue]) -> Void)?
@@ -86,6 +87,7 @@ struct ModelMenu: View {
   @State private var mainHeight: CGFloat = 0
   @FocusState private var searching: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
   @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
 
   private enum Level: Hashable {
@@ -846,12 +848,12 @@ struct ModelMenu: View {
             MenuAdaptiveScroll(scrollToID: scrollTarget) {
               agentList(shown)
             }
-            foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+            foot(agentNoteText ?? agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
           } else {
             MenuAdaptiveScroll(scrollToID: scrollTarget) {
               backRow(Text(agentTitle)) { EmptyView() }
               agentList(shown)
-              foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+              foot(agentNoteText ?? agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
             }
           }
         }
@@ -876,7 +878,9 @@ struct ModelMenu: View {
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+        foot(
+          agentNoteText ?? agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"),
+          lines: wrapsLargeText ? nil : 1)
       }
       .padding(.top, 12)
       .padding(.horizontal, 6)
@@ -884,6 +888,10 @@ struct ModelMenu: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
   }
+
+  /// The sheet has room for whole names and its note at the accessibility text sizes; the floating
+  /// card does not.
+  private var wrapsLargeText: Bool { sheetMode && typeSize.isAccessibilitySize }
 
   @ViewBuilder private func agentList(_ shown: [AgentStatus]) -> some View {
     let roles = shownRoles
@@ -1378,7 +1386,8 @@ struct ModelMenu: View {
         Text(host.agentName(item.id))
           .font(Self.name)
           .foregroundStyle(Palette.ink)
-          .lineLimit(1)
+          .lineLimit(wrapsLargeText && tag == nil ? nil : 1)
+          .multilineTextAlignment(.leading)
         Spacer(minLength: 8)
         if let tag {
           Text(tag.text)
@@ -1502,11 +1511,11 @@ struct ModelMenu: View {
   }
 
   /// The last row: one quiet line, under a hairline from edge to edge.
-  private func foot(_ text: Text) -> some View {
+  private func foot(_ text: Text, lines: Int? = 1) -> some View {
     text
       .font(Self.small)
       .foregroundStyle(Palette.ink3)
-      .lineLimit(1)
+      .lineLimit(lines)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 12)
       .padding(.top, 9)

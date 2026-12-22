@@ -447,10 +447,7 @@ test('parseHostSettings reads discoverability and own relay settings', () => {
     remote: {
       enabled: true,
       relay: false,
-      direct: true,
-      directAddresses: ['192.168.1.5'],
-      directPort: 41990,
-      lan: true,
+      direct: { enabled: true, web: true, port: 41990, addresses: [{ host: '192.168.1.5', port: 41990 }] },
       discoverable: true,
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.corp.test:7443', pin: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' },

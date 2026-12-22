@@ -8453,6 +8453,8 @@ export class AgentHost {
         if (value) yield value
       }
     }
+    // Those the host does not keep itself, such as a Bot channel's.
+    yield* this.pluginHost.heldSecrets()
   }
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
@@ -11905,6 +11907,10 @@ export class AgentHost {
       'sessions.settle': ({ sessionId, settled }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.settle(sessionId, settled)
+      },
+      'sessions.setTopLevel': ({ sessionId, topLevel }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setTopLevel(sessionId, topLevel)
       },
       'sessions.archive': ({ sessionId, subSessions }) => {
         sessions.assertUserArchivable(sessionId)

@@ -226,12 +226,16 @@ public struct HostClient: Sendable {
   }
 
   /// Hands the failed turn to the chosen agent on the same host, without sending a new prompt.
+  /// `summarize` has it sum up the earlier conversation first; a nil provider leaves the agent its
+  /// default one.
   public func retry(
     _ sessionId: String, switchingTo agentId: String, options: [String: ConfigValue] = [:],
-    provider: SessionProviderArg = .official
+    summarize: Bool = false, provider: SessionProviderArg? = .official
   ) async throws {
-    var target: JSONObject = ["agentId": .string(agentId), "provider": provider.json]
+    var target: JSONObject = ["agentId": .string(agentId)]
     if !options.isEmpty { target["options"] = .object(options.mapValues(\.json)) }
+    if summarize { target["summarize"] = .bool(true) }
+    if let provider { target["provider"] = provider.json }
     try await send("sessions.retry", ["sessionId": .string(sessionId), "switchAgent": .object(target)])
   }
 

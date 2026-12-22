@@ -3,7 +3,7 @@ import { PLATFORM_LIMITS, type PluginPlatform } from '@shared/plugin-platform'
 import type { ProfileRequest, ProfileRow } from '@shared/plugin-profiles'
 import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { isRecord } from '../plugins/platform-fields'
-import type { PluginApiCall } from './call'
+import { SecretAnswer, type PluginApiCall } from './call'
 
 export interface PluginProfileDeps {
   available?(): boolean
@@ -91,15 +91,14 @@ function publicRow(value: unknown): ProfileRow {
   return { id, label, kind, model, enabled, isDefault, revision, secretState }
 }
 
-function reply(type: ProfileRequest['type'], value: unknown): unknown {
-  if (type === 'secret') {
-    if (value === null) return null
-    if (typeof value !== 'string') unavailable()
-    if (Buffer.byteLength(value) > PLUGIN_SECRET_BYTES)
+function reply(query: ProfileRequest, value: unknown): unknown {
+  if (query.type === 'secret') {
+    if (value !== null && typeof value !== 'string') unavailable()
+    if (value !== null && Buffer.byteLength(value) > PLUGIN_SECRET_BYTES)
       throw new PluginCallError('too_large', 'The secret exceeds the size limit')
-    return value
+    return new SecretAnswer(query.key, value, [value])
   }
-  if (type === 'manage') {
+  if (query.type === 'manage') {
     if (isRecord(value) && value.busy === true)
       throw new PluginCallError('busy', 'The profile editor is already open')
     if (!isRecord(value) || typeof value.pending !== 'string') unavailable()
@@ -129,7 +128,7 @@ export function profileCalls(deps?: PluginProfileDeps): Record<string, PluginApi
           throw new PluginCallError(error.code, 'The host refused the profile request')
         unavailable()
       }
-      return reply(type, value)
+      return reply(query, value)
     },
   })
   return {

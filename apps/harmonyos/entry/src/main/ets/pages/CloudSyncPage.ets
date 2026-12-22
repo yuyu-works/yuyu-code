@@ -12,6 +12,7 @@ import type {
 } from '@yuyu/kit';
 import {
   formatDiskBytes,
+  SYNC_APPROVALS_FEATURE,
   SYNC_CORE_DOMAIN_KEYS,
   SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
@@ -81,6 +82,11 @@ export struct CloudSyncPage {
     return this.store.isHostConnected(this.hostId);
   }
 
+  /** Whether this computer takes approvals from a phone. Without it they are confirmed on the computer. */
+  private canApprove(): boolean {
+    return this.store.hostWelcomeFeatures(this.hostId).includes(SYNC_APPROVALS_FEATURE);
+  }
+
   private rpc(): SyncRpcCaller {
     return (method: string, params: Object | null): Promise<Object | null> =>
       this.store.requestHost(this.hostId, method, params);
@@ -118,7 +124,7 @@ export struct CloudSyncPage {
       const handoff = await requestCloudSyncHandoff(this.rpc());
       await this.reload();
       if (handoff !== undefined) {
-        this.sasSheetOpen = true;
+        this.openKeyTransfer();
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -152,8 +158,12 @@ export struct CloudSyncPage {
     }
   }
 
+  private openKeyTransfer(): void {
+    if (this.canApprove()) this.sasSheetOpen = true;
+  }
+
   private openExecutableReview(): void {
-    if (this.syncState === null) return;
+    if (this.syncState === null || !this.canApprove()) return;
     const items = syncPendingApprovals(this.syncState);
     const ids: string[] = [];
     for (let i = 0; i < items.length; i++) ids.push(items[i].id);
@@ -603,7 +613,7 @@ export struct CloudSyncPage {
                   .padding(14)
                   .borderRadius(14)
                   .backgroundColor(this.palette.primaryBg)
-                  .onClick(() => { this.sasSheetOpen = true; })
+                  .onClick(() => this.openKeyTransfer())
                 }
 
                 if (syncPendingApprovals(this.syncState).length > 0) {
@@ -621,13 +631,23 @@ export struct CloudSyncPage {
                     }
                     .alignItems(HorizontalAlign.Start)
                     .layoutWeight(1)
-                    YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
+                    if (this.canApprove()) {
+                      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
+                    }
                   }
                   .width('100%')
                   .padding(14)
                   .borderRadius(14)
                   .backgroundColor(this.palette.attTint)
                   .onClick(() => this.openExecutableReview())
+                }
+
+                if (!this.canApprove() &&
+                  (syncActiveHandoff(this.syncState) !== undefined || syncPendingApprovals(this.syncState).length > 0)) {
+                  Text(providersThemesStrings(this.lang).syncLocalOnlyHint)
+                    .fontSize(scaledFont(12.5, this.textScaleIndex))
+                    .fontColor(this.palette.ink2)
+                    .padding({ left: 4 })
                 }
 
                 if (this.syncState.conflicts !== undefined && this.syncState.conflicts.length > 0) {

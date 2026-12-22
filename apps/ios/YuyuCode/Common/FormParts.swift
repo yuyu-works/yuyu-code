@@ -102,11 +102,12 @@ extension View {
       .environment(\.formWideIcons, wideIcons)
   }
 
-  /// A row drawn on the page itself, such as a page's centered head, within the cards' margins.
-  func formBareRow() -> some View {
+  /// A row drawn on the page itself, such as a page's centered head, within the cards' margins unless it brings
+  /// margins of its own.
+  func formBareRow(inset: CGFloat = 16) -> some View {
     frame(maxWidth: .infinity)
       .listRowBackground(Color.clear)
-      .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+      .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset))
       .listRowSeparator(.hidden)
       .containerValue(\.formBare, true)
   }
