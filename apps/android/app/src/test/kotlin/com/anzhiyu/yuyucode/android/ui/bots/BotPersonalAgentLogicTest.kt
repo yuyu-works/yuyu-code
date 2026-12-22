@@ -258,6 +258,19 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun partCancelledWithItsParentJob_readsCancelled() {
+        val sentence = "Parent task was cancelled."
+        for (request in listOf(null, handedOffRequest(BotRequestStatus.Cancelled))) {
+            assertEquals(
+                BotRequestStatus.Cancelled,
+                resolveEffectiveHandoffStatus(BotHandoffEntry.Status.FAILED, null, request, sentence),
+            )
+        }
+        // A Bot's own words are a failure, also when they begin with that sentence.
+        assertEquals(BotRequestStatus.Failed, resolveFailedHandoffStatus("$sentence I had not started yet."))
+    }
+
+    @Test
     fun endedHandoff_keepsItsOutcomeWhateverItsRequestTurnsInto() {
         val running = handedOffRequest(BotRequestStatus.Running)
         val completed = BotHandoffView(id = "ho-1", status = BotHandoffStatus.COMPLETED)
