@@ -287,7 +287,7 @@ final class AppModel {
       ? InstanceStore(
         file: FileManager.default.temporaryDirectory.appending(path: "yuyu-sample-instances-\(UUID().uuidString).json"),
         officialOrigin: services.account.absoluteString,
-        managedConfig: nil)
+        managedConfig: { nil })
       : InstanceStore(officialOrigin: services.account.absoluteString)
     let teamEnabled = YuyuBrand.TEAM_INSTANCES
     let active =

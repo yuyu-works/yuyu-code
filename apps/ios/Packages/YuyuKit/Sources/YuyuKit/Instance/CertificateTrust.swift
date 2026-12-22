@@ -165,6 +165,8 @@ public enum FingerprintComparison: Equatable, Sendable {
   case invalidFormat
   case matched
   case mismatched
+  /// The text is what this app copied from its own page, so it proves nothing about the server.
+  case copiedFromPage
 }
 
 public enum CertificateRejectionReason: Equatable, Sendable {
@@ -184,6 +186,9 @@ public enum CertificateTrustDecision: Equatable, Sendable {
   case trustedPinned(X509CertificateInfo)
   /// Valid certificate not trusted by the system CA store; requires explicit user confirmation.
   case requiresUserConfirmation(X509CertificateInfo)
+  /// Valid certificate the system does not trust, on an address where only the system's trust counts;
+  /// it has to be installed on this device before the app can connect.
+  case requiresSystemTrust(X509CertificateInfo)
   /// Previously pinned certificate no longer matches what the server presented; stop and warn prominently.
   case changedPin(previous: PinnedCertificate, presented: X509CertificateInfo)
   /// Hard rejection (expired, not yet valid, hostname mismatch, malformed); cannot be bypassed.
@@ -195,6 +200,24 @@ public enum CertificateTrustDecision: Equatable, Sendable {
 /// Pure certificate verification, fingerprint normalization/comparison, hostname matching,
 /// and trust evaluation logic. Never allows ignoring expired or hostname-mismatched certificates.
 public enum CertificateVerifier {
+  /// Marks text this app copied together with the fingerprint the server sent, in every language.
+  public static let copiedFromPageMark = "yuyu-code:fingerprint-from-server"
+
+  /// A certificate as text for IT, which "Copy details" puts on the clipboard.
+  /// - Parameter checked: whether its fingerprint was compared with one from IT. Until then the text
+  ///   carries `copiedFromPageMark`.
+  public static func details(
+    origin: String, issuer: String, notBefore: Date?, notAfter: Date?, sha256: String, checked: Bool
+  ) -> String {
+    let valid = [notBefore, notAfter].map { $0?.ISO8601Format() ?? "unknown" }.joined(separator: " - ")
+    return """
+      Server: \(origin)
+      Issuer: \(issuer)
+      Valid: \(valid)
+      SHA-256: \(formatFingerprintLines(sha256).joined(separator: " "))
+      """
+  }
+
   /// Normalizes a SHA-256 fingerprint entered or pasted by the user (accepts raw hex, spaces,
   /// colons, hyphens, newlines, and OpenSSL `SHA256 Fingerprint=...` prefixes).
   /// Returns nil unless the cleaned input is exactly 64 hex characters.
@@ -291,7 +314,8 @@ public enum CertificateVerifier {
       json.objectValue != nil
     {
       let rawOrigin = json["origin"]?.stringValue ?? json["server"]?.stringValue ?? json["url"]?.stringValue
-      let rawFP = json["fingerprint"]?.stringValue ?? json["sha256"]?.stringValue ?? json["certFingerprint"]?.stringValue
+      let rawFP =
+        json["fingerprint"]?.stringValue ?? json["sha256"]?.stringValue ?? json["certFingerprint"]?.stringValue
       let origin = rawOrigin.flatMap { CanonicalOrigin.normalize($0) }
       let fp = rawFP.flatMap { normalizeFingerprint($0) }
       if origin != nil || fp != nil {
@@ -453,19 +477,32 @@ public enum CertificateVerifier {
     pastedFingerprintComparison: FingerprintComparison
   ) -> Bool {
     switch pastedFingerprintComparison {
-    case .mismatched, .invalidFormat:
+    case .mismatched, .invalidFormat, .copiedFromPage:
       return false
     case .empty, .matched:
       break
     }
     switch decision {
-    case .rejected:
+    case .rejected, .requiresSystemTrust:
       return false
     case .trustedBySystem, .trustedPinned:
       return true
     case .requiresUserConfirmation, .changedPin:
       return pastedFingerprintComparison == .matched
     }
+  }
+
+  /// The certificate to keep with a server that was just verified, nil when iOS trusts it by itself.
+  public static func certificateToKeep(
+    presented: X509CertificateInfo,
+    origin: String,
+    host: String,
+    systemTrusted: Bool,
+    previousPin: PinnedCertificate?,
+    managedLockedSHA256: String?,
+    at now: Date = .now
+  ) -> PinnedCertificate? {
+    systemTrusted ? nil : previousPin
   }
 
   /// Runtime TLS pin check for every pinned HTTPS connection.

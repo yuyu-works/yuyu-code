@@ -48,8 +48,24 @@ public enum InstanceProbeResult: Equatable, Sendable {
   case verified(certificate: X509CertificateInfo, discovery: InstanceDiscovery, systemTrusted: Bool)
   /// TLS handshake aborted before any HTTP request was sent; user must review and confirm certificate.
   case needsTrust(certificate: X509CertificateInfo, previousPin: PinnedCertificate?, isChanged: Bool)
+  /// The certificate is sound but iOS does not trust it, and iOS refuses it whatever the app decides;
+  /// it has to be installed on this device first. No HTTP request was sent.
+  case needsSystemTrust(certificate: X509CertificateInfo)
   /// Hard TLS rejection (expired, not yet valid, hostname mismatch, unreadable); cannot proceed.
   case rejected(CertificateRejectionReason, X509CertificateInfo?)
+}
+
+/// Thrown when iOS does not trust a company server's certificate and refuses it whatever the app decides.
+public struct InstanceCertificateNotInstalledError: Error, Equatable, Sendable, LocalizedError {
+  public var certificate: X509CertificateInfo
+
+  public init(certificate: X509CertificateInfo) {
+    self.certificate = certificate
+  }
+
+  public var errorDescription: String? {
+    "The server's certificate is not installed on this device."
+  }
 }
 
 // MARK: - TLS Pinning & Discovery Transport
@@ -117,6 +133,8 @@ public enum InstanceTransport {
         return .verified(certificate: cert, discovery: discovery, systemTrusted: false)
       case .requiresUserConfirmation(let cert):
         return .needsTrust(certificate: cert, previousPin: nil, isChanged: false)
+      case .requiresSystemTrust(let cert):
+        return .needsSystemTrust(certificate: cert)
       case .changedPin(let prev, let cert):
         return .needsTrust(certificate: cert, previousPin: prev, isChanged: true)
       case .rejected(let reason, let cert):
@@ -127,6 +145,8 @@ public enum InstanceTransport {
         switch decision {
         case .requiresUserConfirmation(let cert):
           return .needsTrust(certificate: cert, previousPin: nil, isChanged: false)
+        case .requiresSystemTrust(let cert):
+          return .needsSystemTrust(certificate: cert)
         case .changedPin(let prev, let cert):
           return .needsTrust(certificate: cert, previousPin: prev, isChanged: true)
         case .rejected(let reason, let cert):
@@ -199,6 +219,8 @@ public enum InstanceTransport {
           throw InstanceCertificateRejectedError(reason: reason, certificate: cert)
         case .requiresUserConfirmation(let cert):
           throw InstanceCertificateRejectedError(reason: .unreadableCertificate, certificate: cert)
+        case .requiresSystemTrust(let cert):
+          throw InstanceCertificateNotInstalledError(certificate: cert)
         case .trustedBySystem, .trustedPinned:
           break
         }
@@ -215,7 +237,7 @@ public enum InstanceTransport {
   /// cookies, cache leakage, redirects, or TLS session resumption across certificate changes.
   public static func makeFetch(
     for instance: ServerInstance,
-    policy: InstancePolicy,
+    policy: @escaping @Sendable () -> InstancePolicy,
     managedLockedSHA256: String? = nil,
     allowLoopbackHTTP: Bool = false,
     now: @escaping @Sendable () -> Date = Date.init
@@ -246,6 +268,8 @@ public enum InstanceTransport {
             throw InstanceCertificateChangedError(previous: previous, presented: presented)
           case .rejected(let reason, let cert):
             throw InstanceCertificateRejectedError(reason: reason, certificate: cert)
+          case .requiresSystemTrust(let cert):
+            throw InstanceCertificateNotInstalledError(certificate: cert)
           case .requiresUserConfirmation, .trustedBySystem, .trustedPinned:
             break
           }
@@ -363,7 +387,7 @@ private final class ServerTrustDelegate: NSObject, URLSessionTaskDelegate, Senda
       }
     case .trustedPinned:
       completionHandler(.useCredential, URLCredential(trust: serverTrust))
-    case .requiresUserConfirmation, .changedPin, .rejected:
+    case .requiresUserConfirmation, .requiresSystemTrust, .changedPin, .rejected:
       completionHandler(.cancelAuthenticationChallenge, nil)
     }
   }

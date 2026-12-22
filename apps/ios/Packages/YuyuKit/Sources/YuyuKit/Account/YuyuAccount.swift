@@ -250,7 +250,7 @@ public actor YuyuAccount {
     service: AccountService,
     store: AccountStore = AccountStore(),
     client: AccountClientInfo,
-    policy: InstancePolicy? = nil,
+    policy: (@Sendable () -> InstancePolicy)? = nil,
     language: @escaping @Sendable () -> String,
     now: @escaping @Sendable () -> Date = Date.init
   ) {
@@ -258,7 +258,7 @@ public actor YuyuAccount {
     self.store = store
     self.client = client
     self.policy =
-      policy
+      policy?()
       ?? InstancePolicy.evaluate(
         instance: service.instance,
         appVersion: client.version ?? "1.0.0",

@@ -167,6 +167,8 @@ public enum SignInFailure: String, Hashable, Sendable {
   case certificateChanged = "certificate-changed"
   /// The server's TLS certificate failed validation or has not been trusted.
   case certificateUntrusted = "certificate-untrusted"
+  /// The company's own sign-in service could not finish (`provider_failed`).
+  case providerFailed = "provider-failed"
 
   init(_ error: any Error) {
     if error is InstanceCertificateChangedError {

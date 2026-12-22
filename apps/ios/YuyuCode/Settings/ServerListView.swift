@@ -16,7 +16,8 @@ struct ServerListView: View {
   @State private var policyError: String?
   @State private var certUnchangedNotice: String?
   @State private var inspectingCert: ServerInstance?
-  @State private var changedCertChallenge: (instance: ServerInstance, previous: PinnedCertificate, presented: X509CertificateInfo)?
+  @State private var changedCertChallenge:
+    (instance: ServerInstance, previous: PinnedCertificate, presented: X509CertificateInfo)?
   @State private var showingAddServer = false
   @State private var showDetails = false
 
@@ -381,10 +382,12 @@ struct ServerListView: View {
             Text("Full fingerprint (SHA-256)", tableName: "Yuyu")
               .font(Typography.facts)
               .foregroundStyle(Palette.ink3)
-            Text(verbatim: CertificateVerifier.formatFingerprintPhoneLines(pin.sha256Fingerprint).joined(separator: "\n"))
-              .font(Typography.mono(12.5, relativeTo: .caption))
-              .foregroundStyle(Palette.ink2)
-              .textSelection(.enabled)
+            Text(
+              verbatim: CertificateVerifier.formatFingerprintPhoneLines(pin.sha256Fingerprint).joined(separator: "\n")
+            )
+            .font(Typography.mono(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
+            .textSelection(.enabled)
           }
           .padding(.vertical, 2)
         }
@@ -554,6 +557,8 @@ struct ServerListView: View {
               localized: "This server’s certificate needs to be checked before continuing.",
               table: "Yuyu")
           }
+        case .needsSystemTrust:
+          break
         case .rejected(let reason, _):
           policyError = InstanceCertificateRejectedError(reason: reason, certificate: nil).localizedDescription
         }

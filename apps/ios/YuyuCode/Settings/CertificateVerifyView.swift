@@ -871,7 +871,7 @@ struct CertificateVerifyView: View {
       Pill(Text("They match", tableName: "Yuyu"), tone: .ok)
     case .mismatched:
       Pill(Text("They don’t match", tableName: "Yuyu"), tone: .bad)
-    case .invalidFormat:
+    case .invalidFormat, .copiedFromPage:
       Pill(Text("Check format", tableName: "Yuyu"), tone: .warn)
     }
   }
@@ -880,7 +880,7 @@ struct CertificateVerifyView: View {
     switch fingerprintComparison {
     case .matched: Palette.success
     case .mismatched: Palette.danger
-    case .invalidFormat: Palette.warning
+    case .invalidFormat, .copiedFromPage: Palette.warning
     case .empty: Palette.iconInk
     }
   }
@@ -889,7 +889,7 @@ struct CertificateVerifyView: View {
     switch fingerprintComparison {
     case .matched: Palette.success
     case .mismatched: Palette.danger
-    case .invalidFormat: Palette.warning
+    case .invalidFormat, .copiedFromPage: Palette.warning
     case .empty: Palette.lineStrong
     }
   }
@@ -899,7 +899,7 @@ struct CertificateVerifyView: View {
       switch next {
       case .matched: String(localized: "They match", table: "Yuyu")
       case .mismatched: String(localized: "They don’t match", table: "Yuyu")
-      case .empty, .invalidFormat: nil
+      case .empty, .invalidFormat, .copiedFromPage: nil
       }
     if let message {
       UIAccessibility.post(notification: .announcement, argument: message)

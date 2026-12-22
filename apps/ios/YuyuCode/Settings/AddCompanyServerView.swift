@@ -571,7 +571,8 @@ struct AddCompanyServerView: View {
           if let start = certificate?.notBefore ?? pinnedCertificate?.notBefore,
             let end = certificate?.notAfter ?? pinnedCertificate?.notAfter
           {
-            let range = "\(start.formatted(date: .abbreviated, time: .omitted)) – \(end.formatted(date: .abbreviated, time: .omitted))"
+            let range =
+              "\(start.formatted(date: .abbreviated, time: .omitted)) – \(end.formatted(date: .abbreviated, time: .omitted))"
             LabeledContent {
               Text(verbatim: range).foregroundStyle(Palette.ink2)
             } label: {
@@ -771,6 +772,8 @@ struct AddCompanyServerView: View {
               certificate: cert,
               previousPin: prev,
               isChanged: isChanged)
+          case .needsSystemTrust:
+            break
           case .rejected(let reason, let cert):
             stage = .rejectedCertificate(origin: origin, host: host, reason: reason, certificate: cert)
           }
@@ -854,7 +857,8 @@ struct AddCompanyServerView: View {
           errorMessage = String(localized: "This server isn’t allowed by your company’s settings.", table: "Yuyu")
         default:
           errorMessage = String(
-            localized: "Something went wrong on \(discovery.name). Try again in a bit, and tell IT if it keeps happening.",
+            localized:
+              "Something went wrong on \(discovery.name). Try again in a bit, and tell IT if it keeps happening.",
             table: "Yuyu")
         }
       } catch {
@@ -867,7 +871,8 @@ struct AddCompanyServerView: View {
     if let serviceErr = error as? AccountServiceError {
       if serviceErr.code == "redirect_refused" {
         return String(
-          localized: "This address sends you somewhere else, so Yuyu Code stopped. Ask IT for the server’s exact address.",
+          localized:
+            "This address sends you somewhere else, so Yuyu Code stopped. Ask IT for the server’s exact address.",
           table: "Yuyu")
       }
       if serviceErr.status >= 500 {
@@ -901,7 +906,8 @@ struct AddCompanyServerView: View {
         table: "Yuyu")
     }
     return String(
-      localized: "Can’t reach \(host). Check that you’re on your company’s network or VPN, and that the address is right.",
+      localized:
+        "Can’t reach \(host). Check that you’re on your company’s network or VPN, and that the address is right.",
       table: "Yuyu")
   }
 
@@ -1025,7 +1031,8 @@ struct AddCompanyServerView: View {
           table: "Yuyu")
       case .unsupportedCapabilities:
         return String(
-          localized: "This version is missing a safety feature your company requires. Update Yuyu Code, then try again.",
+          localized:
+            "This version is missing a safety feature your company requires. Update Yuyu Code, then try again.",
           table: "Yuyu")
       case .policyExpired, .missingAccountModule:
         return String(

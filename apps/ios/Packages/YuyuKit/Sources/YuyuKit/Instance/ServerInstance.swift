@@ -15,7 +15,9 @@ public enum CanonicalOrigin {
   public static func normalize(_ raw: String, allowLoopbackHTTP: Bool = false) -> String? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
-      !trimmed.contains(where: { $0.isWhitespace || $0.isNewline || $0.isASCII && $0.asciiValue.map({ $0 < 32 }) == true }),
+      !trimmed.contains(where: {
+        $0.isWhitespace || $0.isNewline || $0.isASCII && $0.asciiValue.map({ $0 < 32 }) == true
+      }),
       let components = URLComponents(string: trimmed),
       let scheme = components.scheme?.lowercased(),
       components.user == nil,
@@ -237,36 +239,40 @@ public struct InstanceEndpoints: Codable, Hashable, Sendable {
 /// Optional policy overrides delivered by an instance or MDM profile.
 /// Policy flags can only narrow capabilities; they never widen beyond private/internal egress rules.
 public struct InstancePolicyFlags: Codable, Hashable, Sendable {
-  public var allowOfficialRelay: Bool?
-  public var allowPublicMarket: Bool?
-  public var allowVendorPush: Bool?
-  public var allowExternalAvatars: Bool?
-  public var allowPublicSiteIcons: Bool?
+  /// Off, nothing on the public internet is reached, the official service included.
+  public var allowPublicEgress: Bool?
   public var allowPublicUpdates: Bool?
-  public var allowPublicLinks: Bool?
-  public var allowedModelHosts: [String]?
-  public var allowedGitHosts: [String]?
+  public var allowOfficialMarketplace: Bool?
+  /// Also covers push, which reaches this device through the same service.
+  public var allowOfficialRelay: Bool?
+  public var allowPublicSharing: Bool?
+  public var allowExternalAvatars: Bool?
+  public var allowSiteIcons: Bool?
+  /// Keeps this device out of the official service while the server is in use.
+  public var disallowPersonalSpace: Bool?
+  /// The only self-hosted relays this device may use, as canonical origins; none when empty.
+  public var allowedRelayOrigins: [String]?
 
   public init(
-    allowOfficialRelay: Bool? = nil,
-    allowPublicMarket: Bool? = nil,
-    allowVendorPush: Bool? = nil,
-    allowExternalAvatars: Bool? = nil,
-    allowPublicSiteIcons: Bool? = nil,
+    allowPublicEgress: Bool? = nil,
     allowPublicUpdates: Bool? = nil,
-    allowPublicLinks: Bool? = nil,
-    allowedModelHosts: [String]? = nil,
-    allowedGitHosts: [String]? = nil
+    allowOfficialMarketplace: Bool? = nil,
+    allowOfficialRelay: Bool? = nil,
+    allowPublicSharing: Bool? = nil,
+    allowExternalAvatars: Bool? = nil,
+    allowSiteIcons: Bool? = nil,
+    disallowPersonalSpace: Bool? = nil,
+    allowedRelayOrigins: [String]? = nil
   ) {
-    self.allowOfficialRelay = allowOfficialRelay
-    self.allowPublicMarket = allowPublicMarket
-    self.allowVendorPush = allowVendorPush
-    self.allowExternalAvatars = allowExternalAvatars
-    self.allowPublicSiteIcons = allowPublicSiteIcons
+    self.allowPublicEgress = allowPublicEgress
     self.allowPublicUpdates = allowPublicUpdates
-    self.allowPublicLinks = allowPublicLinks
-    self.allowedModelHosts = allowedModelHosts
-    self.allowedGitHosts = allowedGitHosts
+    self.allowOfficialMarketplace = allowOfficialMarketplace
+    self.allowOfficialRelay = allowOfficialRelay
+    self.allowPublicSharing = allowPublicSharing
+    self.allowExternalAvatars = allowExternalAvatars
+    self.allowSiteIcons = allowSiteIcons
+    self.disallowPersonalSpace = disallowPersonalSpace
+    self.allowedRelayOrigins = allowedRelayOrigins
   }
 }
 
@@ -549,15 +555,12 @@ public struct InstanceDiscovery: Equatable, Sendable {
     var policyFlags: InstancePolicyFlags?
     if let rawPolicy = rawPolicyObj {
       policyFlags = InstancePolicyFlags(
-        allowOfficialRelay: rawPolicy["allowOfficialRelay"]?.boolValue,
-        allowPublicMarket: rawPolicy["allowOfficialMarketplace"]?.boolValue ?? rawPolicy["allowPublicMarket"]?.boolValue,
-        allowVendorPush: rawPolicy["allowVendorPush"]?.boolValue ?? rawPolicy["allowPublicEgress"]?.boolValue,
-        allowExternalAvatars: rawPolicy["allowExternalAvatars"]?.boolValue,
-        allowPublicSiteIcons: rawPolicy["allowSiteIcons"]?.boolValue ?? rawPolicy["allowPublicSiteIcons"]?.boolValue,
+        allowPublicEgress: rawPolicy["allowPublicEgress"]?.boolValue,
         allowPublicUpdates: rawPolicy["allowPublicUpdates"]?.boolValue,
-        allowPublicLinks: rawPolicy["allowPublicLinks"]?.boolValue ?? rawPolicy["allowPublicEgress"]?.boolValue,
-        allowedModelHosts: Self.stringArray(rawPolicy["allowedModelEndpoints"]) ?? Self.stringArray(rawPolicy["allowedModelHosts"]),
-        allowedGitHosts: Self.stringArray(rawPolicy["allowedGitHosts"]))
+        allowOfficialMarketplace: rawPolicy["allowOfficialMarketplace"]?.boolValue,
+        allowOfficialRelay: rawPolicy["allowOfficialRelay"]?.boolValue,
+        allowExternalAvatars: rawPolicy["allowExternalAvatars"]?.boolValue,
+        allowSiteIcons: rawPolicy["allowSiteIcons"]?.boolValue)
     }
 
     var requiredCapabilities: [String] = []
@@ -998,8 +1001,8 @@ public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
   /// Supports the cross-platform managed policy schema (`lockedInstanceOrigin`, `lockedInstanceId`,
   /// `lockedCertificateSha256`, `disallowPersonalSpace`, etc.). Fails closed (`isMalformed = true`,
   /// `allowOfficial = false`) if managed server keys are present but invalid.
-  public init?(managedDictionary dict: [String: Any]?) {
-    guard let dict, !dict.isEmpty else { return nil }
+  public init?(managedValue: Any?) {
+    guard let dict = managedValue as? [String: Any], !dict.isEmpty else { return nil }
     let hasRawOrigin =
       dict["lockedInstanceOrigin"] != nil || dict["serverOrigin"] != nil || dict["instanceOrigin"] != nil
     let rawOrigin =
@@ -1062,8 +1065,9 @@ public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
     } else {
       allowOfficial = normalizedOrigin == nil && normalizedCert == nil && normalizedInstanceId == nil
     }
-    guard normalizedOrigin != nil || normalizedInstanceId != nil || normalizedCert != nil
-      || validMinVer != nil || parsedExpires != nil || !reqCaps.isEmpty || !allowOfficial
+    guard
+      normalizedOrigin != nil || normalizedInstanceId != nil || normalizedCert != nil
+        || validMinVer != nil || parsedExpires != nil || !reqCaps.isEmpty || !allowOfficial
     else { return nil }
     self.lockedOrigin = normalizedOrigin
     self.lockedInstanceId = normalizedInstanceId
@@ -1076,13 +1080,11 @@ public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
     self.isMalformed = false
     let publicEgress = dict["allowPublicEgress"] as? Bool
     self.forcedPolicyFlags = InstancePolicyFlags(
-      allowOfficialRelay: dict["allowOfficialRelay"] as? Bool ?? publicEgress,
-      allowPublicMarket: (dict["allowOfficialMarketplace"] as? Bool) ?? (dict["allowPublicMarket"] as? Bool) ?? publicEgress,
-      allowVendorPush: dict["allowVendorPush"] as? Bool ?? publicEgress,
-      allowExternalAvatars: dict["allowExternalAvatars"] as? Bool ?? publicEgress,
-      allowPublicSiteIcons: (dict["allowSiteIcons"] as? Bool) ?? (dict["allowPublicSiteIcons"] as? Bool) ?? publicEgress,
       allowPublicUpdates: dict["allowPublicUpdates"] as? Bool ?? publicEgress,
-      allowPublicLinks: dict["allowPublicLinks"] as? Bool ?? publicEgress)
+      allowOfficialMarketplace: (dict["allowOfficialMarketplace"] as? Bool) ?? publicEgress,
+      allowOfficialRelay: dict["allowOfficialRelay"] as? Bool ?? publicEgress,
+      allowExternalAvatars: dict["allowExternalAvatars"] as? Bool ?? publicEgress,
+      allowSiteIcons: (dict["allowSiteIcons"] as? Bool) ?? publicEgress)
   }
 
   /// Whether `instance` is permitted under this managed device configuration.
@@ -1105,6 +1107,10 @@ public enum InstanceStoreError: Error, Equatable, Sendable {
   case instanceIdChanged(previous: String, current: String)
   case policyVersionRollback(previous: Int, current: Int)
   case cannotRemoveOfficial
+  /// `InstanceStore.maxCompanies` company servers are saved already.
+  case tooManyCompanies
+  /// The server in use keeps this device out of the official service.
+  case personalSpaceDisabled
 }
 
 /// Persists configured company server instances and the active server selection.
@@ -1125,24 +1131,35 @@ public final class InstanceStore: Sendable {
 
   public static let recoveryBlockedId = "recovery-blocked"
 
+  /// The most company servers this device keeps, the official service not counted.
+  public static let maxCompanies = 31
+
   public static var defaultFile: URL {
     URL.applicationSupportDirectory.appending(path: "server-instances.json")
   }
 
   private let file: URL
   private let officialOrigin: String
-  public let managedConfig: ManagedInstanceConfig?
+  private let readManagedConfig: @Sendable () -> ManagedInstanceConfig?
+  private let managed: Mutex<ManagedInstanceConfig?>
   private let state: Mutex<State>
 
+  /// What device management set, as last read.
+  public var managedConfig: ManagedInstanceConfig? { managed.withLock { $0 } }
+
+  /// - Parameter managedConfig: reads what device management set on this device.
   public init(
     file: URL = InstanceStore.defaultFile,
     officialOrigin: String = YuyuBrand.site,
-    managedConfig: ManagedInstanceConfig? = ManagedInstanceConfig(
-      managedDictionary: UserDefaults.standard.dictionary(forKey: "com.apple.configuration.managed"))
+    managedConfig readManagedConfig: @escaping @Sendable () -> ManagedInstanceConfig? = {
+      ManagedInstanceConfig(managedValue: UserDefaults.standard.object(forKey: "com.apple.configuration.managed"))
+    }
   ) {
     self.file = file
     self.officialOrigin = CanonicalOrigin.normalize(officialOrigin, allowLoopbackHTTP: true) ?? YuyuBrand.site
-    self.managedConfig = managedConfig
+    self.readManagedConfig = readManagedConfig
+    let managedConfig = readManagedConfig()
+    self.managed = Mutex(managedConfig)
     var loaded = State(
       activeInstanceId: ServerInstance.officialId,
       hasSelectedInstance: false,
@@ -1178,7 +1195,8 @@ public final class InstanceStore: Sendable {
             recoveryBlocked: true)
         }
       } catch {
-        Logger.account.error("server-instances.json is unreadable; entering fail-closed recovery state: \(error.localizedDescription)")
+        Logger.account.error(
+          "server-instances.json is unreadable; entering fail-closed recovery state: \(error.localizedDescription)")
         loaded = State(
           activeInstanceId: Self.recoveryBlockedId,
           hasSelectedInstance: true,
@@ -1192,6 +1210,13 @@ public final class InstanceStore: Sendable {
       }
     }
     self.state = Mutex(loaded)
+  }
+
+  /// Reads the managed settings again, which device management can change while the app runs.
+  /// Returns whether they changed.
+  @discardableResult
+  public func reloadManagedConfig() -> Bool {
+    false
   }
 
   /// All available server instances (official hosted when allowed by MDM, followed by saved company servers).

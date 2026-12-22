@@ -6552,6 +6552,17 @@
           }
         }
       }
+    },
+    "Your company’s sign-in service couldn’t finish. Try again in a bit, or ask IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司登录服务没能完成验证。过一会儿再试，一直这样就找 IT。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

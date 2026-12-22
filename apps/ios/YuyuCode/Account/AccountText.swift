@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension SignInFailure {
   /// Why the sign-in did not finish, with what to do next.
@@ -24,7 +24,8 @@ extension SignInFailure {
         table: "Yuyu")
     case .notAllowed:
       String(
-        localized: "Your company account isn’t set up for Yuyu Code. Ask IT to give your account access, then try again.",
+        localized:
+          "Your company account isn’t set up for Yuyu Code. Ask IT to give your account access, then try again.",
         table: "Yuyu")
     case .certificateChanged:
       String(
@@ -33,6 +34,11 @@ extension SignInFailure {
     case .certificateUntrusted:
       String(
         localized: "This server’s certificate couldn’t be verified.",
+        table: "Yuyu")
+    case .providerFailed:
+      String(
+        localized:
+          "Your company’s sign-in service couldn’t finish. Try again in a bit, or ask IT if it keeps happening.",
         table: "Yuyu")
     }
   }

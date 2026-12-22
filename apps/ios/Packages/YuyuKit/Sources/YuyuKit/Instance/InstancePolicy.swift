@@ -50,6 +50,9 @@ public struct InstancePolicy: Equatable, Sendable {
   public var versionCheck: ClientVersionCheck
   public var blockingReasons: [PolicyBlockReason]
 
+  /// Whether this device may go back to the official service and the user's own computers.
+  public var allowsPersonalSpace: Bool
+
   // Enforced outbound / feature gates
   public var allowsOfficialDomains: Bool
   public var allowsOfficialRelay: Bool
@@ -59,9 +62,12 @@ public struct InstancePolicy: Equatable, Sendable {
   public var allowsPublicSiteIcons: Bool
   public var allowsPublicLinks: Bool
   public var allowsPublicUpdates: Bool
+  public var allowsPublicSharing: Bool
   public var allowsShortPairingCodes: Bool
   public var allowsProblemReportUpload: Bool
   public var allowsOfficialAuthFallback: Bool
+  /// The only self-hosted relays this device may use, as canonical origins; nil without such a list.
+  public var allowedRelayOrigins: [String]?
 
   public var canSignIn: Bool { blockingReasons.isEmpty }
   public var canOperate: Bool { blockingReasons.isEmpty }
@@ -147,15 +153,16 @@ public struct InstancePolicy: Equatable, Sendable {
     }
 
     let allowsOfficialDomains = baseOfficial && (managed?.allowOfficial ?? true) && (managed?.isMalformed != true)
-    let allowsOfficialRelay = narrow(allowsOfficialDomains, serverFlags?.allowOfficialRelay, mdmFlags?.allowOfficialRelay)
-    let allowsVendorPush = narrow(allowsOfficialDomains, serverFlags?.allowVendorPush, mdmFlags?.allowVendorPush)
+    let allowsOfficialRelay = narrow(
+      allowsOfficialDomains, serverFlags?.allowOfficialRelay, mdmFlags?.allowOfficialRelay)
+    let allowsVendorPush = narrow(allowsOfficialDomains, serverFlags?.allowOfficialRelay, mdmFlags?.allowOfficialRelay)
     let allowsPublicMarketplace = narrow(
-      allowsOfficialDomains, serverFlags?.allowPublicMarket, mdmFlags?.allowPublicMarket)
+      allowsOfficialDomains, serverFlags?.allowOfficialMarketplace, mdmFlags?.allowOfficialMarketplace)
     let allowsExternalAvatars = narrow(
       allowsOfficialDomains, serverFlags?.allowExternalAvatars, mdmFlags?.allowExternalAvatars)
     let allowsPublicSiteIcons = narrow(
-      allowsOfficialDomains, serverFlags?.allowPublicSiteIcons, mdmFlags?.allowPublicSiteIcons)
-    let allowsPublicLinks = narrow(allowsOfficialDomains, serverFlags?.allowPublicLinks, mdmFlags?.allowPublicLinks)
+      allowsOfficialDomains, serverFlags?.allowSiteIcons, mdmFlags?.allowSiteIcons)
+    let allowsPublicLinks = narrow(allowsOfficialDomains, serverFlags?.allowPublicEgress, mdmFlags?.allowPublicEgress)
     let allowsPublicUpdates = narrow(
       allowsOfficialDomains, serverFlags?.allowPublicUpdates, mdmFlags?.allowPublicUpdates)
 
@@ -166,6 +173,7 @@ public struct InstancePolicy: Equatable, Sendable {
       recovery: instance.recovery,
       versionCheck: versionCheck,
       blockingReasons: blocks,
+      allowsPersonalSpace: managed?.allowOfficial ?? true,
       allowsOfficialDomains: allowsOfficialDomains,
       allowsOfficialRelay: allowsOfficialRelay,
       allowsVendorPush: allowsVendorPush,
@@ -174,9 +182,11 @@ public struct InstancePolicy: Equatable, Sendable {
       allowsPublicSiteIcons: allowsPublicSiteIcons,
       allowsPublicLinks: allowsPublicLinks,
       allowsPublicUpdates: allowsPublicUpdates,
+      allowsPublicSharing: allowsOfficialDomains,
       allowsShortPairingCodes: allowsOfficialDomains,
       allowsProblemReportUpload: allowsOfficialDomains,
-      allowsOfficialAuthFallback: allowsOfficialDomains)
+      allowsOfficialAuthFallback: allowsOfficialDomains,
+      allowedRelayOrigins: nil)
   }
 }
 
@@ -353,22 +363,32 @@ public enum InstanceEgressGuard {
       return policy.allowsProblemReportUpload ? .allowed : .blocked(.officialDomainBlocked(host: host))
     case .publicLink:
       return policy.allowsPublicLinks ? .allowed : .blocked(.publicInternetBlocked(host: host))
+    case .ownRelay:
+      return .allowed
     }
+  }
+
+  /// Whether a link tapped anywhere in the app may leave it without asking.
+  public static func opensDirectly(_ url: URL, instance: ServerInstance, policy: InstancePolicy) -> Bool {
+    true
   }
 
   /// Wraps an `AccountService.Fetch` closure so any request violating the active instance's
   /// same-origin or private-egress policy fails immediately before touching the network.
+  /// - Parameter policy: read for each request, since a policy can expire while the app runs.
   public static func guardedFetch(
     instance: ServerInstance,
-    policy: InstancePolicy,
+    policy: @escaping @Sendable () -> InstancePolicy,
     allowLoopbackHTTP: Bool = false,
     base: @escaping AccountService.Fetch
   ) -> AccountService.Fetch {
-    { request in
+    let policy = policy()
+    return { request in
       guard let url = request.url else {
         throw URLError(.badURL)
       }
-      switch evaluateAccountRequest(url: url, instance: instance, policy: policy, allowLoopbackHTTP: allowLoopbackHTTP) {
+      switch evaluateAccountRequest(url: url, instance: instance, policy: policy, allowLoopbackHTTP: allowLoopbackHTTP)
+      {
       case .allowed:
         return try await base(request)
       case .blocked(let reason):
@@ -387,4 +407,6 @@ public enum AuxiliaryRequestKind: Hashable, Sendable {
   case shortPairingCode
   case problemReport
   case publicLink
+  /// A relay the user or the company runs, found by its own address and key.
+  case ownRelay
 }

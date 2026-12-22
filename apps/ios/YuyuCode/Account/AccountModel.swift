@@ -154,7 +154,7 @@ final class AccountModel {
       ? SampleAccount.fetch
       : InstanceTransport.makeFetch(
         for: resolvedInstance,
-        policy: resolvedPolicy,
+        policy: { resolvedPolicy },
         managedLockedSHA256: managedLockedSHA256,
         allowLoopbackHTTP: allowLoopbackHTTP)
     let accountService = AccountService(
@@ -166,7 +166,7 @@ final class AccountModel {
       service: accountService,
       store: accountStore,
       client: Self.client(for: resolvedScope),
-      policy: resolvedPolicy,
+      policy: { resolvedPolicy },
       language: { Self.language })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
