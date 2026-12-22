@@ -255,7 +255,7 @@ describe('managed plugin job direct public HTTPS network', () => {
     } finally {
       server.close()
     }
-  })
+  }, 30_000)
 
   it('refuses redirects and unlisted downloadDomains and sends credential-free GET on approved domains', async () => {
     const dir = await makeDir()

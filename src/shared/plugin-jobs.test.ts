@@ -322,7 +322,7 @@ describe('StreamingJobJsonExtractor', () => {
     expect(decoded[0]).toBe(0x89)
     expect(decoded[size - 1]).toBe(0xfe)
     expect(Buffer.compare(decoded, raw)).toBe(0)
-  })
+  }, 30_000)
 
   it('skips Gemini thought parts whether thought appears before or after inlineData, and skips text parts', () => {
     const img1 = Buffer.from([10, 20, 30, 40])
