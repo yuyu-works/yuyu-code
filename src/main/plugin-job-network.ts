@@ -11,10 +11,12 @@ import { isIP, type LookupFunction } from 'node:net'
 import type { Writable } from 'node:stream'
 import type { Platform } from '@shared/platform'
 import {
+  expandRequest,
   isAllowedDownloadUrl,
   isDirectPublicHttpsUrl,
   isDirectPublicIp,
   PLUGIN_JOB_LIMITS,
+  RequestRef,
   type ManagedRequestBodySpec,
   type PluginJobFailureCode,
 } from '@shared/plugin-jobs'
@@ -88,13 +90,6 @@ export interface ManagedPollParams {
   responseFile: string
   timeoutMs: number
   signal: AbortSignal
-}
-
-const REQUEST_FROM = /^request\.([A-Za-z_][A-Za-z0-9_-]{0,63})$/
-const REF_INDEX_FROM = /^refs\[(\d+)\]$/
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function extensionForMime(mime: ManagedInputFile['mime']): string {
@@ -258,180 +253,49 @@ async function writeRefValue(
   await writer.writeString('"')
 }
 
-async function streamJsonNode(
+async function writeJson(
   writer: BoundedWriter,
   node: unknown,
-  spec: ManagedRequestBodySpec,
   inputs: readonly ManagedInputFile[],
-  currentRef?: ManagedInputFile,
 ): Promise<void> {
-  if (node === null || typeof node !== 'object') {
+  if (node instanceof RequestRef) {
+    await writeRefValue(writer, inputs[node.index]!, node.as)
+    return
+  }
+  if (typeof node !== 'object' || node === null) {
     await writer.writeString(JSON.stringify(node))
     return
   }
-
-  if (Array.isArray(node)) {
-    await writer.writeString('[')
-    let first = true
-    for (const element of node) {
-      if (isPlainRecord(element) && element.each === 'refs') {
-        const as = typeof element.as === 'string' ? element.as : 'base64'
-        for (const ref of inputs) {
-          if (!first) await writer.writeString(',')
-          first = false
-          if (element.map !== undefined) {
-            await streamJsonNode(writer, element.map, spec, inputs, ref)
-          } else {
-            await writeRefValue(writer, ref, as)
-          }
-        }
-        continue
-      }
-      if (isPlainRecord(element) && typeof element.from === 'string') {
-        const resolved = resolveSimpleFrom(element.from, spec)
-        if (resolved.omitted) continue
-      }
-      if (!first) await writer.writeString(',')
-      first = false
-      await streamJsonNode(writer, element, spec, inputs, currentRef)
-    }
-    await writer.writeString(']')
-    return
-  }
-
-  const record = node as Record<string, unknown>
-
-  // Ref map placeholder: `{ as: 'mime' | 'base64' | 'dataUrl' }` or `{ from: 'ref.base64' }`
-  if (currentRef && typeof record.as === 'string' && Object.keys(record).length === 1) {
-    await writeRefValue(writer, currentRef, record.as)
-    return
-  }
-  if (currentRef && typeof record.from === 'string' && record.from.startsWith('ref.')) {
-    await writeRefValue(writer, currentRef, record.from.slice(4))
-    return
-  }
-
-  // `each: 'refs'` as a JSON property value produces a JSON array
-  if (record.each === 'refs') {
-    const as = typeof record.as === 'string' ? record.as : 'base64'
-    await writer.writeString('[')
-    for (let i = 0; i < inputs.length; i++) {
-      if (i > 0) await writer.writeString(',')
-      const ref = inputs[i]!
-      if (record.map !== undefined) {
-        await streamJsonNode(writer, record.map, spec, inputs, ref)
-      } else {
-        await writeRefValue(writer, ref, as)
-      }
-    }
-    await writer.writeString(']')
-    return
-  }
-
-  // `from` binding
-  if (typeof record.from === 'string') {
-    const refMatch = REF_INDEX_FROM.exec(record.from)
-    if (refMatch) {
-      const ref = inputs[Number(refMatch[1])]
-      if (!ref) {
-        await writer.writeString('null')
-        return
-      }
-      const as = typeof record.as === 'string' ? record.as : 'base64'
-      await writeRefValue(writer, ref, as)
-      return
-    }
-    const resolved = resolveSimpleFrom(record.from, spec)
-    await writer.writeString(JSON.stringify(resolved.value ?? null))
-    return
-  }
-
-  // Regular JSON object
-  await writer.writeString('{')
+  const list = Array.isArray(node)
+  await writer.writeString(list ? '[' : '{')
   let first = true
-  for (const [key, val] of Object.entries(record)) {
-    if (isPlainRecord(val) && typeof val.from === 'string') {
-      const refMatch = REF_INDEX_FROM.exec(val.from)
-      if (refMatch) {
-        if (!inputs[Number(refMatch[1])]) continue
-      } else {
-        const resolved = resolveSimpleFrom(val.from, spec)
-        if (resolved.omitted) continue
-      }
-    }
+  for (const [key, value] of Object.entries(node)) {
     if (!first) await writer.writeString(',')
     first = false
-    await writer.writeString(JSON.stringify(key) + ':')
-    await streamJsonNode(writer, val, spec, inputs, currentRef)
+    if (!list) await writer.writeString(JSON.stringify(key) + ':')
+    await writeJson(writer, value, inputs)
   }
-  await writer.writeString('}')
+  await writer.writeString(list ? ']' : '}')
 }
 
-function resolveSimpleFrom(
-  from: string,
-  spec: ManagedRequestBodySpec,
-): { omitted: boolean; value?: unknown } {
-  if (from === 'profile.model') return { omitted: false, value: spec.model }
-  const match = REQUEST_FROM.exec(from)
-  if (match) {
-    const key = match[1]!
-    if (!Object.hasOwn(spec.request, key) || spec.request[key] === undefined) {
-      return { omitted: true }
-    }
-    return { omitted: false, value: spec.request[key] }
-  }
-  return { omitted: true }
-}
-
-async function streamMultipartBody(
+async function writeForm(
   writer: BoundedWriter,
   boundary: string,
-  spec: ManagedRequestBodySpec,
+  fields: readonly { name: string; value: unknown }[],
   inputs: readonly ManagedInputFile[],
 ): Promise<void> {
-  const fields = Array.isArray(spec.parameters) ? spec.parameters : []
   let fileSeq = 1
-  for (const raw of fields) {
-    if (!isPlainRecord(raw) || typeof raw.name !== 'string') continue
-    const name = raw.name.replace(/["\r\n]/g, '')
-    if (raw.each === 'refs') {
-      for (const ref of inputs) {
-        const ext = extensionForMime(ref.mime)
-        const filename = `ref-${fileSeq++}.${ext}`
-        await writer.writeString(
-          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="${filename}"\r\nContent-Type: ${ref.mime}\r\n\r\n`,
-        )
-        await writer.writeFileRaw(ref.path)
-        await writer.writeString('\r\n')
-      }
+  for (const { name, value } of fields) {
+    const part = `--${boundary}\r\nContent-Disposition: form-data; name="${name}"`
+    if (!(value instanceof RequestRef)) {
+      await writer.writeString(`${part}\r\n\r\n${String(value)}\r\n`)
       continue
     }
-    if (typeof raw.from === 'string') {
-      const refMatch = REF_INDEX_FROM.exec(raw.from)
-      if (refMatch) {
-        const ref = inputs[Number(refMatch[1])]
-        if (!ref) continue
-        const ext = extensionForMime(ref.mime)
-        const filename = `ref-${fileSeq++}.${ext}`
-        await writer.writeString(
-          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="${filename}"\r\nContent-Type: ${ref.mime}\r\n\r\n`,
-        )
-        await writer.writeFileRaw(ref.path)
-        await writer.writeString('\r\n')
-        continue
-      }
-      const resolved = resolveSimpleFrom(raw.from, spec)
-      if (resolved.omitted) continue
-      await writer.writeString(
-        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(resolved.value)}\r\n`,
-      )
-      continue
-    }
-    if (raw.value !== undefined) {
-      await writer.writeString(
-        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(raw.value)}\r\n`,
-      )
-    }
+    const ref = inputs[value.index]!
+    const filename = `ref-${fileSeq++}.${extensionForMime(ref.mime)}`
+    await writer.writeString(`${part}; filename="${filename}"\r\nContent-Type: ${ref.mime}\r\n\r\n`)
+    await writer.writeFileRaw(ref.path)
+    await writer.writeString('\r\n')
   }
   await writer.writeString(`--${boundary}--\r\n`)
 }
@@ -676,20 +540,17 @@ export async function executeManagedSend(
     'accept-encoding': 'gzip, deflate, br',
   }
 
+  const request = expandRequest(params.bodySpec, params.inputs.length)
   let writeBody: (req: Writable, limit: number) => Promise<void>
-  if (params.bodySpec.body === 'multipart') {
+  if (request.body === 'multipart') {
     const boundary = `----YuyuBoundary${randomBytes(12).toString('hex')}`
     headers['content-type'] = `multipart/form-data; boundary=${boundary}`
-    writeBody = async (req, limit) => {
-      const writer = new BoundedWriter(req, limit)
-      await streamMultipartBody(writer, boundary, params.bodySpec, params.inputs)
-    }
+    writeBody = (req, limit) =>
+      writeForm(new BoundedWriter(req, limit), boundary, request.fields, params.inputs)
   } else {
     headers['content-type'] = 'application/json'
-    writeBody = async (req, limit) => {
-      const writer = new BoundedWriter(req, limit)
-      await streamJsonNode(writer, params.bodySpec.parameters, params.bodySpec, params.inputs)
-    }
+    writeBody = (req, limit) =>
+      writeJson(new BoundedWriter(req, limit), request.json, params.inputs)
   }
 
   return runDirectHttps({

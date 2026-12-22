@@ -5,10 +5,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { PLUGIN_JOB_LIMITS, type PluginJobConsentAsk } from '@shared/plugin-jobs'
+import {
+  PLUGIN_JOB_LIMITS,
+  type PluginJobConsentAsk,
+  type PluginJobConsentParam,
+} from '@shared/plugin-jobs'
 import { Dialog, DialogTitle } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { SetButton } from '@renderer/features/settings/controls'
+import { Clamp } from '@renderer/features/session/clamp'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -21,6 +26,10 @@ import { dismissPluginJobConsent, usePluginJobs } from '@renderer/stores/plugin-
 import { PAGE_ICONS } from './page-icons'
 import '../marketplace/marketplace-item.css'
 import './plugin-pages.css'
+
+// Past this a parameter takes a line of its own, where one taller than four lines folds.
+const LONG_PARAMETER = 60
+const PARAMETER_MAX_HEIGHT = 72
 
 export function PluginJobConsentDialog() {
   const ask = usePluginJobs((state) => state.consents[0])
@@ -194,32 +203,28 @@ export function PluginJobConsentCard({
                       {ask.target}
                     </dd>
                   </div>
-                  <div className="kpp-cost-dl__row">
-                    <dt>{t('pluginJobs.consent.fields.model')}</dt>
-                    <dd className="kpp-cost-mono" dir="ltr">
-                      {ask.model}
-                    </dd>
-                  </div>
+                  {ask.model !== null && (
+                    <div className="kpp-cost-dl__row">
+                      <dt>{t('pluginJobs.consent.fields.model')}</dt>
+                      <dd className="kpp-cost-mono" dir="ltr">
+                        {ask.model}
+                      </dd>
+                    </div>
+                  )}
                   <div className="kpp-cost-dl__row">
                     <dt>{t('pluginJobs.consent.fields.requests')}</dt>
                     <dd>{t('pluginJobs.consent.requestCount', { count: ask.requestCount })}</dd>
                   </div>
                   <div className="kpp-cost-dl__row">
                     <dt>{t('pluginJobs.consent.fields.maxOutputs')}</dt>
-                    <dd>{t('pluginJobs.consent.outputCount', { count: ask.maxOutputs })}</dd>
+                    <dd>
+                      {ask.maxOutputs !== null
+                        ? t('pluginJobs.consent.outputCount', { count: ask.maxOutputs })
+                        : ask.parameters.length > 0
+                          ? t('pluginJobs.consent.outputCountInParameters')
+                          : t('pluginJobs.consent.outputCountUnknown')}
+                    </dd>
                   </div>
-                  {ask.parameters.length > 0 && (
-                    <div className="kpp-cost-dl__row">
-                      <dt>{t('pluginJobs.consent.fields.parameters')}</dt>
-                      <dd className="kpp-cost-params">
-                        {ask.parameters.map((param) => (
-                          <span key={param.label} className="kpp-cost-chip">
-                            <span className="kpp-cost-chip__k">{param.label}:</span> {param.value}
-                          </span>
-                        ))}
-                      </dd>
-                    </div>
-                  )}
                   <div className="kpp-cost-dl__row kpp-cost-dl__row--cost">
                     <dt>{t('pluginJobs.consent.fields.cost')}</dt>
                     <dd className="kpp-cost-charge">
@@ -231,6 +236,16 @@ export function PluginJobConsentCard({
                       </span>
                     </dd>
                   </div>
+                  {ask.parameters.length > 0 && (
+                    <div className="kpp-cost-dl__row">
+                      <dt>{t('pluginJobs.consent.fields.parameters')}</dt>
+                      <dd className="kpp-cost-params">
+                        {ask.parameters.map((param, index) => (
+                          <ConsentParameter key={index} {...param} />
+                        ))}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </div>
 
@@ -308,6 +323,30 @@ export function PluginJobConsentCard({
         </div>
       </SettingsDialogContent>
     </Dialog>
+  )
+}
+
+function ConsentParameter({ label, value }: PluginJobConsentParam) {
+  const { t } = useTranslation('yuyu')
+  const length = label.length + value.length
+  const text = (
+    <>
+      <span className="kpp-cost-chip__k">{label}:</span> {value}
+    </>
+  )
+  if (length <= LONG_PARAMETER && !value.includes('\n')) {
+    return <span className="kpp-cost-chip">{text}</span>
+  }
+  return (
+    <div className="kpp-cost-chip" data-long="" data-selectable="">
+      <Clamp
+        maxHeight={PARAMETER_MAX_HEIGHT}
+        more={t('pluginJobs.consent.showAll', { count: length })}
+        buttonClassName="-mx-1.5"
+      >
+        {text}
+      </Clamp>
+    </div>
   )
 }
 

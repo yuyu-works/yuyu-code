@@ -1357,6 +1357,23 @@ describe('temporary results and storage', () => {
     await expect(submit(next, 'second', { request })).rejects.toMatchObject({ code: 'too_large' })
   })
 
+  it('keeps room for a full job where the request does not say how many images it asks for', async () => {
+    const env = await setup()
+    await reaches(env.jobs, await confirmed(env, 'kept', { collection: 'studio' }), 'succeeded')
+    env.jobs.stop()
+    await env.jobs.flush()
+    const four = 4 * PLUGIN_JOB_LIMITS.maxOutputFileBytes
+    await resizeFirstItem(env, PLUGIN_JOB_LIMITS.pluginLibraryBytes - four + 1)
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+    const next = { ...env, jobs }
+    const uncounted = { operation: 'edit', request: { prompt: 'one' }, refs: ['pm_0123456789'] }
+    await expect(submit(next, 'uncounted', uncounted)).rejects.toMatchObject({ code: 'too_large' })
+    await expect(submit(next, 'counted')).resolves.toMatchObject({ state: 'awaitingConsent' })
+  })
+
   it('names the format of the picture that stands in for a missing thumbnail', async () => {
     const env = await setup()
     const job = await confirmed(env, 'thumbnail')

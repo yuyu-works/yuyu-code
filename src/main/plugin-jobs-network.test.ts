@@ -352,6 +352,55 @@ describe('managed plugin job direct public HTTPS network', () => {
     }
   })
 
+  it('writes a reference image wherever the template places it', async () => {
+    const dir = await makeDir()
+    const file = path.join(dir, 'ref.png')
+    await writeFile(file, 'picture')
+    const picture = Buffer.from('picture').toString('base64')
+    let body = ''
+    const server = https.createServer({ key: keyPem, cert: certPem }, (req, res) => {
+      req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')))
+      req.on('end', () => res.end('{}'))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    try {
+      await executeManagedSend(
+        {
+          target: `https://api.example.com:${port}/images/generations`,
+          auth: 'bearer',
+          secret: 'sk-test',
+          bodySpec: {
+            body: 'json',
+            parameters: {
+              first: { from: 'refs[0]' },
+              list: [
+                { from: 'refs[0]', as: 'dataUrl' },
+                { from: 'refs[1]', optional: true },
+              ],
+              each: { each: 'refs', map: { type: { as: 'mime' }, data: { from: 'ref.base64' } } },
+              style: { from: 'request.style', optional: true },
+            },
+            model: 'm1',
+            request: {},
+          },
+          inputs: [{ path: file, mime: 'image/png', bytes: 7 }],
+          responseFile: path.join(dir, 'refs.bin'),
+          timeoutMs: 5_000,
+          signal: new AbortController().signal,
+        },
+        { lookup: loopbackLookup, allowTestLoopback: true, ca: certPem },
+      )
+      expect(JSON.parse(body)).toEqual({
+        first: picture,
+        list: [`data:image/png;base64,${picture}`],
+        each: [{ type: 'image/png', data: picture }],
+      })
+    } finally {
+      server.close()
+    }
+  })
+
   it('reports connection_failed with sent: false when connect is refused', async () => {
     const dir = await makeDir()
     const result = await executeManagedSend(

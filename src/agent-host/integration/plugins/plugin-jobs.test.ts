@@ -14,6 +14,7 @@ import type { HostEvent } from '@shared/agent-host'
 import { type AgentToPluginHost, type PluginHostToAgent } from '@shared/plugin-host'
 import { PLUGIN_JOB_LIMITS, type PluginJobConsentAsk } from '@shared/plugin-jobs'
 import { pageTrigger } from '@shared/plugin-pages'
+import type { PlatformOperation } from '@shared/plugin-platform'
 import type { PortChannel } from '@shared/port-channel'
 import { executeManagedSend } from '../../../main/plugin-job-network'
 import { runParserTask } from '../../../main/plugin-job-parser-worker'
@@ -122,7 +123,7 @@ const TINY_WEBP = new Uint8Array(
   Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64'),
 )
 
-function makePlatform() {
+function makePlatform(operation?: Pick<PlatformOperation, 'body' | 'parameters'>) {
   return parseManifest(
     JSON.stringify({
       $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
@@ -173,6 +174,7 @@ function makePlatform() {
                     each: 'data[]',
                     firstOf: [{ field: 'b64_json', as: 'base64' }],
                   },
+                  ...operation,
                 },
               ],
             },
@@ -826,4 +828,227 @@ describe('platform 2 managed plugin jobs end-to-end (QuickJS + pages + TLS + rec
       await host.stop()
     }
   })
+})
+
+describe('the cost confirmation beside the request it confirms', () => {
+  const PROFILE_MODEL = 'gpt-image-1-mini'
+  const fromScript = { from: 'request.prompt' }
+  type Request = Record<string, unknown>
+
+  /** Every value of a JSON body by its place, or of a form by its field's name. */
+  function received(body: string, type: PlatformOperation['body']): [string, string][] {
+    if (type === 'multipart') {
+      return [...body.matchAll(/name="([^"]+)"\r\n\r\n([^]*?)\r\n--/g)].map((m) => [m[1]!, m[2]!])
+    }
+    const values = (node: unknown, at: string): [string, string][] =>
+      typeof node === 'object' && node !== null
+        ? Object.entries(node).flatMap(([key, value]) =>
+            values(value, Array.isArray(node) ? `${at}[${key}]` : at ? `${at}.${key}` : key),
+          )
+        : [[at, String(node)]]
+    return values(JSON.parse(body), '')
+  }
+
+  /** Submits a request, confirms its card, and returns the card and the body the service got. */
+  async function confirm(
+    operation: Pick<PlatformOperation, 'body' | 'parameters'>,
+    request: Request,
+  ) {
+    const dir = await tempFolder('yuyu-e2e-jobs-card-')
+    const bodies: string[] = []
+    const server = https.createServer({ key: tlsKey, cert: tlsCert }, (req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        bodies.push(Buffer.concat(chunks).toString('utf8'))
+        res.writeHead(200, { 'content-type': 'application/json' }).end('{"data":[]}')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const target = `https://images.example.com:${(server.address() as AddressInfo).port}/v1/images`
+    const platform = makePlatform(operation)
+    const asks: PluginJobConsentAsk[] = []
+    let clock = 10_000
+    const jobs = new PluginJobs({
+      dir,
+      hostLabel: () => 'Test Mac',
+      isDesktopApp: () => true,
+      owner: () => ({
+        pluginId: PLUGIN_ID,
+        title: 'Image Studio',
+        source: { kind: 'local', path: dir },
+        epoch: 'epoch-1',
+        revision: 'rev-1',
+        platform,
+        permissions: platform.permissions,
+      }),
+      windows: () => ['win-1'],
+      isLocalWindow: () => true,
+      send: (_ports, event) => {
+        if (event.type === 'plugins.jobConsentAsked') asks.push(event.ask)
+      },
+      emitPluginEvent: () => {},
+      pinMedia: () => {},
+      takeMedia: () => [],
+      unpinMedia: () => {},
+      prepareProfile: async () => ({
+        ok: true,
+        profileLabel: 'My relay',
+        model: PROFILE_MODEL,
+        target,
+        auth: 'bearer',
+        templateId: 'openai',
+        downloadDomains: [],
+        bindingDigest: 'bind-v1',
+      }),
+      executeJob: async (input) => {
+        const sent = await executeManagedSend(
+          {
+            target: input.target,
+            auth: 'bearer',
+            secret: SECRET_MARKER,
+            bodySpec: input.bodySpec,
+            inputs: input.inputFiles,
+            responseFile: path.join(dir, 'response.bin'),
+            timeoutMs: 30_000,
+            signal: new AbortController().signal,
+          },
+          {
+            lookup: (_host, _options, done) => done(null, [{ address: '127.0.0.1', family: 4 }]),
+            allowTestLoopback: true,
+            ca: tlsCert,
+          },
+        )
+        return { ok: sent.ok, sent: sent.sent, outputs: [] }
+      },
+      pollJob: async () => ({ ok: false, sent: false }),
+      downloadItem: async () => ({ ok: false }),
+      abortCall: () => {},
+      now: () => clock,
+    })
+    try {
+      await jobs.recover()
+      const submitted = jobs.submit(
+        {
+          pluginId: PLUGIN_ID,
+          permissions: platform.permissions,
+          invocation: {
+            id: 'inv-1',
+            kind: 'pageAction',
+            pluginId: PLUGIN_ID,
+            generation: 1,
+            submissionKey: 'sub-1',
+            portId: 'win-1',
+            deviceId: null,
+            pageInstance: 'pg_0123456789abcdef0123',
+            pageId: 'studio',
+            action: 'generate',
+          },
+        },
+        { profile: 'prof-1', revision: 1, operation: 'edit', request },
+      )
+      const refused = await submitted.then(
+        () => null,
+        (error: { code?: string }) => error.code ?? 'unknown',
+      )
+      if (refused) return { refused, asks, bodies }
+      clock += PLUGIN_JOB_LIMITS.consentArmMs
+      const ask = asks[0]!
+      await jobs.answerConsent({ job: ask.job, token: ask.token, allow: true }, 'win-1')
+      await vi.waitFor(() => expect(bodies).toHaveLength(1))
+      return { refused, asks, bodies }
+    } finally {
+      jobs.stop()
+      await jobs.flush()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+
+  const uncounted = {
+    model: { from: 'profile.model' },
+    prompt: fromScript,
+    size: { from: 'request.size', enum: ['1024x1024', '1536x1024'], optional: true },
+    quality: { from: 'request.quality', enum: ['low', 'high'], optional: true },
+  }
+  const bound = {
+    ...uncounted,
+    n: { from: 'request.count', minimum: 1, maximum: 4, default: 1 },
+  }
+  const form = (values: Request) => Object.entries(values).map(([name, value]) => ({ name, value }))
+
+  it.each<[string, PlatformOperation['body'], PlatformOperation['parameters'], Request]>([
+    ['values of the script', 'json', bound, { count: 2, size: '1024x1024' }],
+    [
+      'values fixed in the manifest',
+      'json',
+      { model: 'gpt-image-2', prompt: fromScript, n: 3, size: '4096x4096', quality: 'high' },
+      {},
+    ],
+    [
+      'fixed form fields',
+      'multipart',
+      [{ name: 'prompt', ...fromScript }, ...form({ model: 'gpt-image-2', n: 3, quality: 'high' })],
+      {},
+    ],
+    [
+      'a count under a name of its own',
+      'json',
+      { ...uncounted, n: { from: 'request.images', minimum: 1, maximum: 10 } },
+      { images: 3 },
+    ],
+    ['a count given as text', 'json', { ...uncounted, n: { from: 'request.n' } }, { n: '3' }],
+    [
+      'fixed text around the prompt',
+      'json',
+      {
+        model: { from: 'profile.model' },
+        messages: [
+          { role: 'system', content: 'Draw one picture, in ink.' },
+          { role: 'user', content: fromScript },
+        ],
+        stream: false,
+      },
+      {},
+    ],
+    ['a count fixed at four', 'json', { ...uncounted, n: 4 }, {}],
+  ])('shows every value that is sent: %s', async (_name, body, parameters, request) => {
+    const prompt = 'a cat'
+    const { asks, bodies } = await confirm({ body, parameters }, { prompt, ...request })
+    const ask = asks[0]!
+    const shown = [
+      ...(ask.model === null ? [] : [['model', ask.model]]),
+      ...(ask.maxOutputs === null ? [] : [['n', String(ask.maxOutputs)]]),
+      ...ask.parameters.map(({ label, value }) => [label, value]),
+    ]
+    const sent = received(bodies[0]!, body)
+    expect(ask.prompt).toBe(prompt)
+    expect(sent.map(([, value]) => value)).toContain(prompt)
+    expect(shown.sort()).toEqual(sent.filter(([, value]) => value !== prompt).sort())
+  })
+
+  it.each<[string, PlatformOperation['body'], PlatformOperation['parameters'], Request]>([
+    ['fixed', 'json', { ...uncounted, n: 10 }, {}],
+    [
+      'a fixed form field',
+      'multipart',
+      [{ name: 'prompt', ...fromScript }, ...form({ n: 10 })],
+      {},
+    ],
+    [
+      'of the script',
+      'json',
+      { ...uncounted, n: { from: 'request.images', minimum: 1, maximum: 10 } },
+      { images: 10 },
+    ],
+    ['given as text', 'json', { ...uncounted, n: { from: 'request.n' } }, { n: '10' }],
+  ])(
+    'refuses a count above four before a card is shown: %s',
+    async (_name, body, parameters, request) => {
+      expect(await confirm({ body, parameters }, { prompt: 'a cat', ...request })).toEqual({
+        refused: 'invalid_params',
+        asks: [],
+        bodies: [],
+      })
+    },
+  )
 })

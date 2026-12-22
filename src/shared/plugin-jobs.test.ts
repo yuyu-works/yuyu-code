@@ -4,6 +4,7 @@ import {
   isAllowedDownloadUrl,
   isDirectPublicHttpsUrl,
   isDirectPublicIp,
+  PLUGIN_JOB_LIMITS,
   validateOperationRequest,
 } from './plugin-jobs'
 import {
@@ -282,6 +283,95 @@ describe('validateOperationRequest', () => {
     expect(accepts(first, 2)).not.toThrow()
     expect(accepts(first, 3)).toThrow()
     expect(accepts(OPENAI_MULTIPART_OP, 14)).not.toThrow()
+  })
+})
+
+describe('what a cost confirmation says of a request', () => {
+  const describeJson = (parameters: Record<string, unknown>, request = {}, refs = 0) => {
+    const {
+      model,
+      maxOutputs,
+      parameters: rows,
+    } = validateOperationRequest(
+      { ...OPENAI_JSON_OP, parameters: { prompt: { from: 'request.prompt' }, ...parameters } },
+      { prompt: 'a cat', ...request },
+      refs,
+      'm1',
+    )
+    return { model, maxOutputs, rows: rows.map(({ label, value }) => `${label}=${value}`) }
+  }
+
+  it('names the model the body or the address sends, and none otherwise', () => {
+    const describe = (operation: PlatformOperation) =>
+      validateOperationRequest(operation, { prompt: 'a cat' }, 1, 'm1').model
+    expect(describe(OPENAI_MULTIPART_OP)).toBe('m1')
+    expect(describe(GEMINI_OP)).toBe('m1')
+    expect(describe({ ...GEMINI_OP, path: 'models/m2:generateContent' })).toBeNull()
+    const named = { ...GEMINI_OP.parameters, model: 'm2' }
+    expect(describe({ ...GEMINI_OP, parameters: named })).toBe('m1, m2')
+    expect(describeJson({ model: 'm2' }).model).toBe('m2')
+  })
+
+  it('takes the count from the field the body names n, at any depth, and guesses none', () => {
+    expect(describeJson({ n: 2 })).toMatchObject({ maxOutputs: 2, rows: [] })
+    expect(describeJson({ parameters: { n: 4 } })).toMatchObject({ maxOutputs: 4, rows: [] })
+    for (const [parameters, rows] of [
+      [{ batch: 8 }, ['batch=8']],
+      [{ n: 'auto' }, ['n=auto']],
+      [{ n: 1, parameters: { n: 4 } }, ['n=1', 'parameters.n=4']],
+      [{ 'size.n': 1, images: 9 }, ['size.n=1', 'images=9']],
+    ] as const) {
+      expect(describeJson(parameters)).toMatchObject({ maxOutputs: null, rows })
+    }
+    for (const n of [0, 5, '5']) expect(() => describeJson({ n }), String(n)).toThrow()
+
+    // Beside a reference image it is sent once for each.
+    const beside = { images: [{ each: 'refs', map: { url: { as: 'dataUrl' }, n: 2 } }] }
+    expect(describeJson(beside, {}, 1)).toMatchObject({ maxOutputs: 2, rows: [] })
+    const rows = ['images[].n=2']
+    expect(describeJson(beside, {}, 3)).toMatchObject({ maxOutputs: null, rows })
+  })
+
+  it('lists what stands beside a reference image once, and settings without a value too', () => {
+    const parameters = {
+      tools: [{ web_search: {} }],
+      content: [
+        { each: 'refs', map: { type: 'image', detail: 'high', url: { as: 'dataUrl' } } },
+        { type: 'text', text: { from: 'request.prompt' } },
+      ],
+    }
+    expect(describeJson(parameters, {}, 3).rows).toEqual([
+      'tools[0].web_search={}',
+      'content[].type=image',
+      'content[].detail=high',
+      'content[3].type=text',
+    ])
+  })
+
+  it('leaves the prompt out only where the card shows it as the prompt', () => {
+    const number = { from: 'request.prompt', type: 'integer' }
+    const card = (operation: Pick<PlatformOperation, 'body' | 'parameters'>) => {
+      const spec = { ...OPENAI_JSON_OP, ...operation }
+      const { prompt, parameters } = validateOperationRequest(spec, { prompt: 50 }, 0, 'm1')
+      return { prompt, parameters }
+    }
+    expect(card({ body: 'json', parameters: { steps: number } })).toEqual({
+      prompt: '',
+      parameters: [{ label: 'steps', value: '50' }],
+    })
+    // A form sends every value as text.
+    expect(card({ body: 'multipart', parameters: [{ name: 'steps', ...number }] })).toEqual({
+      prompt: '50',
+      parameters: [],
+    })
+  })
+
+  it('refuses more values than a user can check', () => {
+    const fields = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`field${i}`, i]))
+    const most = PLUGIN_JOB_LIMITS.consentParameters
+    expect(describeJson(fields(most)).rows).toHaveLength(most)
+    expect(() => describeJson(fields(most + 1))).toThrow()
   })
 })
 

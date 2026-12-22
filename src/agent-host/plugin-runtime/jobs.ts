@@ -166,14 +166,16 @@ interface StoredJob {
   templateId: string
   bindingDigest: string
   target: string
+  /** The profile's model. The one the request names, if any, is `requestModel`. */
   model: string
+  requestModel: string | null
   operation: string
   operationSpec: PlatformOperation
   downloadDomains: string[]
   request: Record<string, unknown>
   prompt: string
   requestCount: number
-  maxOutputs: number
+  maxOutputs: number | null
   parameters: PluginJobConsentParam[]
   thumbnails: PluginJobConsentThumbnail[]
   inputFiles: StoredInputRef[]
@@ -705,7 +707,7 @@ export class PluginJobs {
     }
 
     // Reserve worst-case storage quota before asking the user to pay.
-    this.checkStorageQuota(pluginId, validated.maxOutputs)
+    this.checkStorageQuota(pluginId, validated.maxOutputs ?? PLUGIN_JOB_LIMITS.maxOutputs)
 
     // Ensure at least one local desktop window is available to show the cost consent card.
     const localWindows = this.deps.windows().filter((id) => this.deps.isLocalWindow(id))
@@ -772,6 +774,7 @@ export class PluginJobs {
       bindingDigest: prepared.bindingDigest,
       target: prepared.target,
       model: prepared.model,
+      requestModel: validated.model,
       operation,
       operationSpec: structuredClone(opSpec),
       downloadDomains: [...prepared.downloadDomains],
@@ -1696,7 +1699,9 @@ export class PluginJobs {
     for (const j of this.jobs.values()) {
       const ready = j.items.filter((item) => item.state === 'ready')
       // What an unfinished job may still write is taken already.
-      const open = TERMINAL_STATES.has(j.state) ? 0 : Math.max(0, j.maxOutputs - ready.length)
+      const open = TERMINAL_STATES.has(j.state)
+        ? 0
+        : Math.max(0, (j.maxOutputs ?? PLUGIN_JOB_LIMITS.maxOutputs) - ready.length)
       const used = ready.reduce(
         (sum, item) => sum + (item.bytes ?? 0),
         open * PLUGIN_JOB_LIMITS.maxOutputFileBytes,
@@ -1893,7 +1898,7 @@ export class PluginJobs {
       source: job.source,
       hostLabel: this.deps.hostLabel(),
       target: job.target,
-      model: job.model,
+      model: job.requestModel,
       operation: job.operation,
       requestCount: job.requestCount,
       maxOutputs: job.maxOutputs,
@@ -1939,7 +1944,7 @@ export class PluginJobs {
       ...(job.progress !== undefined ? { progress: job.progress } : {}),
       profileId: job.profileId,
       profileLabel: job.profileLabel,
-      model: job.model,
+      model: job.requestModel ?? job.model,
       operation: job.operation,
       ...(job.failureCode !== undefined ? { failureCode: job.failureCode } : {}),
       sent: job.sent,

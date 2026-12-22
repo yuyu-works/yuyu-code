@@ -202,7 +202,11 @@ long-running remote operations backed by a profile's injected credential.
   referenced media items, reserves storage quota, and enters `awaitingConsent`. The host shows
   a dedicated local cost confirmation dialog (never shared with session permissions, never
   supporting Always Allow, and never answerable by plugins, Bots, routines, or paired devices)
-  before decrypting credentials or sending any network traffic.
+  before decrypting credentials or sending any network traffic. The dialog shows every value the
+  request will send, including those fixed in the manifest, and reads the number of images from
+  the request's own `n` field. A request may ask for at most 4 images and send at most 40 values
+  besides the prompt, the model and `n`; one that exceeds either is rejected. Without an `n` the
+  dialog says that the service decides the number.
 - **Direct public HTTPS and isolated workers**: the host injects credentials in a short-lived
   worker, connects directly to public HTTPS destinations without proxies or redirects, streams
   responses up to 96 MiB through an isolated zero-secret parser worker, downloads result URLs

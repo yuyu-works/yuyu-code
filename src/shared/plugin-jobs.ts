@@ -46,6 +46,7 @@ export const PLUGIN_JOB_LIMITS = {
   maxRequestBytes: 96 * 1024 * 1024,
   maxResponseBytes: 96 * 1024 * 1024,
   maxOutputs: 4,
+  consentParameters: 40,
   maxOutputFileBytes: 20 * 1024 * 1024,
   maxOutputTotalBytes: 64 * 1024 * 1024,
   maxUrlChars: 4096,
@@ -156,10 +157,13 @@ export interface PluginJobConsentAsk {
   source: PluginSource
   hostLabel: string
   target: string
-  model: string
+  /** The model the request names; null when it names none. */
+  model: string | null
   operation: string
   requestCount: number
-  maxOutputs: number
+  /** How many images the request asks for; null when only the service knows. */
+  maxOutputs: number | null
+  /** Every other value the request sends. */
   parameters: PluginJobConsentParam[]
   costKnown: boolean
   costText?: string
@@ -194,12 +198,11 @@ export interface PluginJobCardView {
   updatedAt: number
 }
 
-export interface ValidatedOperationRequest {
+export interface ValidatedOperationRequest extends Pick<
+  PluginJobConsentAsk,
+  'prompt' | 'model' | 'maxOutputs' | 'requestCount' | 'parameters'
+> {
   normalizedRequest: Record<string, unknown>
-  prompt: string
-  maxOutputs: number
-  requestCount: number
-  parameters: PluginJobConsentParam[]
 }
 
 export interface ManagedRequestBodySpec {
@@ -434,6 +437,176 @@ function validateBoundValue(binding: RequestBinding, raw: unknown): unknown {
   invalidParams(`Unsupported value for "${binding.key}"`)
 }
 
+/** Where a reference image goes in a request body. Its bytes are read as the body is written. */
+export class RequestRef {
+  constructor(
+    readonly index: number,
+    readonly as: string,
+  ) {}
+}
+
+/** The keys and positions that lead to a value; null stands for each reference image. */
+type RequestPath = readonly (string | number | null)[]
+
+/** A value a request sends. */
+interface RequestValue {
+  path: RequestPath
+  value: unknown
+  /** What the template bound it to, if anything. */
+  from: string | undefined
+  /** Whether it was listed already, beside the first reference image. */
+  repeated: boolean
+}
+
+type ExpandedRequest = { values: RequestValue[] } & (
+  | { body: 'json'; json: unknown }
+  | { body: 'multipart'; fields: { name: string; value: unknown }[] }
+)
+
+const OMITTED = Symbol('omitted')
+
+/**
+ * Works out the body of a request from its operation's template. The request is written from this
+ * body and the cost confirmation lists its values, so what a user confirms is what is sent.
+ */
+export function expandRequest(spec: ManagedRequestBodySpec, refs: number): ExpandedRequest {
+  const values: RequestValue[] = []
+  const send = (path: RequestPath, raw: unknown, ref?: number, from?: string): unknown => {
+    const value = spec.body === 'multipart' ? String(raw) : raw
+    values.push({ path, value, from, repeated: ref !== undefined && ref > 0 })
+    return value
+  }
+  const refKind = (node: Record<string, unknown>) =>
+    typeof node.as === 'string' ? node.as : 'base64'
+
+  const bound = (node: Record<string, unknown>, from: string, path: RequestPath, ref?: number) => {
+    if (ref !== undefined && from.startsWith('ref.')) return new RequestRef(ref, from.slice(4))
+    const index = REF_INDEX_FROM.exec(from)?.[1]
+    if (index !== undefined) {
+      return Number(index) < refs ? new RequestRef(Number(index), refKind(node)) : OMITTED
+    }
+    if (from === 'profile.model') return send(path, spec.model, ref, from)
+    const key = REQUEST_FROM.exec(from)?.[1]
+    const value = key && Object.hasOwn(spec.request, key) ? spec.request[key] : undefined
+    return value === undefined ? OMITTED : send(path, value, ref, from)
+  }
+
+  const eachRef = (node: Record<string, unknown>, path: RequestPath): unknown[] => {
+    const items: unknown[] = []
+    for (let i = 0; i < refs; i++) {
+      const item =
+        node.map === undefined
+          ? new RequestRef(i, refKind(node))
+          : expand(node.map, [...path, null], i)
+      if (item !== OMITTED) items.push(item)
+    }
+    return items
+  }
+
+  const expand = (node: unknown, path: RequestPath, ref?: number): unknown => {
+    if (Array.isArray(node)) {
+      const items: unknown[] = []
+      for (const element of node) {
+        if (isPlainRecord(element) && element.each === 'refs') {
+          items.push(...eachRef(element, path))
+          continue
+        }
+        const item = expand(element, [...path, items.length], ref)
+        if (item !== OMITTED) items.push(item)
+      }
+      return items.length ? items : send(path, items, ref)
+    }
+    if (!isPlainRecord(node)) return send(path, node, ref)
+    if (ref !== undefined && typeof node.as === 'string' && Object.keys(node).length === 1) {
+      return new RequestRef(ref, node.as)
+    }
+    if (node.each === 'refs') return eachRef(node, path)
+    if (typeof node.from === 'string') return bound(node, node.from, path, ref)
+    const record: Record<string, unknown> = {}
+    for (const [key, element] of Object.entries(node)) {
+      const item = expand(element, [...path, key], ref)
+      if (item !== OMITTED) record[key] = item
+    }
+    return Object.keys(record).length ? record : send(path, record, ref)
+  }
+
+  if (spec.body === 'json') {
+    const json = expand(spec.parameters, [])
+    return { body: 'json', json: json === OMITTED ? null : json, values }
+  }
+  const fields: { name: string; value: unknown }[] = []
+  for (const node of Array.isArray(spec.parameters) ? spec.parameters : []) {
+    if (!isPlainRecord(node) || typeof node.name !== 'string') continue
+    const name = node.name.replace(/["\r\n]/g, '')
+    if (node.each === 'refs') {
+      for (let i = 0; i < refs; i++) fields.push({ name, value: new RequestRef(i, 'part') })
+      continue
+    }
+    const value =
+      typeof node.from === 'string'
+        ? bound(node, node.from, [name])
+        : node.value === undefined
+          ? OMITTED
+          : send([name], node.value)
+    if (value !== OMITTED) fields.push({ name, value })
+  }
+  return { body: 'multipart', fields, values }
+}
+
+/** Such as `messages[0].content`, or `images[].detail` for what stands beside each image. */
+function pathLabel(path: RequestPath): string {
+  const label = path.map((step) => (typeof step === 'string' ? `.${step}` : `[${step ?? ''}]`))
+  return label.join('').replace(/^\./, '') || 'body'
+}
+
+function wholeNumber(value: unknown): number | null {
+  const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  return typeof number === 'number' && Number.isInteger(number) ? number : null
+}
+
+/**
+ * What the cost confirmation shows of a request, each value it sends in exactly one place.
+ * `addressed` holds the model the address names, if it names one.
+ */
+function describeRequest(
+  values: readonly RequestValue[],
+  addressed: readonly string[],
+): Pick<ValidatedOperationRequest, 'prompt' | 'model' | 'maxOutputs' | 'parameters'> {
+  const text = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
+  const isPrompt = ({ value, from }: RequestValue) =>
+    from === 'request.prompt' && typeof value === 'string'
+  const isModel = ({ path }: RequestValue) => path.length === 1 && path[0] === 'model'
+  // A field named `n` holds the count, at the top of the body or inside it.
+  const isCount = ({ path }: RequestValue) => path.at(-1) === 'n'
+
+  const models = [...addressed, ...values.filter(isModel).map(({ value }) => text(value))]
+  const counts = values.filter(isCount).map(({ value }) => wholeNumber(value))
+  for (const count of counts) {
+    if (count !== null && (count < 1 || count > PLUGIN_JOB_LIMITS.maxOutputs)) {
+      invalidParams(`A request may ask for 1 to ${PLUGIN_JOB_LIMITS.maxOutputs} images`)
+    }
+  }
+  const maxOutputs = counts.length === 1 ? (counts[0] ?? null) : null
+  const parameters = values
+    .filter(
+      (sent) =>
+        !sent.repeated &&
+        !isPrompt(sent) &&
+        !isModel(sent) &&
+        !(maxOutputs !== null && isCount(sent)),
+    )
+    .map(({ path, value }) => ({ label: pathLabel(path), value: text(value) }))
+  if (parameters.length > PLUGIN_JOB_LIMITS.consentParameters) {
+    invalidParams(`A request may send at most ${PLUGIN_JOB_LIMITS.consentParameters} parameters`)
+  }
+  return {
+    prompt: text(values.find(isPrompt)?.value ?? ''),
+    model: models.length ? [...new Set(models)].join(', ') : null,
+    maxOutputs,
+    parameters,
+  }
+}
+
 /**
  * Validates `yuyu.jobs.submit` request values strictly against the manifest's frozen
  * `operation.parameters` schema, rejecting undeclared fields, out-of-range values, and missing refs.
@@ -479,34 +652,16 @@ export function validateOperationRequest(
   }
 
   const normalizedRequest: Record<string, unknown> = {}
-  const summaryParams: PluginJobConsentParam[] = []
-
   for (const [key, binding] of bindings) {
     const validated = validateBoundValue(binding, request[key])
-    if (validated !== undefined) {
-      normalizedRequest[key] = validated
-      if (key !== 'prompt') {
-        summaryParams.push({ label: key, value: String(validated) })
-      }
-    }
+    if (validated !== undefined) normalizedRequest[key] = validated
   }
 
-  const prompt = typeof normalizedRequest.prompt === 'string' ? normalizedRequest.prompt : ''
-  const rawCount =
-    typeof normalizedRequest.count === 'number'
-      ? normalizedRequest.count
-      : typeof normalizedRequest.n === 'number'
-        ? normalizedRequest.n
-        : 1
-  if (!Number.isInteger(rawCount) || rawCount < 1 || rawCount > PLUGIN_JOB_LIMITS.maxOutputs) {
-    invalidParams(`Output count must be between 1 and ${PLUGIN_JOB_LIMITS.maxOutputs}`)
-  }
-
-  return {
-    normalizedRequest,
-    prompt,
-    maxOutputs: rawCount,
-    requestCount: 1,
-    parameters: summaryParams,
-  }
+  const { body, parameters } = operation
+  const { values } = expandRequest(
+    { body, parameters, model, request: normalizedRequest },
+    refsCount,
+  )
+  const addressed = operation.path.includes('{model}') ? [model] : []
+  return { normalizedRequest, requestCount: 1, ...describeRequest(values, addressed) }
 }
