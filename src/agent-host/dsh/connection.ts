@@ -87,7 +87,18 @@ import { listingRows, readListing, type ListedModel } from './listing'
 import { NO_ROUTES, readRoutes, type Routes } from './routes'
 
 const PENDING_EVENTS = 2_000
-const INITIALIZE_TIMEOUT_MS = 60_000
+/**
+ * yuyu: dsh answers `initialize` only once every MCP server it mounts has connected or failed. One
+ * that never answers takes a minute, which Kettu cannot shorten for the servers in the user's own
+ * dsh configuration, so this has to outlast that minute and dsh's start.
+ */
+const INITIALIZE_TIMEOUT_MS = 120_000
+/**
+ * yuyu: How long a server Kettu hands dsh may hold up that answer. After it, dsh starts without the
+ * server's tools, keeps trying to connect and adds them once it has. Each try starts a command dsh
+ * runs itself over, so a command gets the whole minute: with less, a slow one would never connect.
+ */
+const MCP_STARTUP_MS = { http: 15_000, stdio: 60_000 } as const
 const SHUTDOWN_WAIT_MS = 5_000
 /** How long dsh's list of its models is kept, as dsh keeps what DeepSeek publishes. */
 const LISTING_MAX_AGE_MS = 600_000
@@ -342,6 +353,7 @@ export function mcpPatch(servers: readonly McpServer[]): {
     lines.push(`        serverName: ${q(name)}`)
     if (server.type === 'http') {
       lines.push(`        transport: streamable-http`)
+      lines.push(`        startupTimeoutMs: ${MCP_STARTUP_MS.http}`)
       lines.push(`        url: ${q(server.url)}`)
       if (server.headers.length > 0) {
         lines.push('        headers:')
@@ -350,6 +362,7 @@ export function mcpPatch(servers: readonly McpServer[]): {
       }
     } else if (server.type === 'stdio') {
       lines.push(`        transport: stdio`)
+      lines.push(`        startupTimeoutMs: ${MCP_STARTUP_MS.stdio}`)
       lines.push(`        command: ${q(server.command)}`)
       lines.push(`        args: [${server.args.map(q).join(', ')}]`)
       if (server.env.length > 0) {
