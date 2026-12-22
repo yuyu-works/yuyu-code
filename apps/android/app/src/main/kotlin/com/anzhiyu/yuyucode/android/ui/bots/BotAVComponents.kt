@@ -102,6 +102,7 @@ fun BotAVProfileHeader(
     waitingCount: Int,
     activeCount: Int,
     compact: Boolean = false,
+    isPersonalAgent: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -158,6 +159,9 @@ fun BotAVProfileHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (isPersonalAgent) {
+                PersonalAgentBadgePill()
+            }
             if (bot.handle.isNotBlank()) {
                 Text(
                     text = "@${bot.handle}",

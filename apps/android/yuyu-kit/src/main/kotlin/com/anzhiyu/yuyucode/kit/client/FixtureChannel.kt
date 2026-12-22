@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.PERSONAL_AGENT_V1_FEATURE
 import java.util.concurrent.CopyOnWriteArrayList
 
 // ============================================================================
@@ -151,8 +152,14 @@ class FixtureChannel(
             nowMs: Double = 1_764_000_000_000.0,
             bench: Boolean = false,
             includeInboxSamples: Boolean = false,
+            chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
         ): FixtureChannel {
-            val channel = FixtureChannel()
+            val demoFeatures = if (includeInboxSamples) {
+                setOf("load", "image-refs", "tool-digests", PERSONAL_AGENT_V1_FEATURE)
+            } else {
+                setOf("load", "image-refs", "tool-digests")
+            }
+            val channel = FixtureChannel(features = demoFeatures)
             val projectPath = "/Users/demo/Projects/YuyuApp"
             val sessionId = "sess-demo-1"
 
@@ -966,6 +973,8 @@ class FixtureChannel(
                 val sid = params.str("sessionId") ?: sessionId
                 when {
                     benchSnapshot != null && sid == BenchThread.SESSION_ID -> benchSnapshot
+                    includeInboxSamples && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
+                        demoPersonalAgentSessionSnapshot(projectPath, nowMs, chinese)
                     else -> buildInboxSessionSnapshot(sid) ?: buildDemoSnapshot()
                 }
             }
@@ -973,6 +982,8 @@ class FixtureChannel(
                 val sid = params.str("sessionId") ?: sessionId
                 when {
                     benchSnapshot != null && sid == BenchThread.SESSION_ID -> benchSnapshot
+                    includeInboxSamples && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
+                        demoPersonalAgentSessionSnapshot(projectPath, nowMs, chinese)
                     else -> buildInboxSessionSnapshot(sid) ?: buildDemoSnapshot()
                 }
             }
@@ -1253,6 +1264,7 @@ class FixtureChannel(
                     projectPath = projectPath,
                     sessionId = sessionId,
                     nowMs = nowMs,
+                    chinese = chinese,
                 )
             }
             return channel
