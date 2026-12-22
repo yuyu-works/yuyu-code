@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import * as languageSync from '../main/ets/state/LanguagePreferenceSync.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 
@@ -266,6 +268,7 @@ function storeFixture() {
     signedList: () => ({ key: 'fixture', payload: 'fixture', signature: 'fixture' }),
     preferredRegions: () => ['main'],
     accountChanged() { notices.push(['accountChanged']); },
+    networkChanged() { notices.push(['networkChanged']); },
     dialed(origin, attempt) { notices.push(['dialed', origin, attempt]); },
     async registerOwnRelays(relays) { notices.push(['own', relays]); },
     async adoptHostOwn(id, raw) { notices.push(['hostOwn', id, raw]); },
@@ -305,7 +308,7 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, ...languageSync, HostCallError, withSessionChanges, withThread,
+  const deps = { ...kit, ...languageSync, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
     writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },
@@ -1043,6 +1046,8 @@ test('computer UI uses connection states, reasons and account recovery controls'
 
 test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and relay.own notifies after adoption', async () => {
   const f = storeFixture();
+  f.store.networkChanged(true);
+  assert.equal(f.notices.some(notice => notice[0] === 'networkChanged'), true);
   f.store.accountChanged();
   assert.equal(f.notices.some(notice => notice[0] === 'accountChanged'), true);
   const link = f.store.newLink('host');

@@ -44,11 +44,16 @@ public final class TCPTransport: Transport {
     }
   }
 
+  private struct PendingWait<Value: Sendable>: Sendable {
+    var continuation: CheckedContinuation<Value, any Error>?
+    var result: Result<Value, any Error>?
+  }
+
   private let connection: NWConnection
   private let queue = DispatchQueue(label: "sh.kettu.tcp-transport")
   private let unsent = OSAllocatedUnfairLock(initialState: Unsent())
 
-  private init(_ connection: NWConnection) {
+  internal init(_ connection: NWConnection) {
     self.connection = connection
   }
 
@@ -70,36 +75,63 @@ public final class TCPTransport: Transport {
     return transport
   }
 
-  private func start() async throws {
+  internal func start(
+    beforeWait: @Sendable () -> Void = {},
+    beforeStart: @Sendable () -> Void = {}
+  ) async throws {
     try Task.checkCancellation()
+    beforeWait()
     let connection = connection
-    let waiting = OSAllocatedUnfairLock<CheckedContinuation<Void, any Error>?>(initialState: nil)
+    let state = OSAllocatedUnfairLock(initialState: PendingWait<Void>())
     let finish: @Sendable (Result<Void, any Error>) -> Void = { result in
-      waiting.withLock { pending in
-        let continuation = pending
-        pending = nil
-        return continuation
-      }?.resume(with: result)
+      let continuation = state.withLock { current -> CheckedContinuation<Void, any Error>? in
+        guard current.result == nil else { return nil }
+        current.result = result
+        let pending = current.continuation
+        current.continuation = nil
+        return pending
+      }
+      continuation?.resume(with: result)
     }
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-        waiting.withLock { $0 = continuation }
-        connection.stateUpdateHandler = { state in
-          switch state {
-          case .ready: finish(.success(()))
-          case .waiting where connection.currentPath?.unsatisfiedReason == .localNetworkDenied:
+        let early: Result<Void, any Error>? = state.withLock { current in
+          if let result = current.result { return result }
+          current.continuation = continuation
+          return nil
+        }
+        if let early {
+          connection.cancel()
+          continuation.resume(with: early)
+          return
+        }
+        connection.stateUpdateHandler = { [weak connection] connState in
+          switch connState {
+          case .ready:
+            finish(.success(()))
+          case .waiting where connection?.currentPath?.unsatisfiedReason == .localNetworkDenied:
             finish(.failure(TransportError.localNetworkDenied))
-            connection.cancel()
+            connection?.cancel()
           case .waiting(let error), .failed(let error):
             finish(.failure(error))
-            connection.cancel()
-          case .cancelled: finish(.failure(TransportError.closed))
-          default: break
+            connection?.cancel()
+          case .cancelled:
+            finish(.failure(TransportError.closed))
+            connection?.stateUpdateHandler = nil
+          default:
+            break
           }
+        }
+        beforeStart()
+        guard state.withLock({ $0.result == nil }) else {
+          connection.stateUpdateHandler = nil
+          connection.cancel()
+          return
         }
         connection.start(queue: queue)
       }
     } onCancel: {
+      finish(.failure(CancellationError()))
       connection.cancel()
     }
     if Task.isCancelled {
@@ -156,18 +188,41 @@ public final class TCPTransport: Transport {
 
   /// Exactly `count` bytes, however the network splits them.
   private func read(_ count: Int) async throws -> Data {
+    try Task.checkCancellation()
     let connection = connection
+    let state = OSAllocatedUnfairLock(initialState: PendingWait<Data>())
+    let finish: @Sendable (Result<Data, any Error>) -> Void = { result in
+      let continuation = state.withLock { current -> CheckedContinuation<Data, any Error>? in
+        guard current.result == nil else { return nil }
+        current.result = result
+        let pending = current.continuation
+        current.continuation = nil
+        return pending
+      }
+      continuation?.resume(with: result)
+    }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
+        let early: Result<Data, any Error>? = state.withLock { current in
+          if let result = current.result { return result }
+          current.continuation = continuation
+          return nil
+        }
+        if let early {
+          connection.cancel()
+          continuation.resume(with: early)
+          return
+        }
         connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
           if let data, data.count == count {
-            continuation.resume(returning: Data(data))
+            finish(.success(Data(data)))
           } else {
-            continuation.resume(throwing: error ?? TransportError.closed)
+            finish(.failure(error ?? TransportError.closed))
           }
         }
       }
     } onCancel: {
+      finish(.failure(CancellationError()))
       connection.cancel()
     }
   }

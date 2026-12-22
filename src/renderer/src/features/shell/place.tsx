@@ -4,10 +4,12 @@ import {
   KanbanIcon,
   PencilEdit02Icon,
   PieChartIcon,
+  ServerStack01Icon,
   Settings01Icon,
   StackStarIcon,
   Store01Icon,
   TimeScheduleIcon,
+  UserGroupIcon,
   UserMultipleIcon,
 } from '@hugeicons/core-free-icons'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -78,6 +80,11 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'remote-desktop-hub':
     case 'remote-desktop':
       return <Glyph icon={ComputerIcon} size={15} />
+    case 'team-server-add':
+    case 'team-server-info':
+      return <Glyph icon={ServerStack01Icon} size={15} />
+    case 'team-invite':
+      return <Glyph icon={UserGroupIcon} size={15} />
     default:
       return <Glyph icon={PencilEdit02Icon} size={15} />
   }

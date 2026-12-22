@@ -6,7 +6,7 @@ import validVersion from 'semver/functions/valid'
 import validRange from 'semver/ranges/valid'
 import { classifyHost } from '@shared/network-host'
 import {
-  PLUGIN_CAPABILITIES,
+  pluginCapabilities,
   PLUGIN_PLATFORMS,
   PLATFORM_LIMITS,
   PLATFORM_PERMISSIONS,
@@ -471,7 +471,11 @@ export function hostTooNew(platform: PluginPlatform, appVersion: string): boolea
   )
 }
 
-export function getPlatformIssues(platform: PluginPlatform, appVersion: string): string[] {
+export function getPlatformIssues(
+  platform: PluginPlatform,
+  appVersion: string,
+  profiles = false,
+): string[] {
   const issues: string[] = []
   const version = appRelease(appVersion)
   if (
@@ -483,9 +487,9 @@ export function getPlatformIssues(platform: PluginPlatform, appVersion: string):
   }
   if (!PLUGIN_PLATFORMS.some((n) => n === platform.platform))
     issues.push(`Requires Yuyu platform ${platform.platform}.`)
+  const supported = pluginCapabilities(profiles)
   for (const name of platform.requires) {
-    if (!PLUGIN_CAPABILITIES.some((capability) => capability === name))
-      issues.push(`Requires ${name}.`)
+    if (!supported.includes(name)) issues.push(`Requires ${name}.`)
   }
   return issues
 }

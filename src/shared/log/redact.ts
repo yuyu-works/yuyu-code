@@ -10,7 +10,10 @@ const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const AUTH_HEADER =
-  /\b((?:proxy-)?authorization\b["']?\s*[:=]\s*["']?)(?!Bearer\b|Basic\b)[^\s"',;]+/gi
+  /\b((?:(?:proxy-)?authorization|x-goog-api-key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;]+/gi
+const HTTP_URL = /\bhttps?:\/\/[^\s"\\<>]+/gi
+const SIGNATURE_PARAM = /[?&](?:sig|sign|signature|x-amz-signature|x-goog-signature|auth_key)=/i
+const PARAM_WITH_PROSE = /^[^=]+=[\x21-\x7e]+([\p{Script=Han}\u3000-\u303f\uff00-\uffef]+)$/u
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
@@ -24,6 +27,36 @@ const NAMED_SECRET =
   /\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)([^\s"'&,;{}[\]]+)/gi
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
+
+function maskSignedUrl(url: string): string {
+  if (!SIGNATURE_PARAM.test(url)) return url
+  // Prose can follow a link with no space. Never reveal the path or earlier parameters.
+  const last = url.slice(Math.max(url.lastIndexOf('?'), url.lastIndexOf('&')) + 1)
+  return REDACTED + (PARAM_WITH_PROSE.exec(last)?.[1] ?? '')
+}
+
+// Reports can hold multiple JSON records. Replace a non-string header as a whole, keeping
+// the surrounding delimiters and skipping brackets inside quoted strings.
+function maskJsonHeaders(text: string): string {
+  const header = /"(?:(?:proxy-)?authorization|x-goog-api-key)"\s*:\s*(?=[[{tfn\d-])/gi
+  const token = /"(?:[^"\\]|\\.)*"|[{}[\]]|[^\s"{}[\],]+/g
+  let out = ''
+  let start = 0
+  while (header.exec(text)) {
+    out += text.slice(start, header.lastIndex) + JSON.stringify(REDACTED)
+    token.lastIndex = header.lastIndex
+    let depth = 0
+    do {
+      const part = token.exec(text)?.[0]
+      if (!part) return out
+      if (part === '{' || part === '[') depth++
+      if (part === '}' || part === ']') depth--
+    } while (depth > 0)
+    start = token.lastIndex
+    header.lastIndex = start
+  }
+  return out + text.slice(start)
+}
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -45,7 +78,7 @@ export interface RedactorOptions {
 export function createRedactor(options: RedactorOptions = {}): Redactor {
   const homes = homePatterns(options.home, options.platform ?? process.platform)
   return (text) => {
-    let out = text
+    let out = maskJsonHeaders(text)
     if (options.secrets) {
       for (const secret of options.secrets()) {
         if (secret.length >= MIN_SECRET_LENGTH) out = out.split(secret).join(REDACTED)
@@ -53,8 +86,10 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
     }
     out = out
       .replace(PRIVATE_KEY, REDACTED)
-      .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
+      // Other parameters and the path can carry parts of the grant too.
+      .replace(HTTP_URL, maskSignedUrl)
       .replace(AUTH_HEADER, (_, name: string) => `${name}${REDACTED}`)
+      .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
       .replace(API_KEY, REDACTED)
       .replace(GITHUB_TOKEN, REDACTED)
       .replace(AWS_KEY, REDACTED)

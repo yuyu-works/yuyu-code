@@ -10,7 +10,7 @@ import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
   ACCOUNT_ATTACH_FEATURE, buildHarmonyHello, BYTES_FEATURE, LOAD_FEATURE, MAX_UPLOAD_BYTES, MIN_PROTOCOL_VERSION,
-  PROTOCOL_VERSION, PUSH_FEATURE, RESUME_VERSION, SESSION_LIST_DELTA_FEATURE, STANDBY_FEATURE,
+  PROTOCOL_VERSION, PUSH_FEATURE, QUEUE_REORDER_FEATURE, RESUME_VERSION, SESSION_LIST_DELTA_FEATURE, STANDBY_FEATURE,
 } from './ProtocolTypes';
 import type {
   AckMessage, DeviceDescriptor, DirectAddress, HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, PaceMessage,
@@ -432,6 +432,7 @@ export class HostConnection {
   private daemonInfo: DaemonClientInfo | null = null;
   private loadPermitted: boolean = false;
   private sessionListDeltaPermitted: boolean = false;
+  private queueReorderPermitted: boolean = false;
   private hostFeatures: string[] = [];
   private nextStream: number = 1;
   private uploads: Map<number, HostUpload> = new Map();
@@ -544,6 +545,10 @@ export class HostConnection {
 
   get sessionListDeltaSupported(): boolean {
     return this.online && this.sessionListDeltaPermitted;
+  }
+
+  get queueReorderSupported(): boolean {
+    return this.online && this.queueReorderPermitted;
   }
 
   get welcomeFeatures(): string[] {
@@ -1716,6 +1721,7 @@ export class HostConnection {
       }
       this.loadPermitted = featureList.includes(LOAD_FEATURE);
       this.sessionListDeltaPermitted = featureList.includes(SESSION_LIST_DELTA_FEATURE);
+      this.queueReorderPermitted = featureList.includes(QUEUE_REORDER_FEATURE);
       this.standbySupported = this.protocol >= 3 && featureList.includes(STANDBY_FEATURE);
       this.resumeToken = undefined;
       this.received = 0;

@@ -4,6 +4,8 @@
 
 import type { ErrorTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import type { SheetResults } from './artifact-sheet'
+import type { ArtifactExportFormat } from './artifact-types'
 import { cleanBotLabel } from './bot-prompts'
 import type { BotDelivery } from './bot-delivery'
 import type { MediaFile, MediaGrant } from './media'
@@ -683,12 +685,247 @@ export interface BotLimits {
   maxUnattendedRounds: number | null
 }
 
-/** 持久化在 SettingsFile.bots 中的整机全局 Bot 配置。 */
+/** Canonical Bot identifier format (`bot-` plus 6 to 24 lowercase alphanumeric chars). */
+export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
+
+export function isBotId(value: unknown): value is string {
+  return typeof value === 'string' && BOT_ID_RE.test(value)
+}
+
+/**
+ * How the Personal Agent routes matched work:
+ * - `auto`: dispatch directly when confident and show a reassignable receipt; ask only when unclear.
+ * - `confirm`: show a confirmation card before dispatching.
+ */
+export const BOT_ROUTING_MODES = ['auto', 'confirm'] as const
+export type BotRoutingMode = (typeof BOT_ROUTING_MODES)[number]
+
+export function isBotRoutingMode(value: unknown): value is BotRoutingMode {
+  return value === 'auto' || value === 'confirm'
+}
+
+/** Host-wide Bot settings stored in SettingsFile.bots. */
 export interface BotGlobalSettings {
-  /** 本机所有 Bot 合起来最多同时运行的工作会话数；null 表示无限制。 */
+  /** Max concurrent work sessions across all Bots on this host; null means unlimited. */
   maxConcurrent: number | null
-  /** 普通会话中的智能体是否允许调用 handoff_to_bot。 */
+  /** Whether regular sessions may invoke handoff_to_bot. */
   allowAgentHandoff: boolean
+  /** Bot ID designated as the default Personal Agent; null or absent means unset. */
+  personalBotId?: string | null
+  /** Routing mode for the Personal Agent; absent defaults to `'auto'`. */
+  routingMode?: BotRoutingMode
+}
+
+/** Resolves the configured Personal Agent Bot ID, or null when unset or malformed. */
+export function botPersonalBotId(settings?: Partial<BotGlobalSettings> | null): string | null {
+  return isBotId(settings?.personalBotId) ? settings.personalBotId : null
+}
+
+/** Resolves the configured Personal Agent routing mode, defaulting to `'auto'`. */
+export function botRoutingMode(settings?: Partial<BotGlobalSettings> | null): BotRoutingMode {
+  return isBotRoutingMode(settings?.routingMode) ? settings.routingMode : 'auto'
+}
+
+/** Preferred computer and project for a persistent Bot's auto-routed work. */
+export interface BotRoutingTarget {
+  /** Computer host ID, or null for this Bot's Home Host. */
+  hostId: string | null
+  /** Absolute project path on that host. */
+  projectPath: string
+}
+
+/** Routing metadata controlling how the Personal Agent matches work to a persistent Bot. */
+export interface BotRoutingProfile {
+  /** Whether the Personal Agent may auto-route matching work to this Bot (default true). */
+  acceptAutoRoute: boolean
+  /** Short domain labels used to match incoming requests (at most 8). */
+  specialties: string[]
+  /** Natural-language example triggers for routing classification (at most 5). */
+  examples: string[]
+  /** Preferred authorized computer and project, or null when unset. */
+  defaultTarget: BotRoutingTarget | null
+}
+
+/** Portable subset of BotRoutingProfile safe for cross-device config sync (no hostId/paths). */
+export type PortableBotRoutingProfile = Omit<BotRoutingProfile, 'defaultTarget'>
+
+export const BOT_ROUTING_MAX_SPECIALTIES = 8
+export const BOT_ROUTING_SPECIALTY_CHARS = 40
+export const BOT_ROUTING_MAX_EXAMPLES = 5
+export const BOT_ROUTING_EXAMPLE_CHARS = 160
+export const BOT_ROUTING_PATH_CHARS = 4_096
+export const BOT_REASSIGN_RULE_NOTE_CHARS = 200
+
+export const DEFAULT_BOT_ROUTING_PROFILE: Readonly<BotRoutingProfile> = {
+  acceptAutoRoute: true,
+  specialties: [],
+  examples: [],
+  defaultTarget: null,
+}
+
+export function isBotRoutingTarget(value: unknown): value is BotRoutingTarget {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  const validHost =
+    o.hostId === null ||
+    (typeof o.hostId === 'string' && o.hostId.trim().length > 0 && o.hostId.length <= 128)
+  const validPath =
+    typeof o.projectPath === 'string' &&
+    o.projectPath.trim().length > 0 &&
+    o.projectPath.length <= BOT_ROUTING_PATH_CHARS &&
+    !o.projectPath.includes('\0')
+  return validHost && validPath
+}
+
+function normalizeRoutingStrings(raw: unknown, maxItems: number, maxChars: number): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const clean = item.replace(/\s+/g, ' ').trim().slice(0, maxChars)
+    if (!clean) continue
+    const key = clean.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(clean)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
+/** Normalizes persisted or partial Bot routing metadata, falling back safely on bad fields. */
+export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
+  const o =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const defaultTarget = isBotRoutingTarget(o.defaultTarget)
+    ? {
+        hostId: o.defaultTarget.hostId === null ? null : o.defaultTarget.hostId.trim(),
+        projectPath: o.defaultTarget.projectPath.trim(),
+      }
+    : null
+  return {
+    acceptAutoRoute: o.acceptAutoRoute !== false,
+    specialties: normalizeRoutingStrings(
+      o.specialties,
+      BOT_ROUTING_MAX_SPECIALTIES,
+      BOT_ROUTING_SPECIALTY_CHARS,
+    ),
+    examples: normalizeRoutingStrings(
+      o.examples,
+      BOT_ROUTING_MAX_EXAMPLES,
+      BOT_ROUTING_EXAMPLE_CHARS,
+    ),
+    defaultTarget,
+  }
+}
+
+/** Whether a routing profile matches every default value and can be omitted on disk. */
+export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean {
+  return (
+    profile.acceptAutoRoute &&
+    profile.specialties.length === 0 &&
+    profile.examples.length === 0 &&
+    profile.defaultTarget === null
+  )
+}
+
+/** Strips machine-local hostId/projectPath before syncing a Bot persona across devices. */
+export function portableBotRoutingProfile(
+  routing: BotRoutingProfile | undefined,
+): PortableBotRoutingProfile | undefined {
+  if (!routing) return undefined
+  const normalized = normalizeBotRoutingProfile(routing)
+  if (
+    normalized.acceptAutoRoute &&
+    normalized.specialties.length === 0 &&
+    normalized.examples.length === 0
+  ) {
+    return undefined
+  }
+  return {
+    acceptAutoRoute: normalized.acceptAutoRoute,
+    specialties: normalized.specialties,
+    examples: normalized.examples,
+  }
+}
+
+/** Destination target when reassigning a Bot request or handoff. */
+export type BotReassignTarget =
+  | { kind: 'bot'; botId: string }
+  | {
+      kind: 'self'
+      /** Optional target computer ID (null = Home Host); omitted runs in Bot workspace when projectPath is empty. */
+      hostId?: string | null
+      /** Optional project path; omitted or null runs in the Bot's own workspace. */
+      projectPath?: string | null
+    }
+
+/** Provenance pointer recording where a job was reassigned from or to. */
+export interface BotReassignRef {
+  kind: 'bot' | 'self'
+  botId: string
+  botName?: string
+  requestId?: string
+  handoffId?: string
+  at: number
+}
+
+export function normalizeBotReassignRef(raw: unknown): BotReassignRef | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const o = raw as Record<string, unknown>
+  if (o.kind !== 'bot' && o.kind !== 'self') return undefined
+  if (!isBotId(o.botId)) return undefined
+  const at = typeof o.at === 'number' && Number.isFinite(o.at) && o.at > 0 ? o.at : 0
+  const botName =
+    typeof o.botName === 'string' && o.botName.trim().length > 0
+      ? o.botName.trim().slice(0, BOT_NAME_CHARS)
+      : undefined
+  const requestId =
+    typeof o.requestId === 'string' && o.requestId.trim().length > 0 && o.requestId.length <= 128
+      ? o.requestId.trim()
+      : undefined
+  const handoffId =
+    typeof o.handoffId === 'string' && o.handoffId.trim().length > 0 && o.handoffId.length <= 128
+      ? o.handoffId.trim()
+      : undefined
+  return {
+    kind: o.kind,
+    botId: o.botId,
+    ...(botName ? { botName } : {}),
+    ...(requestId ? { requestId } : {}),
+    ...(handoffId ? { handoffId } : {}),
+    at,
+  }
+}
+
+/** Parameters for `bots.reassign`. Provide exactly one of `requestId` or `handoffId`. */
+export interface BotReassignParams {
+  requestId?: string
+  handoffId?: string
+  target: BotReassignTarget
+  /** When true, records a routing preference memory on the originating Bot. */
+  rememberRule?: boolean
+  /** Optional short summary of the routing rule to store when `rememberRule` is true. */
+  ruleNote?: string
+}
+
+/** Result returned by `bots.reassign`. */
+export interface BotReassignResult {
+  previousRequestId?: string
+  previousHandoffId?: string
+  request?: BotRequest
+  handoff?: BotHandoffView
+  /** Memory entry ID saved when `rememberRule` succeeded, or null when skipped/unavailable. */
+  rememberedMemoryId: string | null
+}
+
+/** Result returned by `bots.setPersonal` and broadcast via `bot.personalChanged`. */
+export interface BotPersonalState {
+  personalBotId: string | null
+  routingMode: BotRoutingMode
 }
 
 export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
@@ -893,6 +1130,189 @@ export function isBotWorkReadOnly(
 /** Where the work a Bot holds began: the user in person, the user's own Routine, or outside. */
 export type BotWorkOrigin = 'owner' | 'routine' | 'outside'
 
+/** Artifact categories surfaced on Bot deliverables. */
+export const BOT_DELIVERABLE_ARTIFACT_TYPES = [
+  'page',
+  'document',
+  'sheet',
+  'slides',
+  'canvas',
+] as const
+export type BotDeliverableArtifactType = (typeof BOT_DELIVERABLE_ARTIFACT_TYPES)[number]
+
+/** Maximum deliverables retained per Bot work request or handoff. */
+export const BOT_MAX_DELIVERABLES = 32
+
+const BOT_DELIVERABLE_TITLE_CHARS = 240
+const BOT_DELIVERABLE_PATH_CHARS = 4096
+const BOT_DELIVERABLE_MIME_CHARS = 128
+
+/** Structured deliverable produced by a Bot work session or handoff. */
+export type BotDeliverable =
+  | {
+      kind: 'artifact'
+      artifactId: string
+      version: number
+      title: string
+      artifactType: BotDeliverableArtifactType
+      hostId: string | null
+      projectPath: string
+    }
+  | {
+      kind: 'file'
+      name: string
+      relativePath: string
+      bytes: number
+      mimeType?: string | null
+      hostId: string | null
+    }
+  | {
+      kind: 'code_change'
+      requestId: string
+    }
+
+export function isBotDeliverableArtifactType(value: unknown): value is BotDeliverableArtifactType {
+  return (
+    typeof value === 'string' &&
+    (BOT_DELIVERABLE_ARTIFACT_TYPES as readonly string[]).includes(value)
+  )
+}
+
+function isSafeDeliverableRelativePath(relPath: string): boolean {
+  if (
+    relPath.length === 0 ||
+    relPath.length > 1024 ||
+    relPath.startsWith('/') ||
+    relPath.includes('\\') ||
+    relPath.includes('\0')
+  ) {
+    return false
+  }
+  const parts = relPath.split('/')
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..')
+}
+
+function isOptionalHostId(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === 'string' &&
+      value.trim().length > 0 &&
+      value.length <= 128 &&
+      !value.includes('\0'))
+  )
+}
+
+/** Validates a single BotDeliverable record. */
+export function isBotDeliverable(value: unknown): value is BotDeliverable {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.kind === 'artifact') {
+    return (
+      typeof o.artifactId === 'string' &&
+      o.artifactId.trim().length > 0 &&
+      o.artifactId.length <= 128 &&
+      typeof o.version === 'number' &&
+      Number.isInteger(o.version) &&
+      o.version >= 1 &&
+      typeof o.title === 'string' &&
+      o.title.length <= BOT_DELIVERABLE_TITLE_CHARS &&
+      isBotDeliverableArtifactType(o.artifactType) &&
+      isOptionalHostId(o.hostId) &&
+      typeof o.projectPath === 'string' &&
+      o.projectPath.length <= BOT_DELIVERABLE_PATH_CHARS &&
+      !o.projectPath.includes('\0')
+    )
+  }
+  if (o.kind === 'file') {
+    const validMime =
+      o.mimeType === undefined ||
+      o.mimeType === null ||
+      (typeof o.mimeType === 'string' &&
+        o.mimeType.length <= BOT_DELIVERABLE_MIME_CHARS &&
+        !o.mimeType.includes('\0'))
+    return (
+      typeof o.name === 'string' &&
+      o.name.trim().length > 0 &&
+      o.name.length <= 255 &&
+      !o.name.includes('/') &&
+      !o.name.includes('\\') &&
+      !o.name.includes('\0') &&
+      typeof o.relativePath === 'string' &&
+      isSafeDeliverableRelativePath(o.relativePath) &&
+      typeof o.bytes === 'number' &&
+      Number.isFinite(o.bytes) &&
+      o.bytes >= 0 &&
+      validMime &&
+      isOptionalHostId(o.hostId)
+    )
+  }
+  if (o.kind === 'code_change') {
+    return (
+      typeof o.requestId === 'string' && o.requestId.trim().length > 0 && o.requestId.length <= 128
+    )
+  }
+  return false
+}
+
+/** Normalizes and deduplicates a raw deliverable list, keeping the latest version per artifact. */
+export function normalizeBotDeliverables(value: unknown): BotDeliverable[] {
+  if (!Array.isArray(value)) return []
+  const byKey = new Map<string, BotDeliverable>()
+  for (const item of value) {
+    if (!isBotDeliverable(item)) continue
+    if (item.kind === 'artifact') {
+      const normalized: Extract<BotDeliverable, { kind: 'artifact' }> = {
+        kind: 'artifact',
+        artifactId: item.artifactId.trim(),
+        version: item.version,
+        title: item.title.trim().slice(0, BOT_DELIVERABLE_TITLE_CHARS) || item.artifactId.trim(),
+        artifactType: item.artifactType,
+        hostId: item.hostId === null ? null : item.hostId.trim(),
+        projectPath: item.projectPath,
+      }
+      const key = `artifact:${normalized.hostId ?? ''}:${normalized.artifactId}`
+      const prev = byKey.get(key)
+      if (!prev || prev.kind !== 'artifact' || normalized.version >= prev.version) {
+        byKey.delete(key)
+        byKey.set(key, normalized)
+      }
+      continue
+    }
+    if (item.kind === 'file') {
+      const normalized: Extract<BotDeliverable, { kind: 'file' }> = {
+        kind: 'file',
+        name: item.name.trim(),
+        relativePath: item.relativePath,
+        bytes: Math.floor(item.bytes),
+        ...(item.mimeType !== undefined
+          ? { mimeType: item.mimeType === null ? null : item.mimeType.trim() || null }
+          : {}),
+        hostId: item.hostId === null ? null : item.hostId.trim(),
+      }
+      const key = `file:${normalized.hostId ?? ''}:${normalized.relativePath}`
+      byKey.delete(key)
+      byKey.set(key, normalized)
+      continue
+    }
+    const normalized: Extract<BotDeliverable, { kind: 'code_change' }> = {
+      kind: 'code_change',
+      requestId: item.requestId.trim(),
+    }
+    const key = `code_change:${normalized.requestId}`
+    byKey.delete(key)
+    byKey.set(key, normalized)
+  }
+  return [...byKey.values()].slice(0, BOT_MAX_DELIVERABLES)
+}
+
+/** Merges new deliverables into an existing list with deduplication and bounded length. */
+export function mergeBotDeliverables(
+  existing: readonly BotDeliverable[] | undefined,
+  incoming: readonly BotDeliverable[] | undefined,
+): BotDeliverable[] {
+  return normalizeBotDeliverables([...(existing ?? []), ...(incoming ?? [])])
+}
+
 /** How a job handed to a Bot stands. */
 export type BotHandoffStatus = 'running' | 'completed' | 'failed'
 
@@ -908,8 +1328,14 @@ export interface BotHandoffView {
   /** Every Bot the work passed through, the one it was handed to last. */
   chain: string[]
   status: BotHandoffStatus
+  /** Deliverables produced while fulfilling this handoff. */
+  deliverables?: BotDeliverable[]
   createdAt: number
   endedAt: number | null
+  /** Set when this handoff was replaced by reassigning the job elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this handoff was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
 }
 
 /** The most characters of a hand-off's title. */
@@ -1539,6 +1965,8 @@ export interface Bot {
   notify?: BotNotify
   /** Hand-offs from other Bots and privacy; absent means the defaults. */
   collab?: BotCollab
+  /** Personal Agent auto-routing metadata; absent means the defaults. */
+  routing?: BotRoutingProfile
   /** Whether project work sessions appear under their projects in the sidebar; defaults to true when absent. */
   showWorkInProjects?: boolean
   /** Cross-device config sync mode; absent defaults to `'single_host'`. */
@@ -1705,6 +2133,8 @@ export interface BotDraft {
   showWorkInProjects?: boolean
   /** Cross-device config sync mode; defaults to `'single_host'`. */
   syncMode?: BotSyncMode
+  /** Optional Personal Agent auto-routing metadata. */
+  routing?: Partial<BotRoutingProfile>
 }
 
 /** Partial update payload for an existing Bot. */
@@ -1740,6 +2170,8 @@ export interface BotChanges {
   showWorkInProjects?: boolean
   /** Cross-device config sync mode (`'single_host'` or `'replica'`). */
   syncMode?: BotSyncMode
+  /** Personal Agent routing metadata update; null resets to defaults. */
+  routing?: Partial<BotRoutingProfile> | null
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */
@@ -1958,8 +2390,14 @@ export interface BotRequest extends ErrorTemplate {
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */
   escalatedSessionId?: string | null
+  /** Structured deliverables (artifacts, delivery files, or code changes) produced by this work. */
+  deliverables?: BotDeliverable[]
   /** How its code change is delivered, once its work session checked it and reported. */
   delivery?: BotDelivery
+  /** Set when this work request was replaced by reassigning it elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this work request was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
 }
 
 /**
@@ -2309,6 +2747,10 @@ export interface BotList {
   bots: BotView[]
   requests: BotRequest[]
   channels: BotChannelView[]
+  /** Configured default Personal Agent Bot ID on this host, or null when unset. */
+  personalBotId?: string | null
+  /** Configured Personal Agent routing mode on this host (`'auto'` or `'confirm'`). */
+  routingMode?: BotRoutingMode
 }
 
 /** A file or folder in a Bot's own folder (workspace/). */
@@ -2509,6 +2951,18 @@ export type BotRemoteCall =
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+  | { kind: 'read_session_artifacts'; hostId: string; sessionId: string }
+  | {
+      kind: 'read_artifact'
+      hostId: string
+      op: 'read' | 'file' | 'export' | 'versions'
+      id: string
+      version?: number
+      path?: string
+      format?: ArtifactExportFormat
+      sheet?: number
+      results?: SheetResults
+    }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {
       kind: 'respond_permission'
@@ -4352,13 +4806,18 @@ export function isBotLimits(value: unknown): value is BotLimits {
 export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings {
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
+  const validPersonalBotId =
+    o.personalBotId === undefined || o.personalBotId === null || isBotId(o.personalBotId)
+  const validRoutingMode = o.routingMode === undefined || isBotRoutingMode(o.routingMode)
   return (
     (o.maxConcurrent === null ||
       (typeof o.maxConcurrent === 'number' &&
         Number.isInteger(o.maxConcurrent) &&
         o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
         o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
-    typeof o.allowAgentHandoff === 'boolean'
+    typeof o.allowAgentHandoff === 'boolean' &&
+    validPersonalBotId &&
+    validRoutingMode
   )
 }
 

@@ -26,6 +26,7 @@ export function makeRelease(
     notes: string
     identity: Identity
     nodePem?: string
+    allowLegacyUnkeyedMarket?: boolean
   },
   outside: Outside,
 ): Promise<void>

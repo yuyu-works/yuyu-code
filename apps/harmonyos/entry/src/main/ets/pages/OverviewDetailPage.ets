@@ -16,12 +16,14 @@ import {
   batchAllowOnceOption,
   batchDenyOption,
   botDeliveryAvailableActions,
+  containsArtifactLink,
   defaultAgentInboxAnswerLabel,
   extractLastAgentMessage,
   findBotDeliveryStuck,
   formatWaitingDuration,
   homeMessageViewModeOf,
   isSessionApproval,
+  parseArtifactLink,
   parseMarkdown,
   permissionRiskOf,
   planBuildOptions,
@@ -112,6 +114,7 @@ export struct OverviewDetailPage {
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot?: (hostId: string, botId: string) => void;
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenLink?: (url: string) => void;
 
   @State currentKey: string = '';
@@ -139,6 +142,16 @@ export struct OverviewDetailPage {
 
   private textStep(): number {
     return this.store.textSizeIndex;
+  }
+
+  private handleItemUrl(url: string, hostId: string): void {
+    if (parseArtifactLink(url) !== null && this.onOpenArtifactLink !== undefined) {
+      this.onOpenArtifactLink(url, hostId);
+      return;
+    }
+    if (this.onOpenLink !== undefined) {
+      this.onOpenLink(url);
+    }
   }
 
   private queueItems(): UnifiedReviewItem[] {
@@ -669,6 +682,11 @@ export struct OverviewDetailPage {
           this.onOpenDocument(hId, artId, title, version);
         }
       },
+      onOpenArtifactLink: (rawUrl: string): void => {
+        if (this.onOpenArtifactLink !== undefined) {
+          this.onOpenArtifactLink(rawUrl, item?.hostId ?? this.hostId);
+        }
+      },
       onOpenSession: (sid: string): void => this.onOpenSession(sid),
     });
   }
@@ -858,11 +876,26 @@ export struct OverviewDetailPage {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      Text(reviewItemTitle(item, this.lang))
-        .fontSize(scaledFont(19, this.textStep()))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.palette.ink)
-        .lineHeight(scaledFont(25, this.textStep()));
+      if (item.kind === 'message' && containsArtifactLink(reviewItemTitle(item, this.lang))) {
+        MarkdownText({
+          blocks: parseMarkdown(reviewItemTitle(item, this.lang)),
+          palette: this.palette,
+          language: this.lang,
+          textSizeIndex: this.textStep(),
+          isDark: this.isDark,
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
+          },
+        });
+      } else {
+        Text(reviewItemTitle(item, this.lang))
+          .fontSize(scaledFont(19, this.textStep()))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .lineHeight(scaledFont(25, this.textStep()));
+      }
 
       if (reviewItemSubtitle(item, this.store.hosts.length > 1).length > 0) {
         Text(reviewItemSubtitle(item, this.store.hosts.length > 1))
@@ -962,7 +995,7 @@ export struct OverviewDetailPage {
     if (req !== undefined && req.kind === 'permission' && req.entry?.permission !== undefined) {
       this.PlainPermissionBody(item, need, req.entry.permission);
     } else if (req !== undefined && req.kind === 'plan' && req.entry?.permission?.plan !== undefined) {
-      this.PlanBody(req.entry.permission);
+      this.PlanBody(item, req.entry.permission);
     } else if (req !== undefined && !req.answeredInline && need.sessionId !== undefined) {
       RequestDock({
         store: this.store,
@@ -1002,6 +1035,11 @@ export struct OverviewDetailPage {
           this.compareInitialOptionId = selectedOptionId;
           this.compareHostId = need.hostId;
           this.compareSessionId = need.sessionId ?? '';
+        },
+        onOpenArtifactLink: (rawUrl: string): void => {
+          if (this.onOpenArtifactLink !== undefined) {
+            this.onOpenArtifactLink(rawUrl, need.hostId);
+          }
         },
       });
     } else if (req !== undefined && req.kind === 'questions' && req.entry?.question !== undefined && need.sessionId !== undefined) {
@@ -1126,10 +1164,25 @@ export struct OverviewDetailPage {
       }
 
       if (this.lastAgentMsgOf(item).length > 0) {
-        Text(this.lastAgentMsgOf(item))
-          .fontSize(scaledFont(14, this.textStep()))
-          .lineHeight(scaledFont(20.5, this.textStep()))
-          .fontColor(this.palette.prose);
+        if (containsArtifactLink(this.lastAgentMsgOf(item))) {
+          MarkdownText({
+            blocks: parseMarkdown(this.lastAgentMsgOf(item)),
+            palette: this.palette,
+            language: this.lang,
+            textSizeIndex: this.textStep(),
+            isDark: this.isDark,
+            onOpenArtifactLink: (rawUrl: string): void => {
+              if (this.onOpenArtifactLink !== undefined) {
+                this.onOpenArtifactLink(rawUrl, item.hostId);
+              }
+            },
+          });
+        } else {
+          Text(this.lastAgentMsgOf(item))
+            .fontSize(scaledFont(14, this.textStep()))
+            .lineHeight(scaledFont(20.5, this.textStep()))
+            .fontColor(this.palette.prose);
+        }
       }
 
       // Command / target facts
@@ -1165,7 +1218,7 @@ export struct OverviewDetailPage {
   }
 
   @Builder
-  private PlanBody(perm: PermissionRequest) {
+  private PlanBody(item: UnifiedReviewItem, perm: PermissionRequest) {
     Column({ space: 12 }) {
       if (perm.plan !== undefined && perm.plan.markdown.trim().length > 0) {
         MarkdownText({
@@ -1174,6 +1227,11 @@ export struct OverviewDetailPage {
           language: this.lang,
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
+          },
         });
       }
     }
@@ -1293,6 +1351,11 @@ export struct OverviewDetailPage {
           language: this.lang,
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
+          },
         });
       }
 
@@ -1361,8 +1424,8 @@ export struct OverviewDetailPage {
         .backgroundColor(this.palette.controlTint)
         .alignItems(VerticalAlign.Center)
         .onClick((): void => {
-          if (this.onOpenLink !== undefined && msg.link !== undefined) {
-            this.onOpenLink(msg.link.url);
+          if (msg.link !== undefined) {
+            this.handleItemUrl(msg.link.url, item.hostId);
           }
         });
       }
@@ -1440,11 +1503,31 @@ export struct OverviewDetailPage {
       .alignItems(VerticalAlign.Center);
 
       if (opt.summary !== undefined && opt.summary.length > 0) {
-        Text(opt.summary)
-          .fontSize(scaledFont(13, this.textStep()))
-          .lineHeight(scaledFont(18.5, this.textStep()))
-          .fontColor(this.palette.ink2)
-          .padding({ left: 26 });
+        if (containsArtifactLink(opt.summary)) {
+          Column() {
+            MarkdownText({
+              blocks: parseMarkdown(opt.summary),
+              palette: this.palette,
+              language: this.lang,
+              textSizeIndex: this.textStep(),
+              isDark: this.isDark,
+              onOpenArtifactLink: (rawUrl: string): void => {
+                if (this.onOpenArtifactLink !== undefined) {
+                  this.onOpenArtifactLink(rawUrl, item.hostId);
+                }
+              },
+            });
+          }
+          .width('100%')
+          .padding({ left: 26 })
+          .alignItems(HorizontalAlign.Start);
+        } else {
+          Text(opt.summary)
+            .fontSize(scaledFont(13, this.textStep()))
+            .lineHeight(scaledFont(18.5, this.textStep()))
+            .fontColor(this.palette.ink2)
+            .padding({ left: 26 });
+        }
       }
 
       if (opt.preview !== undefined) {

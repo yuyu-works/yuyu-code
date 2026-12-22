@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { parseHostSettings, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
 import { parsePluginSetting } from '../main/ets/state/BotProtocol.ts';
 import { parsePluginSettingsList } from '../main/ets/state/MarketplaceProtocol.ts';
@@ -518,4 +520,94 @@ test('Plugin settings parser supports multi-language objects on title, descripti
   const botSetting = parsePluginSetting(rawSettings[0]);
   assert.equal(pluginSettingTitle(botSetting, 'zh-CN'), '接口区域');
   assert.equal(pluginSettingDescription(botSetting, 'en'), 'Pick the closest endpoint.');
+});
+
+test('host.submitReport preserves report_quota_exceeded server message and falls back by language', async () => {
+  const { ReportNotSubmittedError } = await import('../main/ets/state/LiveSessions.ts');
+  const {
+    formatReportSubmitError,
+    reportQuotaFallbackText,
+    reportQuotaMessageText,
+  } = await import('../main/ets/yuyu/YuyuReportText.ts');
+
+  async function submitExpectFailure(response) {
+    let sent = null;
+    const host = new HostSessions(
+      'h1',
+      'Studio Mac',
+      async (raw) => { sent = JSON.parse(raw); },
+      () => {},
+    );
+    const pending = host.call(host.wire.submitReport('rep-quota'));
+    assert.ok(sent, 'submitReport request should be sent');
+    host.receive({ ...response, id: sent.id });
+    let caught = null;
+    try {
+      await pending;
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught, 'submitReport failure should reject');
+    return caught;
+  }
+
+  // Server provides localized message -> prefer it verbatim (trimmed) in either app language.
+  const withServerCopy = await submitExpectFailure({
+    type: 'response',
+    result: { ok: false, reason: 'report_quota_exceeded', message: '  Delete an old report first.  ' },
+  });
+  assert.ok(withServerCopy instanceof ReportNotSubmittedError);
+  assert.equal(withServerCopy.reason, 'report_quota_exceeded');
+  assert.equal(withServerCopy.serverMessage, '  Delete an old report first.  ');
+  assert.equal(formatReportSubmitError(withServerCopy, 'en', 'fallback'), 'Delete an old report first.');
+  assert.equal(formatReportSubmitError(withServerCopy, 'zh-CN', 'fallback'), 'Delete an old report first.');
+
+  // Missing, blank, or raw-code message -> fall back to bilingual copy matching app language.
+  for (const rawResult of [
+    { ok: false, reason: 'report_quota_exceeded' },
+    { ok: false, reason: 'report_quota_exceeded', message: '   ' },
+    { ok: false, reason: 'report_quota_exceeded', message: 'report_quota_exceeded' },
+  ]) {
+    const err = await submitExpectFailure({ type: 'response', result: rawResult });
+    assert.ok(err instanceof ReportNotSubmittedError);
+    assert.equal(err.reason, 'report_quota_exceeded');
+    const en = formatReportSubmitError(err, 'en', 'fallback');
+    const zh = formatReportSubmitError(err, 'zh-CN', 'fallback');
+    assert.equal(en, reportQuotaFallbackText('en'));
+    assert.equal(zh, reportQuotaFallbackText('zh-CN'));
+    assert.match(en, /My account › Feedback/);
+    assert.match(zh, /我的账号 › 反馈/);
+  }
+
+  // Direct helper checks.
+  assert.equal(reportQuotaMessageText('请清理旧报告。', 'en'), '请清理旧报告。');
+  assert.equal(reportQuotaMessageText(undefined, 'zh-CN'), reportQuotaFallbackText('zh-CN'));
+
+  // Non-quota failures delegate to rpcFailureWords so snake_case codes use localized fallback.
+  const rateLimited = await submitExpectFailure({
+    type: 'response',
+    result: { ok: false, reason: 'rate_limited' },
+  });
+  assert.ok(rateLimited instanceof ReportNotSubmittedError);
+  assert.equal(rateLimited.reason, 'rate_limited');
+  assert.equal(formatReportSubmitError(rateLimited, 'en', 'Failed to send report'), 'Failed to send report');
+  assert.equal(formatReportSubmitError(rateLimited, 'zh-CN', '发送报告失败'), '发送报告失败');
+
+  // RPC error frame carrying report_quota_exceeded reason also maps cleanly instead of showing raw code.
+  const rpcQuota = await submitExpectFailure({
+    type: 'error',
+    error: { code: 'failed', message: 'Forbidden', data: { reason: 'report_quota_exceeded' } },
+  });
+  assert.equal(formatReportSubmitError(rpcQuota, 'en', 'fallback'), reportQuotaFallbackText('en'));
+  assert.equal(formatReportSubmitError(rpcQuota, 'zh-CN', 'fallback'), reportQuotaFallbackText('zh-CN'));
+
+  // Verify all three HarmonyOS report submission UI surfaces wire formatReportSubmitError.
+  for (const rel of [
+    'pages/HostReportPage.ets',
+    'components/RequestDock.ets',
+    'components/PublishReportCards.ets',
+  ]) {
+    const src = readFileSync(new URL(`../main/ets/${rel}`, import.meta.url), 'utf8');
+    assert.match(src, /formatReportSubmitError\(/, `${rel} must format report submit errors`);
+  }
 });
