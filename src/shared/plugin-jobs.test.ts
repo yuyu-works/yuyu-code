@@ -345,14 +345,18 @@ describe('what a cost confirmation says of a request', () => {
       'content[].type=image',
       'content[].detail=high',
       'content[3].type=text',
+      'content[3].text=a cat',
     ])
   })
 
   it('leaves the prompt out only where the card shows it as the prompt', () => {
     const number = { from: 'request.prompt', type: 'integer' }
-    const card = (operation: Pick<PlatformOperation, 'body' | 'parameters'>) => {
+    const card = (
+      operation: Pick<PlatformOperation, 'body' | 'parameters'>,
+      request: Record<string, unknown> = { prompt: 50 },
+    ) => {
       const spec = { ...OPENAI_JSON_OP, ...operation }
-      const { prompt, parameters } = validateOperationRequest(spec, { prompt: 50 }, 0, 'm1')
+      const { prompt, parameters } = validateOperationRequest(spec, request, 0, 'm1')
       return { prompt, parameters }
     }
     expect(card({ body: 'json', parameters: { steps: number } })).toEqual({
@@ -364,6 +368,40 @@ describe('what a cost confirmation says of a request', () => {
       prompt: '50',
       parameters: [],
     })
+    const fixed = { prompt: 'Remove the background', text: 'a cat' }
+    expect(card({ body: 'json', parameters: fixed }, {})).toEqual({
+      prompt: 'Remove the background',
+      parameters: [{ label: 'text', value: 'a cat' }],
+    })
+  })
+
+  it('lists every further place the prompt or a reference image goes to', () => {
+    const prompt = { from: 'request.prompt' }
+    expect(describeJson({ prompt: [prompt, prompt, 'a dog'] }).rows).toEqual([
+      'prompt[1]=a cat',
+      'prompt[2]=a dog',
+    ])
+
+    const image = { from: 'refs[0]', as: 'dataUrl' }
+    const images = [{ each: 'refs', map: { type: { as: 'mime' }, url: { as: 'dataUrl' } } }]
+    expect(describeJson({ images }, {}, 2).rows).toEqual([])
+    expect(describeJson({ image, images }, {}, 2).rows).toEqual(['images[].url=refs[0]'])
+    const twice = { name: 'image[]', each: 'refs' }
+    const form = { ...OPENAI_MULTIPART_OP, parameters: [twice, twice] }
+    expect(validateOperationRequest(form, {}, 2, 'm1').parameters).toEqual([
+      { label: 'image[]', value: 'refs[0]' },
+      { label: 'image[]', value: 'refs[1]' },
+    ])
+
+    // Beside reference images it goes out with each of them.
+    const beside = { images: [{ each: 'refs', map: { url: { as: 'dataUrl' }, text: prompt } }] }
+    expect(describeJson(beside, {}, 2).rows).toEqual(['images[].text=a cat'])
+  })
+
+  it('refuses a list of reference images inside another', () => {
+    const nested = { each: 'refs', map: [{ each: 'refs', as: 'dataUrl' }] }
+    expect(() => describeJson({ images: nested }, {}, 2)).toThrow()
+    expect(() => describeJson({ images: [nested] }, {}, 2)).toThrow()
   })
 
   it('refuses more values than a user can check', () => {

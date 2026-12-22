@@ -454,14 +454,21 @@ interface RequestValue {
   value: unknown
   /** What the template bound it to, if anything. */
   from: string | undefined
-  /** Whether it was listed already, beside the first reference image. */
-  repeated: boolean
+  /** How often it is sent. What stands beside the reference images goes out with each of them. */
+  times: number
 }
 
-type ExpandedRequest = { values: RequestValue[] } & (
-  | { body: 'json'; json: unknown }
-  | { body: 'multipart'; fields: { name: string; value: unknown }[] }
-)
+interface SentRequest {
+  values: RequestValue[]
+  /** Every place a reference image goes to. */
+  images: { path: RequestPath; index: number }[]
+}
+
+type ExpandedRequest = SentRequest &
+  (
+    | { body: 'json'; json: unknown }
+    | { body: 'multipart'; fields: { name: string; value: unknown }[] }
+  )
 
 const OMITTED = Symbol('omitted')
 
@@ -471,19 +478,25 @@ const OMITTED = Symbol('omitted')
  */
 export function expandRequest(spec: ManagedRequestBodySpec, refs: number): ExpandedRequest {
   const values: RequestValue[] = []
+  const images: SentRequest['images'] = []
   const send = (path: RequestPath, raw: unknown, ref?: number, from?: string): unknown => {
     const value = spec.body === 'multipart' ? String(raw) : raw
-    values.push({ path, value, from, repeated: ref !== undefined && ref > 0 })
+    // The same stands beside every reference image, so it is noted at the first.
+    if (!ref) values.push({ path, value, from, times: ref === undefined ? 1 : refs })
     return value
+  }
+  const attach = (path: RequestPath, index: number, as: string): RequestRef => {
+    if (as !== 'mime') images.push({ path, index })
+    return new RequestRef(index, as)
   }
   const refKind = (node: Record<string, unknown>) =>
     typeof node.as === 'string' ? node.as : 'base64'
 
   const bound = (node: Record<string, unknown>, from: string, path: RequestPath, ref?: number) => {
-    if (ref !== undefined && from.startsWith('ref.')) return new RequestRef(ref, from.slice(4))
+    if (ref !== undefined && from.startsWith('ref.')) return attach(path, ref, from.slice(4))
     const index = REF_INDEX_FROM.exec(from)?.[1]
     if (index !== undefined) {
-      return Number(index) < refs ? new RequestRef(Number(index), refKind(node)) : OMITTED
+      return Number(index) < refs ? attach(path, Number(index), refKind(node)) : OMITTED
     }
     if (from === 'profile.model') return send(path, spec.model, ref, from)
     const key = REQUEST_FROM.exec(from)?.[1]
@@ -491,13 +504,14 @@ export function expandRequest(spec: ManagedRequestBodySpec, refs: number): Expan
     return value === undefined ? OMITTED : send(path, value, ref, from)
   }
 
-  const eachRef = (node: Record<string, unknown>, path: RequestPath): unknown[] => {
+  const eachRef = (node: Record<string, unknown>, path: RequestPath, ref?: number): unknown[] => {
+    // Every level would send each image as many times again as there are images.
+    if (ref !== undefined) invalidParams('A list of reference images cannot hold another one')
     const items: unknown[] = []
     for (let i = 0; i < refs; i++) {
+      const place = [...path, null]
       const item =
-        node.map === undefined
-          ? new RequestRef(i, refKind(node))
-          : expand(node.map, [...path, null], i)
+        node.map === undefined ? attach(place, i, refKind(node)) : expand(node.map, place, i)
       if (item !== OMITTED) items.push(item)
     }
     return items
@@ -508,7 +522,7 @@ export function expandRequest(spec: ManagedRequestBodySpec, refs: number): Expan
       const items: unknown[] = []
       for (const element of node) {
         if (isPlainRecord(element) && element.each === 'refs') {
-          items.push(...eachRef(element, path))
+          items.push(...eachRef(element, path, ref))
           continue
         }
         const item = expand(element, [...path, items.length], ref)
@@ -518,9 +532,9 @@ export function expandRequest(spec: ManagedRequestBodySpec, refs: number): Expan
     }
     if (!isPlainRecord(node)) return send(path, node, ref)
     if (ref !== undefined && typeof node.as === 'string' && Object.keys(node).length === 1) {
-      return new RequestRef(ref, node.as)
+      return attach(path, ref, node.as)
     }
-    if (node.each === 'refs') return eachRef(node, path)
+    if (node.each === 'refs') return eachRef(node, path, ref)
     if (typeof node.from === 'string') return bound(node, node.from, path, ref)
     const record: Record<string, unknown> = {}
     for (const [key, element] of Object.entries(node)) {
@@ -532,14 +546,14 @@ export function expandRequest(spec: ManagedRequestBodySpec, refs: number): Expan
 
   if (spec.body === 'json') {
     const json = expand(spec.parameters, [])
-    return { body: 'json', json: json === OMITTED ? null : json, values }
+    return { body: 'json', json: json === OMITTED ? null : json, values, images }
   }
   const fields: { name: string; value: unknown }[] = []
   for (const node of Array.isArray(spec.parameters) ? spec.parameters : []) {
     if (!isPlainRecord(node) || typeof node.name !== 'string') continue
     const name = node.name.replace(/["\r\n]/g, '')
     if (node.each === 'refs') {
-      for (let i = 0; i < refs; i++) fields.push({ name, value: new RequestRef(i, 'part') })
+      for (let i = 0; i < refs; i++) fields.push({ name, value: attach([name], i, 'part') })
       continue
     }
     const value =
@@ -550,7 +564,7 @@ export function expandRequest(spec: ManagedRequestBodySpec, refs: number): Expan
           : send([name], node.value)
     if (value !== OMITTED) fields.push({ name, value })
   }
-  return { body: 'multipart', fields, values }
+  return { body: 'multipart', fields, values, images }
 }
 
 /** Such as `messages[0].content`, or `images[].detail` for what stands beside each image. */
@@ -565,42 +579,51 @@ function wholeNumber(value: unknown): number | null {
 }
 
 /**
- * What the cost confirmation shows of a request, each value it sends in exactly one place.
+ * What the cost confirmation shows of a request: the prompt, the model, the number of images and
+ * each reference image in a place of their own, and all else it sends as parameters.
  * `addressed` holds the model the address names, if it names one.
  */
 function describeRequest(
-  values: readonly RequestValue[],
+  { values, images }: SentRequest,
   addressed: readonly string[],
 ): Pick<ValidatedOperationRequest, 'prompt' | 'model' | 'maxOutputs' | 'parameters'> {
   const text = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
-  const isPrompt = ({ value, from }: RequestValue) =>
-    from === 'request.prompt' && typeof value === 'string'
-  const isModel = ({ path }: RequestValue) => path.length === 1 && path[0] === 'model'
-  // A field named `n` holds the count, at the top of the body or inside it.
-  const isCount = ({ path }: RequestValue) => path.at(-1) === 'n'
+  const isField = (name: string, { path }: RequestValue) => path.length === 1 && path[0] === name
 
-  const models = [...addressed, ...values.filter(isModel).map(({ value }) => text(value))]
-  const counts = values.filter(isCount).map(({ value }) => wholeNumber(value))
-  for (const count of counts) {
+  // The script's prompt, or else the one the manifest fixes.
+  const prompts = values.filter(({ value, times }) => typeof value === 'string' && times === 1)
+  const prompt =
+    prompts.find(({ from }) => from === 'request.prompt') ??
+    prompts.find((sent) => isField('prompt', sent))
+
+  const named = values.filter((sent) => isField('model', sent))
+  const models = [...addressed, ...named.map(({ value }) => text(value))]
+
+  // A field named `n` holds the count, at the top of the body or inside it.
+  const counts = values.filter(({ path }) => path.at(-1) === 'n')
+  for (const { value } of counts) {
+    const count = wholeNumber(value)
     if (count !== null && (count < 1 || count > PLUGIN_JOB_LIMITS.maxOutputs)) {
       invalidParams(`A request may ask for 1 to ${PLUGIN_JOB_LIMITS.maxOutputs} images`)
     }
   }
-  const maxOutputs = counts.length === 1 ? (counts[0] ?? null) : null
+  const count = counts.length === 1 && counts[0]!.times === 1 ? counts[0]! : undefined
+  const maxOutputs = count ? wholeNumber(count.value) : null
+
+  const shown = new Set([prompt, ...named, ...(maxOutputs === null ? [] : [count])])
   const parameters = values
-    .filter(
-      (sent) =>
-        !sent.repeated &&
-        !isPrompt(sent) &&
-        !isModel(sent) &&
-        !(maxOutputs !== null && isCount(sent)),
-    )
+    .filter((sent) => !shown.has(sent))
     .map(({ path, value }) => ({ label: pathLabel(path), value: text(value) }))
+  const pictured = new Set<number>()
+  for (const { path, index } of images) {
+    if (pictured.has(index)) parameters.push({ label: pathLabel(path), value: `refs[${index}]` })
+    pictured.add(index)
+  }
   if (parameters.length > PLUGIN_JOB_LIMITS.consentParameters) {
     invalidParams(`A request may send at most ${PLUGIN_JOB_LIMITS.consentParameters} parameters`)
   }
   return {
-    prompt: text(values.find(isPrompt)?.value ?? ''),
+    prompt: text(prompt?.value ?? ''),
     model: models.length ? [...new Set(models)].join(', ') : null,
     maxOutputs,
     parameters,
@@ -658,10 +681,7 @@ export function validateOperationRequest(
   }
 
   const { body, parameters } = operation
-  const { values } = expandRequest(
-    { body, parameters, model, request: normalizedRequest },
-    refsCount,
-  )
+  const sent = expandRequest({ body, parameters, model, request: normalizedRequest }, refsCount)
   const addressed = operation.path.includes('{model}') ? [model] : []
-  return { normalizedRequest, requestCount: 1, ...describeRequest(values, addressed) }
+  return { normalizedRequest, requestCount: 1, ...describeRequest(sent, addressed) }
 }

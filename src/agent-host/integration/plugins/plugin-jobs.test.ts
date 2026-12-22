@@ -1010,6 +1010,12 @@ describe('the cost confirmation beside the request it confirms', () => {
       },
       {},
     ],
+    [
+      'the prompt in several places',
+      'json',
+      { model: { from: 'profile.model' }, prompt: [fromScript, fromScript, fromScript], n: 1 },
+      {},
+    ],
     ['a count fixed at four', 'json', { ...uncounted, n: 4 }, {}],
   ])('shows every value that is sent: %s', async (_name, body, parameters, request) => {
     const prompt = 'a cat'
@@ -1022,8 +1028,10 @@ describe('the cost confirmation beside the request it confirms', () => {
     ]
     const sent = received(bodies[0]!, body)
     expect(ask.prompt).toBe(prompt)
-    expect(sent.map(([, value]) => value)).toContain(prompt)
-    expect(shown.sort()).toEqual(sent.filter(([, value]) => value !== prompt).sort())
+    // The card's prompt stands for one place it is sent in.
+    const place = sent.findIndex(([, value]) => value === prompt)
+    expect(place).not.toBe(-1)
+    expect(shown.sort()).toEqual(sent.toSpliced(place, 1).sort())
   })
 
   it.each<[string, PlatformOperation['body'], PlatformOperation['parameters'], Request]>([

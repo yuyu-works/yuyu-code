@@ -206,7 +206,8 @@ long-running remote operations backed by a profile's injected credential.
   request will send, including those fixed in the manifest, and reads the number of images from
   the request's own `n` field. A request may ask for at most 4 images and send at most 40 values
   besides the prompt, the model and `n`; one that exceeds either is rejected. Without an `n` the
-  dialog says that the service decides the number.
+  dialog says that the service decides the number. The prompt and each reference image appear once
+  on their own; any further place they are sent in is listed like the other values.
 - **Direct public HTTPS and isolated workers**: the host injects credentials in a short-lived
   worker, connects directly to public HTTPS destinations without proxies or redirects, streams
   responses up to 96 MiB through an isolated zero-secret parser worker, downloads result URLs
