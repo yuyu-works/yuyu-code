@@ -578,7 +578,9 @@ Changing the text as the app looks it up, as the desktop does, would miss what t
 up by itself (widgets, controls, Siri, Shortcuts) and what `String(localized:)` and
 `LocalizedStringResource` look up, which never calls `Bundle`'s public methods. So the catalogs
 are upstream's with the tool run over them, written again on every sync (see Syncing with Kettu);
-`--check` exits 1 while one says Kettu or lacks our Chinese. Around it:
+`--check` exits 1 while one says Kettu or lacks our Chinese, or while two keys we wrote into a table
+ourselves would get the same symbol in Xcode, which stops the build: those with the same words and
+placeholders, whatever their case and punctuation. Around it:
 
 - Chinese we word otherwise than upstream, or translate where upstream has not, goes in
   `ios-strings.json` by catalog and key, and the tool writes it over upstream's. To change such a
