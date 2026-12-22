@@ -410,7 +410,7 @@ export struct McpAddSheet {
           agents: 'all',
         });
       }
-      await this.store.addMcp(this.hostId, this.inputText.trim(), choices);
+      await this.store.addMcp(this.hostId, choices);
       this.onAdded();
       this.onClose();
     } catch (err) {

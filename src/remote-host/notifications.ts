@@ -270,15 +270,17 @@ function parsePrimaryDeliverable(value: unknown): PushPrimaryDeliverable | null 
   if (o.kind !== 'artifact' && o.kind !== 'file') return null
   if (typeof o.title !== 'string' || o.title.trim().length === 0) return null
   const title = o.title.trim().slice(0, 120)
+  const where = o.hostId === null || isId(o.hostId) ? { hostId: o.hostId } : {}
   if (o.kind === 'artifact') {
     if (o.artifactId !== undefined && !isId(o.artifactId)) return null
     return {
       kind: 'artifact',
       title,
       ...(typeof o.artifactId === 'string' ? { artifactId: o.artifactId } : {}),
+      ...where,
     }
   }
-  return { kind: 'file', title }
+  return { kind: 'file', title, ...where }
 }
 
 /** What waits for an answer by session, as the parent passes it on; null when it is not that. */

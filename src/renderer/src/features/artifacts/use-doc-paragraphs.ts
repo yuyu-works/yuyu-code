@@ -5,16 +5,20 @@
 import { useEffect, useState } from 'react'
 import { documentParagraphs, type DocumentParagraph } from '@shared/artifact-changes'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import { host } from '@renderer/lib/host'
+import { artifactProxyCacheKey, callArtifactFile, type ArtifactReadProxy } from './proxy'
 
 const KEPT = 20
 const read = new Map<string, Promise<DocumentParagraph[] | null>>()
 
-function readParagraphs(id: string, version: number): Promise<DocumentParagraph[] | null> {
-  const key = `${id}:${version}`
+function readParagraphs(
+  id: string,
+  version: number,
+  proxy?: ArtifactReadProxy | null,
+): Promise<DocumentParagraph[] | null> {
+  const key = `${artifactProxyCacheKey(proxy)}${id}:${version}`
   let found = read.get(key)
   if (!found) {
-    found = host('artifacts.file', { id, version, path: CONTENT_ENTRIES.document }).then(
+    found = callArtifactFile(id, version, CONTENT_ENTRIES.document, proxy).then(
       ({ bytes }) => documentParagraphs(new TextDecoder().decode(bytes)),
       () => {
         read.delete(key)
@@ -34,19 +38,31 @@ function readParagraphs(id: string, version: number): Promise<DocumentParagraph[
 export function useDocParagraphs(
   id: string,
   version: number,
+  proxy?: ArtifactReadProxy | null,
 ): { version: number; paragraphs: DocumentParagraph[] | null } | undefined {
   const [state, setState] = useState<
     { key: string; version: number; paragraphs: DocumentParagraph[] | null } | undefined
   >(undefined)
-  const key = `${id}:${version}`
+  const proxyVia = proxy?.viaHostId ?? null
+  const proxyTarget = proxy?.hostId ?? null
+  const proxySession = proxy?.sessionId ?? null
+  const key = `${artifactProxyCacheKey(proxy)}${id}:${version}`
   useEffect(() => {
     let live = true
-    void readParagraphs(id, version).then((paragraphs) => {
+    const activeProxy: ArtifactReadProxy | null =
+      proxyTarget !== null
+        ? {
+            viaHostId: proxyVia,
+            hostId: proxyTarget,
+            ...(proxySession ? { sessionId: proxySession } : {}),
+          }
+        : null
+    void readParagraphs(id, version, activeProxy).then((paragraphs) => {
       if (live) setState({ key, version, paragraphs })
     })
     return () => {
       live = false
     }
-  }, [id, version, key])
+  }, [id, version, key, proxyVia, proxyTarget, proxySession])
   return state?.key === key ? state : undefined
 }

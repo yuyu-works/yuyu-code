@@ -16,13 +16,18 @@ public struct CachedLists: Codable, Hashable, Sendable {
   public var bots: [BotView]?
   public var botRequests: [BotRequest]?
   public var botChannels: [BotChannelView]?
+  /// Nil in what a version from before Personal Agent saved.
+  public var personalBotId: String?
+  public var botRoutingMode: BotRoutingMode?
   /// Nil in what a version from before it saved, and for a host that does not keep one.
   public var noProject: NoProject?
 
   public init(
     savedAt: Date, sessions: [SessionSummary], projects: [Project], agents: [AgentStatus],
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
-    botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [], noProject: NoProject? = nil
+    botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [],
+    personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil,
+    noProject: NoProject? = nil
   ) {
     self.savedAt = savedAt
     self.sessions = sessions
@@ -33,6 +38,8 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.bots = bots
     self.botRequests = botRequests
     self.botChannels = botChannels
+    self.personalBotId = personalBotId
+    self.botRoutingMode = botRoutingMode
     self.noProject = noProject
   }
 }
@@ -58,7 +65,8 @@ extension HostCache {
     CachedLists(
       savedAt: date, sessions: Array(summaries.values), projects: projects, agents: agents,
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
-      botRequests: Array(botRequests.values), botChannels: botChannels, noProject: noProject)
+      botRequests: Array(botRequests.values), botChannels: botChannels,
+      personalBotId: personalBotId, botRoutingMode: botRoutingMode, noProject: noProject)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.
@@ -67,7 +75,8 @@ extension HostCache {
     load(tasks: cached.tasks ?? [])
     load(
       bots: BotList(
-        bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? []))
+        bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? [],
+        personalBotId: cached.personalBotId, routingMode: cached.botRoutingMode))
     load(noProject: cached.noProject)
     // Disk cache does not persist the host's live revision, so the first live sync fetches a full baseline (since=0).
     resetSessionsRevision()
