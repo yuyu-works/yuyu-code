@@ -40,6 +40,10 @@ struct SettingsEntry: Identifiable {
         detail: String(localized: "What Kettu tells you about, and how"), icon: .bell,
         target: .route(.you(.notifications))),
       .init(
+        id: "notification-sounds", title: String(localized: "Notification sounds"),
+        detail: String(localized: "Alert tones by status and Dynamic Island sound alerts"), icon: .volume,
+        target: .route(.you(.notificationSounds))),
+      .init(
         id: "lock", title: AppLock.biometryTitleString,
         detail: AppLock.settingsSearchDetail, icon: AppLock.biometryIcon,
         target: .route(.you(.lock))),
