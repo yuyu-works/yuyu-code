@@ -6682,6 +6682,299 @@ describe('subagents', () => {
     ])
   })
 
+  describe('that reach past one parent', () => {
+    const started = (
+      query: FakeQuery,
+      task: string,
+      call: string,
+      prompt: string,
+      parent?: string,
+    ) =>
+      ({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: task,
+        tool_use_id: call,
+        description: `Look at ${task}`,
+        subagent_type: 'general-purpose',
+        is_backgrounded: true,
+        task_type: 'local_agent',
+        prompt,
+        ...(parent ? { parent_task_id: parent } : {}),
+        session_id: query.sessionId,
+      }) as SdkMessage
+    const ended = (query: FakeQuery, task: string) =>
+      ({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: task,
+        status: 'completed',
+        summary: 'Done',
+        output_file: '',
+        session_id: query.sessionId,
+      }) as SdkMessage
+    /** A SendMessage call and its result; a subagent's own frames name it and hold only the text. */
+    const sent = (
+      query: FakeQuery,
+      call: string,
+      input: { to: string; message: string },
+      result: Record<string, unknown>,
+      from?: { agent_id: string; parent_tool_use_id: string },
+    ) => [
+      assistant(
+        query,
+        `msg_${call}`,
+        [{ type: 'tool_use', id: call, name: 'SendMessage', input }],
+        from,
+      ),
+      {
+        ...toolResult(query, call, JSON.stringify(result)),
+        ...(from ?? { tool_use_result: result }),
+      } as SdkMessage,
+    ]
+    const queued = (id: string) => ({ success: true, message: 'Message queued', pin: { id } })
+    const states = (target: Target, task: string) =>
+      target.effects.flatMap((effect) =>
+        effect.kind === 'subagent' && effect.sessionId === task && effect.state
+          ? [effect.state.kind]
+          : [],
+      )
+    const messages = (target: Target) =>
+      target
+        .entries()
+        .flatMap((entry) =>
+          entry.kind === 'session_message'
+            ? entry.content.map((part) => [entry.senderId, part.type === 'text' ? part.text : null])
+            : [],
+        )
+
+    /** A turn whose main agent runs `outer`, which runs `inner`, each with its session loaded. */
+    async function nested() {
+      const s = await setup()
+      const { sessionId } = await s.connection.newSession('/repo')
+      const targets = { root: new Target(), outer: new Target(), inner: new Target() }
+      s.connection.register(sessionId, targets.root)
+      s.sdk.script = (q) => q.running()
+      const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+      await settle()
+      const query = s.sdk.last
+      const emit = async (...frames: SdkMessage[]) => {
+        query.emit(...frames)
+        await settle()
+      }
+      await emit(started(query, 'outer', 'toolu_o', 'Look'))
+      s.connection.register('outer', targets.outer)
+      await emit(started(query, 'inner', 'toolu_i', 'Look deeper', 'outer'))
+      s.connection.register('inner', targets.inner)
+      const unload = (task: 'outer' | 'inner') =>
+        s.connection.unregister(task, targets[task], { unload: true })
+      return { s, sessionId, query, turn, emit, unload, ...targets }
+    }
+
+    it('reports a nested subagent to the nearest loaded session once its parent was unloaded', async () => {
+      const { s, sessionId, query, turn, emit, unload, root, outer, inner } = await nested()
+      expect(states(outer, 'inner')).toEqual(['running'])
+      expect(states(root, 'inner')).toEqual([])
+      // The host drops an ended subagent from memory while the one it started still runs.
+      await emit(ended(query, 'outer'))
+      unload('outer')
+      await emit(ended(query, 'inner'))
+      expect(states(root, 'inner')).toEqual(['idle'])
+      // Only an effect on a loaded session makes the host load the inner one again.
+      unload('inner')
+      const wake = { to: 'inner', message: 'Look again' }
+      await emit(
+        assistant(query, 'msg_again', [
+          { type: 'tool_use', id: 'toolu_again', name: 'SendMessage', input: wake },
+        ]),
+        started(query, 'inner', 'toolu_again', 'Look again', 'outer'),
+      )
+      expect(states(root, 'inner')).toEqual(['idle', 'running'])
+      s.connection.register('inner', inner)
+      expect(messages(inner)).toEqual([
+        ['kettu-outer', 'Look deeper'],
+        [`kettu-${sessionId}`, 'Look again'],
+      ])
+      await emit(ended(query, 'inner'))
+      expect(states(root, 'inner')).toEqual(['idle', 'running', 'idle'])
+      query.finish()
+      await turn
+    })
+
+    it('reports a subagent of a parent it never saw to the session itself', async () => {
+      const s = await setup()
+      s.sdk.history.set('h3', [])
+      const root = new Target()
+      s.connection.register('h3', root)
+      await s.connection.resumeSession('h3', '/repo')
+      s.sdk.script = (q) => {
+        q.running()
+        q.emit(started(q, 'inner', 'toolu_again', 'Look again', 'outer'), ended(q, 'inner'))
+        q.finish()
+      }
+      await s.connection.prompt('h3', [{ type: 'text', text: 'go' }])
+      expect(states(root, 'inner')).toEqual(['running', 'idle'])
+    })
+
+    it('shows what a subagent sends the main agent', async () => {
+      const { query, turn, emit, root } = await nested()
+      const frame = {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: '<agent-message from="inner">\nHalf way\n</agent-message>',
+        },
+        parent_tool_use_id: null,
+        isReplay: true,
+        isSynthetic: true,
+        origin: { kind: 'peer', from: 'inner', senderTaskId: 'inner', body: 'Half way' },
+        uuid: 'u-peer',
+        session_id: query.sessionId,
+      } as SdkMessage
+      await emit(frame, frame)
+      expect(root.entries()).toEqual([
+        {
+          kind: 'session_message',
+          id: 'sm:u-peer',
+          senderId: 'kettu-inner',
+          content: [{ type: 'text', text: 'Half way' }],
+        },
+      ])
+      query.finish()
+      await turn
+    })
+
+    it('shows a message to a running subagent in its session', async () => {
+      const { sessionId, query, turn, emit, outer, inner } = await nested()
+      const fromOuter = { agent_id: 'outer', parent_tool_use_id: 'toolu_o' }
+      const fromInner = { agent_id: 'inner', parent_tool_use_id: 'toolu_i' }
+      await emit(
+        // The main agent may name the subagent instead of giving its id.
+        ...sent(query, 'toolu_1', { to: 'helper', message: 'Hurry' }, queued('outer')),
+        ...sent(
+          query,
+          'toolu_2',
+          { to: 'inner', message: 'Skip tests' },
+          queued('inner'),
+          fromOuter,
+        ),
+        ...sent(query, 'toolu_3', { to: 'outer', message: 'Skipped' }, queued('outer'), fromInner),
+        ...sent(query, 'toolu_4', { to: 'nobody', message: 'Lost' }, { success: false }),
+        ...sent(query, 'toolu_5', { to: 'main', message: 'Hi' }, { success: true }, fromInner),
+      )
+      expect(messages(outer)).toEqual([
+        [`kettu-${sessionId}`, 'Look'],
+        [`kettu-${sessionId}`, 'Hurry'],
+        ['kettu-inner', 'Skipped'],
+      ])
+      expect(messages(inner)).toEqual([
+        ['kettu-outer', 'Look deeper'],
+        ['kettu-outer', 'Skip tests'],
+      ])
+      query.finish()
+      await turn
+    })
+
+    it('shows once a message that starts a subagent again', async () => {
+      const { sessionId, query, turn, emit, unload, s, outer } = await nested()
+      const [call, result] = sent(
+        query,
+        'toolu_1',
+        { to: 'outer', message: 'Go on' },
+        { success: true, message: 'Resuming agent', pin: { id: 'outer' } },
+        { agent_id: 'inner', parent_tool_use_id: 'toolu_i' },
+      )
+      // Claude Code reports the new run between the call and its result, the text wrapped.
+      const wrapped = (text: string) => `<agent-message from="inner">\n${text}\n</agent-message>`
+      await emit(ended(query, 'outer'), call!, started(query, 'outer', 'toolu_1', wrapped('Go on')))
+      await emit(result!)
+      // One that waits until the run ends starts the next one, under the call of the run before.
+      await emit(...sent(query, 'toolu_2', { to: 'outer', message: 'Also this' }, queued('outer')))
+      await emit(ended(query, 'outer'))
+      unload('outer')
+      await emit(started(query, 'outer', 'toolu_1', 'Also this'))
+      s.connection.register('outer', outer)
+      expect(messages(outer)).toEqual([
+        [`kettu-${sessionId}`, 'Look'],
+        ['kettu-inner', 'Go on'],
+        [`kettu-${sessionId}`, 'Also this'],
+      ])
+      query.finish()
+      await turn
+    })
+
+    it('replays nested subagents and the messages between agents', async () => {
+      const s = await setup()
+      const entry = (uuid: string, message: unknown, extra: object = {}) =>
+        ({
+          type: (message as { role?: string }).role === 'user' ? 'user' : 'assistant',
+          uuid,
+          session_id: 'h4',
+          parent_tool_use_id: null,
+          message,
+          ...extra,
+        }) as StoredMessage
+      const starts = (id: string, call: string, task: string) => [
+        entry(`a-${call}`, {
+          id,
+          content: [{ type: 'tool_use', id: call, name: 'Agent', input: { description: task } }],
+        }),
+        entry(`r-${call}`, {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: call, content: `Launched\nagentId: ${task} (id)` },
+          ],
+        }),
+      ]
+      const from = (task: string, body: string) => ({
+        origin: { kind: 'peer', from: task, senderTaskId: task, body },
+      })
+      const user = (content: string) => ({ role: 'user', content })
+      s.sdk.history.set('h4', [
+        entry('u1', user('Fix it')),
+        ...starts('msg_1', 'toolu_o', 'outer'),
+        entry('u2', user('<agent-message>Half way</agent-message>'), from('inner', 'Half way')),
+      ])
+      s.sdk.subagentHistory.set('outer', [
+        entry('o1', user('Look')),
+        ...starts('msg_2', 'toolu_i', 'inner'),
+        entry('o2', user('Hurry'), { origin: { kind: 'coordinator' } }),
+      ])
+      s.sdk.subagentHistory.set('inner', [
+        entry('i1', user('Look deeper')),
+        entry(
+          'i2',
+          user(
+            'The coordinator sent a message while you were working:\nLook\nagain\n\nAddress this before completing your current task.',
+          ),
+          { origin: { kind: 'coordinator' } },
+        ),
+        entry('i3', user('<agent-message>Skip tests</agent-message>'), from('outer', 'Skip tests')),
+        entry('i4', { id: 'msg_3', content: [{ type: 'text', text: 'Seen' }] }),
+      ])
+      const targets = { h4: new Target(), outer: new Target(), inner: new Target() }
+      for (const [id, target] of Object.entries(targets)) {
+        target.replaying = true
+        s.connection.register(id, target)
+      }
+      await s.connection.loadSession('h4', '/repo')
+      expect(states(targets.outer, 'inner')).toEqual(['idle'])
+      expect(targets.h4.entries().map((e) => e.kind)).toEqual(['user', 'session_message'])
+      expect(messages(targets.h4)).toEqual([['kettu-inner', 'Half way']])
+      expect(messages(targets.outer)).toEqual([
+        ['kettu-h4', 'Look'],
+        ['kettu-h4', 'Hurry'],
+      ])
+      expect(messages(targets.inner)).toEqual([
+        ['kettu-outer', 'Look deeper'],
+        ['kettu-h4', 'Look\nagain'],
+        ['kettu-outer', 'Skip tests'],
+      ])
+      expect(targets.inner.entry('m:msg_3')).toMatchObject({ markdown: 'Seen' })
+      expect(s.connection.rootOf('inner')).toBe('h4')
+    })
+  })
+
   /** Starts a subagent on each of `models` from one turn, its session registered as `task-<n>`. */
   async function subagentsOn(s: Awaited<ReturnType<typeof setup>>, models: string[]) {
     const parent = new Target()
