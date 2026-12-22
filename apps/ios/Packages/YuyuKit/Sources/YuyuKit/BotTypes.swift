@@ -2041,6 +2041,19 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     return status == .waitingUser || (status == .approvalTimeout && escalatedEntryId?.isEmpty == false)
   }
 
+  /// Work a restart of the computer interrupted: it waits for the user, but nothing asks them anything.
+  /// `bots.retryPending` carries it on. The same rule as the desktop's `isInterruptedWaitingRequest`.
+  public var isInterruptedWaiting: Bool {
+    status == .waitingUser && escalatedEntryId?.isEmpty != false && waitingTitle?.isEmpty != false
+      && waitingUserSince == nil && askedAt == nil
+  }
+
+  /// Work that waits for the user with nothing left to answer, since a restart took its card. The
+  /// same rule as the desktop's `isCutOffRequest`, for the cards of a job in a chat.
+  public var isCutOff: Bool {
+    isInterruptedWaiting || (status == .approvalTimeout && escalatedEntryId?.isEmpty != false)
+  }
+
   /// The other one of `bots` whose open chat asks for this job, as the assistant's does for a job it
   /// handed out. The computer counts the question with that Bot alone.
   public func askingBot(in bots: [BotView]) -> BotView? {

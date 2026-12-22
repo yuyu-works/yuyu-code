@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// 外部触发来源的紧凑徽标（如 TG / FS / GH / RT），完全由插件元数据动态驱动。
 struct BotSourceBadge: View {
@@ -210,6 +210,8 @@ struct BotChannelPill: View {
 /// 派发请求状态徽标。
 struct BotRequestStatusPill: View {
   let status: BotRequestStatus
+  /// A restart interrupted the work, so there is nothing to approve.
+  var interrupted = false
 
   var body: some View {
     Pill(label, tone: tone)
@@ -217,7 +219,7 @@ struct BotRequestStatusPill: View {
 
   private var label: LocalizedStringKey {
     switch status {
-    case .waitingUser: "Needs approval"
+    case .waitingUser: interrupted ? "Interrupted" : "Needs approval"
     case .approvalTimeout: "Timed out"
     case .running: "Running"
     case .received, .queued: "Queued"

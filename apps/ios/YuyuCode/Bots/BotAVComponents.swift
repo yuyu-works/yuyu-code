@@ -638,6 +638,11 @@ struct BotAVSegmentPreview: View {
             .font(Typography.scaled(12, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
             .lineLimit(1)
+          if row.isCutOff {
+            Text("Interrupted")
+              .font(Typography.scaled(12, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.att)
+          }
         }
         Spacer(minLength: 0)
       }

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Bot v2 全部新增会话内卡片、事件行与只读工作会话底栏：
 // - BotReceiptCard（轻回执）
@@ -41,7 +41,7 @@ struct BotReceiptCard: View {
         ForEach(entry.jobs) { job in
           let live = model.host.botRequests.first { $0.id == job.requestId }
           let status = live?.status ?? job.status
-          let badge = BotV2Labels.requestStatusLabel(status)
+          let badge = BotV2Labels.requestStatusLabel(status, of: live)
           let targetHostId = live?.targetHostId ?? job.targetHostId
           let sessionId = live?.sessionId ?? job.sessionId
 
@@ -199,7 +199,7 @@ struct BotNoticeCard: View {
   var body: some View {
     let live = model.host.botRequests.first { $0.id == entry.requestId }
     let status = live?.status ?? entry.job.status
-    let badge = BotV2Labels.requestStatusLabel(status)
+    let badge = BotV2Labels.requestStatusLabel(status, of: live)
 
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 6) {

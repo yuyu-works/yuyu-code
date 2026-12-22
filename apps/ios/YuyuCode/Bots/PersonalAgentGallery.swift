@@ -8,7 +8,7 @@
   /// Personal Agent Phase 1 (#408) screen and state on iOS Simulator:
   /// - `-KettuGallery personal-agent` with `-KettuPersonalStage`:
   ///   `home` | `home-asks` | `bots` | `bots-asks` | `chat-empty` | `chat-cards` | `chat-states` |
-  ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `reassign` | `send-back` | `artifact` |
+  ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `chat-interrupted` | `tasks-interrupted` | `reassign` | `send-back` | `artifact` |
   ///   `settings` | `legacy`
   /// Optional `-KettuPersonalQueue`: shares waiting on this device, `offline` for a computer that is
   /// offline, `failed` for one the computer refused, `several` for a mix.
@@ -67,7 +67,7 @@
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: emptyChatId)))
         }
-      case "chat-cards", "chat-states", "chat-asks", "chat-results":
+      case "chat-cards", "chat-states", "chat-asks", "chat-results", "chat-interrupted":
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: "main")))
         }
@@ -75,7 +75,7 @@
         pushAfterConnect(app) {
           app.open(.bot(BotRef(hostId: hostId, botId: assistantBotId)))
         }
-      case "bot-tasks":
+      case "bot-tasks", "tasks-interrupted":
         pushAfterConnect(app) {
           app.open(.botPanel(BotPanelRoute(hostId: hostId, botId: assistantBotId, tab: .tasks)))
         }
@@ -627,10 +627,20 @@
     static let notes = PersonalAgentSampleJob(
       id: "notes", title: "Sort the meeting notes into to-dos", status: "running", project: "notes")
 
+    /// Both were at work when the computer restarted, so they wait with nothing asked.
+    static let stock = PersonalAgentSampleJob(
+      id: "ho-stock", to: analyst, title: "Count the stock left in each shop", reason: "Analyst keeps the stock sheet",
+      status: "waiting_user", project: "finance")
+
+    static let agenda = PersonalAgentSampleJob(
+      id: "agenda", title: "Draft Monday’s agenda", status: "waiting_user", project: "notes")
+
     static func jobs(stage: String) -> [PersonalAgentSampleJob] {
       switch stage {
       case "chat-states":
         return [export, prices, notes]
+      case "chat-interrupted", "tasks-interrupted":
+        return [stock, agenda, notes]
       case "chat-asks", "home-asks", "bots-asks":
         var quoted = prices
         quoted.status = "waiting_user"

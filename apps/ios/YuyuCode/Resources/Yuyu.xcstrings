@@ -6375,6 +6375,17 @@
         }
       }
     },
+    "What it did so far is kept": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做过的都还在，可以接着做"
+          }
+        }
+      }
+    },
     "When confident, your Personal Assistant dispatches right away and shows a card you can reassign.": {
       "extractionState": "manual",
       "localizations": {
