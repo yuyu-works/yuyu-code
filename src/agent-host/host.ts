@@ -11906,6 +11906,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.settle(sessionId, settled)
       },
+      'sessions.setTopLevel': ({ sessionId, topLevel }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setTopLevel(sessionId, topLevel)
+      },
       'sessions.archive': ({ sessionId, subSessions }) => {
         sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)
