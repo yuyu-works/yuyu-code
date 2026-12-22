@@ -2,10 +2,10 @@
 // `state/agent-processes.json` until they are seen gone, so the next host stops what this one
 // could not: after a crash of the host or of the whole app, or a quit that did not wait.
 
+import { sparingDoubaoService, terminateAgentTrees } from './doubao-service'
 import {
   isProcess,
   killSurvivors,
-  terminateTrees,
   treeOf,
   type ProcessControl,
   type ProcessId,
@@ -67,7 +67,7 @@ export class AgentTrees {
     if (this.leftovers.length > 0) this.stopping.add(this.leftovers)
   }
 
-  launched(root: ProcessId): void {
+  launched(root: TreeRoot): void {
     this.running.set(keyOf(root), { root: { ...root, seenAt: Date.now() }, members: [] })
     this.resetWin32Backoff()
     this.save()
@@ -169,10 +169,11 @@ export class AgentTrees {
     tools?: ToolOptions,
   ): Promise<'unchanged' | 'changed' | 'failed'> {
     const { control, log } = this.options
-    if (!this.running.has(keyOf(root))) return 'changed'
+    const noting = this.running.get(keyOf(root))
+    if (!noting) return 'changed'
     let rows
     try {
-      rows = await control.list(tools)
+      rows = await (noting.root.doubao ? sparingDoubaoService(control) : control).list(tools)
     } catch (error) {
       // Once per kind: without `ps` every listing fails alike.
       const failure = (error as NodeJS.ErrnoException).code ?? (error as Error).message
@@ -192,6 +193,7 @@ export class AgentTrees {
         ? holder.pgid
         : running.root.pgid
       : undefined
+    const { doubao } = running.root
     const members: TreeRoot[] = treeOf(rows, running.root, control.platform, {
       excludeDetached: true,
     })
@@ -201,6 +203,7 @@ export class AgentTrees {
         startedAt,
         seenAt,
         ...(posix && pgid > 0 ? { pgid } : {}),
+        ...(doubao ? { doubao } : {}),
       }))
     const known = new Set(running.members.map(keyOf))
     const changed =
@@ -225,7 +228,7 @@ export class AgentTrees {
    * listing starts PowerShell, and the record already holds what the next host needs to find the
    * rest, the root and what was noted: it resolves at once, and `close` waits for the rest.
    */
-  reap(root: ProcessId, name: string, tools?: ToolOptions): Promise<void> {
+  reap(root: TreeRoot, name: string, tools?: ToolOptions): Promise<void> {
     const key = keyOf(root)
     let run = this.reaping.get(key)
     if (!run) {
@@ -271,7 +274,7 @@ export class AgentTrees {
     this.resetWin32Backoff()
     this.stopping.add(noted)
     this.save()
-    const terminated = await terminateTrees(control, noted, tools, { excludeDetached: true })
+    const terminated = await terminateAgentTrees(control, noted, tools, { excludeDetached: true })
     this.logFailures(what, terminated.failures)
     const { members } = terminated
     this.stopping.delete(noted)

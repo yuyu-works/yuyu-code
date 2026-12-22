@@ -126,7 +126,8 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import { CLI_NAME } from '@shared/yuyu/brand'
-import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
+import { stopAgentTrees, treeRoot } from '../agent-host/doubao-service'
+import { processControl, type TreeRoot } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../main/host-bridge'
@@ -381,7 +382,7 @@ export class Hosts {
   private wantsBotRemoteEvents = false
   private projects: string[] = []
   private authCommands: string[] = []
-  private agentProcesses: ProcessId[] = []
+  private agentProcesses: TreeRoot[] = []
   private remoteStatus: RemoteHostStatus | null = null
   private privateKey: string
   private relayKey: string | null
@@ -2722,7 +2723,7 @@ export class Hosts {
         if (Array.isArray(message.processes)) {
           this.agentProcesses = message.processes.flatMap((entry) =>
             Number.isSafeInteger(entry?.pid) && entry.pid > 1 && Number.isFinite(entry.startedAt)
-              ? [{ pid: entry.pid, startedAt: entry.startedAt }]
+              ? [treeRoot(entry.agentId, entry)]
               : [],
           )
         }
@@ -3364,7 +3365,9 @@ export class Hosts {
     log.warn(`Stopping ${roots.length} agent process tree(s) left by the agent host`)
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS, { excludeDetached: true }).then(
+    stopAgentTrees(processControl(process.platform), trees, GRACE_MS, {
+      excludeDetached: true,
+    }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },
