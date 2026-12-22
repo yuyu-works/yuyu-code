@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+
 /**
  * A path to a host as ranking knows it: its unique key, whether it goes through a relay,
  * and an optional server-reported load penalty in milliseconds for relay paths.
@@ -26,23 +29,33 @@ data class PathRef(
  * - Recent failures within 10 minutes add fixed-step penalties (1 -> +120, 2 -> +240, 3+ -> +480)
  *   and trigger a 90 s single-drop cooldown or 15 min repeated-failure cooldown (>= 2 in 10 min);
  * - Direct paths divide composite score by `1.2` so direct wins when close to a relay;
- * - Healthy switches require both `toScore <= fromScore * 0.7` and `fromScore - toScore >= 25.0`.
+ * - Healthy switches require both `toScore <= fromScore * 0.7` and `fromScore - toScore >= 25.0`;
+ * - A handshake that alone keeps a path from being switched to may only have been held up: see [doubt].
  */
 class PathTimes(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val times = HashMap<String, ArrayDeque<Double>>()
+    /** Samples set aside until the path's next one, as they may have been held up. */
+    private val doubted = HashMap<String, Double>()
     private val failures = HashMap<String, MutableList<Long>>()
     private val repeatedCooldownUntil = HashMap<String, Long>()
 
-    /** Records an RTT sample (ms) for [key]; returns true when it exceeds 2x the prior median. */
-    fun sample(key: String, rttMs: Double): Boolean {
-        if (!rttMs.isFinite() || rttMs < 0.0) return false
-        val before = rtt(key)
+    /** Records an RTT sample (ms) for [key]. The faster counts of one that was in [doubt] and the next. */
+    fun sample(key: String, rttMs: Double) {
+        if (!rttMs.isFinite() || rttMs < 0.0) return
         val kept = times.getOrPut(key) { ArrayDeque(SAMPLES) }
-        kept.addLast(rttMs)
+        kept.addLast(minOf(rttMs, doubted.remove(key) ?: rttMs))
         if (kept.size > SAMPLES) kept.removeFirst()
-        return before != null && rttMs > before * SLOW_RATIO
+    }
+
+    /** Takes back the last sample of [key], which is to be checked; null when it has none. */
+    fun takeLast(key: String): Double? = times[key]?.removeLastOrNull()
+
+    /** Returns whether a round trip of [rttMs] is far slower than [key] has been. */
+    fun isSlow(key: String, rttMs: Double): Boolean {
+        val median = rtt(key) ?: return false
+        return rttMs > median * SLOW_RATIO
     }
 
     /** Records a path drop, failure, or timeout at [atMs], updating drop and repeated cooldowns. */
@@ -111,10 +124,28 @@ class PathTimes(
         return age in 0L until RECENT_DROP_COOLDOWN_MS
     }
 
+    /**
+     * After a comparison that did not move to [path]: true, setting its last sample aside, when that
+     * alone kept the session from moving there from [current]. The path did well enough before it, or
+     * was never timed and may yet, so the handshake may only have been held up.
+     */
+    fun doubt(path: PathRef, current: PathRef, atMs: Long = nowMs()): Boolean {
+        val from = score(current, atMs) ?: return false
+        val last = takeLast(path.key) ?: return false
+        val hoped = score(path, atMs) ?: scoreAt(path, 0.0, atMs)
+        if (isClearlyBetter(hoped, from)) {
+            doubted[path.key] = last
+            return true
+        }
+        times[path.key]?.addLast(last)
+        return false
+    }
+
     /** Computes the composite stability score (lower is better), or null when [path] has no samples. */
-    fun score(path: PathRef, atMs: Long = nowMs()): Double? {
-        val baseRtt = rtt(path.key) ?: return null
-        val base = effectiveRtt(baseRtt) +
+    fun score(path: PathRef, atMs: Long = nowMs()): Double? = rtt(path.key)?.let { scoreAt(path, it, atMs) }
+
+    private fun scoreAt(path: PathRef, rttMs: Double, atMs: Long): Double {
+        val base = effectiveRtt(rttMs) +
             jitterPenalty(path.key) +
             failurePenalty(recentFailureCount(path.key, atMs))
         if (path.relay) {
@@ -148,8 +179,12 @@ class PathTimes(
         if (failing) return true
         val toScore = score(to, atMs) ?: return false
         val fromScore = score(from, atMs) ?: return true
-        return toScore <= fromScore * MOVE_RATIO && (fromScore - toScore) >= MIN_MOVE_GAIN
+        return isClearlyBetter(toScore, fromScore)
     }
+
+    /** Whether a path's score beats the current one's by enough to move there. */
+    private fun isClearlyBetter(score: Double, current: Double): Boolean =
+        score <= current * MOVE_RATIO && current - score >= MIN_MOVE_GAIN
 
     private fun retainedFailures(key: String, atMs: Long): List<Long> =
         (failures[key] ?: emptyList()).filter { recorded ->
@@ -172,9 +207,12 @@ class PathTimes(
         const val NO_RELAY_MARGIN: Double = 1.2
         const val MOVE_RATIO: Double = 0.7
         const val MIN_MOVE_GAIN: Double = 25.0
+        /** Two pings in a row over this many times the median make the device compare its paths. */
         const val SLOW_RATIO: Double = 2.0
         /** Minimum cooldown between slow-ping path comparisons (2 minutes). */
         const val SLOW_COMPARE_GAP_MS: Long = 120_000L
+        /** How long after a comparison the paths it left in doubt are tried again (10 s). */
+        const val COMPARE_AGAIN_MS: Long = 10_000L
 
         /** Compresses latency differences inside the 150 ms sweet spot, leaving higher RTT linear. */
         fun effectiveRtt(ms: Double): Double {
@@ -219,5 +257,80 @@ class PathTimes(
             val last = lastCompareAtMs ?: return 0L
             return maxOf(0L, last + gapMs - nowMs)
         }
+    }
+}
+
+/**
+ * The pings that time the path a session is on. A slow one may only have been held up, so another
+ * goes at once and the faster of the two counts, which is the first once the second has taken as
+ * long. The handshake a session begins with is checked so as well, slow or not: of a new path there
+ * is nothing else to go by. Guarded by the channel's lock, as [times] is.
+ */
+internal class PathPings(
+    private val times: PathTimes,
+    private val key: String,
+    private val nowMs: () -> Long,
+    /** Sends a ping. False when the connection takes no more. */
+    private val send: () -> Boolean,
+    /** Does something after so many milliseconds. */
+    private val later: (Long, () -> Unit) -> Unit,
+    /** Two in a row were slow, the first of which went at that time. */
+    private val slow: (Long) -> Unit,
+) {
+    private class RoundTrip(val sentAtMs: Long, val ms: Double) {
+        val checked = CompletableDeferred<Unit>()
+    }
+
+    /** When the ping went whose answer is awaited. */
+    private var sentAtMs: Long? = null
+    /** The slow ping, or the handshake, that one checks. */
+    private var first: RoundTrip? = null
+
+    /** The check under way, which a comparison waits for so as not to go by a stall. */
+    val checking: Job?
+        get() = first?.checked
+
+    /** The session begins, its handshake being the path's last sample. */
+    fun begin() {
+        times.takeLast(key)?.let { check(RoundTrip(nowMs(), it)) }
+    }
+
+    /** Sends a ping, whose answer comes after that to any still awaited. Returns what [send] does. */
+    fun ping(): Boolean {
+        if (sentAtMs == null) sentAtMs = nowMs()
+        return send()
+    }
+
+    /** An answer came. */
+    fun pong() {
+        val sentAt = sentAtMs ?: return
+        val ms = maxOf(0L, nowMs() - sentAt).toDouble()
+        val checked = first
+        if (checked != null) return settle(checked, ms)
+        stop()
+        if (times.isSlow(key, ms)) check(RoundTrip(sentAt, ms)) else times.sample(key, ms)
+    }
+
+    /** Times nothing more until the next ping. */
+    fun stop() {
+        val checked = first
+        sentAtMs = null
+        first = null
+        checked?.checked?.complete(Unit)
+    }
+
+    /** Checks [trip] by a ping that goes now and is waited for no longer than that took. */
+    private fun check(trip: RoundTrip) {
+        first = trip
+        later(trip.ms.toLong()) { if (first === trip) settle(trip, trip.ms) }
+        ping()
+    }
+
+    /** The ping that checks [trip] took [ms], or has gone as long without an answer. */
+    private fun settle(trip: RoundTrip, ms: Double) {
+        val isSlow = times.isSlow(key, ms)
+        times.sample(key, minOf(ms, trip.ms))
+        stop()
+        if (isSlow) slow(trip.sentAtMs)
     }
 }
