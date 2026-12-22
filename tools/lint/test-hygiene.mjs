@@ -71,6 +71,7 @@ const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
+  'src/renderer/src/features/settings/pages.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
