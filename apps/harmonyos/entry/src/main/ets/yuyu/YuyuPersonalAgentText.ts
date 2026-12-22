@@ -2,7 +2,7 @@
 // Kept under entry/src/main/ets/yuyu/ so upstream string table syncs never overwrite it.
 // Pure TypeScript with no .ets imports so Node.js unit tests can verify completeness directly.
 
-import type { BotJobStatus, QueuedBotShare } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AskingBot, BotJobStatus, QueuedBotShare } from '../../../../../yuyu_kit/src/main/ets/index';
 import { botActionErrorText } from './YuyuBotRefusalText';
 
 export interface YuyuPersonalAgentCopy {
@@ -63,6 +63,13 @@ export interface YuyuPersonalAgentCopy {
   detailsRequestOnlyValue: string;
   jobActionFailed: string;
 
+  // What another Bot asks in the assistant's chat
+  asksYou: string;
+  asksYouAbout: string;
+  askedQuestion: string;
+  youAnswered: string;
+  youSkipped: string;
+
   // Reassign bottom sheet
   reassignSheetTitle: string;
   reassignIntro: string;
@@ -97,6 +104,8 @@ export interface YuyuPersonalAgentCopy {
   resultRevisePromptUntitled: string;
   resultCopySummary: string;
   resultCopiedSummaryToast: string;
+  resultCopyReply: string;
+  resultCopiedReplyToast: string;
   resultSourceOffline: string;
   resultCodeChange: string;
   resultFileKindSheet: string;
@@ -114,6 +123,7 @@ export interface YuyuPersonalAgentCopy {
   sendBackSharePdf: string;
   sendBackSharePdfSub: string;
   sendBackCopySummarySub: string;
+  sendBackCopyReplySub: string;
   sendBackSaveToFiles: string;
   sendBackExporting: string;
   sendBackShareUnavailable: string;
@@ -261,6 +271,12 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   detailsRequestOnlyValue: '本次发来的消息和文件',
   jobActionFailed: '没能完成，请重试。',
 
+  asksYou: '{name} 问你',
+  asksYouAbout: '{name} 问你：{title}',
+  askedQuestion: '{name} 问：{question}',
+  youAnswered: '你答了：{answer}',
+  youSkipped: '你跳过了',
+
   reassignSheetTitle: '改派这件事',
   reassignIntro: '换一个去向来重新处理「{title}」。',
   reassignIntroActive: '换一个去向来接手「{title}」，新任务启动后才会停掉原来的会话。',
@@ -293,6 +309,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   resultRevisePromptUntitled: '把刚交回的结果再改一下：',
   resultCopySummary: '复制总结',
   resultCopiedSummaryToast: '已复制总结',
+  resultCopyReply: '复制回话',
+  resultCopiedReplyToast: '已复制回话',
   resultSourceOffline: '所在电脑离线',
   resultCodeChange: '代码改动',
   resultFileKindSheet: '表格',
@@ -310,6 +328,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   sendBackSharePdf: '只发 PDF 版本',
   sendBackSharePdfSub: '对方在手机上也好打开',
   sendBackCopySummarySub: '发完文件，在聊天里粘贴这段话',
+  sendBackCopyReplySub: '发完文件后直接粘贴这段话',
   sendBackSaveToFiles: '存到「文件」',
   sendBackExporting: '正在准备文件…',
   sendBackShareUnavailable: '当前设备暂不支持系统分享，已改为保存到文件',
@@ -419,7 +438,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   personalStarterCheckProgress: 'Where do today’s handed-off tasks stand?',
 
   handedTo: 'Handed to {name}',
-  handledBySelf: 'Handling myself',
+  handledBySelf: 'Doing it itself',
   statusWorking: 'Working',
   statusQueued: 'Queued',
   statusWaitingHost: 'Waiting for computer',
@@ -451,6 +470,12 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   detailsByUserValue: 'Reassigned by you',
   detailsRequestOnlyValue: 'Messages and files in this request',
   jobActionFailed: 'That didn’t work. Please try again.',
+
+  asksYou: '{name} asks you',
+  asksYouAbout: '{name} asks you: {title}',
+  askedQuestion: '{name} asked: {question}',
+  youAnswered: 'You answered: {answer}',
+  youSkipped: 'You skipped it',
 
   reassignSheetTitle: 'Reassign this job',
   reassignIntro: 'Pick who should handle “{title}” instead.',
@@ -486,6 +511,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   resultRevisePromptUntitled: 'Please update what you just returned: ',
   resultCopySummary: 'Copy summary',
   resultCopiedSummaryToast: 'Copied summary',
+  resultCopyReply: 'Copy reply',
+  resultCopiedReplyToast: 'Copied reply',
   resultSourceOffline: 'Source computer offline',
   resultCodeChange: 'Code changes',
   resultFileKindSheet: 'Spreadsheet',
@@ -503,6 +530,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   sendBackSharePdf: 'Send PDF only',
   sendBackSharePdfSub: 'Easy to open on any phone',
   sendBackCopySummarySub: 'Paste this right after sending the files',
+  sendBackCopyReplySub: 'Paste this after sending the file',
   sendBackSaveToFiles: 'Save to Files',
   sendBackExporting: 'Preparing file…',
   sendBackShareUnavailable: 'System share unavailable; saving to Files instead',
@@ -632,6 +660,14 @@ export function botJobStateText(status: BotJobStatus, stopped: boolean, language
     case 'cancelled': return stopped ? c.statusStopped : c.statusCancelled;
     default: return undefined;
   }
+}
+
+/** What a Bot's work asks, after the name of the Bot where that is not the chat's own. */
+export function botAsksText(askedBy: AskingBot | undefined, asked: string, language: string): string {
+  if (askedBy === undefined) return asked;
+  const c = personalAgentCopy(language);
+  const words = asked.length > 0 ? c.asksYouAbout : c.asksYou;
+  return words.replace('{name}', (): string => askedBy.botName).replace('{title}', (): string => asked);
 }
 
 /** What goes into the draft when the user wants a result changed. */

@@ -45,6 +45,8 @@ import {
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
+import { NotificationSoundRows } from '../components/NotificationSoundRows';
+import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
@@ -2809,6 +2811,15 @@ export struct SettingsPage {
         }
       }
       .groupCard();
+
+      this.GroupHeader(soundSectionTitle(this.strings.language));
+      Column() {
+        NotificationSoundRows({
+          palette: this.livePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        });
+      }
+      .groupCard();
+      this.GroupFooter(soundSectionNote(this.strings.language));
     }
     .width('100%');
   }

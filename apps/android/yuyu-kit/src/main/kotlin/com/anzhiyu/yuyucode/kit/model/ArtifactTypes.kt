@@ -1606,6 +1606,31 @@ enum class ShareAccess(val rawValue: String) {
     }
 }
 
+/** Access code validation, normalization, and random generation matching the host contract. */
+object ShareAccessCode {
+    const val MIN_LENGTH: Int = 4
+    const val MAX_LENGTH: Int = 16
+    private const val RANDOM_ALPHABET: String = "23456789abcdefghjkmnpqrstuvwxyz"
+    private val PATTERN: Regex = Regex("^[a-z0-9]{4,16}$")
+
+    /** Trims outer whitespace and lowercases ASCII letters. */
+    fun normalize(raw: String): String = raw.trim().lowercase()
+
+    /** Validates and normalizes an access code; returns null when not 4–16 ASCII alphanumerics. */
+    fun parse(raw: String): String? {
+        val normalized = normalize(raw)
+        return normalized.takeIf { PATTERN.matches(it) }
+    }
+
+    /** Generates a 4-character random code without ambiguous characters (0/o/1/l/i). */
+    fun random(rng: java.security.SecureRandom = java.security.SecureRandom()): String =
+        buildString(MIN_LENGTH) {
+            repeat(MIN_LENGTH) {
+                append(RANDOM_ALPHABET[rng.nextInt(RANDOM_ALPHABET.length)])
+            }
+        }
+}
+
 private object ShareAccessSerializer : KSerializer<ShareAccess> {
     override val descriptor = PrimitiveSerialDescriptor("ShareAccess", PrimitiveKind.STRING)
     override fun serialize(encoder: Encoder, value: ShareAccess) = encoder.encodeString(value.rawValue)

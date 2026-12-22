@@ -374,6 +374,11 @@ function brandTable(source) {
       '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
     ],
     ['with a code', '需访问密码'],
+    ['Edit access code', '修改访问密码'],
+    [
+      'Leave blank for a random 4-character code, or enter 4–16 letters or numbers.',
+      '留空就随机生成 4 位访问密码，也可以自己定 4–16 位字母或数字。',
+    ],
     ['Always deny', '始终拒绝'],
     [
       'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
@@ -547,6 +552,7 @@ function brandTable(source) {
       '暂时不能导入这个供应商，%@ 还没有回应。',
     ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],
@@ -852,6 +858,12 @@ function brandTable(source) {
     ['Plain text without Markdown formatting', '复制纯文本，不带 Markdown 符号'],
     ['Send plain-text summary to another app', '把纯文本总结发到其他应用'],
     ['Handed over to %@', '已交给 %@'],
+    ['%@ asks you', '%@ 问你'],
+    ['%@ asks you: %@', '%1$@ 问你：%2$@'],
+    ['%@ asked: %@', '%1$@ 问：%2$@'],
+    ['You answered: %@', '你答了：%@'],
+    ['You skipped it', '你跳过了'],
+    ['Hand off to Bot', '转交给 Bot'],
     [
       'Queued for %@. It will send next time you open Yuyu Code.',
       '已暂存，下次打开鱼鱼 Code 时发给 %@',

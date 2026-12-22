@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
-import { buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { botWorkAskedInChats, buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
@@ -16,7 +16,7 @@ let menu;
 let beside;
 
 const parts = {
-  ...kit, ...serverCopy, yuyuUiCopy, QuestionCard, RequestDock, $r: name => name,
+  ...kit, ...serverCopy, yuyuUiCopy, botWorkAskedInChats, QuestionCard, RequestDock, $r: name => name,
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
   PageTitleBar: props => { bar = props; },
 };
@@ -31,7 +31,7 @@ const { OverviewPage } = load('pages/OverviewPage.ets', {
 });
 const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
-const { TaskDock } = load('components/TaskDock.ets', parts);
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
 
 const QUESTION = 'Which database?';
 const PUSH = 'git push --force';
@@ -54,7 +54,7 @@ function waiting() {
   const sessions = [];
   const store = {
     hosts: [{ id: 'mac', name: 'Mac' }], textSizeIndex: 2, threads: {}, overviewDeferredAt: {}, pendingAsksBySession: {},
-    selectedHostId: null, sessions, botSessions: [], bots: [], tasks: [], routines: [], messages: [], deliveries: [],
+    selectedHostId: null, sessions, botSessions: [], botRequests: [], bots: [], tasks: [], routines: [], messages: [], deliveries: [],
     allowed: [], sent: [],
     ask(title, requestId, createdAt, entry, hostId = 'mac') {
       const id = `${hostId}/${title}`;
@@ -311,7 +311,7 @@ test('the task dock answers the need it shows', async () => {
   const pick = { kind: 'person', stepId: 'pick', roundId: 'n2' };
   const build = { kind: 'blocked', stepId: 'build' };
   const dock = open(TaskDock, {
-    taskView: task(plan, pick, build), palette: {}, lang: 'en',
+    taskView: task(plan, pick, build), shownNeed: '', palette: {}, lang: 'en',
     onReview: (...answer) => sent.push(answer), onAnswer: (...answer) => sent.push(answer),
     onRetryStep: (...answer) => sent.push(answer),
   });
@@ -331,4 +331,42 @@ test('the task dock answers the need it shows', async () => {
   assert.equal(asks(), 'Build,Retry step');
   await press(dock, 'refresh Retry step');
   assert.deepEqual(sent[1], ['build', undefined]);
+});
+
+test('the task dock keeps its place while needs come, go and change', () => {
+  const steps = ['Plan', 'Pick', 'Build', 'Ship'].map(name => ({ id: name, name }));
+  const task = (...needs) => ({
+    workflow: { steps }, needs, fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
+  });
+  const plan = { kind: 'review', stepId: 'Plan', roundId: 'n1' };
+  const pick = { kind: 'person', stepId: 'Pick', roundId: 'n2' };
+  const build = { kind: 'blocked', stepId: 'Build', detail: 'No disk space' };
+  const ship = { kind: 'person', stepId: 'Ship', roundId: 'n4' };
+  const dock = open(TaskDock, { taskView: task(plan, pick), shownNeed: '', palette: {}, lang: 'en' });
+  const asks = () => shows(dock, [
+    'Plan', 'Pick', 'Build', 'Ship', '1/2', '2/2', '1/3', '2/3', '3/3', 'Two pages', 'No disk space', 'No network',
+  ]);
+  const write = note => all(dock, 'TextInput')[0].onChange[0](note);
+
+  // Nobody turned a page yet, and one that comes before it takes neither its place nor its note.
+  assert.equal(asks(), 'Plan,1/2,Two pages');
+  write('Shorter');
+  dock.taskView = task(ship, plan, pick);
+  assert.equal(asks(), 'Plan,2/3,Two pages');
+  assert.equal(dock.noteText, 'Shorter');
+  // What its step wrote is read as it is now.
+  dock.taskView = { ...dock.taskView, fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'One page' }] };
+  assert.match(textOn(dock), /One page/);
+  // The step that is tapped on the chart opens, and once it is answered the next one follows, not the first.
+  dock.taskView = task(ship, plan, build);
+  dock.shownNeed = taskNeedKey(plan);
+  assert.equal(asks(), 'Plan,2/3,Two pages');
+  dock.taskView = task(ship, build);
+  assert.equal(asks(), 'Build,2/2,No disk space');
+  assert.equal(dock.noteText, '');
+  // The same need for another reason says so, and one that waits again does not push it aside.
+  dock.taskView = task(ship, { ...build, detail: 'No network' });
+  assert.equal(asks(), 'Build,2/2,No network');
+  dock.taskView = task(plan, ship, build);
+  assert.equal(asks(), 'Build,3/3,No disk space');
 });

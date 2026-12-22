@@ -2,9 +2,11 @@
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
 import {
+  allBotChats,
   asksForAccess,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
+  isBotRequestAwaitingApproval,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   permissionReasons,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -255,10 +257,40 @@ export function extractPendingAsk(
   return null;
 }
 
-export function waitingBotWorkCountForBot(botId: string, botSessions: SessionSummary[]): number {
+/** Bot work, as `<computer>/<session>`, whose question is a card in one of the chats given, named alike. */
+export function botWorkAskedIn(chats: Set<string>, requests: BotRequest[]): Set<string> {
+  const work = new Set<string>();
+  for (const req of requests) {
+    if (!isBotRequestAwaitingApproval(req) || req.sessionId === undefined || req.escalatedEntryId === undefined) continue;
+    if (!chats.has(`${req.hostId}/${req.escalatedSessionId ?? ''}`)) continue;
+    const target = req.targetHostId ?? '';
+    work.add(`${target.length > 0 ? target : req.hostId}/${req.sessionId}`);
+  }
+  return work;
+}
+
+/** Work asked in a chat of a Bot that is not one of those shown, as the assistant asks for what it hands out. */
+function askedElsewhere(shown: (bot: BotView) => boolean, bots: BotView[], requests: BotRequest[]): Set<string> {
+  const chats = new Set<string>();
+  for (const bot of bots) {
+    if (shown(bot)) continue;
+    for (const chat of allBotChats(bot)) {
+      if (chat.sessionId !== undefined) chats.add(`${bot.hostId}/${chat.sessionId}`);
+    }
+  }
+  return botWorkAskedIn(chats, requests);
+}
+
+export function waitingBotWorkCountForBot(
+  botId: string,
+  botSessions: SessionSummary[],
+  bots: BotView[] = [],
+  requests: BotRequest[] = [],
+): number {
+  const elsewhere = askedElsewhere((bot: BotView): boolean => bot.id === botId, bots, requests);
   let count = 0;
   for (const s of botSessions) {
-    if (s.archivedAt === undefined && s.origin === 'bot_work' && s.bot?.botId === botId &&
+    if (s.archivedAt === undefined && s.origin === 'bot_work' && s.bot?.botId === botId && !elsewhere.has(s.id) &&
       (s.phase === 'needs_you' || s.pendingRequestCount > 0)) {
       count += 1;
     }
@@ -266,18 +298,22 @@ export function waitingBotWorkCountForBot(botId: string, botSessions: SessionSum
   return count;
 }
 
+/** The waiting work of `bots`; `allBots` leaves out what the chat of a Bot that is not one of them asks. */
 export function collectWaitingBotWork(
   bots: BotView[],
   allRequests: BotRequest[],
   allBotSessions: SessionSummary[],
   hosts: HostSummary[],
+  allBots: BotView[] = [],
 ): WaitingBotWorkItem[] {
   const hostById = new Map<string, HostSummary>();
   for (const h of hosts) hostById.set(h.id, h);
   const summaryByFullId = new Map<string, SessionSummary>();
   for (const s of allBotSessions) summaryByFullId.set(s.id, s);
 
-  const seen = new Set<string>();
+  const seen = askedElsewhere(
+    (bot: BotView): boolean => bots.some((b: BotView): boolean => b.hostId === bot.hostId && b.id === bot.id),
+    allBots, allRequests);
   const out: WaitingBotWorkItem[] = [];
 
   for (const bot of bots) {

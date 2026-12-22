@@ -52,6 +52,7 @@ function openApp(disk = new Map()) {
   store.effectiveAppLanguage = () => 'en';
   store.hosts = [{ id: 'h1', name: 'Mac', connection: 'direct', signal: 'connected' }];
   store.connections.set('h1', { carriesBytes: true, personalAgentSupported: true });
+  store.personalAgentSupportedByHost = { h1: true };
   store.clients.set('h1', {
     wire: new LiveSessions('h1', 'Mac'),
     async call(req) {
@@ -192,5 +193,15 @@ test('an artifact is read through its Bot only on a computer that knows personal
   assert.deepEqual(through(null), { hostId: null, sessionId: 's-1' });
   assert.equal(through(undefined), undefined);
   store.connections.set('h1', { carriesBytes: true, personalAgentSupported: false });
+  store.personalAgentSupportedByHost = { h1: false };
   assert.equal(through('h2'), undefined);
+});
+
+test('a computer keeps its assistant while its link changes path', () => {
+  const { store } = openApp();
+  const assistant = bot();
+  store.personalBotIdByHost = { h1: assistant.id };
+  // The path it moves to has not said yet what the computer can do.
+  store.connections.set('h1', { carriesBytes: true, personalAgentSupported: false });
+  assert.equal(store.isPersonalBot(assistant), true);
 });

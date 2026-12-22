@@ -115,6 +115,8 @@ export interface OpenRequest {
   closesOnExpire: boolean;
   entry?: ThreadEntry;
   suggestion?: WorkflowSuggestionItem;
+  /** What a Bot's work asks in a chat, as the request it is in the work's own session. */
+  asks?: OpenRequest;
 }
 
 const RISKY_COMMAND_FRAGMENTS: string[] = [
@@ -179,7 +181,8 @@ export function batchDenyOption(permission: PermissionRequest): PermissionOption
   );
 }
 
-export function isBatchSafePermission(req: OpenRequest): boolean {
+export function isBatchSafePermission(request: OpenRequest): boolean {
+  const req = request.asks ?? request;
   if (req.kind !== 'permission') return false;
   const perm = req.entry?.permission;
   if (perm === undefined || perm.plan !== undefined || perm.elicitation !== undefined) return false;
@@ -507,6 +510,7 @@ export function openRequestFromEntry(entry: ThreadEntry): OpenRequest | undefine
       answeredInline: true,
       closesOnExpire: false,
       entry,
+      asks: entry.botWorkRequest.step !== undefined ? openRequestFromEntry(entry.botWorkRequest.step) : undefined,
     };
   }
   if (entry.kind === 'bot_delivery' && entry.botDelivery !== undefined &&

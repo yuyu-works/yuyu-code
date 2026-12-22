@@ -1383,6 +1383,8 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let channel = setup.channel(timing: timing, connect: connect)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
+    // The ping that the connection begins with, which a silent host would not read.
+    try await waitFor { await setup.host.pings == 1 }
     await channel.setForeground(false)
     await setup.host.silence()
     try await Task.sleep(for: .milliseconds(80))
@@ -1396,8 +1398,9 @@ private var shortSessionTiming: RemoteChannel.Timing {
     try await waitFor { await setup.host.connections == 2 }
     #expect(try await channel.request("echo", "back") == "back")
     #expect(await setup.host.hellos.last?["resume"] == ["token": "token-1", "received": 0])
-    // No ping went on the dead connection first, and the screens saw no drop.
-    #expect(await setup.host.pings == 0)
+    // No ping went on the dead connection first, only the one that each connection begins with, and
+    // the screens saw no drop.
+    #expect(await setup.host.pings == 2)
     try await Task.sleep(for: .milliseconds(400))
     #expect(recorder.states == [.connecting, .connected])
     #expect(recorder.resumes == 0)

@@ -317,13 +317,16 @@ export struct RequestSheet {
           lang: this.lang,
           onAnswered: (): void => this.handleAnswered(item),
         });
-      } else if (req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined) {
+      } else if (req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined &&
+        item.sessionId !== undefined) {
         BotWorkRequestCard({
           store: this.store,
           hostId: item.hostId,
+          sessionId: item.sessionId,
           entry: req.entry.botWorkRequest,
           palette: this.palette,
           lang: this.lang,
+          isDark: this.isDark,
           onOpenSession: (fid: string): void => {
             this.onDismiss();
             this.onOpenSession(fid);

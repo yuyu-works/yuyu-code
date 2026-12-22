@@ -203,7 +203,9 @@ export function HandoffResultCard({
   const linkedRequest = effective.linkedRequest
   const expiredReason =
     ended === 'expired' ? expiredJobReason(linkedRequest, linkedRequest?.targetHostName) : null
-  const ownWords = ended && readHostEnding(handoff.result) ? null : handoff.result
+  const reply = senderIsPersonal && !failed ? handoff.replySuggestion : undefined
+  const ownWords =
+    ended && readHostEnding(handoff.result) ? null : reply ? reply.rest : handoff.result
   const displayResult = [expiredReason, ownWords].filter(Boolean).join('\n\n')
   const nothingToHandOn = ended === 'cancelled' || (failed && effective.tone === 'reassigned')
   const deliverables = useMemo(
@@ -264,7 +266,9 @@ export function HandoffResultCard({
             ? `· ${t(`yuyu:personalAgent.ticket.status.${ended}`)}`
             : failed
               ? t('handoff.backFailed')
-              : t('handoff.back')}
+              : senderIsPersonal
+                ? t('yuyu:personalAgent.deliverables.back')
+                : t('handoff.back')}
           <span className="ks-botback__job">
             {t('handoff.ticketSep')}
             {handoff.title}
@@ -281,7 +285,8 @@ export function HandoffResultCard({
           <Markdown markdown={displayResult} />
         </div>
       ) : (
-        !ended && <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
+        !ended &&
+        !reply && <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
       )}
       {senderIsPersonal && senderBot ? (
         <>
@@ -301,6 +306,7 @@ export function HandoffResultCard({
               sessionId={sessionId}
               title={handoff.title}
               summary={displayResult}
+              reply={reply}
               deliverables={deliverables}
               failed={failed}
               reassign={

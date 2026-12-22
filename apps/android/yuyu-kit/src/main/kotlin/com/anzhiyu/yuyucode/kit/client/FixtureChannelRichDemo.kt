@@ -1812,6 +1812,12 @@ internal fun demoPersonalAgentSessionSnapshot(
     } else {
         "Prepared the **Q2 renewal quote** for 50 seats with **12% annual discount** (\$14,400/yr) and zero-downtime rollout."
     }
+    val replyLabel = if (chinese) "回复王总" else "Reply to Wang"
+    val replyText = if (chinese) {
+        "王总好，50 席续费报价和费用明细表都在附件里，年付 88 折，共 ¥105,600，迁移席位不用停服。"
+    } else {
+        "Hi Wang, the renewal quote for 50 seats and the cost breakdown are attached: \$14,400 a year with 12% off, and no downtime."
+    }
     val quoteReason = if (chinese) {
         "报价与发布维护最新二季度报价模板与客户核价明细。"
     } else {
@@ -1966,7 +1972,12 @@ internal fun demoPersonalAgentSessionSnapshot(
                   "name": "$releaseName",
                   "title": "$quoteTitle",
                   "status": "completed",
-                  "result": ${JsonPrimitive(quoteSummary)},
+                  "result": ${JsonPrimitive("$quoteSummary\n\n$replyLabel:\n\n> $replyText")},
+                  "replySuggestion": {
+                    "label": ${JsonPrimitive(replyLabel)},
+                    "text": ${JsonPrimitive(replyText)},
+                    "rest": ${JsonPrimitive(quoteSummary)}
+                  },
                   "tookMs": 185000.0,
                   "files": [
                     { "name": "${csv.name}", "path": "${csv.path}", "bytes": ${csv.bytes.size} }

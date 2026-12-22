@@ -251,7 +251,29 @@ export interface BotAvatarCrop {
   scale: number;
 }
 
-export type BotAvatarKind = 'preset' | 'monogram' | 'image';
+export type BotAvatarKind = 'preset' | 'monogram' | 'image' | 'pack';
+
+export type BotAvatarPackMode = 'tinted' | 'fullBleed';
+
+/** The picture a pack drew for each state, where it drew one. */
+export interface BotAvatarStateFiles {
+  idle?: string;
+  working?: string;
+  needs?: string;
+  paused?: string;
+  done?: string;
+}
+
+/** What a Bot keeps of a character from an avatar pack. Its main picture is the avatar's `file`. */
+export interface BotAvatarPack {
+  packId: string;
+  avatarId: string;
+  mode: BotAvatarPackMode;
+  stateFiles?: BotAvatarStateFiles;
+  /** The desktop app's moving version, kept so that it goes back as it came. */
+  rigFile?: string;
+  rigAssets?: string[];
+}
 
 export interface BotAvatar {
   kind: BotAvatarKind;
@@ -266,6 +288,22 @@ export interface BotAvatar {
   text?: string;
   file?: string;
   crop?: BotAvatarCrop;
+  pack?: BotAvatarPack;
+}
+
+/** Whether the avatar is a picture kept on the Bot's computer. */
+export function isPictureAvatar(avatar: BotAvatar): boolean {
+  return avatar.kind === 'image' || avatar.kind === 'pack';
+}
+
+/** The picture a pack avatar shows for a status, as on the desktop: its own, or else the main one. */
+export function botPackPicture(avatar: BotAvatar, status: BotStatus | ''): string {
+  const files = avatar.pack?.stateFiles;
+  let own = files?.idle;
+  if (status === 'running') own = files?.working;
+  if (status === 'needs_you') own = files?.needs;
+  if (status === 'paused') own = files?.paused;
+  return own ?? avatar.file ?? '';
 }
 
 export function defaultBotAvatar(): BotAvatar {

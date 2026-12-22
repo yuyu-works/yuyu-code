@@ -19,11 +19,12 @@ import Testing
     #expect(even.rtt(direct.key) == 20)
   }
 
-  @Test func saysWhenASampleIsOverTwiceTheMedian() {
+  @Test func saysWhenARoundTripIsOverTwiceTheMedian() {
     var times = PathTimes()
-    #expect(times.sample(relay.key, .milliseconds(40)) == false)
-    #expect(times.sample(relay.key, .milliseconds(80)) == false)
-    #expect(times.sample(relay.key, .milliseconds(121)) == true)
+    #expect(!times.isSlow(relay.key, .milliseconds(4000)))
+    times.sample(relay.key, .milliseconds(40))
+    #expect(!times.isSlow(relay.key, .milliseconds(80)))
+    #expect(times.isSlow(relay.key, .milliseconds(81)))
   }
 
   @Test func compressesRttInsideSweetSpotAndStaysLinearAboveIt() {
@@ -195,22 +196,19 @@ import Testing
     #expect(times.shouldMove(from: unknown, to: relay, failing: false))
   }
 
-  @Test func enforcesTwoMinuteCooldownAfterLastCompareOnlyForSlowPing() {
+  @Test func holdsBackOnlyWhatSlowPingsAskForSoonAfterAComparison() {
     let t0 = ContinuousClock.now
     var schedule = CompareSchedule()
     #expect(schedule.slowGap == .seconds(120))
-    // 从未比较过时，首次慢 ping 立即触发
-    #expect(schedule.slowPingDelay(at: t0) == .zero)
+    #expect(schedule.slowPingDelay(since: t0, at: t0) == .zero)
 
-    // 一次比较在 t0 开始后，30 秒内再次慢 ping 必须延迟到满 120 秒（即剩余 90 秒）
     schedule.started(at: t0)
-    #expect(schedule.slowPingDelay(at: t0 + .seconds(30)) == .seconds(90))
-    #expect(schedule.slowPingDelay(at: t0 + .seconds(119)) == .seconds(1))
-    // 达到或超过 120 秒后立刻允许再次比较
-    #expect(schedule.slowPingDelay(at: t0 + .seconds(120)) == .zero)
-    #expect(schedule.slowPingDelay(at: t0 + .seconds(180)) == .zero)
-
-    // 切网、回到前台、路径失败等主动事件始终零等待，不受 2 分钟冷却限制
+    let since = t0 + .seconds(29)
+    #expect(schedule.slowPingDelay(since: since, at: t0 + .seconds(30)) == .seconds(90))
+    #expect(schedule.slowPingDelay(since: since, at: t0 + .seconds(119)) == .seconds(1))
+    #expect(schedule.slowPingDelay(since: since, at: t0 + .seconds(120)) == .zero)
+    // One begun after the first of the two went may not have known of them.
+    #expect(schedule.slowPingDelay(since: t0 - .seconds(1), at: t0 + .seconds(1)) == .zero)
     #expect(schedule.immediateDelay() == .zero)
   }
 
@@ -230,5 +228,126 @@ import Testing
     ] {
       #expect(DirectAddress(host: host, port: 47123).isPrivateLAN == false, "预期 \(host) 保留为公网地址")
     }
+  }
+
+  @Test func doubtsAPathThatOnlyItsLastHandshakeKeptFromWinning() {
+    var times = PathTimes()
+    for _ in 0..<3 { times.sample(relay.key, .milliseconds(300)) }
+    for ms in [40, 900] { times.sample(region.key, .milliseconds(ms)) }
+    #expect(!times.shouldMove(from: relay, to: region, failing: false))
+    let doubted = times.doubt(region, from: relay)
+    #expect(doubted)
+    #expect(times.inDoubt(region.key) && times.doubtsRelay)
+    #expect(times.rtt(region.key) == 40)
+    // The faster of the two counts, and there is nothing left to doubt.
+    times.sample(region.key, .milliseconds(1200))
+    #expect(times.rtt(region.key) == 470)
+    #expect(!times.inDoubt(region.key) && !times.doubtsRelay)
+  }
+
+  @Test func doubtsAPathNeverTimedBeforeButNoneThatWasNoBetter() {
+    var times = PathTimes()
+    times.sample(relay.key, .milliseconds(300))
+    times.sample(direct.key, .milliseconds(900))
+    let untimed = times.doubt(direct, from: relay)
+    #expect(untimed)
+    #expect(times.rtt(direct.key) == nil)
+    #expect(!times.doubtsRelay)
+    for ms in [290, 900] { times.sample(region.key, .milliseconds(ms)) }
+    let slower = times.doubt(region, from: relay)
+    #expect(!slower)
+    #expect(times.rtt(region.key) == 595)
+    // Without a round trip on either there is nothing to go by.
+    let unknown = times.doubt(PathRef(key: "relay a", relay: true), from: relay)
+    #expect(!unknown)
+    let fromUnknown = times.doubt(region, from: PathRef(key: "relay b", relay: true))
+    #expect(!fromUnknown)
+  }
+}
+
+@Suite struct PathChecks {
+  private let key = "relay https://relay.kettu.sh"
+  private let t0 = ContinuousClock.now
+
+  /// The path's round trips and the pings that time it.
+  private final class Timed {
+    var times = PathTimes()
+    var pings: PathPings
+
+    /// A path that took each of `samples` in milliseconds before.
+    init(_ key: String, _ samples: [Int]) {
+      pings = PathPings(key: key)
+      for ms in samples { times.sample(key, .milliseconds(ms)) }
+    }
+
+    func begin(at now: ContinuousClock.Instant) -> PathPings.Step { pings.begin(&times, at: now) }
+    func answered(at now: ContinuousClock.Instant) -> PathPings.Step { pings.answered(&times, at: now) }
+    func unanswered(_ check: PathPings.Check) -> PathPings.Step { pings.unanswered(check, &times) }
+  }
+
+  /// The check that a ping of `ms` sent at `t0` starts.
+  private func slowPing(_ ms: Int, on path: Timed) -> PathPings.Check {
+    let check = PathPings.Check(sentAt: t0, rtt: .milliseconds(ms))
+    path.pings.pinged(at: t0)
+    #expect(
+      path.answered(at: t0 + .milliseconds(ms)) == .check(check, limit: .milliseconds(ms)))
+    return check
+  }
+
+  @Test func countsTheQuickPingAfterASlowOne() {
+    let path = Timed(key, [40, 40, 40])
+    let check = slowPing(500, on: path)
+    #expect(path.pings.checking == check)
+    #expect(path.answered(at: t0 + .milliseconds(545)) == .nothing)
+    #expect(path.pings.checking == nil)
+    #expect(path.times.rtt(key) == 40)
+    #expect(path.times.jitterPenalty(key) == 0)
+    // Its time is over, which says nothing any more.
+    #expect(path.unanswered(check) == .nothing)
+  }
+
+  @Test func saysWhenTwoPingsInARowWereSlow() {
+    let path = Timed(key, [40])
+    _ = slowPing(500, on: path)
+    #expect(path.answered(at: t0 + .milliseconds(800)) == .slow(since: t0))
+    #expect(path.times.rtt(key) == 170)
+  }
+
+  @Test func takesASecondPingWithoutAnAnswerForAsSlowAsTheFirst() {
+    let path = Timed(key, [40])
+    let check = slowPing(500, on: path)
+    #expect(path.unanswered(check) == .slow(since: t0))
+    #expect(path.times.rtt(key) == 270)
+    #expect(path.answered(at: t0 + .seconds(9)) == .nothing)
+    #expect(path.times.rtt(key) == 270)
+  }
+
+  @Test func countsNoMoreThanTheFirstTookForAnAnswerThatComesAfterSleep() {
+    let path = Timed(key, [40])
+    _ = slowPing(500, on: path)
+    #expect(path.answered(at: t0 + .seconds(3600)) == .slow(since: t0))
+    #expect(path.times.rtt(key) == 270)
+  }
+
+  @Test func checksTheHandshakeASessionBeginsWith() {
+    let path = Timed(key, [])
+    #expect(path.begin(at: t0) == .nothing)
+    path.times.sample(key, .milliseconds(900))
+    let check = PathPings.Check(sentAt: t0, rtt: .milliseconds(900))
+    #expect(path.begin(at: t0) == .check(check, limit: .milliseconds(900)))
+    #expect(path.times.rtt(key) == nil)
+    // A heartbeat meanwhile takes nothing from the check.
+    path.pings.pinged(at: t0 + .milliseconds(100))
+    #expect(path.answered(at: t0 + .milliseconds(150)) == .nothing)
+    #expect(path.times.rtt(key) == 150)
+  }
+
+  @Test func recordsNothingOnceTheSessionLeftThePath() {
+    let path = Timed(key, [40, 40, 40])
+    let check = slowPing(500, on: path)
+    path.pings.stop()
+    #expect(path.unanswered(check) == .nothing)
+    #expect(path.answered(at: t0 + .seconds(2)) == .nothing)
+    #expect(path.times.jitterPenalty(key) == 0)
   }
 }

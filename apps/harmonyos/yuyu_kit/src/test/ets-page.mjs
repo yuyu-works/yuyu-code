@@ -113,6 +113,7 @@ function plain(source) {
   }
   return (out + source.slice(from))
     .replace(/^import\b[\s\S]*?;$/gm, '')
+    .replace(/^export type \{[^}]*\};$/gm, '')
     .replace(/^export /gm, '')
     .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
     .replaceAll('$$this', 'this')
@@ -191,7 +192,8 @@ export function controls(page) {
         onSubmit[0]();
       } });
     }
-    for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
+    // A menu drawn by a builder has no list of items to press.
+    for (const item of Array.isArray(bindMenu?.[0]) ? bindMenu[0] : []) found.push({ label: item.value, press: item.action });
     node.children.forEach(visit);
   };
   visit(draw(page));

@@ -22,6 +22,7 @@ import type {
   BotReceiptJob,
   BotView,
   FromHandoff,
+  HandoffReply,
   MarkdownBlock,
   ThreadEntry,
 } from '@yuyu/kit';
@@ -43,7 +44,7 @@ import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
-struct JobAvatar {
+export struct JobAvatar {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string;
@@ -213,7 +214,7 @@ struct PersonalAgentReceiptRow {
 
   private stateInk(): string {
     switch (this.job.status) {
-      case 'running': return this.palette.fox;
+      case 'running': return this.palette.ink2;
       case 'waiting_host': return this.palette.warning;
       case 'waiting_user': return this.palette.att;
       case 'delivered': return this.palette.success;
@@ -442,7 +443,7 @@ struct PersonalAgentReceiptRow {
                 if (this.job.status === 'running') {
                   TurnDots({
                     phase: 'chase',
-                    color: this.stateInk(),
+                    color: this.palette.fox,
                     dotGridSize: 11,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -682,15 +683,29 @@ export struct PersonalAgentResultCard {
   onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToAppear(): void {
-    this.blocks = parseMarkdown(this.result.result.trim());
+    this.blocks = parseMarkdown(this.said().trim());
   }
 
   private copy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang);
   }
 
+  /** The words to pass on, which a job that did not finish has none of. */
+  private reply(): HandoffReply | undefined {
+    return this.result.failed ? undefined : this.result.reply;
+  }
+
+  private replyWords(): string {
+    return markdownPlainText(this.reply()?.text ?? '');
+  }
+
+  /** The result without the words to pass on, which stand apart. */
+  private said(): string {
+    return this.reply()?.rest ?? this.result.result;
+  }
+
   private words(): string {
-    return botResultWords(this.result.result, this.job);
+    return botResultWords(this.said(), this.job);
   }
 
   private failure(): string {
@@ -700,12 +715,15 @@ export struct PersonalAgentResultCard {
   }
 
   private isEmpty(): boolean {
-    return this.words().length === 0 && this.job.deliverables.length === 0;
+    return this.words().length === 0 && this.job.deliverables.length === 0 && this.reply() === undefined;
+  }
+
+  private hasFiles(): boolean {
+    return previewableDeliverables(this.job.deliverables).length > 0;
   }
 
   private canSendBack(): boolean {
-    return this.onOpenSheet !== undefined &&
-      (this.words().length > 0 || previewableDeliverables(this.job.deliverables).length > 0);
+    return this.onOpenSheet !== undefined && (this.words().length > 0 || this.hasFiles());
   }
 
   private failedForGood(): boolean {
@@ -736,6 +754,7 @@ export struct PersonalAgentResultCard {
         botId: this.result.botId,
         title: this.result.title,
         summary: this.words(),
+        reply: this.replyWords(),
         deliverables: this.job.deliverables,
         parentSessionId: this.parentSessionId,
       },
@@ -745,6 +764,44 @@ export struct PersonalAgentResultCard {
   private copyWords(): void {
     if (!copyArtifactText(markdownPlainText(this.words()))) return;
     this.store.showToast(this.copy().resultCopiedSummaryToast, '', undefined, 'check-circle');
+  }
+
+  private copyReply(): void {
+    if (!copyArtifactText(this.replyWords())) return;
+    this.store.showToast(this.copy().resultCopiedReplyToast, '', undefined, 'check-circle');
+  }
+
+  @Builder
+  private ReplyBlock() {
+    Row({ space: 6 }) {
+      Column({ space: 2 }) {
+        if ((this.reply()?.label ?? '').length > 0) {
+          Text(this.reply()?.label ?? '')
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .width('100%');
+        }
+        Text(this.replyWords())
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .copyOption(CopyOptions.LocalDevice)
+          .width('100%');
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+      Stack({ alignContent: Alignment.Center }) {
+        YuyuIcon({ icon: 'copy', iconSize: 15, tint: this.palette.ink3 });
+      }
+      .width(32)
+      .height(32)
+      .accessibilityText(this.copy().resultCopyReply)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick((): void => this.copyReply());
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding({ left: 10 })
+    .border({ width: { left: 2 }, color: this.palette.line });
   }
 
   @Builder
@@ -827,16 +884,18 @@ export struct PersonalAgentResultCard {
           isDark: this.isDark,
           onOpenArtifactLink: this.onOpenArtifactLink,
         });
-        Row({ space: 4 }) {
-          YuyuIcon({ icon: 'copy', iconSize: 13, tint: this.palette.control });
-          Text(this.copy().resultCopySummary)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontColor(this.palette.control);
+        if (this.reply() === undefined) {
+          Row({ space: 4 }) {
+            YuyuIcon({ icon: 'copy', iconSize: 13, tint: this.palette.control });
+            Text(this.copy().resultCopySummary)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.control);
+          }
+          .padding({ top: 4, bottom: 4, right: 8 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => this.copyWords());
         }
-        .padding({ top: 4, bottom: 4, right: 8 })
-        .accessibilityGroup(true)
-        .accessibilityRole(AccessibilityRoleType.BUTTON)
-        .onClick((): void => this.copyWords());
       } else if (!this.result.failed && this.isEmpty()) {
         Text(this.copy().resultEmpty)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -858,6 +917,10 @@ export struct PersonalAgentResultCard {
         });
       }
 
+      if (this.reply() !== undefined) {
+        this.ReplyBlock();
+      }
+
       if (!this.result.failed) {
         Flex({
           wrap: FlexWrap.Wrap,
@@ -865,7 +928,9 @@ export struct PersonalAgentResultCard {
         }) {
           this.WideAction(this.copy().resultAskToRevise, false, false, (): void =>
             this.onAskToRevise(revisionPrompt(this.result.title, this.lang)));
-          if (this.canSendBack()) {
+          if (this.reply() !== undefined && !this.hasFiles()) {
+            this.WideAction(this.copy().resultCopyReply, true, false, (): void => this.copyReply());
+          } else if (this.canSendBack()) {
             this.WideAction(this.copy().resultSendBack, true, false, (): void => this.sendBack());
           }
         }

@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { wordedText, workflowStepDisplayName } from '@yuyu/kit';
+import { isNoteOnlyReview, wordedText, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   HandedDocument,
   RoundView,
@@ -21,9 +21,16 @@ import {
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
+/** What tells one waiting item from another while others come and go. */
+export function taskNeedKey(need: TaskNeedSummary): string {
+  return `${need.kind}:${need.stepId ?? ''}:${need.roundId ?? ''}`;
+}
+
 @Component
 export struct TaskDock {
-  @Prop @Watch('onTaskChanged') taskView: TaskViewSummary;
+  @Prop @Watch('dropOldNote') taskView: TaskViewSummary;
+  /** The item it shows, by its key. The page may set it, too, to open another. */
+  @Link @Watch('dropOldNote') shownNeed: string;
   @Prop hostId: string = '';
   @Prop hostOnline: boolean = true;
   @Prop busy: boolean = false;
@@ -37,34 +44,23 @@ export struct TaskDock {
   onOpenSession?: (sessionId: string) => void;
   onOpenDocument?: (artifactId: string, version: number, title: string, reviewRoundId?: string) => void;
 
-  @State pageIndex: number = 0;
   @State noteText: string = '';
-  /** Names the need on screen, which the note is for. */
-  private shownKey: string = '';
+  /** The item the note was written for, so it is never sent with the answer to another. */
+  private noteNeed: string = '';
+  /** Where the item on screen was last, for the next to take its place once it is answered. */
+  private shownAt: number = 0;
 
   aboutToAppear(): void {
-    this.show(0);
+    this.dropOldNote();
   }
 
-  /** The need on screen stays there while others come and go. Once it is answered, the next takes its place. */
-  private onTaskChanged(): void {
-    const keys = this.items().map((item: TaskNeedSummary): string => this.needKey(item));
-    if (keys[this.pageIndex] === this.shownKey) return;
-    const at = keys.indexOf(this.shownKey);
-    this.show(at >= 0 ? at : Math.max(0, Math.min(this.pageIndex, keys.length - 1)));
-  }
-
-  private show(index: number): void {
-    this.pageIndex = index;
-    const item = this.current();
-    const key = item === undefined ? '' : this.needKey(item);
-    if (key !== this.shownKey) this.noteText = '';
-    this.shownKey = key;
-  }
-
-  /** A need has no id, so it goes by what it asks, of which step and in which round. */
-  private needKey(item: TaskNeedSummary): string {
-    return `${item.kind}/${item.stepId ?? ''}/${item.roundId ?? ''}`;
+  private dropOldNote(): void {
+    this.shownAt = this.shownIndex();
+    const need = this.current();
+    const key = need !== undefined ? taskNeedKey(need) : '';
+    if (key === this.noteNeed) return;
+    this.noteNeed = key;
+    this.noteText = '';
   }
 
   private items(): TaskNeedSummary[] {
@@ -73,9 +69,25 @@ export struct TaskDock {
 
   private current(): TaskNeedSummary | undefined {
     const list = this.items();
-    if (list.length === 0) return undefined;
-    const idx = Math.max(0, Math.min(list.length - 1, this.pageIndex));
-    return list[idx];
+    return list.length === 0 ? undefined : list[this.shownIndex()];
+  }
+
+  private shownIndex(): number {
+    const list = this.items();
+    const at = list.findIndex((need: TaskNeedSummary): boolean => taskNeedKey(need) === this.shownNeed);
+    return at >= 0 ? at : Math.max(0, Math.min(this.shownAt, list.length - 1));
+  }
+
+  private turnPage(by: number): void {
+    const list = this.items();
+    this.shownNeed = taskNeedKey(list[(this.shownIndex() + by + list.length) % list.length]);
+  }
+
+  /** The words a review is about when its step handed in no document. */
+  private noteToReview(item: TaskNeedSummary): string {
+    const round = this.roundOf(item.roundId);
+    if (round === undefined || !isNoteOnlyReview(round)) return '';
+    return [round.outcome ?? '', round.note ?? ''].filter((part: string): boolean => part.length > 0).join('\n');
   }
 
   private stepOf(stepId: string | undefined): WorkflowStep | undefined {
@@ -143,7 +155,7 @@ export struct TaskDock {
     if (this.current() !== undefined) {
       Column() {
         // A builder keeps what it was first given, so each need gets a dock of its own.
-        ForEach(this.items().slice(this.pageIndex, this.pageIndex + 1), (item: TaskNeedSummary) => {
+        ForEach(this.items().slice(this.shownIndex(), this.shownIndex() + 1), (item: TaskNeedSummary) => {
           this.DockContent(item);
         }, (item: TaskNeedSummary): string => JSON.stringify(item));
       }
@@ -184,10 +196,10 @@ export struct TaskDock {
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)
             .onClick((): void => {
-              this.show((this.pageIndex - 1 + this.items().length) % this.items().length);
+              this.turnPage(-1);
             });
 
-            Text(`${Math.min(this.pageIndex, this.items().length - 1) + 1}/${this.items().length}`)
+            Text(`${this.shownIndex() + 1}/${this.items().length}`)
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
@@ -200,7 +212,7 @@ export struct TaskDock {
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)
             .onClick((): void => {
-              this.show((this.pageIndex + 1) % this.items().length);
+              this.turnPage(1);
             });
           }
           .alignItems(VerticalAlign.Center);
@@ -258,6 +270,19 @@ export struct TaskDock {
               this.onOpenDocument(doc.artifactId, doc.version, doc.title, item.roundId);
             }
           });
+        } else if (this.noteToReview(item).length > 0) {
+          Scroll() {
+            Text(this.noteToReview(item))
+              .width('100%')
+              .fontSize(13)
+              .lineHeight(18.5)
+              .fontColor(this.palette.prose)
+              .copyOption(CopyOptions.LocalDevice);
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 120 })
+          .align(Alignment.TopStart)
+          .scrollBar(BarState.Auto);
         }
 
         TextInput({ text: this.noteText, placeholder: workflowCopy(this.lang).reviewNotePlaceholder })
@@ -500,6 +525,8 @@ export struct TaskDock {
     }
     .width('100%')
     .padding(14)
-    .alignItems(HorizontalAlign.Start);
+    .alignItems(HorizontalAlign.Start)
+    // From here on it stays on screen while others come and go.
+    .onAppear((): void => { this.shownNeed = taskNeedKey(item); });
   }
 }

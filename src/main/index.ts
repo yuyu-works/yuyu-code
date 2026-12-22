@@ -96,6 +96,7 @@ import {
 import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
+import { TeamManager } from './teams'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -184,6 +185,7 @@ import { configurePageRecovery } from './page-recovery'
 import { hasPageRecoveryFlag } from '@shared/page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
+import { ResultFiles } from './result-files'
 import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
@@ -569,6 +571,7 @@ async function start(): Promise<void> {
   let accountRef: Account | null = null
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
+  let teams: TeamManager | null = null
   const instances = await InstanceManager.load({
     userDataPath,
     clientVersion: app.getVersion(),
@@ -583,6 +586,13 @@ async function start(): Promise<void> {
         return null
       }
     },
+    officialAccount: () => {
+      const status = accountRef?.status()
+      if (status?.state === 'signed-in') {
+        return { id: status.account.id, name: status.account.name ?? status.account.email }
+      }
+      return null
+    },
     officialFetch: (url, init) => {
       if (!accountFetchRef) return Promise.reject(new Error('Account transport is not ready'))
       return accountFetchRef(url, init)
@@ -594,10 +604,24 @@ async function start(): Promise<void> {
     },
     failureText: () => t('account.browserFailed'),
     registerSecret: addLogSecret,
-    changed: (snapshot) => broadcast('instances:changed', snapshot),
+    changed: (snapshot) => {
+      broadcast('instances:changed', snapshot)
+      teams?.accountsChanged()
+    },
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
     log: createLogger('instances'),
   })
+  if (TEAM_INSTANCES) {
+    teams = new TeamManager({
+      userDataPath,
+      cipher: desktopCipher(safeStorage),
+      resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+      readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
+      listAccounts: () => instances.teamAccounts(),
+      changed: (snapshot) => broadcast('teams:changed', snapshot),
+      log: createLogger('teams'),
+    })
+  }
   setExternalLinkGuard((url) => instances.isExternalLinkAllowed(url))
   const avatarsSession = session.fromPartition('kettu-avatars')
   let avatarsProxy = avatarsSession.setProxy(sessionProxy(settings.get().proxy))
@@ -2024,6 +2048,7 @@ async function start(): Promise<void> {
       sharingKettuChanged?.()
       accountChanged()
       agentHost.pushMarketAccount(marketAccount())
+      teams?.accountsChanged()
     },
     log: accountLog,
   })
@@ -2957,6 +2982,10 @@ async function start(): Promise<void> {
         : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
     },
   })
+  const resultFiles = new ResultFiles({
+    artifact: (id, version) => artifacts.sendable(id, version),
+    botFile: (botId, path) => agentHost.botFile(botId, path),
+  })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
@@ -3102,6 +3131,7 @@ async function start(): Promise<void> {
       clockJump?.stop()
       betaVerificationRef?.stop()
       configSync?.stop()
+      teams?.stop()
       instances.stop()
       account.stop()
       relayToken.stop()
@@ -3629,6 +3659,8 @@ async function start(): Promise<void> {
       agentHost.pushSettings(buildHostSettings())
     }
   }
+  // Shows the teams saved here right away, then asks their servers.
+  teams?.accountsChanged()
 
   registerIpcHandlers({
     pluginProfiles,
@@ -3636,6 +3668,7 @@ async function start(): Promise<void> {
     settings,
     account,
     instances,
+    ...(teams ? { teams } : {}),
     accountBase,
     accountFetch,
     agentFolders,
@@ -3657,6 +3690,7 @@ async function start(): Promise<void> {
       sender.once('destroyed', () => port1.close())
     },
     artifacts,
+    resultFiles,
     genUiFrames,
     browserViews,
     externalBrowser,

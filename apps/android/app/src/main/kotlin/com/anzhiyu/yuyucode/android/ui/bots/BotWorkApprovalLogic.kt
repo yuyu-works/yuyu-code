@@ -50,6 +50,12 @@ internal fun isBotRequestAwaitingApproval(request: BotRequest): Boolean {
     return request.status == BotRequestStatus.ApprovalTimeout && !request.escalatedEntryId.isNullOrBlank()
 }
 
+/** Whether another Bot's chat asks for this job, as the assistant's does for what it hands out. It is answered there. */
+internal fun isAskedInAnotherBotsChat(request: BotRequest, bots: List<BotView>): Boolean {
+    val chat = request.escalatedSessionId?.takeIf { it.isNotBlank() } ?: return false
+    return bots.any { it.id != request.botId && it.chatForSessionId(chat) != null }
+}
+
 /**
  * 按工作会话 ID（及可选显式 `requestId`）查找最新的关联 `BotRequest`：
  * 优先匹配未归档、未被取代且处于待审批/活跃状态的记录，避免返工或重跑后误命中历史终态记录。

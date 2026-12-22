@@ -42,6 +42,8 @@ import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { showAppToast } from '../components/ToastOverlay';
+import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { YuyuStrings } from '../theme/Strings';
@@ -1793,7 +1795,8 @@ export struct HostAddedSetupSheet {
       const current = this.store.hostById(this.hostId)?.name ?? '';
       if (clean !== null && clean !== current) {
         try {
-          await this.store.renameHost(this.hostId, clean);
+          const tookIt = await this.store.renameHost(this.hostId, clean);
+          if (tookIt === 'this_device') showAppToast(hostRenamedText(tookIt, this.strings.language));
         } catch (err) {
           this.nameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
         }

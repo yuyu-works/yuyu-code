@@ -307,7 +307,8 @@ export struct OverviewDetailPage {
 
   private inlineDiffOf(item: UnifiedReviewItem): DiffFile | undefined {
     if (item.kind !== 'blocking' || item.needItem === undefined) return undefined;
-    const perm = this.activeRequestOf(item.needItem)?.entry?.permission;
+    const req = this.activeRequestOf(item.needItem);
+    const perm = (req?.asks ?? req)?.entry?.permission;
     if (perm === undefined) return undefined;
     if (perm.diff !== undefined) return perm.diff;
     if (perm.diffs !== undefined && perm.diffs.length > 0) return perm.diffs[0];
@@ -1145,13 +1146,16 @@ export struct OverviewDetailPage {
         lang: this.lang,
         onAnswered: (): void => this.advanceAfterResolve(item.key),
       });
-    } else if (req !== undefined && req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined) {
+    } else if (req !== undefined && req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined &&
+      need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
         hostId: need.hostId,
+        sessionId: need.sessionId,
         entry: req.entry.botWorkRequest,
         palette: this.palette,
         lang: this.lang,
+        isDark: this.isDark,
         onOpenSession: (fid: string): void => this.onOpenSession(fid),
         onAnswered: (): void => this.advanceAfterResolve(item.key),
       });

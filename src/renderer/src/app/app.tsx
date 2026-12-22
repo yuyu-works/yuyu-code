@@ -71,6 +71,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
+import { selectActiveCompanyInstance, useInstancesStore } from '@renderer/stores/instances'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
@@ -81,6 +82,7 @@ import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/setting
 import { useSharingStore } from '@renderer/stores/sharing'
 import { useSignInsStore } from '@renderer/stores/sign-ins'
 import { loadSiteIcons } from '@renderer/stores/site-icons'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
@@ -535,7 +537,13 @@ const CORNER = <CornerControls />
 function Workbench() {
   const configuredStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const phone = usePhoneWindow()
-  const sidebarStyle = resolveEffectiveSidebarStyle(configuredStyle, { isPhoneWeb: phone })
+  const inTeam = useTeamsStore((s) => Boolean(s.snapshot?.activeTeamId))
+  const inCompany = useInstancesStore((s) => selectActiveCompanyInstance(s.snapshot) !== null)
+  // The Activity bar has nothing of a team or its server: no pages, no projects, no teams.
+  const sidebarStyle =
+    inTeam || inCompany
+      ? 'classic'
+      : resolveEffectiveSidebarStyle(configuredStyle, { isPhoneWeb: phone })
   if (sidebarStyle === 'activity') {
     return <WorkbenchFrame sidebarStyle="activity" />
   }

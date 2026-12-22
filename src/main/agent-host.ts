@@ -53,6 +53,7 @@ import type {
   ArtifactContentResult,
   ArtifactExportResult,
   BackgroundWork,
+  BotFileResult,
   BusyCounts,
   BusySession,
   ComputerControlAction,
@@ -325,6 +326,8 @@ const CONTENT_TIMEOUT_MS = 10_000
 const IMPORT_TIMEOUT_MS = 10_000
 /** How long main waits for the host to list its artifacts. */
 const LIST_TIMEOUT_MS = 10_000
+/** How long main waits for the host to say where a Bot's file lies. */
+const BOT_FILE_TIMEOUT_MS = 10_000
 /** How long an export may take the host, which converts a whole version. */
 const EXPORT_TIMEOUT_MS = 120_000
 // Reading two days of logs and packing them can take a while on a busy computer.
@@ -409,6 +412,13 @@ function isContentResult(value: unknown): value is ArtifactContentResult {
     isTypeInfo((value as Record<string, unknown>).type) &&
     isOwnerAccountId(ownerAccountId)
   )
+}
+
+function isBotFileResult(value: unknown): value is BotFileResult {
+  if (typeof value !== 'object' || value === null) return false
+  const { kind, path } = value as Record<string, unknown>
+  if (kind === 'not_found' || kind === 'failed') return true
+  return kind === 'found' && typeof path === 'string' && isAbsolute(path)
 }
 
 /** A version's type as the host names it: absent or null for a plain artifact. */
@@ -594,6 +604,8 @@ export class AgentHost {
   private nextExportId = 1
   private readonly listRequests = new Map<number, (list: ArtifactBrief[] | null) => void>()
   private nextListId = 1
+  private readonly botFileRequests = new Map<number, (result: BotFileResult) => void>()
+  private nextBotFileId = 1
   private readonly runtimeRequests = new Map<number, (answer: RuntimeAnswer) => void>()
   private nextRuntimeId = 1
   /** Whether local agent-host Bots currently need remote host/session events forwarded. */
@@ -1171,6 +1183,27 @@ export class AgentHost {
       if (!this.host.post({ type: 'host:artifact-content-request', requestId, id, version })) {
         this.contentRequests.get(requestId)?.({ kind: 'failed' })
         this.contentRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** Where a file in the folder of a Bot of this computer lies; `failed` without a host. */
+  botFile(botId: string, path: string): Promise<BotFileResult> {
+    if (this.host.state !== 'ready') return Promise.resolve({ kind: 'failed' })
+    const requestId = this.nextBotFileId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.botFileRequests.delete(requestId)
+        log.warn(`No answer on a Bot's file within ${BOT_FILE_TIMEOUT_MS} ms`)
+        resolve({ kind: 'failed' })
+      }, BOT_FILE_TIMEOUT_MS)
+      this.botFileRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      })
+      if (!this.host.post({ type: 'host:bot-file-request', requestId, botId, path })) {
+        this.botFileRequests.get(requestId)?.({ kind: 'failed' })
+        this.botFileRequests.delete(requestId)
       }
     })
   }
@@ -2071,6 +2104,13 @@ export class AgentHost {
         resolve(listedArtifacts(message.result))
         break
       }
+      case 'host:bot-file': {
+        const resolve = this.botFileRequests.get(message.requestId)
+        if (!resolve) break
+        this.botFileRequests.delete(message.requestId)
+        resolve(isBotFileResult(message.result) ? message.result : { kind: 'failed' })
+        break
+      }
       case 'host:artifact-export': {
         const resolve = this.exportRequests.get(message.requestId)
         if (!resolve) break
@@ -2288,6 +2328,8 @@ export class AgentHost {
     this.exportRequests.clear()
     for (const resolve of this.listRequests.values()) resolve(null)
     this.listRequests.clear()
+    for (const resolve of this.botFileRequests.values()) resolve({ kind: 'failed' })
+    this.botFileRequests.clear()
     for (const deliver of [...this.runtimeRequests.values()]) {
       deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Yuyu Code stopped before it answered.'))
     }

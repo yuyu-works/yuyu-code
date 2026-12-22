@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -28,11 +29,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarFetchResult
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
@@ -119,6 +122,7 @@ import com.anzhiyu.yuyucode.kit.client.sshVault
 import com.anzhiyu.yuyucode.kit.client.unarchiveBotRequests
 import com.anzhiyu.yuyucode.kit.client.unbindBotChannelOwner
 import com.anzhiyu.yuyucode.kit.client.updateBotWebhook
+import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
@@ -131,6 +135,7 @@ import com.anzhiyu.yuyucode.kit.client.pluginRefs
 import com.anzhiyu.yuyucode.kit.client.removeProject as rpcRemoveProject
 import com.anzhiyu.yuyucode.kit.client.updateRoutine as rpcUpdateRoutine
 import com.anzhiyu.yuyucode.kit.client.updateTask as rpcUpdateTask
+import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.IssueLookup
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTabsTracker
@@ -457,6 +462,11 @@ data class HostUiState(
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
 
+    /** The computer's Bots in the order it keeps, as Home shows them; oldest first from one that keeps none. */
+    val botsInOrder: List<BotView> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HomeBotOrder.ordered(bots, botOrder.orEmpty(), { it.id }, { it.createdAt })
+    }
+
     /** Configured Personal Agent Bot ID when this host supports `personal-agent-v1`, else null. */
     val effectivePersonalBotId: String?
         get() = if (supportsPersonalAgent) {
@@ -594,13 +604,27 @@ data class HostUiState(
     val needsYuyuUpdate: Boolean
         get() = closingReason == ClosingReason.UPDATE_HOST && linkVisual != HostLinkVisual.Online
 
-    /** Active non-archived Bot work sessions waiting for user approval or input. */
+    /**
+     * Bot work whose question a Bot's chat here asks too, as `<computer>/<work session>`: one question,
+     * so it counts once, in that chat.
+     */
+    val workAskedInChats: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val chats = waitingBotMainSessions
+            .filterNot { chat -> bots.any { it.chatForSessionId(chat.id)?.archived == true } }
+            .mapTo(HashSet()) { it.id }
+        botRequests
+            .filter { isBotRequestAwaitingApproval(it) && it.sessionId != null && it.escalatedSessionId in chats }
+            .mapTo(HashSet()) { "${it.targetHostId ?: id}/${it.sessionId}" }
+    }
+
+    /** Active non-archived Bot work sessions waiting for the user, but for those a Bot's chat asks for. */
     val waitingBotWorkSessions: List<SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sessions.filter {
             it.isBotWork &&
                 it.prepared == null &&
                 !isSessionArchived(it.id) &&
-                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION)
+                (it.permissionCount > 0 || it.attention == SessionAttention.PERMISSION) &&
+                "$id/${it.id}" !in workAskedInChats
         }
     }
 
@@ -618,7 +642,9 @@ data class HostUiState(
     fun waitingBotWorkCount(botId: String): Int =
         maxOf(
             waitingBotWorkSessions.count { it.bot?.botId == botId },
-            botRequests.count { it.botId == botId && isBotRequestAwaitingApproval(it) },
+            botRequests.count {
+                it.botId == botId && isBotRequestAwaitingApproval(it) && !isAskedInAnotherBotsChat(it, bots)
+            },
         )
 
     /**
@@ -741,7 +767,7 @@ data class HostUiState(
     val waitingCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         var total = 0
         for (s in sessions) {
-            if (s.prepared == null && !isSessionArchived(s.id)) {
+            if (s.prepared == null && !isSessionArchived(s.id) && "$id/${s.id}" !in workAskedInChats) {
                 total += s.permissionCount
             }
         }
@@ -1094,6 +1120,39 @@ class HostModel(
         remote?.setRelayRoutePreference(preference)
     }
 
+    /** Updates this host's device-local display name alias (survives reconnects, re-pairing, and account sign-in). */
+    fun updateLocalDisplayName(alias: String?) {
+        val ch = remote
+        if (ch != null) {
+            ch.setDisplayName(alias)
+        } else {
+            val nextName = KnownHost.normalizeHostDisplayName(alias) ?: knownHost.name
+            _state.update { it.copy(name = nextName) }
+        }
+    }
+
+    /**
+     * Renames this computer. When it is connected the computer takes the name itself, so a refusal throws and
+     * changes nothing, and later names given on the computer show here. When it is not, only this device keeps it.
+     */
+    suspend fun renameComputer(name: String): ComputerRename {
+        if (_state.value.linkVisual != HostLinkVisual.Online) {
+            updateLocalDisplayName(name)
+            return ComputerRename.ThisDevice
+        }
+        // Leaving the page must not stop halfway, with the computer renamed and an old name still kept here.
+        withContext(NonCancellable) {
+            val taken = client.updateHostSettings(HostSettingsPatch().hostName(name)).remote.name ?: name
+            remote?.computerRenamed(taken) ?: _state.update { it.copy(name = taken) }
+        }
+        return ComputerRename.Computer
+    }
+
+    /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
+    fun adoptLocalDeviceNameIfUnset(name: String) {
+        app?.adoptDeviceNameIfUnset(name)
+    }
+
     /** Recomputes effective official-relay eligibility when account sign-in or device relay settings change. */
     fun refreshRelayPolicy() {
         val snapshot = currentRegionSnapshot()
@@ -1109,7 +1168,7 @@ class HostModel(
     private val _state = MutableStateFlow(
         HostUiState(
             id = knownHost.id,
-            name = currentKnownHost.name,
+            name = currentKnownHost.effectiveName,
             platform = currentKnownHost.platform,
             version = currentKnownHost.version,
             deviceName = currentKnownHost.deviceName,
@@ -1604,7 +1663,7 @@ class HostModel(
                 val usesOfficial = usesOfficialRelay(h.relay, main, snapshot)
                 _state.update { cur ->
                     val updated = cur.copy(
-                        name = h.name,
+                        name = h.effectiveName,
                         platform = h.platform ?: cur.platform,
                         version = h.version ?: cur.version,
                         deviceName = h.deviceName ?: cur.deviceName,

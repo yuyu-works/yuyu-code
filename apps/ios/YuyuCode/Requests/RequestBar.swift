@@ -83,7 +83,7 @@ struct RequestBarLabel: View {
         }
       }
     } else {
-      Text(verbatim: items.map { $0.name(in: app) }.joined(separator: " · ")).foregroundStyle(Palette.ink2)
+      Text(verbatim: names(" · ")).foregroundStyle(Palette.ink2)
     }
   }
 
@@ -99,8 +99,16 @@ struct RequestBarLabel: View {
         "\(Text(verbatim: item.name(in: app))) · \(item.line(app.requests.asks, view: app.requests.view(item)))")
     }
     return Text(
-      "\(Text("\(items.count) need you")) · \(Text(verbatim: items.map { $0.name(in: app) }.joined(separator: ", ")))"
+      "\(Text("\(items.count) need you")) · \(Text(verbatim: names(", ")))"
     )
+  }
+
+  /// Who asks, each once; another Bot by its own name where its job asks in a Bot's chat.
+  private func names(_ separator: String) -> String {
+    var seen: Set<String> = []
+    return items.map { $0.askerName(app.requests.asks) ?? $0.name(in: app) }
+      .filter { seen.insert($0).inserted }
+      .joined(separator: separator)
   }
 }
 
