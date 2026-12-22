@@ -3630,7 +3630,9 @@ describe('device-list-watch negotiation and watch lifecycle', () => {
       targetHostId: null,
       projectPath: t.agent.project,
       title: 'Remote Active Job',
-      prompt: '/cancel',
+      // It runs on without a word: a device of version 1 is sent everything in one line, where an
+      // endless reply keeps getting longer ahead of each answer.
+      prompt: '/error --silent --hold 60000',
     })
     expect(running.status).toBe('running')
 
