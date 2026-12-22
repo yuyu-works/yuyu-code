@@ -2724,7 +2724,22 @@ class AppModel(val context: Context) {
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
             val hosts = { hostModels.values.map(::HostModelLinkHandle) }
-            awaitLinkHosts(parsed, hosts, preferredHostId)
+            var opening: YuyuToast? = null
+            try {
+                awaitLinkHosts(parsed, hosts, preferredHostId) {
+                    val toast = YuyuToast(
+                        message = YuyuStrings.t("Opening session…"),
+                        actionLabel = YuyuStrings.t("Cancel"),
+                        onAction = ::cancelIncomingLink,
+                        staysUp = true,
+                    )
+                    opening = toast
+                    _state.update { it.copy(toast = toast) }
+                }
+            } finally {
+                // Another notice may have taken its place.
+                if (opening != null && _state.value.toast == opening) dismissToast()
+            }
             when (
                 val resolution = resolveYuyuLink(
                     rawUri = rawUri,
@@ -2759,10 +2774,19 @@ class AppModel(val context: Context) {
                 is YuyuLinkResolution.Notice -> {
                     val msg = resolution.arg?.let { YuyuStrings.tf(resolution.messageKey, it) }
                         ?: YuyuStrings.t(resolution.messageKey)
-                    showToast(msg)
+                    if (resolution.canRetry) {
+                        showToast(msg, YuyuStrings.t("Try again")) { handleYuyuDeepLink(rawUri, preferredHostId) }
+                    } else {
+                        showToast(msg)
+                    }
                 }
             }
         }
+    }
+
+    /** Drops a link that is still waiting for its computer, for the user or for what is opened after it. */
+    fun cancelIncomingLink() {
+        incomingLinkJob?.cancel()
     }
 
     /** Transient in-memory holder for `kettu://provider/import` drafts (never persisted to disk). */

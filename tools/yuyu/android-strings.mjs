@@ -513,6 +513,15 @@ function brandTable(source) {
       'The connection dropped before %@ answered. Check the conversation before you send this again.',
       '%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。',
     ],
+    // A session link opened before every computer has sent its session list.
+    [
+      "Can't open this session yet. %@ hasn't sent its list.",
+      '暂时打不开这个会话，还没读到 %@ 的会话列表。',
+    ],
+    [
+      "Can't open this session yet. Some computers haven't sent their lists.",
+      '暂时打不开这个会话，还没读到部分电脑的会话列表。',
+    ],
     // Missing catalog keys referenced by Android UI.
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],

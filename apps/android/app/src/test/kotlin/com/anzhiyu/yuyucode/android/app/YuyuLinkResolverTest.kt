@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -27,6 +28,13 @@ class YuyuLinkResolverTest {
         private val throwOnProbe: Boolean = false,
         override var sessionsPending: Boolean = false,
     ) : YuyuLinkHostHandle {
+        var reads = 0
+            private set
+
+        override fun readSessions() {
+            reads += 1
+        }
+
         /** Gets through to the phone, with its session list still to come. */
         fun connect() {
             isOnline = true
@@ -301,6 +309,25 @@ class YuyuLinkResolverTest {
             "Can't open this session yet. Some computers haven't sent their lists." to null,
             words(open("kettu://session/sess_new", laptop, studio)),
         )
+    }
+
+    @Test
+    fun `a waiting session link says so once and has a list that did not come read again`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop", sessionsPending = true)
+        val studio = connecting("studio", "Studio")
+        val link = YuyuLink.parse("kettu://session/sess_new")
+        var notices = 0
+
+        awaitLinkHosts(link, { listOf(laptop, studio) }) { notices += 1 }
+        assertEquals(1, notices)
+        assertEquals(1, laptop.reads)
+        assertEquals(0, studio.reads)
+        val resolution = resolveYuyuLink("kettu://session/sess_new", listOf(laptop, studio))
+        assertTrue((resolution as YuyuLinkResolution.Notice).canRetry)
+
+        laptop.list("sess_new")
+        awaitLinkHosts(link, { listOf(laptop, studio) }) { notices += 1 }
+        assertEquals(1, notices)
     }
 
     @Test

@@ -1099,7 +1099,11 @@ class HostModelRefreshConflictTest {
             assertTrue(host.hasLiveListsSnapshot)
             assertTrue(host.sessionsPending)
 
-            host.refreshAll()
+            // Asking twice reads them once.
+            host.refreshIfIdle()
+            host.refreshIfIdle()
+            runCurrent()
+            assertEquals(2, channel.count("sessions.list"))
             assertFalse(host.sessionsPending)
             assertEquals(listOf("s-new"), host.state.value.sessions.map { it.id })
 

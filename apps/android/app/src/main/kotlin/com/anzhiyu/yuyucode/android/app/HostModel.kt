@@ -1390,6 +1390,11 @@ class HostModel(
         }
     }
 
+    /** Reads the lists again, unless that is already under way. */
+    fun refreshIfIdle() {
+        if (refreshJob?.isActive != true) scheduleRefresh()
+    }
+
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
         val visual = when (st) {
             is ConnectionState.Online -> HostLinkVisual.Online

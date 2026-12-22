@@ -22,6 +22,9 @@ internal interface YuyuLinkHostHandle {
     /** Whether this host may have sessions [sessionIds] does not list yet, see [HostModel.sessionsPending]. */
     val sessionsPending: Boolean
 
+    /** Has the session list read again, unless that is already under way. */
+    fun readSessions()
+
     /** Returns true when this host currently holds [artifactId] (live or in trash). */
     suspend fun hasArtifact(artifactId: String): Boolean
 }
@@ -33,6 +36,8 @@ internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHa
     override val sessionIds: Set<String>
         get() = host.state.value.sessions.mapTo(HashSet()) { it.id }
     override val sessionsPending: Boolean get() = host.sessionsPending
+
+    override fun readSessions() = host.refreshIfIdle()
 
     override suspend fun hasArtifact(artifactId: String): Boolean {
         val live = runCatching { host.client.artifacts(deleted = false) }.getOrNull()
@@ -54,6 +59,8 @@ internal sealed class YuyuLinkResolution {
     data class Notice(
         val messageKey: String,
         val arg: String? = null,
+        /** The same link may well open in a moment. */
+        val canRetry: Boolean = false,
     ) : YuyuLinkResolution()
 
     data class OpenProviderImport(
@@ -69,20 +76,42 @@ internal sealed class YuyuLinkResolution {
 /** How long a link waits for the first computer to connect, as when it is what started the app. */
 private const val FIRST_HOST_WAIT_MS = 2_500L
 
+/** How long a session link waits for computers that may still have the session, about one try to connect. */
+private const val SESSION_LIST_WAIT_MS = 10_000L
+
 private const val LINK_POLL_MS = 100L
 
-/** Gives the paired computers time to connect before [resolveYuyuLink] looks for what [link] points at. */
+/**
+ * Waits until [resolveYuyuLink] can tell where [link] leads, or for as long as that is worth it. A session
+ * link waits for a computer that lists the session, or else for the lists of all that may still have it,
+ * and calls [onWait] when it starts to. Any other link waits for the first computer to connect.
+ */
 internal suspend fun awaitLinkHosts(
     link: YuyuLink?,
     hosts: () -> List<YuyuLinkHostHandle>,
     preferredHostId: String? = null,
+    onWait: () -> Unit = {},
 ) {
     // An artifact link tapped on a computer's page is about that computer alone.
     if (preferredHostId != null && link is YuyuLink.Artifact) return
+    // The page of a session says itself how its computer is doing.
+    if (link is YuyuLink.Session && link.hostId != null) return
     var waitedMs = 0L
-    while (waitedMs < FIRST_HOST_WAIT_MS) {
+    while (true) {
         val paired = hosts()
-        if (paired.isEmpty() || paired.any { it.isOnline }) return
+        val worthMs = when {
+            paired.isEmpty() -> 0L
+            link is YuyuLink.Session && paired.any { link.sessionId in it.sessionIds } -> 0L
+            link is YuyuLink.Session && paired.any { it.sessionsPending } -> SESSION_LIST_WAIT_MS
+            paired.any { it.isOnline } -> 0L
+            else -> FIRST_HOST_WAIT_MS
+        }
+        if (waitedMs >= worthMs) return
+        if (waitedMs == 0L && link is YuyuLink.Session) {
+            onWait()
+            // A computer reads its list as it connects. One whose read failed would not try again by itself.
+            paired.filter { it.isOnline && it.sessionsPending }.forEach { it.readSessions() }
+        }
         delay(LINK_POLL_MS)
         waitedMs += LINK_POLL_MS
     }
@@ -93,8 +122,10 @@ internal suspend fun awaitLinkHosts(
  *
  * - Artifact links tapped inside a host-scoped screen belong to [preferredHostId].
  *   External artifact links try [hostFilter] first, then the other online computers.
+ * - Session links open on the computer they name, or else on the one that lists the session.
  * - Produces specific, user-readable notices for invalid paths, offline hosts, missing artifacts,
- *   and other-computer/container mismatches.
+ *   and other-computer/container mismatches. A session is called missing only when no computer
+ *   may still have it, see [awaitLinkHosts].
  */
 internal suspend fun resolveYuyuLink(
     rawUri: String,
@@ -276,15 +307,14 @@ private fun resolveSessionLink(
             "Session not found. Its computer is not paired on this device.",
         )
     }
+    if (explicitHost != null) {
+        return YuyuLinkResolution.OpenRoute(AppRoute.Session(SessionRef(explicitHost.id, link.sessionId)))
+    }
 
-    val contextHostId = link.hostId ?: preferredHostId ?: hostFilter
+    val contextHostId = preferredHostId ?: hostFilter
     val ordered = buildList {
-        if (explicitHost != null) {
-            add(explicitHost)
-        } else {
-            contextHostId?.let { id -> hosts.firstOrNull { it.id == id }?.let(::add) }
-            hosts.filter { it.id != contextHostId }.forEach(::add)
-        }
+        contextHostId?.let { id -> hosts.firstOrNull { it.id == id }?.let(::add) }
+        hosts.filter { it.id != contextHostId }.forEach(::add)
     }
 
     val matched = ordered.firstOrNull { link.sessionId in it.sessionIds }
@@ -297,10 +327,18 @@ private fun resolveSessionLink(
         )
     }
 
-    if (explicitHost != null && !explicitHost.isOnline) {
+    val pending = hosts.filter { it.sessionsPending }
+    if (pending.size == 1) {
         return YuyuLinkResolution.Notice(
-            messageKey = "%@ is offline. Connect to open this session.",
-            arg = explicitHost.name,
+            messageKey = "Can't open this session yet. %@ hasn't sent its list.",
+            arg = pending.single().name,
+            canRetry = true,
+        )
+    }
+    if (pending.isNotEmpty()) {
+        return YuyuLinkResolution.Notice(
+            messageKey = "Can't open this session yet. Some computers haven't sent their lists.",
+            canRetry = true,
         )
     }
     val preferredHost = contextHostId?.let { id -> hosts.firstOrNull { it.id == id } }
