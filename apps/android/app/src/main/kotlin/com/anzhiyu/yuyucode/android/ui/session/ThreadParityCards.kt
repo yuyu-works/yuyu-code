@@ -978,9 +978,11 @@ internal fun RateLimitThreadCard(
                 }
             }
 
-            limitCardNote(backup, canSwitchAgent = onSwitchAgent != null)?.let { note ->
-                Text(text = note, style = YuyuType.facts, color = colors.ink2)
-            }
+            Text(
+                text = limitCardNote(backup, canSwitchAgent = onSwitchAgent != null),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
             if (backup != null) {
                 YuyuButton(
                     text = YuyuStrings.tf("Retry with %@", backup.name),

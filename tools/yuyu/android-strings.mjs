@@ -641,9 +641,23 @@ function brandTable(source) {
     ['Drag to reorder', '拖动调整顺序'],
     ['Move to front', '移到最前'],
     ['Moved to position %lld', '已移到第 %lld 条'],
-    // Limit card: a ready account of the same agent to retry with.
-    ['Same-model account %@ is ready (%lld%% left).', '检测到同模型可用账号 %1$@（剩余 %2$lld%%）'],
-    ['Same-model account %@ is ready.', '检测到同模型可用账号 %@'],
+    // Limit card: what each of its buttons does, and when.
+    [
+      'Same-model account %@ is ready (%lld%% left) and can retry now. Another agent takes over from your next message.',
+      '检测到同模型可用账号 %1$@（剩余 %2$lld%%），可以马上重试。换智能体的话，从你的下一条消息起接手。',
+    ],
+    [
+      'Same-model account %@ is ready and can retry now. Another agent takes over from your next message.',
+      '检测到同模型可用账号 %@，可以马上重试。换智能体的话，从你的下一条消息起接手。',
+    ],
+    [
+      'Another agent can carry on in this session from your next message.',
+      '可以换一个智能体在这个会话里继续，从你的下一条消息起接手。',
+    ],
+    [
+      'Wait for the limit to reset, or view usage across your accounts.',
+      '可等待限额重置，或打开用量查看各账号额度。',
+    ],
     // What a session can still do once its worktree and branch are gone.
     ['Worktree and branch removed', '原工作树和分支已删除'],
     [

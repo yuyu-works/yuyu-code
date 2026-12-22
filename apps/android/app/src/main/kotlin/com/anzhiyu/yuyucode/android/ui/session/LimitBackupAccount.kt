@@ -54,12 +54,22 @@ internal fun HostUiState.limitBackupAccount(
         .maxByOrNull { it.remainingPercent ?: -1 }
 }
 
-/** What the limit card says above its buttons. */
-internal fun limitCardNote(backup: LimitBackupAccount?, canSwitchAgent: Boolean): String? = when {
-    backup == null -> null
-    backup.remainingPercent != null ->
-        YuyuStrings.tf("Same-model account %@ is ready (%lld%% left).", backup.name, backup.remainingPercent)
-    else -> YuyuStrings.tf("Same-model account %@ is ready.", backup.name)
+/**
+ * What the limit card says above its buttons: "Retry with" runs the stopped turn now, while an agent
+ * picked there waits for the next message.
+ */
+internal fun limitCardNote(backup: LimitBackupAccount?, canSwitchAgent: Boolean): String = when {
+    backup?.remainingPercent != null -> YuyuStrings.tf(
+        "Same-model account %@ is ready (%lld%% left) and can retry now. Another agent takes over from your next message.",
+        backup.name,
+        backup.remainingPercent,
+    )
+    backup != null -> YuyuStrings.tf(
+        "Same-model account %@ is ready and can retry now. Another agent takes over from your next message.",
+        backup.name,
+    )
+    canSwitchAgent -> YuyuStrings.t("Another agent can carry on in this session from your next message.")
+    else -> YuyuStrings.t("Wait for the limit to reset, or view usage across your accounts.")
 }
 
 /**
