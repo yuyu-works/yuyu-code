@@ -125,6 +125,17 @@ test('a tablet keeps a narrow toolbar in the middle and takes the panel from the
   }
 });
 
+test('a wide tablet has the mouse buttons beside the toolbar, clear of the picture', () => {
+  for (const [width, height] of [[1061, 744], [1228, 800], [1280, 800], [1440, 960]]) {
+    for (const aspect of ASPECTS) {
+      const { picture, bar, left, right, middle } = desktopLayout({ width, height, top: 0, bottom: 28, side: 0, aspect });
+      for (const spot of [left, right, middle]) {
+        assert.ok(!overlaps(spot, picture) && spot.x >= bar.x + bar.width && spot.y === bar.y, `${width} ${aspect}`);
+      }
+    }
+  }
+});
+
 test('tiles that do not all fit leave half of one at the edge of the panel', () => {
   for (const panel of [320, 330, 360, 390, 412, 430]) {
     for (const scale of [0.85, 1, 1.15, 1.3, 2]) {

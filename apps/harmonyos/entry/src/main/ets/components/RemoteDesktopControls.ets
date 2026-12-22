@@ -268,13 +268,13 @@ export struct RemoteDesktopControls {
 
   build() {
     Stack() {
-      if (this.buttons) {
-        this.MouseKeys();
-      }
       if (this.shaded) {
         Column().width(this.plan.sideways ? this.plan.bar.width : '100%').height('100%')
           .position({ x: this.plan.sideways ? this.plan.bar.x : 0, y: this.plan.bar.y })
           .backgroundColor('#B3000000').hitTestBehavior(HitTestMode.None);
+      }
+      if (this.buttons) {
+        this.MouseKeys();
       }
       DesktopBarCell({
         palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows, ems: this.ems(),

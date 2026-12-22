@@ -48,6 +48,8 @@ const BAR_WIDTH = 76;
 const BAR_NARROW = 64;
 const BAR_MAX = 480;
 const PICTURE_GAP = 12;
+const BUTTON_STEP = 96;
+const BUTTON_STEP_BESIDE = 80;
 const TILE = 80;
 const TILE_LEAST = 72;
 // The row of keys: 17 of them, with a gap after every four up to the last five.
@@ -118,6 +120,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   let left: DesktopRect;
   let middle: DesktopRect;
   let wheel: DesktopRect;
+  let step = BUTTON_STEP;
   if (sideways) {
     // It gets narrower before the picture has to move for it.
     const barWidth = clamp(desktopPicture(width, height, space.aspect).x - space.side, BAR_NARROW, BAR_WIDTH);
@@ -128,7 +131,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     const cell = (height - space.bottom) / 4;
     // Turning the phone puts what was at the right end at the top.
     for (let i = 3; i >= 0; i--) cells.push(rect(bar.x, cell * i, barWidth, cell));
-    left = around(width / 2 - 48, height - Math.max(64, space.bottom + TARGET / 2 + 4), TARGET, TARGET);
+    left = around(width / 2 - step / 2, height - Math.max(64, space.bottom + TARGET / 2 + 4), TARGET, TARGET);
     middle = around(bar.x - 88, height / 2, TARGET, TARGET);
     wheel = rect(bar.x - WHEEL_WIDTH, (height - WHEEL_HEIGHT) / 2, WHEEL_WIDTH, WHEEL_HEIGHT);
   } else {
@@ -137,15 +140,23 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     free = rect(space.side, space.top, width - 2 * space.side, bar.y - space.top);
     picture = desktopPicture(width, height, space.aspect, free);
     for (let i = 0; i < 4; i++) cells.push(rect(bar.x + barWidth / 4 * i, bar.y, barWidth / 4, BAR_HEIGHT));
-    left = around(width / 2 - 48, bar.y - 60, TARGET, TARGET);
-    // Below the picture. Without room there, they float on it, above the left and right buttons.
-    const inset = (TARGET - DESKTOP_DISC) / 2;
-    const row = Math.min(picture.y + picture.height + PICTURE_GAP - inset, left.y - TARGET);
-    middle = rect(width - 88 - TARGET / 2, row, TARGET, TARGET);
-    wheel = rect(width - 32 - WHEEL_WIDTH / 2, Math.min(row + inset, bar.y - WHEEL_HEIGHT - PICTURE_GAP),
-      WHEEL_WIDTH, WHEEL_HEIGHT);
+    if (bar.x >= 3 * BUTTON_STEP_BESIDE + WHEEL_WIDTH) {
+      // A wide tablet has room for them beside the toolbar, off the picture.
+      step = BUTTON_STEP_BESIDE;
+      left = rect(width - 88 - TARGET / 2 - 2 * step, bar.y, TARGET, TARGET);
+      middle = rect(left.x + 2 * step, bar.y, TARGET, TARGET);
+      wheel = rect(width - 32 - WHEEL_WIDTH / 2, bar.y + BAR_HEIGHT - WHEEL_HEIGHT, WHEEL_WIDTH, WHEEL_HEIGHT);
+    } else {
+      left = around(width / 2 - step / 2, bar.y - 60, TARGET, TARGET);
+      // Below the picture. Without room there, they float on it, above the left and right buttons.
+      const inset = (TARGET - DESKTOP_DISC) / 2;
+      const row = Math.min(picture.y + picture.height + PICTURE_GAP - inset, left.y - TARGET);
+      middle = rect(width - 88 - TARGET / 2, row, TARGET, TARGET);
+      wheel = rect(width - 32 - WHEEL_WIDTH / 2, Math.min(row + inset, bar.y - WHEEL_HEIGHT - PICTURE_GAP),
+        WHEEL_WIDTH, WHEEL_HEIGHT);
+    }
   }
-  const right = rect(left.x + 96, left.y, TARGET, TARGET);
+  const right = rect(left.x + step, left.y, TARGET, TARGET);
   let panel: DesktopRect;
   if (!phone) {
     panel = rect(width - 360, 0, 360, bar.y);
