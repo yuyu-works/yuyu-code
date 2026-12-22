@@ -1,6 +1,7 @@
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
+import type { DesktopRect } from '../state/RemoteDesktopLayout';
 import { desktopHaptic } from './RemoteDesktopControls';
 import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
 
@@ -17,6 +18,7 @@ export struct RemoteDesktopCanvas {
   controller: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   @Prop @Watch('layoutVideo') videoWidth: number = 0;
   @Prop @Watch('layoutVideo') videoHeight: number = 0;
+  @Prop @Watch('layoutVideo') free: DesktopRect;
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMode') imeOpen: boolean = false;
@@ -36,11 +38,12 @@ export struct RemoteDesktopCanvas {
   onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
   onRelease: () => void = (): void => {};
   onToggleChrome: () => void = (): void => {};
-  onZoom: (scale: number) => void = (): void => {};
+  onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
   // The on-screen mouse buttons go through the same gestures.
   onGestures: (gestures: RemoteDesktopGestures) => void = (): void => {};
 
   @State private viewport: TrackpadViewport = new TrackpadViewport();
+  @State private picture: DesktopRect = { x: 0, y: 0, width: 1, height: 1 };
   @State private pointerX: number = 0;
   @State private pointerY: number = 0;
   @State private inView: boolean = false;
@@ -73,7 +76,8 @@ export struct RemoteDesktopCanvas {
   }
 
   private layoutVideo(): void {
-    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoWidth, this.videoHeight);
+    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoWidth, this.videoHeight, this.free);
+    this.picture = this.gestures.picture;
   }
 
   // Glides when the keyboard comes and goes. Afterwards the picture follows the pointer at once.
@@ -104,11 +108,10 @@ export struct RemoteDesktopCanvas {
 
   private project(): void {
     const next = this.gestures.viewport;
-    const zoomChanged = next.zoom !== this.viewport.zoom;
-    if (zoomChanged || next.panX !== this.viewport.panX || next.panY !== this.viewport.panY) {
+    if (next.zoom !== this.viewport.zoom || next.panX !== this.viewport.panX || next.panY !== this.viewport.panY) {
       this.viewport = next;
-      if (zoomChanged) this.onZoom(next.zoom);
     }
+    this.onView(next.zoom, this.gestures.zoomed());
     if (this.imeOpen) this.gestures.raise(this.visibleHeight);
     else this.gestures.lift = 0;
     this.lift = this.gestures.lift;
@@ -226,7 +229,7 @@ export struct RemoteDesktopCanvas {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
-        RemoteDesktopVideoSurface({ controller: this.controller, viewport: this.viewport })
+        RemoteDesktopVideoSurface({ controller: this.controller, picture: this.picture, viewport: this.viewport })
         Canvas(this.context2d)
           .width(44).height(44)
           .position({ x: this.pointerX - 15, y: this.pointerY - 15 })
