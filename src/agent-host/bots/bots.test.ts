@@ -25,6 +25,7 @@ import {
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
+  type BotRequestSource,
   type BotWorkSessionState,
 } from '@shared/bots'
 import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
@@ -5391,6 +5392,64 @@ describe('BotManager & BotTools', () => {
       await extraMgr.dispose()
     }
   })
+
+  it.each([
+    { where: 'this computer', hostId: null, projectPath: '/Users/dev/app' },
+    { where: 'a paired computer', hostId: 'host-linux', projectPath: '/srv/api' },
+  ])(
+    'keeps every session of 150 jobs the user did not start on $where',
+    async ({ hostId, projectPath }) => {
+      remoteTargets[0]!.online = true
+      const bot = await manager.create({
+        name: 'On Call',
+        handle: 'oncall',
+        agentId: 'codex',
+        grants: [{ kind: 'computer', hostId, level: 'read' }],
+      })
+      const sources: BotRequestSource[] = [
+        { kind: 'webhook', webhookId: 'ci' },
+        { kind: 'channel', channelKey: 'plugin:chat:main', chatId: 'room' },
+        { kind: 'handoff', sessionId: 'user-session', hostId: null },
+      ]
+      const run = async (source: BotRequestSource): Promise<BotRequest> => {
+        const { id, sessionId } = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: hostId,
+          projectPath,
+          title: 'Check the build',
+          prompt: 'Check the build',
+          source,
+        })
+        const done = { sessionId: sessionId!, status: 'ready', permissionCount: 0 } as const
+        if (hostId === null) await manager.onLocalSessionUpdate(done)
+        else await manager.onRemoteEvent({ kind: 'session_update', hostId, ...done })
+        return (await manager.workOf(bot.id)).find((job) => job.id === id)!
+      }
+
+      // Running all 150 is slow, so copies of a finished job of each kind stand for the older ones.
+      const ledger = (manager as unknown as { requests: Map<string, BotRequest> }).requests
+      for (const source of sources) {
+        const job = await run(source)
+        for (let i = 1; i < 49; i++) {
+          const older = { id: `${job.id}-${i}`, sessionId: `${job.sessionId}-${i}` }
+          ledger.set(older.id, { ...job, ...older, createdAt: job.createdAt - i })
+        }
+      }
+      const expected = [...ledger.values()].map((job) => job.sessionId)
+      for (const source of sources) expected.push((await run(source)).sessionId)
+
+      const work = await manager.workOf(bot.id)
+      expect(work).toHaveLength(150)
+      expect(work.map((job) => job.sessionId).sort()).toEqual(expected.sort())
+      // Finished, and without a worktree that would be a reason of its own to keep the session.
+      expect(work.filter((job) => job.status !== 'delivered' || job.worktree)).toEqual([])
+      await manager.dispose()
+      const stored = await new BotStorage(tmpDir, () => {}).loadRequests()
+      expect(stored.map((job) => job.sessionId).sort()).toEqual(expected)
+      expect(sessions.deleted).toEqual([])
+      expect(remoteCalls.filter((call) => call.kind === 'delete_session')).toEqual([])
+    },
+  )
 })
 
 describe('Bot work finishes, reports and times out reliably (#3692)', () => {
