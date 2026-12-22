@@ -3,7 +3,7 @@
 import type { SessionComputerUseState } from './ComputerUseState';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
-import type { NoticeMessages, PermissionRuleMeta } from '../yuyu/HostMessage';
+import type { HostMessage, NoticeMessages, PermissionRuleMeta } from '../yuyu/HostMessage';
 import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
 import type { ExtensionChangeEntry } from './ExtensionChangeModels';
 import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
@@ -453,6 +453,12 @@ export interface PermissionOption {
 
 export type PermissionRisk = 'safe' | 'risky' | 'destructive';
 
+/** A text of a request, with the access it lists from a computer that says so. */
+export interface RequestText {
+  text: string;
+  access?: HostMessage[];
+}
+
 export interface PermissionRequest {
   requestId: string;
   sessionId: string;
@@ -468,6 +474,7 @@ export interface PermissionRequest {
   risk?: PermissionRisk;
   risky?: boolean;
   reason?: string;
+  texts?: RequestText[];
   diff?: DiffFile;
   diffs?: DiffFile[];
   toolOutput?: string;

@@ -3,16 +3,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  askedAccess,
+  asksForAccess,
   formatNoticeCopyText,
+  isBatchSafePermission,
   noticeDescriptionOf,
   noticeTitleOf,
   permissionRuleText,
   setShownLanguage,
+  waitingOpenRequests,
   wordedText,
 } from '@yuyu/kit';
+import { extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
 import { parseBotRequest } from '../main/ets/state/BotProtocol.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
+import { extractSwarmPendingApprovals } from '../main/ets/state/SwarmProtocol.ts';
 import { parseTaskView, parseWorkflowEntry } from '../main/ets/state/WorkflowProtocol.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
@@ -131,6 +138,90 @@ test('names what an always-allow remembers', () => {
   assert.equal(permissionRuleText(known, EN), name);
   assert.equal(
     permissionRuleText(writes, EN), 'Always allow access to `/tmp` for this session; switch to Accept edits');
+});
+
+const folder = '/Users/me/Projects/app/build/intermediates/compile/outputs/release/arm64';
+const written = ['Network access', 'Read /etc/hosts', `Write ${folder}`];
+const lines = [
+  { key: 'codex.approval.network' },
+  { key: 'codex.approval.read', params: { path: '/etc/hosts' } },
+  { key: 'codex.approval.write', params: { path: folder } },
+];
+const accessList = permissionLines => ({
+  type: 'markdown', markdown: written.map(line => `- ${line}`).join('\n'), permissionLines,
+});
+const waiting = (fields, options, content) => ({
+  kind: 'tool', id: 't:1', createdAt: 1, status: 'pending', content, ...fields,
+  permission: { requestId: 'r:1', risk: 'safe', options },
+});
+/** Codex's "More permissions". */
+const accessRequest = (...content) => waiting({ title: 'More permissions', toolKind: 'other' }, [
+  { id: 'allow_permissions_turn', name: 'Allow for this turn', kind: 'allow_once' },
+  { id: 'allow_permissions_session', name: 'Allow for this session', kind: 'allow_always' },
+  { id: 'reject_permissions', name: 'Deny, and keep going', kind: 'reject_once' },
+], content);
+const command = (...content) => waiting({ title: 'Run a command', toolKind: 'execute', rawInput: 'npm ci' }, [
+  { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+  { id: 'cancel', name: 'Deny, and say what to do instead', kind: 'reject_once' },
+], content);
+const pending = entry => received([entry])[0].permission;
+
+test('lists the access a request asks for', () => {
+  for (const entry of [accessRequest(accessList(lines)), command(accessList(lines))]) {
+    const permission = pending(entry);
+    assert.equal(asksForAccess(permission), true);
+    assert.deepEqual(askedAccess(permission, ZH), ['网络访问', '读取 /etc/hosts', `写入 ${folder}`]);
+    assert.deepEqual(askedAccess(permission, EN), written);
+  }
+});
+
+test("keeps the computer's words for access it cannot word", () => {
+  const unread = [
+    // An older computer sends no list, and a newer one what this version can't read.
+    undefined,
+    [],
+    ['network'],
+    [...lines, { key: 'codex.approval.melt' }],
+    [...lines, { key: 'codex.approval.write' }],
+  ];
+  for (const list of unread) {
+    assert.deepEqual(askedAccess(pending(accessRequest(accessList(list))), ZH), written);
+    assert.deepEqual(askedAccess(pending(command(accessList(list))), ZH), written);
+  }
+});
+
+test('tells access left unsaid from none asked', () => {
+  const unsaid = pending(accessRequest());
+  assert.equal(asksForAccess(unsaid), true);
+  assert.deepEqual(askedAccess(unsaid, EN), []);
+
+  // What an agent repeats or prints of a command is no access.
+  const echoes = ['npm ci', '`$ npm ci`', '```\nnpm ERR!\n```'].map(markdown => ({ type: 'markdown', markdown }));
+  const answered = { ...accessRequest(accessList(lines)), permissionResult: { kind: 'allow_once', name: 'Allow' } };
+  for (const entry of [command(), command(...echoes), answered]) {
+    assert.equal(asksForAccess(pending(entry)), false);
+    assert.deepEqual(askedAccess(pending(entry), EN), []);
+  }
+});
+
+test('offers no quick answer where the access is not shown', () => {
+  const quickly = entry => {
+    const thread = { sessionId: 's1', entries: received([entry]), queuedMessages: [] };
+    const requests = waitingOpenRequests(thread.entries);
+    const ask = extractPendingAsk('h1', 's1', thread);
+    const member = { memberName: 'Ada', sessionId: 's1', summary: { pendingRequestCount: 1 }, requests };
+    const [approval] = extractSwarmPendingApprovals([member], 'Request');
+    const notified = notificationPermissionOption(
+      requests[0].entry.permission, 'allow', { showDetails: true, requireAuthBeforeAllow: false });
+    assert.ok(ask.declineOptionId !== undefined && approval.rejectOptionId !== null);
+    return [
+      isBatchSafePermission(requests[0]), notified?.optionId, approval.approveOptionId ?? undefined, ask.approveOptionId,
+    ];
+  };
+  assert.deepEqual(quickly(command()), [true, 'allow_once', 'allow_once', 'allow_once']);
+  for (const entry of [accessRequest(accessList(lines)), accessRequest(), command(accessList(lines))]) {
+    assert.deepEqual(quickly(entry), [false, undefined, undefined, undefined]);
+  }
 });
 
 async function refusal(message, data) {

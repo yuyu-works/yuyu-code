@@ -441,6 +441,20 @@ extension ToolEntry {
     guard effectivePermissionRisk == .safe else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
+
+  /// Whether the lock screen and a widget can offer to allow it. Aligned with the desktop's
+  /// `allowOnceOption`, so buttons never appear locally and vanish when background APNs takes over.
+  public var fitsInlineApproval: Bool {
+    switch toolKind {
+    case .execute:
+      let raw = (rawInput ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
+    case .edit, .delete, .move:
+      return true
+    default:
+      return false
+    }
+  }
 }
 
 /// What stands for a tool's output or change too long for the host to send with the thread: its

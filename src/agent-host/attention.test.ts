@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario, attentionText } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
-import { requestText, shouldSuppressBotWorkAttention, turnEndedSoundScenario } from './attention'
+import type { ToolContent } from '@shared/thread'
+import {
+  allowOnceOption,
+  requestText,
+  shouldSuppressBotWorkAttention,
+  turnEndedSoundScenario,
+} from './attention'
 
 describe('bot_work notification filtering and sound routing (#5503)', () => {
   it('routes bot_work finished-turn sound scenario to subtask (default muted) instead of bot', () => {
@@ -99,4 +105,33 @@ it('keeps the internal server id out of built-in approval labels', () => {
   ).toBe('想使用 鱼鱼 Code：terminal_run')
   expect(label('mcp__kettu_docs__read')).toContain('mcp__kettu_docs__read')
   expect(label('mcp__other__read_kettu_guide')).toContain('mcp__other__read_kettu_guide')
+})
+
+it('offers no Allow once for a command that asks for more access than its line says', () => {
+  const allow = (content: ToolContent[]) =>
+    allowOnceOption(
+      {
+        kind: 'tool',
+        id: 't',
+        title: 'Run a command',
+        toolKind: 'execute',
+        rawInput: 'npm ci',
+        status: 'pending',
+        content,
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+      [{ id: 'allow_once', name: 'Allow once', kind: 'allow_once' }],
+    )
+  expect(allow([])).toBe('allow_once')
+  expect(
+    allow([
+      {
+        type: 'markdown',
+        markdown: '- Network access',
+        permissionLines: [{ key: 'codex.approval.network' }],
+      },
+    ]),
+  ).toBeNull()
 })
