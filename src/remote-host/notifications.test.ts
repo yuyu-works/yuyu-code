@@ -324,6 +324,7 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
         kind: 'artifact',
         title: 'Week 3 Engineering Report',
         artifactId: 'art_weekly_01',
+        hostId: 'host-office',
       },
     })
     expect(parsed).toMatchObject({
@@ -337,6 +338,7 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
         kind: 'artifact',
         title: 'Week 3 Engineering Report',
         artifactId: 'art_weekly_01',
+        hostId: 'host-office',
       },
     })
 
@@ -354,6 +356,15 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     expect(malformed?.botId).toBeUndefined()
     expect(malformed?.deliverableCount).toBeUndefined()
     expect(malformed?.primaryDeliverable).toBeUndefined()
+
+    // The computer is an ID, or null for this one. Anything else leaves it untold, as older hosts do.
+    const report = { kind: 'artifact', title: 'Report', artifactId: 'art_1' }
+    const told = (where: object): unknown =>
+      parseAttention({ ...parsed, primaryDeliverable: { ...report, ...where } })?.primaryDeliverable
+    expect(told({ hostId: null })).toEqual({ ...report, hostId: null })
+    for (const where of [{}, { hostId: '' }, { hostId: 7 }, { hostId: 'h'.repeat(201) }]) {
+      expect(told(where)).toEqual(report)
+    }
 
     // Full end-to-end sealing with details=true carries all aggregated fields; details=false strips them.
     const delivered: PushContent[] = []
@@ -381,6 +392,7 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
         kind: 'artifact',
         title: 'Week 3 Engineering Report',
         artifactId: 'art_weekly_01',
+        hostId: 'host-office',
       },
     })
 
