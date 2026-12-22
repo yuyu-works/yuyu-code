@@ -14,7 +14,7 @@
   <a href="./docs/deploy.zh-CN.md">部署指南</a> &nbsp;·&nbsp;
   <a href="./PROTOCOL.md">通信协议</a> &nbsp;·&nbsp;
   <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
-  <a href="./README.md">English</a>
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>

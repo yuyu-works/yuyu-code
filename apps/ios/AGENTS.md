@@ -15,6 +15,6 @@ Yuyu Code for iOS & iPadOS is the native SwiftUI mobile companion for [Yuyu Code
 ## Conventions
 
 - **License & third-party code**: Licensed under [AGPL-3.0](./LICENSE) with the App Store and Apple platform SDK exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION). Check third-party licenses before reusing code; do not pull in GPL/AGPL code from external projects without compatible exception terms.
-- **Comments & commits**: Code comments, commit messages (Conventional Commits 1.0.0), and pull requests are in English, except localized user-facing copy and `README.zh-CN.md`.
-- **Docs**: Keep `README.md` and `README.zh-CN.md` in sync; keep implementation docs in `docs/` up to date with code changes.
+- **Comments & commits**: Code comments, commit messages (Conventional Commits 1.0.0), and pull requests are in English, except localized user-facing copy and `README.md`.
+- **Docs**: Keep `README.md` (Chinese) and `README.en.md` in sync; keep implementation docs in `docs/` up to date with code changes.
 - **Signing & releases**: Never commit Apple Team IDs, provisioning profiles, certificates, or App Store Connect API keys. Uploading builds to TestFlight or the App Store is a maintainer gate.

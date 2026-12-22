@@ -1,6 +1,6 @@
 # 鱼鱼 Code 浏览器连接器（Yuyu Code Browser Connector）
 
-[English](./README.md) · **简体中文**
+[English](./README.en.md) · **简体中文**
 
 鱼鱼 Code 的 Manifest V3 浏览器扩展，支持 Chrome、Microsoft Edge、Brave、Arc、Vivaldi 与 Chromium，通过本机 Native Messaging（`com.anzhiyu.yuyucode.browser`）将桌面浏览器安全连接到本机运行的鱼鱼 Code 桌面应用。基于 [Kettu](https://github.com/KettuAI/browser-extension) 的浏览器扩展。
 
