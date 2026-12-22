@@ -152,6 +152,7 @@ class FixtureChannel(
             nowMs: Double = 1_764_000_000_000.0,
             bench: Boolean = false,
             includeInboxSamples: Boolean = false,
+            chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
         ): FixtureChannel {
             val demoFeatures = if (includeInboxSamples) {
                 setOf("load", "image-refs", "tool-digests", PERSONAL_AGENT_V1_FEATURE)
@@ -973,7 +974,7 @@ class FixtureChannel(
                 when {
                     benchSnapshot != null && sid == BenchThread.SESSION_ID -> benchSnapshot
                     includeInboxSamples && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
-                        demoPersonalAgentSessionSnapshot(projectPath, nowMs)
+                        demoPersonalAgentSessionSnapshot(projectPath, nowMs, chinese)
                     else -> buildInboxSessionSnapshot(sid) ?: buildDemoSnapshot()
                 }
             }
@@ -982,7 +983,7 @@ class FixtureChannel(
                 when {
                     benchSnapshot != null && sid == BenchThread.SESSION_ID -> benchSnapshot
                     includeInboxSamples && sid == DEMO_PERSONAL_AGENT_SESSION_ID ->
-                        demoPersonalAgentSessionSnapshot(projectPath, nowMs)
+                        demoPersonalAgentSessionSnapshot(projectPath, nowMs, chinese)
                     else -> buildInboxSessionSnapshot(sid) ?: buildDemoSnapshot()
                 }
             }
@@ -1263,6 +1264,7 @@ class FixtureChannel(
                     projectPath = projectPath,
                     sessionId = sessionId,
                     nowMs = nowMs,
+                    chinese = chinese,
                 )
             }
             return channel

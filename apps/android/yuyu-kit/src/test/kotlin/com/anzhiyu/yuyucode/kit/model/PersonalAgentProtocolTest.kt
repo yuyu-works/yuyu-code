@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.kit.client.exportArtifact
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.reassignBotWork
 import com.anzhiyu.yuyucode.kit.client.setPersonalBot
+import com.anzhiyu.yuyucode.kit.client.snapshot
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.jsonObj
@@ -530,5 +531,33 @@ class PersonalAgentProtocolTest {
         assertFalse(privateDefault.effectiveAcceptAutoRoute)
         val regularDefault = BotView(id = "b-reg", name = "Regular")
         assertTrue(regularDefault.effectiveAcceptAutoRoute)
+    }
+
+    @Test
+    fun `demo personal agent fixtures decode real handoff, return, and self-done receipt entries in EN and ZH`() = runTest {
+        for (zh in listOf(false, true)) {
+            val channel = FixtureChannel.demo(includeInboxSamples = true, chinese = zh)
+            val client = HostClient(channel)
+            val list = client.bots()
+            assertEquals("bot-personal-assistant", list.personalBotId)
+            assertTrue(list.requests.any { it.source?.handoffId == "ho-demo-needs-you" && it.status == BotRequestStatus.WaitingUser })
+            assertTrue(list.requests.any { it.source?.handoffId == "ho-demo-quote" && it.status == BotRequestStatus.Delivered })
+            assertTrue(list.requests.any { it.source?.handoffId == "ho-demo-failed" && it.status == BotRequestStatus.Failed })
+
+            val snap = client.snapshot("sess-demo-personal-agent")
+            val state = ThreadState.fromSnapshot(snap)
+            val handoffs = state.entries.filterIsInstance<ThreadEntry.BotHandoff>()
+            val returnCards = state.entries.filterIsInstance<ThreadEntry.User>().filter { it.entry.from?.handoff != null }
+            val receipts = state.entries.filterIsInstance<ThreadEntry.BotReceipt>()
+            val legacyDeliveries = state.entries.filterIsInstance<ThreadEntry.BotDelivery>()
+
+            assertEquals(3, handoffs.size)
+            assertEquals(1, returnCards.size)
+            assertEquals("ho-demo-quote", returnCards.single().entry.from?.handoff?.id)
+            assertEquals(1, receipts.size)
+            assertNull(receipts.single().entry.jobs.single().targetBotId)
+            assertTrue(legacyDeliveries.isEmpty())
+            assertTrue(list.requests.all { it.replyDraft == null && it.replyTo == null })
+        }
     }
 }

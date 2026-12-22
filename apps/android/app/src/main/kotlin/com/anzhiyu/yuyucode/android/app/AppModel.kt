@@ -1109,6 +1109,7 @@ class AppModel(val context: Context) {
             nowMs = nowMs,
             bench = bench,
             includeInboxSamples = !bench,
+            chinese = YuyuStrings.isChinese(),
         )
         this.demoChannel = demoChannel
         val demoKnown = KnownHost(
