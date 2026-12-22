@@ -18,19 +18,19 @@ export type RequestWorkerMessage =
       type: 'send'
       params: Omit<ManagedSendParams, 'signal' | 'onSent'>
       proxyEnv: Record<string, string>
-      systemProxy: string | null
+      systemProxy: string
     }
   | {
       type: 'poll'
       params: Omit<ManagedPollParams, 'signal'>
       proxyEnv: Record<string, string>
-      systemProxy: string | null
+      systemProxy: string
     }
   | {
       type: 'download'
       params: Omit<ManagedDownloadParams, 'signal'>
       proxyEnv: Record<string, string>
-      systemProxy: string | null
+      systemProxy: string
     }
   | { type: 'abort' }
 

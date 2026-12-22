@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlatformProfile, PlatformSecret } from '@shared/plugin-platform'
 import type { ProfileOwner } from '@shared/plugin-profiles'
+import type { ProxySettings } from '@shared/settings'
 import { PluginProfiles } from './plugin-profiles'
 import type { IdentityCipher } from './remote-identity'
 import { SensitiveDumpGuard } from './sensitive-dumps'
@@ -52,10 +53,15 @@ vi.mock('./plugin-media', () => ({
   cancelPluginImage: vi.fn(),
 }))
 
+const { session } = await import('electron')
 const { PluginJobRunner } = await import('./plugin-job-runner')
+const { verifyExtractedImageFile } = await import('./plugin-job-parser')
+const { parsePluginImage } = await import('./plugin-media')
 
 const tempDirs: string[] = []
 afterEach(async () => {
+  vi.unstubAllEnvs()
+  vi.mocked(session.defaultSession.resolveProxy).mockReset().mockResolvedValue('DIRECT')
   fakeChildren.length = 0
   parseJobResponseInWorkerMock.mockReset()
   for (const dir of tempDirs.splice(0)) {
@@ -113,7 +119,7 @@ const owner: ProfileOwner = {
 }
 const target = 'https://images.example.com/root/v1/images/generations'
 
-async function setupRunner() {
+async function setupRunner(proxy: ProxySettings = { mode: 'environment' }) {
   const dir = await mkdtemp(path.join(tmpdir(), 'yuyu-job-runner-'))
   tempDirs.push(dir)
   const fake = new Map<string, string>()
@@ -155,9 +161,38 @@ async function setupRunner() {
   const runner = new PluginJobRunner({
     profiles,
     sensitiveDumps,
-    proxyEnv: () => ({}),
+    proxy: () => proxy,
   })
   return { dir, profiles, runner, row, sensitiveDumps }
+}
+
+function drawing(
+  row: { id: string; revision: number },
+  dir: string,
+): Parameters<InstanceType<typeof PluginJobRunner>['execute']>[0] {
+  const operation = template.operations[0]!
+  return {
+    type: 'host:plugin-job-execute',
+    callId: 'call-1',
+    jobId: 'job_test1234',
+    pluginId,
+    profileId: row.id,
+    revision: row.revision,
+    operation: 'draw',
+    target,
+    bodySpec: {
+      body: 'json',
+      parameters: operation.parameters,
+      model: 'm1',
+      request: { prompt: 'hello' },
+    },
+    inputFiles: [],
+    resultSpec: operation.result,
+    pollSpec: operation.poll,
+    downloadDomains: ['images.example.com'],
+    outputDir: path.join(dir, 'out'),
+    timeoutMs: 30_000,
+  }
 }
 
 describe('PluginJobRunner', () => {
@@ -340,5 +375,70 @@ describe('PluginJobRunner', () => {
       pollStatus: 'done',
       outputs: [],
     })
+  })
+
+  it('starts no request for a job cancelled while its key is read', async () => {
+    const { dir, profiles, runner, row } = await setupRunner()
+    const approve = profiles.approve.bind(profiles)
+    vi.spyOn(profiles, 'approve').mockImplementation(async (...args) => {
+      const redeem = await approve(...args)
+      runner.abort('call-1')
+      return redeem
+    })
+    await expect(runner.execute(drawing(row, dir))).resolves.toEqual({
+      ok: false,
+      sent: false,
+      failureCode: 'cancelled',
+    })
+    expect(fakeChildren).toHaveLength(0)
+  })
+
+  it.each([
+    [{ mode: 'off' }, {}, 'DIRECT'],
+    [{ mode: 'environment' }, { HTTPS_PROXY: 'http://proxy.test:1' }, 'PROXY system.test:2'],
+    [
+      { mode: 'custom', url: 'http://proxy.test:3', noProxy: 'a.test' },
+      { ALL_PROXY: 'http://proxy.test:3', NO_PROXY: 'a.test' },
+      'PROXY system.test:2',
+    ],
+  ] satisfies [ProxySettings, Record<string, string>, string][])(
+    'tells a request which proxies to refuse under %j',
+    async (proxy, proxyEnv, systemProxy) => {
+      for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
+        vi.stubEnv(name, name === 'HTTPS_PROXY' ? 'http://proxy.test:1' : '')
+        vi.stubEnv(name.toLowerCase(), '')
+      }
+      const lookup = vi.mocked(session.defaultSession.resolveProxy)
+      lookup.mockResolvedValueOnce('PROXY system.test:2')
+      const { dir, runner, row } = await setupRunner(proxy)
+      const result = runner.execute(drawing(row, dir))
+      await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
+      expect(fakeChildren[0]!.messages[0]).toMatchObject({ proxyEnv, systemProxy })
+      expect(Object.keys((fakeChildren[0]!.messages[0] as { proxyEnv: object }).proxyEnv)).toEqual(
+        Object.keys(proxyEnv),
+      )
+      fakeChildren[0]!.emit('exit', 0)
+      await result
+    },
+  )
+
+  it('lets a paid image wait for the decoder instead of giving it up', async () => {
+    const { dir, runner, row } = await setupRunner()
+    parseJobResponseInWorkerMock.mockResolvedValueOnce({
+      ok: true,
+      items: [{ index: 0, kind: 'binary', filePath: path.join(dir, 'raw-0.bin') }],
+    })
+    vi.mocked(verifyExtractedImageFile).mockImplementationOnce(async (_file, decodeImage) => {
+      await decodeImage(new Uint8Array([1]))
+      return { ok: false, errorCode: 'parse_failed' }
+    })
+    const result = runner.execute(drawing(row, dir))
+    await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
+    fakeChildren[0]!.emit('message', {
+      type: 'send-result',
+      result: { ok: true, status: 200, bytes: 32, contentEncoding: '', sent: true },
+    })
+    await result
+    expect(parsePluginImage).toHaveBeenCalledWith(expect.any(String), new Uint8Array([1]), 'wait')
   })
 })

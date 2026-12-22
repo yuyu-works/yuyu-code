@@ -1,7 +1,7 @@
 // Low-privilege parser worker for platform 2 managed job responses.
-// Runs in an isolated utility process with empty environment, no secrets, no network access, and
-// bounded memory. Streams decompression (<= 96 MiB) and incremental JSON/base64 extraction directly
-// to per-item temp files inside the job's output directory.
+// Runs in an isolated utility process with empty environment, no secrets and bounded memory.
+// Streams decompression (<= 96 MiB) and incremental JSON/base64 extraction directly to per-item
+// temp files inside the job's output directory.
 
 import { closeSync, createReadStream, openSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'

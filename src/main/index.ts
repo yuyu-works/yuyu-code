@@ -1547,32 +1547,6 @@ async function start(): Promise<void> {
     )
   }
   const sensitiveDumps = new SensitiveDumpGuard(join(userDataPath, 'sensitive-dump-windows.json'))
-  const managedProxyEnv = (): Record<string, string> => {
-    const proxy = settings.get().proxy
-    if (proxy.mode === 'off') return {}
-    if (proxy.mode === 'custom' && proxy.url) {
-      return {
-        HTTP_PROXY: proxy.url,
-        HTTPS_PROXY: proxy.url,
-        ALL_PROXY: proxy.url,
-        ...(proxy.noProxy ? { NO_PROXY: proxy.noProxy } : {}),
-      }
-    }
-    const env: Record<string, string> = {}
-    for (const key of [
-      'HTTP_PROXY',
-      'HTTPS_PROXY',
-      'ALL_PROXY',
-      'NO_PROXY',
-      'http_proxy',
-      'https_proxy',
-      'all_proxy',
-      'no_proxy',
-    ]) {
-      if (process.env[key]) env[key] = process.env[key]!
-    }
-    return env
-  }
   const pluginProfiles = new PluginProfiles({
     dir: join(userDataPath, 'plugin-profiles'),
     host: () => loadAccountDeviceId(userDataPath),
@@ -1596,7 +1570,7 @@ async function start(): Promise<void> {
   const pluginJobRunner = new PluginJobRunner({
     profiles: pluginProfiles,
     sensitiveDumps,
-    proxyEnv: managedProxyEnv,
+    proxy: () => settings.get().proxy,
   })
   const agentHost = new AgentHost({
     profiles: pluginProfiles,

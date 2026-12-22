@@ -124,6 +124,24 @@ describe('managed plugin job direct public HTTPS network', () => {
     expect(result).toEqual({ ok: false, failureCode: 'address_restricted', sent: false })
   })
 
+  it('counts a system proxy that cannot be looked up as one, where the lookup decides', async () => {
+    const url = 'https://api.example.com/v1/images'
+    const failed = [
+      // Chromium's word for a lookup that failed; no proxy is DIRECT.
+      async () => '',
+      () => Promise.reject(new Error('no answer')),
+    ]
+    for (const resolveSystemProxy of failed) {
+      expect(await isUrlProxyRestricted(url, { resolveSystemProxy })).toBe(true)
+      expect(
+        await isUrlProxyRestricted(url, {
+          env: () => ({ HTTPS_PROXY: 'http://127.0.0.1:8080', NO_PROXY: 'api.example.com' }),
+          resolveSystemProxy,
+        }),
+      ).toBe(false)
+    }
+  })
+
   it('blocks HTTP, private DNS resolution, and 198.18.x.x fake-IP resolution without sending', async () => {
     const dir = await makeDir()
     const base = {

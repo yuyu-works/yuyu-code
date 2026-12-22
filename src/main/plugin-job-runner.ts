@@ -10,6 +10,7 @@ import { session, utilityProcess } from 'electron'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { PluginJobFailureCode } from '@shared/plugin-jobs'
 import type { ProcessedImage } from '@shared/plugin-media'
+import type { ProxySettings } from '@shared/settings'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { ManagedDownloadResult, ManagedSendResult } from './plugin-job-network'
 import { parseJobResponseInWorker, verifyExtractedImageFile } from './plugin-job-parser'
@@ -28,15 +29,33 @@ type DownloadResult = Extract<MainToHost, { type: 'plugin-job-download-result' }
 export interface PluginJobRunnerDeps {
   profiles: PluginProfiles
   sensitiveDumps: SensitiveDumpGuard
-  proxyEnv(): Record<string, string>
+  proxy(): ProxySettings
 }
 
-async function resolveSystemProxyForUrl(rawUrl: string): Promise<string | null> {
-  try {
-    return (await session.defaultSession.resolveProxy(rawUrl)) || null
-  } catch {
-    return null
+const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap((name) => [
+  name,
+  name.toLowerCase(),
+])
+
+/** What decides whether a managed request would go through a proxy, for Settings and for a job. */
+export async function managedProxy(
+  url: string,
+  proxy: ProxySettings,
+): Promise<{ proxyEnv: Record<string, string>; systemProxy: string }> {
+  if (proxy.mode === 'off') return { proxyEnv: {}, systemProxy: 'DIRECT' }
+  const proxyEnv: Record<string, string> = {}
+  if (proxy.mode === 'custom' && proxy.url) {
+    proxyEnv.ALL_PROXY = proxy.url
+    if (proxy.noProxy) proxyEnv.NO_PROXY = proxy.noProxy
+  } else {
+    for (const name of PROXY_VARIABLES) {
+      const value = process.env[name]
+      if (value) proxyEnv[name] = value
+    }
   }
+  // Chromium answers a lookup that failed with an empty string, and none with DIRECT.
+  const systemProxy = await session.defaultSession.resolveProxy(url).catch(() => '')
+  return { proxyEnv, systemProxy }
 }
 
 function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
@@ -49,6 +68,9 @@ function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
   return new Promise((resolve) => {
     let settled = false
     let sent = false
+    const failed = (failureCode: PluginJobFailureCode) =>
+      ({ ok: false, failureCode, ...(kind === 'send' ? { sent } : {}) }) as T
+    if (signal.aborted) return resolve(failed('cancelled'))
     const child = utilityProcess.fork(requestWorkerPath, [], {
       serviceName: `${PRODUCT_NAME} Plugin Request`,
       execArgv: ['--max-old-space-size=128'],
@@ -74,21 +96,11 @@ function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
       } catch {
         // Worker port already closed.
       }
-      finish(
-        (kind === 'send'
-          ? { ok: false, failureCode: 'cancelled', sent }
-          : { ok: false, failureCode: 'cancelled' }) as T,
-      )
+      finish(failed('cancelled'))
     }
     signal.addEventListener('abort', onAbort, { once: true })
 
-    const timer = setTimeout(() => {
-      finish(
-        (kind === 'send'
-          ? { ok: false, failureCode: 'timeout', sent }
-          : { ok: false, failureCode: 'timeout' }) as T,
-      )
-    }, timeoutMs + 5_000)
+    const timer = setTimeout(() => finish(failed('timeout')), timeoutMs + 5_000)
     timer.unref?.()
 
     child.on('message', (data) => {
@@ -112,13 +124,8 @@ function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
       }
     })
 
-    child.once('exit', () => {
-      finish(
-        (kind === 'send'
-          ? { ok: false, failureCode: 'connection_failed', sent }
-          : { ok: false, failureCode: 'connection_failed' }) as T,
-      )
-    })
+    // The worker tells `sent` before the first byte of a request, so without it none has left.
+    child.once('exit', () => finish(failed('connection_failed')))
 
     child.postMessage(message)
   })
@@ -160,8 +167,7 @@ export class PluginJobRunner {
         msg.operation,
         msg.target,
       )
-      const proxyEnv = this.deps.proxyEnv()
-      const systemProxy = await resolveSystemProxyForUrl(msg.target)
+      const proxy = await managedProxy(msg.target, this.deps.proxy())
 
       const sendBox: { value: ManagedSendResult } = {
         value: { ok: false, failureCode: 'unavailable', sent: false },
@@ -179,8 +185,7 @@ export class PluginJobRunner {
               responseFile,
               timeoutMs: msg.timeoutMs,
             },
-            proxyEnv,
-            systemProxy,
+            ...proxy,
           },
           'send',
           msg.timeoutMs,
@@ -231,13 +236,11 @@ export class PluginJobRunner {
         msg.operation,
         msg.serverJobId,
       )
-      const proxyEnv = this.deps.proxyEnv()
-
       const pollBox: { value: ManagedSendResult } = {
         value: { ok: false, failureCode: 'unavailable', sent: false },
       }
       await redeemer(async (pollTarget, auth, secret) => {
-        const systemProxy = await resolveSystemProxyForUrl(pollTarget)
+        const proxy = await managedProxy(pollTarget, this.deps.proxy())
         pollBox.value = await runRequestWorker<ManagedSendResult>(
           {
             type: 'poll',
@@ -248,8 +251,7 @@ export class PluginJobRunner {
               responseFile,
               timeoutMs: msg.timeoutMs,
             },
-            proxyEnv,
-            systemProxy,
+            ...proxy,
           },
           'send',
           msg.timeoutMs,
@@ -284,8 +286,7 @@ export class PluginJobRunner {
     const rawFile = path.join(msg.outputDir, `dl-${msg.index}-${randomUUID()}.bin`)
     try {
       await mkdir(msg.outputDir, { recursive: true })
-      const proxyEnv = this.deps.proxyEnv()
-      const systemProxy = await resolveSystemProxyForUrl(msg.url)
+      const proxy = await managedProxy(msg.url, this.deps.proxy())
       const dlResult = await this.deps.sensitiveDumps.withWindow(() =>
         runRequestWorker<ManagedDownloadResult>(
           {
@@ -296,8 +297,7 @@ export class PluginJobRunner {
               outputFile: rawFile,
               timeoutMs: msg.timeoutMs,
             },
-            proxyEnv,
-            systemProxy,
+            ...proxy,
           },
           'download',
           msg.timeoutMs,
@@ -389,7 +389,9 @@ export class PluginJobRunner {
       const id = randomUUID()
       const onAbort = () => cancelPluginImage(id)
       signal.addEventListener('abort', onAbort, { once: true })
-      return parsePluginImage(id, bytes).finally(() => signal.removeEventListener('abort', onAbort))
+      return parsePluginImage(id, bytes, 'wait').finally(() =>
+        signal.removeEventListener('abort', onAbort),
+      )
     })
   }
 }

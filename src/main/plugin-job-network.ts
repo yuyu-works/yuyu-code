@@ -103,7 +103,10 @@ function extensionForMime(mime: ManagedInputFile['mime']): string {
   return 'png'
 }
 
-/** Checks locally (zero network traffic) whether a URL would require a proxy under current settings. */
+/**
+ * Checks without sending anything whether a URL would go through a proxy under current settings.
+ * It counts as if it would when that depends on a system proxy which could not be looked up.
+ */
 export async function isUrlProxyRestricted(
   rawUrl: string,
   options: Pick<ManagedNetworkOptions, 'env' | 'resolveSystemProxy' | 'platform'> = {},
@@ -112,8 +115,21 @@ export async function isUrlProxyRestricted(
   if (!url) return true
   const env = options.env ? options.env() : {}
   const platform = options.platform ?? (process.platform as Platform)
-  const resolved = await resolveProxyForUrl(url, env, platform, options.resolveSystemProxy)
-  return resolved.url !== null
+  const { resolveSystemProxy } = options
+  let unknown = false
+  const resolved = await resolveProxyForUrl(
+    url,
+    env,
+    platform,
+    resolveSystemProxy &&
+      (async (target) => {
+        unknown = true
+        const answer = await resolveSystemProxy(target)
+        unknown = answer === ''
+        return answer
+      }),
+  )
+  return unknown || resolved.url !== null
 }
 
 function checkResolvedIp(ip: string, allowTestLoopback: boolean): boolean {
@@ -140,7 +156,7 @@ async function resolveVerifiedDirectIp(
         resolve(null)
         return
       }
-      // Every returned address must be verified before picking the first public one.
+      // The connection goes to this one address, whatever else the name resolves to.
       const allowed = addresses.find((item) => checkResolvedIp(item.address, allowLoopback))
       if (!allowed) {
         resolve(null)
