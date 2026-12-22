@@ -49,9 +49,15 @@ export type DirectoryPicker = (options?: {
   mode?: 'readwrite'
 }) => Promise<FileSystemDirectoryHandle>
 
+export interface ExportFilesProxy {
+  hostId?: string | null
+  sessionId?: string | null
+}
+
 export interface ExportFilesOptions {
   showDirectoryPicker?: DirectoryPicker
   overviewWords?: () => Promise<CanvasOverviewWords>
+  proxy?: ExportFilesProxy | null
 }
 
 /**
@@ -76,6 +82,13 @@ export async function exportFiles(
     throw error
   }
 
+  const proxyFields = options?.proxy?.hostId
+    ? {
+        hostId: options.proxy.hostId,
+        ...(options.proxy.sessionId ? { sessionId: options.proxy.sessionId } : {}),
+      }
+    : {}
+
   let canvasExport: CanvasExportPlan | null = null
   const canvasEntry = read.files.find((file) => file.path === CANVAS_FILE)
   if (canvasEntry) {
@@ -83,6 +96,7 @@ export async function exportFiles(
       id,
       version: read.version,
       path: CANVAS_FILE,
+      ...proxyFields,
     })) as { bytes: ArrayBuffer }
     const words = await (options?.overviewWords ?? defaultOverviewWords)()
     canvasExport = planCanvasExport(
@@ -106,6 +120,7 @@ export async function exportFiles(
       id,
       version: read.version,
       path: file.path,
+      ...proxyFields,
     })) as { bytes: ArrayBuffer }
     const outPath =
       canvasExport?.remappedIndexPath && file.path === ARTIFACT_ENTRY

@@ -15,6 +15,7 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { Engine } from './engine'
 import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
@@ -232,6 +233,7 @@ export class PluginManager {
           onCrash: (reason) => {
             if (entry.generation === generation) this.crashed(id, entry, reason)
           },
+          syncBackend: hasSyncBackendActivation(plugin.activation),
           ...(this.options.limits ? { limits: this.options.limits } : {}),
         },
         source,

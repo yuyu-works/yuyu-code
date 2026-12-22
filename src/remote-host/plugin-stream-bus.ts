@@ -44,10 +44,8 @@ import {
 import type { PairedDevice } from '@shared/remote/device'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
-import {
-  allocateNativePluginDataSocketPath,
-  type NativePluginDataSocketLease,
-} from '../main/native-plugins/host'
+import { allocateNativePluginDataSocketPath } from '../main/native-plugins/data-socket'
+import type { NativePluginDataSocketLease } from '../main/native-plugins/host'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
 
 const DEFAULT_AUTH_TIMEOUT_MS = 5_000

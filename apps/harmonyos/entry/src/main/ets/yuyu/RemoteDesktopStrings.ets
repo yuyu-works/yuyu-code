@@ -264,6 +264,7 @@ export interface RemoteDesktopToolbarCopy {
   native: string;
   lock: string;
   readOnly: string;
+  rotate: string;
   display: string;
   modifierHint: string;
   locked: string;
@@ -297,6 +298,7 @@ const EN_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
   native: 'Native',
   lock: 'Lock',
   readOnly: 'Read-only',
+  rotate: 'Rotate screen',
   display: 'Display',
   modifierHint: 'Tap for the next key or click. Double-tap to lock.',
   locked: 'Locked',
@@ -330,6 +332,7 @@ const ZH_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
   native: '原画',
   lock: '锁定',
   readOnly: '只读',
+  rotate: '旋转屏幕',
   display: '显示器',
   modifierHint: '轻点用于下一次按键或点击，连点两次锁定。',
   locked: '已锁定',

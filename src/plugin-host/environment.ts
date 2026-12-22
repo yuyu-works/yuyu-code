@@ -68,6 +68,8 @@ export interface EnvironmentOptions {
   log(level: LogLevel, text: string, source?: PluginLogSource, context?: string): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
+  /** Whether the plugin declares `syncBackend`, expanding `network.fetch` host-call payloads. */
+  syncBackend?: boolean
   limits?: Partial<EnvironmentLimits>
 }
 
@@ -776,6 +778,13 @@ export class PluginEnvironment {
   // The host functions. Each is called from inside the script, so it never enters the script
   // itself, and throws only what the script may see.
 
+  private hostCallMaxChars(name: string): number {
+    if (this.options.syncBackend === true && name === 'network.fetch') {
+      return Math.max(this.limits.messageChars, PLUGIN_SYNC_MESSAGE_LIMIT_CHARS)
+    }
+    return this.limits.messageChars
+  }
+
   /** Starts a host function for the script; one that cannot start is refused at once. */
   private hostCall(id: number, name: ScriptText, args: ScriptText): string | void {
     // Nothing more is read of a script that passed the limit, until the engine stops it.
@@ -787,14 +796,15 @@ export class PluginEnvironment {
     if (this.hostCalls.count >= this.limits.pending) {
       return refusal(new PluginCallError('busy', 'Too many calls wait for an answer'))
     }
-    if (args.chars > this.limits.messageChars) {
+    const called = name.read()
+    const maxChars = this.hostCallMaxChars(called)
+    const { chars } = args
+    if (chars > maxChars) {
       return refusal(new PluginCallError('too_large', 'The arguments are too large'))
     }
-    const { chars } = args
     if (this.hostCalls.chars + chars > this.limits.pendingChars) {
       return refusal(new PluginCallError('busy', 'Too many arguments wait for an answer'))
     }
-    const called = name.read()
     const json = args.read()
     this.hostCalls.count++
     this.hostCalls.chars += chars
@@ -817,7 +827,7 @@ export class PluginEnvironment {
     }
     Promise.resolve()
       .then(() => (this.disposed ? null : this.options.callHost(called, argumentsOf(json))))
-      .then((value) => this.encode(value ?? null))
+      .then((value) => this.encode(value ?? null, maxChars))
       .then(
         (text) => answer(true, text),
         (error: unknown) => answer(false, refusal(error)),

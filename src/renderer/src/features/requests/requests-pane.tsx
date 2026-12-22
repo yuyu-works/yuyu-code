@@ -23,6 +23,8 @@ import { CodeBlock } from 'streamdown'
 import {
   cacheHitShare,
   inputTotal,
+  requestsSummaryMetric,
+  resolveRequestRawView,
   type LastRequest,
   type ModelRequest,
   type RequestActionKind,
@@ -519,6 +521,7 @@ function Totals({
   const totals = sessionTokens(recorded, session)
   const input = totals ? inputTotal(totals) : null
   const hit = totals ? cacheHitShare(totals) : null
+  const metric = requestsSummaryMetric({ source, costUsd, tokens: totals })
   const cell = (label: string, value: ReactNode) => (
     <div>
       <small>{label}</small>
@@ -531,12 +534,12 @@ function Totals({
       {cell(t('totals.input'), input === null ? null : tokens(input, tokenUnit))}
       {cell(t('totals.cached'), hit === null ? null : share(hit))}
       {cell(t('totals.output'), totals?.output == null ? null : tokens(totals.output, tokenUnit))}
-      {source === 'codex' ? (
+      {metric.kind === 'reasoning' ? (
         cell(
           t('totals.reasoning'),
-          totals?.reasoning == null ? null : tokens(totals.reasoning, tokenUnit),
+          metric.tokens === null ? null : tokens(metric.tokens, tokenUnit),
         )
-      ) : costUsd !== null ? (
+      ) : metric.costUsd !== null ? (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -544,7 +547,7 @@ function Totals({
                 <small>{t('totals.cost')}</small>
                 <b className="tabular kr-totals__cost">
                   <span>
-                    {'\u2248'} {usd(costUsd)}
+                    {'\u2248'} {usd(metric.costUsd)}
                   </span>
                   <em>{t('totals.api')}</em>
                 </b>
@@ -1012,15 +1015,17 @@ function PartLine({ part }: { part: RequestPart }) {
 function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
   const { t } = useTranslation('requests')
   const { t: ts } = useTranslation('session')
-  const { value, error, full, showFull } = useRequestRaw(sessionId, raw)
+  const { value, error, fullError, loadingFull, full, showFull } = useRequestRaw(sessionId, raw)
   const [linesFolded, setLinesFolded] = useState(true)
   const [copied, setCopied] = useState(false)
-  if (error) return <p className="kr-error">{error}</p>
-  if (!value) return <Skeleton className="kr-skel-raw" />
-  const code = formatRawJson(value.records, t)
+  const view = resolveRequestRawView({ value, error, fullError, loadingFull })
+  if (view.kind === 'error') return <p className="kr-error">{view.error}</p>
+  if (view.kind === 'loading') return <Skeleton className="kr-skel-raw" />
+  const code = formatRawJson(view.value.records, t)
   const { shown, hidden } = foldLines(code, linesFolded)
   const copy = () => {
-    full()
+    const loadWhole = view.value.folded ? full() : Promise.resolve(view.value)
+    loadWhole
       .then((whole) => navigator.clipboard.writeText(JSON.stringify(whole.records, null, 2)))
       .then(() => {
         setCopied(true)
@@ -1037,9 +1042,18 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
         <>
           <span className="block-frame-lang">json</span>
           <BlockSpacer />
-          {value.folded && (
-            <Button size="xs" variant="quiet" onClick={showFull}>
-              {t('detail.showFull')}
+          {view.fullAction !== null && (
+            <Button
+              size="xs"
+              variant="quiet"
+              disabled={view.fullAction === 'loading'}
+              onClick={showFull}
+            >
+              {view.fullAction === 'loading'
+                ? t('detail.reading')
+                : view.fullAction === 'retry'
+                  ? t('error.retry')
+                  : t('detail.showFull')}
             </Button>
           )}
           <BlockAction label={copied ? t('detail.copied') : t('detail.copy')} onClick={copy}>
@@ -1048,6 +1062,12 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
         </>
       }
     >
+      {view.fullError !== null && (
+        <p role="alert" className="kr-raw-error">
+          <Glyph icon={Alert02Icon} size={13} />
+          <span>{t('detail.showFullFailed', { error: view.fullError })}</span>
+        </p>
+      )}
       <CodeBlock code={shown} language="json" lineNumbers />
       {hidden > 0 || !linesFolded ? (
         <button

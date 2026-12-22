@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -43,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLHandshakeException
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Regression suite covering Android reconnect bugs and failure diagnostics:
@@ -55,6 +57,7 @@ import javax.net.ssl.SSLHandshakeException
  * - Preserving fast relay verdict when a black-hole direct IP times out
  * - Interrupting stalled pre-handshake attempts on networkChanged()/retry()
  * - Recoverable manual retry after OTHER_ACCOUNT vs permanent block after REMOVED
+ * - A retry while the loop is ending, and a network change while a dial is starting
  * - Cancellable OkHttp calls and RelayRegionService concurrent refused token tracking
  */
 class RemoteChannelReconnectTest {
@@ -1173,6 +1176,76 @@ class RemoteChannelReconnectTest {
     }
 
     @Test
+    fun `a retry made while the loop is ending starts it again`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val dials = AtomicInteger(0)
+        val channel = RemoteChannel(
+            host = testHost(hostKey = hostKey, addresses = listOf(DirectAddress("192.168.1.61", 42420))),
+            client = testClient,
+            deviceKey = { deviceKey },
+            connect = {
+                val turnsAway = dials.incrementAndGet() == 1
+                val (client, server) = MemoryTransport.pair()
+                launch(Dispatchers.Default) {
+                    runCatching {
+                        val noise = acceptHostHandshake(server, hostKey)
+                        noise.open(server.receive())
+                        val reply = if (turnsAway) {
+                            jsonObj("type" to "closing", "reason" to "other_account")
+                        } else {
+                            welcomeJson()
+                        }
+                        sendJson(server, noise, reply)
+                        while (true) server.receive()
+                    }
+                }
+                client
+            },
+        )
+        // Unconfined, so it retries from inside the call that reports the failure, before the loop can return.
+        val retrying = launch(Dispatchers.Unconfined) {
+            channel.connectionState.first { it is ConnectionState.Failed }
+            channel.retry()
+        }
+        try {
+            channel.start()
+            withTimeout(5_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertEquals(2, dials.get())
+        } finally {
+            retrying.cancel()
+            channel.stop()
+        }
+    }
+
+    @Test
+    fun `a network change while a dial is starting interrupts that dial`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val dials = AtomicInteger(0)
+        val redialed = CompletableDeferred<Unit>()
+        lateinit var channel: RemoteChannel
+        channel = RemoteChannel(
+            host = testHost(hostKey = hostKey, addresses = listOf(DirectAddress("192.168.1.62", 42420))),
+            client = testClient,
+            deviceKey = { deviceKey },
+            // The first dial connects before the loop has recorded the attempt it belongs to.
+            dispatcher = InlineDispatcher,
+            connect = {
+                if (dials.incrementAndGet() == 1) channel.networkChanged() else redialed.complete(Unit)
+                awaitCancellation()
+            },
+        )
+        try {
+            channel.start()
+            // Uninterrupted, the first dial would hang for the 10 seconds an attempt may take.
+            withTimeout(5_000L) { redialed.await() }
+        } finally {
+            channel.stop()
+        }
+    }
+
+    @Test
     fun `executeCancellable aborts hung HTTP request immediately on coroutine cancellation`(): Unit = runBlocking {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
             val accepted = CompletableDeferred<Unit>()
@@ -1633,4 +1706,9 @@ class RemoteChannelReconnectTest {
             serverJobs.forEach { it.cancel() }
         }
     }
+}
+
+/** Runs a coroutine where it is started or resumed, so it gets as far as it can before its starter goes on. */
+internal object InlineDispatcher : CoroutineDispatcher() {
+    override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
 }

@@ -127,6 +127,25 @@ extension HostClient {
     try await call("bots.resetMain", ["botId": .string(botId)])
   }
 
+  /// Designates or clears the host's Personal Agent Bot and optionally updates its routing mode (`bots.setPersonal`).
+  public func setPersonalBot(
+    _ botId: String?,
+    routingMode: BotRoutingMode? = nil
+  ) async throws -> BotPersonalState {
+    var params: JSONObject = [
+      "botId": botId.map(JSONValue.string) ?? .null
+    ]
+    if let routingMode {
+      params["routingMode"] = .string(routingMode.rawValue)
+    }
+    return try await call("bots.setPersonal", .object(params))
+  }
+
+  /// Reassigns a Bot work request or handoff to another Bot or to self, optionally remembering the rule (`bots.reassign`).
+  public func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    try await call("bots.reassign", params.json)
+  }
+
   // MARK: - 多对话管理
 
   /// 在主对话之外新建一条并行对话，或复用已有的空白新对话（`bots.newChat`）。

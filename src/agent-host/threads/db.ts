@@ -68,6 +68,7 @@ import { sideChatBlobs } from './side-chat'
 import {
   BILLED_THREADS,
   type BilledTurns,
+  CARRIED_MEDIA_KINDS,
   storedBlobs,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
@@ -141,6 +142,24 @@ function hasStoredBlobRef(entry: Record<string, unknown>): boolean {
     return ref
   })
   return found
+}
+
+// Stored `audio` and `video` refs carry `blob` instead of inline `data` until `entryOf()`
+// rehydrates them; validate them without mutating `value` so `blob` stays available to `storedBlobs`.
+function isStoredThreadEntry(value: unknown): value is ThreadEntry {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const checkable = mapRefs(value as Record<string, unknown>, (ref) => {
+    if (
+      (ref.kind === 'audio' || ref.kind === 'video') &&
+      typeof ref.blob === 'string' &&
+      ref.blob !== '' &&
+      ref.data === undefined
+    ) {
+      return { ...ref, data: '' }
+    }
+    return ref
+  })
+  return isThreadEntry(checkable)
 }
 
 function isCompressibleEntry(entry: Record<string, unknown>): boolean {
@@ -602,9 +621,6 @@ function githubLinks(markdown: string): string[] {
   }
   return links.sort((a, b) => a.at - b.at).map((link) => link.url)
 }
-
-// The content refs that carry bytes, which a large one keeps in the blobs table.
-const CARRIED_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 
 /** `loadEncoded()` 单个分片的目标字节上限（2 MiB）：流式按片封口为独立 JSON 数组，避免 worker 与宿主侧出现巨型连续字符串。 */
 const LOAD_CHUNK_TARGET_BYTES = 2 * 1024 * 1024
@@ -1156,6 +1172,15 @@ function prepareAll(db: DatabaseSync) {
     ),
     markCommentsSent: sql(
       'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    markCommentSent: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    markCommentSentAt: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND created_at = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    hasUnsentComment: sql(
+      'SELECT 1 AS has_unsent FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL LIMIT 1',
     ),
     lastSentComment: sql(
       'SELECT sent_at, sent_to FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NOT NULL ORDER BY sent_at DESC, n DESC LIMIT 1',
@@ -1950,7 +1975,7 @@ export class ThreadDb {
         } catch {
           continue
         }
-        if (!isThreadEntry(parsed)) continue
+        if (!isStoredThreadEntry(parsed)) continue
         const indexed = indexedMessage(Number(row.pos), parsed, { includeStreaming: true })
         if (indexed) out.push(indexed)
       }
@@ -2407,7 +2432,7 @@ export class ThreadDb {
         const raw = decodeStoredEntryJson(row.json)
         if (raw === null) continue
         const value: unknown = JSON.parse(raw)
-        if (isThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
+        if (isStoredThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
       } catch {
         // Unreadable, so it names nothing that could be kept.
       }
@@ -2419,19 +2444,25 @@ export class ThreadDb {
    * Writes the set-aside entries whole. The bytes and outline titles that only the earlier ones
    * named go, unless the thread names them again, as after Put back.
    */
-  private writeSetAside(sql: Statements, sessionId: string, next: PositionedEntry[]): void {
+  private writeSetAside(
+    sql: Statements,
+    sessionId: string,
+    next: PositionedEntry[],
+    keepBlobs?: readonly string[],
+  ): void {
     const before = this.storedSetAside(sql, sessionId)
+    const kept = storedBlobs(next.map(({ entry }) => entry))
     sql.clearSetAside.run(sessionId)
     for (const { pos, entry } of next) {
-      sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry))
+      sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry, kept))
     }
-    const kept = storedBlobs(next.map(({ entry }) => entry))
     const storedRow = sql.thread.get(sessionId)
     if (storedRow?.session_json) {
       for (const hash of sideChatBlobs(parseStoredSessionJson(storedRow.session_json)?.sideChat)) {
         kept.add(hash)
       }
     }
+    for (const hash of keepBlobs ?? []) kept.add(hash)
     for (const hash of storedBlobs(before.map(({ entry }) => entry))) {
       if (kept.has(hash) || sql.namesBlob.get(sessionId, hash)) continue
       sql.deleteBlob.run(sessionId, hash)
@@ -2446,17 +2477,23 @@ export class ThreadDb {
   // Writing.
 
   /** The entry's JSON, with large images, sounds and clips moved into the session's blobs. */
-  private storedJson(sql: Statements, sessionId: string, entry: ThreadEntry): string {
+  private storedJson(
+    sql: Statements,
+    sessionId: string,
+    entry: ThreadEntry,
+    writtenBlobs?: Set<string>,
+  ): string {
     let hasBlob = false
     const stored = mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
       if (
-        CARRIED_KINDS.has(String(ref.kind)) &&
+        CARRIED_MEDIA_KINDS.has(String(ref.kind)) &&
         typeof ref.data === 'string' &&
         ref.data.length > INLINE_MEDIA_LIMIT
       ) {
         const bytes = Buffer.from(ref.data, 'base64')
         const hash = createHash('sha256').update(bytes).digest('hex')
         sql.insertBlob.run(sessionId, hash, String(ref.mimeType), bytes)
+        writtenBlobs?.add(hash)
         hasBlob = true
         const moved: Record<string, unknown> = { ...ref, blob: hash }
         delete moved.data
@@ -2564,7 +2601,9 @@ export class ThreadDb {
           )
           sql.insertEntry.run(sessionId, pos, turn, entry.id, entry.kind, json)
         }
-        if (change.setAside !== undefined) this.writeSetAside(sql, sessionId, change.setAside)
+        if (change.setAside !== undefined) {
+          this.writeSetAside(sql, sessionId, change.setAside, change.keepBlobs)
+        }
         const asideUsers = new Set(
           aside.flatMap(({ pos, entry }) => (entry.kind === 'user' ? [pos] : [])),
         )
@@ -3245,15 +3284,37 @@ export class ThreadDb {
     threadIds,
     sessionId,
     at,
+    sentComments,
     accountId,
   }: ArtifactCalls['markSent']['params']): null {
     return this.must((sql, db) =>
       this.transaction(db, () => {
         this.artifactIn(sql, id, null, true, accountId ?? null)
+        const scopeByThread =
+          sentComments !== undefined
+            ? new Map(sentComments.map((scope) => [scope.threadId, scope]))
+            : null
         for (const threadId of threadIds) {
           this.threadRow(sql, id, threadId)
-          sql.setSent.run(at, sessionId, id, threadId)
-          sql.markCommentsSent.run(at, sessionId, id, threadId)
+          const scope = scopeByThread?.get(threadId)
+          if (scope !== undefined) {
+            for (const ref of scope.comments) {
+              if (ref.createdAt !== undefined) {
+                sql.markCommentSentAt.run(at, sessionId, id, threadId, ref.n, ref.createdAt)
+              } else {
+                sql.markCommentSent.run(at, sessionId, id, threadId, ref.n)
+              }
+            }
+            const hasUnsent = sql.hasUnsentComment.get(id, threadId) !== undefined
+            if (hasUnsent) {
+              sql.setSent.run(null, null, id, threadId)
+            } else {
+              sql.setSent.run(at, sessionId, id, threadId)
+            }
+          } else {
+            sql.setSent.run(at, sessionId, id, threadId)
+            sql.markCommentsSent.run(at, sessionId, id, threadId)
+          }
         }
         return null
       }),

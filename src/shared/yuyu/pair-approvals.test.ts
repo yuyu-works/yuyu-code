@@ -314,6 +314,19 @@ it('asks twice for a short code, and shows neither it nor the link', async () =>
   expectAnswers(true)
 })
 
+it.each(['ssh_failed', 'wsl_failed'] as const)(
+  'maps %s to a link connection failure',
+  async (reason) => {
+    const entry = byLink(LINK)
+    await until(() => entry.heard.length === 1)
+    entry.agree()
+    await until(() => main.begun.length === 1)
+    main.tell(1, { state: 'failed', reason })
+    await until(() => entry.heard.at(-1) === 'failed')
+    expect(entry.steps.at(-1)).toMatchObject({ kind: 'failed', reason: 'unreachable' })
+  },
+)
+
 it('redeems the short code and asks both questions again after a connection failure', async () => {
   const first = byLink(CODE)
   await until(() => first.heard.length === 1)
@@ -346,6 +359,21 @@ it('does not reuse a list confirmation to override a revoked request', async () 
   await until(() => main.begun.length === MACHINES.length)
   expect(await main.reapproval(1)).toBe(false)
   expect(main.again.map((a) => a.approve)).toEqual([false])
+})
+
+it('keeps a WSL distribution separate from an SSH target with the same name', async () => {
+  const stop = approvals.listen()
+  const ssh = byCalls('ssh', ['Ubuntu'], (target) => main.addSsh(target))
+  const wsl = main.confirm('wsl', 'Ubuntu')
+  await until(() => strays.length > 0 && ssh.heard.includes('asking'))
+  expect(strays[0]!.approval).toMatchObject({ state: 'asking', asked: { kind: 'wsl' } })
+  strays[0]!.adding.decline()
+  expect(await wsl).toBe(false)
+  ssh.agree()
+  await until(() => main.begun.length === 1)
+  expect(main.begun).toEqual(['ssh Ubuntu'])
+  ssh.close()
+  stop()
 })
 
 it('shows a question nothing asked for on its own', async () => {

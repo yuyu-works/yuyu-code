@@ -20,6 +20,7 @@ import { browserPeers } from '../peers'
 import type { DiscoveryPairController, PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
+import { registerWebTeardown } from '../lock-lifecycle'
 import { HostedAccount } from './account'
 import { accountUrl, regionListKeys, relayUrl } from './config'
 import { HOSTED_FEATURES, HostedRelay } from './relay-regions'
@@ -38,6 +39,7 @@ import {
   foldedHosted,
   loadHosts,
   namedRelays,
+  prioritizeRelays,
   relayDial,
   RelayMiss,
   saveHosts,
@@ -190,7 +192,9 @@ async function showSignIn(
     ?.getRegistrations()
     .then((workers) => Promise.all(workers.map((worker) => worker.unregister())))
     .catch(() => {})
-  createRoot(base.root).render(
+  const page = createRoot(base.root)
+  registerWebTeardown(() => page.unmount())
+  page.render(
     <SignInPage
       status={status}
       pairing={pairing}
@@ -223,6 +227,7 @@ async function showPairing(
   const accountId = account.accountId!
   const name = deviceName(base.browser)
   const page = createRoot(base.root)
+  const stopTeardown = registerWebTeardown(() => page.unmount())
   let generatedKey: KeyPair | null = null
   const deviceKey = async (): Promise<KeyPair> => {
     if (device?.key) return device.key
@@ -249,6 +254,7 @@ async function showPairing(
     void keepStorage()
     // The code is spent; the address alone opens the app from now on.
     history.replaceState(null, '', '/')
+    stopTeardown()
     page.unmount()
     await showApp(base, account, kept, next, added, paired)
     return true
@@ -270,13 +276,14 @@ async function showPairing(
     }
     const key = await deviceKey()
     if (signal?.aborted) return false
+    const relays = relaysOf(account)
     const paired = await pair(
       {
         dial: relayDial(
           code.relay,
-          () => relaysOf(account).token(),
+          () => relays.token(),
           () => {},
-          relaysOf(account),
+          prioritizeRelays(relays, code.relay.urls),
           signal,
         ),
         payload: code,
@@ -328,7 +335,7 @@ async function showPairing(
               hostRelay,
               () => relays.token(),
               () => {},
-              relays,
+              prioritizeRelays(relays, target.relays),
               signal,
             )(),
           key,

@@ -11,15 +11,16 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type RefObject,
 } from 'react'
 import type { BotAvatarPalette, BotAvatarPreset, BotAvatarSet } from '@shared/bots'
-import { subscribePageVisibility, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import type { Act, Actor } from './actor'
 import { isCompact, type FigureMood } from './paint'
 import { createPress, type Press } from './press'
 import { createRub, type Rub } from './rub'
-import { quietPage } from './seen'
+import { quietPage, watchPage } from './seen'
 import { spotAt, type Spot } from './spots'
+import type { Stage } from './stage'
 
 const POKES: Record<Spot, Act> = {
   eye: { blink: true, mood: 'surprised', ms: 420 },
@@ -47,8 +48,10 @@ const SQUASH = 0.12
 const LET_GO_MS = 500
 const WATCH_MS = 800
 const DOZE_MS = 60_000
+/** In company not all doze off at once: each waits up to this much longer. */
+const DOZE_SPREAD_MS = 20_000
 const YAWN_MS = 1500
-/** How soon to look again when it was busy as the minute was up, or is out of view. */
+/** How soon to try again when it was busy as the minute was up. */
 const RETRY_MS = 3000
 
 /** A pull gives less the farther it goes, and never more than `most`. */
@@ -78,14 +81,16 @@ export interface TouchHandlers {
 
 /**
  * The pointer and key handlers for an avatar that reacts to the user; none while it may not move.
- * One in a button leaves the keys and the clicks to the button. `dozes` is off while there is
- * something for it to stay awake for.
+ * One `within` a button leaves the keys and the clicks to the button, and one in a card only the
+ * keys. `dozes` is off while there is something for it to stay awake for.
  */
 export function useFigureTouch(
   actor: Actor,
   {
     on,
-    inButton,
+    within,
+    avatar,
+    stage,
     dozes,
     mood,
     set,
@@ -94,7 +99,9 @@ export function useFigureTouch(
     size,
   }: {
     on: boolean
-    inButton: boolean
+    within: 'button' | 'card' | null
+    avatar: RefObject<HTMLElement | null>
+    stage: Stage | null
     dozes: boolean
     mood: FigureMood | null
     set: BotAvatarSet
@@ -109,7 +116,6 @@ export function useFigureTouch(
   const ending = useRef<'press' | 'pull' | null>(null)
   const pokes = useRef<number[]>([])
   const letGoAt = useRef(-LET_GO_MS)
-  const touchedAt = useRef(0)
   const frame = useRef(0)
   const [rub] = useState(createRub)
 
@@ -148,7 +154,8 @@ export function useFigureTouch(
     }
   }, [on, size, actor, drop])
 
-  // A minute with nobody touching it, and it yawns and dozes off.
+  // A minute with nobody touching it, and it yawns and dozes off. Out of sight it does not, and has
+  // another minute once it is back.
   const asleep = mood === 'asleep'
   useEffect(() => {
     if (!on || !dozes) {
@@ -156,55 +163,48 @@ export function useFigureTouch(
       return
     }
     if (asleep) return
+    const alone = stage === null
+    const minute = DOZE_MS + (alone ? 0 : Math.random() * DOZE_SPREAD_MS)
     let timer = 0
     const wait = (ms: number) => {
+      window.clearTimeout(timer)
       timer = window.setTimeout(check, ms)
     }
     const check = () => {
-      const now = performance.now()
-      if (actor.offscreen || quietPage()) touchedAt.current = now
-      const left = touchedAt.current + DOZE_MS - now
+      if (actor.offscreen || quietPage()) return
+      const left = actor.touchedAt + minute - performance.now()
       if (left > 0) {
-        wait(actor.offscreen ? RETRY_MS : left)
-      } else if (actor.busy) {
+        wait(left)
+      } else if (actor.busy || !(alone || stage.dozes())) {
         wait(RETRY_MS)
       } else {
         actor.act({ move: 'stretch', mood: 'yawn' })
         actor.next(YAWN_MS, () => actor.act({ mood: 'asleep' }))
         // A touch may end the yawn, and then it is awake for another minute.
-        wait(DOZE_MS)
+        wait(minute)
       }
     }
-    // Once its window is back in front it has another minute.
-    const onAway = (away: boolean) => {
-      if (!away) touchedAt.current = performance.now()
+    const again = () => {
+      actor.touch()
+      wait(minute)
     }
-    const unsubscribe = [subscribeWindowBlurred(onAway), subscribePageVisibility(onAway)]
-    touchedAt.current = performance.now()
-    wait(DOZE_MS)
+    const stops = [watchPage(again), actor.onShown(again)]
+    again()
     return () => {
       window.clearTimeout(timer)
-      for (const stop of unsubscribe) stop()
+      for (const stop of stops) stop()
     }
-  }, [on, dozes, asleep, actor])
+  }, [on, dozes, asleep, stage, actor])
 
   // Somebody trying looks on it wants to see it awake.
   useEffect(() => {
-    touchedAt.current = performance.now()
+    actor.touch()
     if (actor.drowsy) actor.act()
   }, [set, preset, palette, actor])
 
   if (!on) return undefined
 
   const hearts = size >= 32
-
-  /** Counts as a touch, and wakes it if it has dozed off or was about to. */
-  const wake = () => {
-    touchedAt.current = performance.now()
-    if (!actor.drowsy) return false
-    actor.act({ move: 'enter-needs', mood: 'surprised', ms: 600 })
-    return true
-  }
 
   const poke = (spot: Spot) => {
     const now = performance.now()
@@ -218,6 +218,7 @@ export function useFigureTouch(
     } else {
       actor.act(POKES[spot])
     }
+    if (avatar.current) stage?.tell(avatar.current, 'poked')
   }
 
   const pull = (held: Grip, x: number, y: number) => {
@@ -261,7 +262,7 @@ export function useFigureTouch(
         return
       }
       if (event.pointerType === 'touch') return
-      wake()
+      actor.wake()
       cancelAnimationFrame(frame.current)
       frame.current = requestAnimationFrame(() => {
         const r = currentTarget.getBoundingClientRect()
@@ -283,7 +284,7 @@ export function useFigureTouch(
         drop()
       }
       ending.current = null
-      if (wake()) {
+      if (actor.wake()) {
         ending.current = 'press'
         return
       }
@@ -301,14 +302,14 @@ export function useFigureTouch(
       const held = grip.current
       if (held?.id !== event.pointerId) return
       grip.current = null
-      touchedAt.current = performance.now()
+      actor.touch()
       const petted = press.current?.up()
       if (!held.pulled) {
         if (petted) ending.current = 'press'
         return
       }
       ending.current = 'pull'
-      letGoAt.current = touchedAt.current
+      letGoAt.current = performance.now()
       const far = Math.hypot(event.clientX - held.x, event.clientY - held.y) / held.box.width
       actor.act(far > FLING ? { move: 'fling', mood: 'surprised', ms: 600 } : { move: 'spring' })
     },
@@ -318,6 +319,7 @@ export function useFigureTouch(
     onClick: (event) => {
       const end = ending.current
       ending.current = null
+      if (within === 'card') event.stopPropagation()
       // A click from a screen reader has no place, and no press before it.
       if (event.detail === 0) {
         poke('middle')
@@ -334,14 +336,14 @@ export function useFigureTouch(
       poke(spotAt({ set, preset, compact: isCompact(size) }, x, y))
     },
   }
-  if (inButton) return handlers
+  if (within) return handlers
   return {
     ...handlers,
     onKeyDown: (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return
       event.preventDefault()
       if (event.repeat) return
-      const woke = wake()
+      const woke = actor.wake()
       if (event.key === 'Enter') {
         if (!woke) poke('middle')
         return

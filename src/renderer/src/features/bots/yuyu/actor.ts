@@ -19,6 +19,8 @@ export type Move =
   | 'tickle'
   | 'spring'
   | 'fling'
+  | 'nod'
+  | 'shake'
   | 'enter-idle'
   | 'enter-working'
   | 'enter-needs'
@@ -33,6 +35,14 @@ export interface Act {
   mood?: FigureMood
   /** How long the face stays; without it, until the next act. */
   ms?: number
+  /** It answers the user, and goes on through the change of state that follows. */
+  through?: boolean
+}
+
+/** A point in the window. */
+export interface Place {
+  x: number
+  y: number
 }
 
 export interface Particle {
@@ -43,6 +53,10 @@ export interface Particle {
 
 const CONFETTI = ['fox', 'amber', 'cyan', 'rose', 'indigo', 'sage'] as const
 const BLINK_MS = 700
+/** From this many px away the eyes turn all the way. */
+const FAR = 160
+/** It does nothing on its own this soon after what its eyes follow has moved. */
+const FOLLOW_MS = 1500
 const FLIGHT_MS = 1800
 
 let nextParticle = 0
@@ -97,6 +111,15 @@ export function createActor(on: {
   let el: HTMLElement | null = null
   let mood: FigureMood | null = null
   let hovered = false
+  let through = false
+  /** Finds what the eyes rest on; the figure may lean in to it as well. */
+  let rest: (() => Place | null) | null = null
+  let leaning = false
+  /** Finds what it has turned to for a moment instead. */
+  let turned: (() => Place | null) | null = null
+  let followedAt = -FOLLOW_MS
+  let touchedAt = 0
+  let shown: (() => void) | null = null
   const timers = new Set<number>()
   /** The timers of the act playing. */
   const left = new Set<number>()
@@ -118,9 +141,27 @@ export function createActor(on: {
     mood = next
     on.mood(next)
   }
-  const home = () => {
-    el?.style.removeProperty('--gx')
-    el?.style.removeProperty('--gy')
+  /** Turns the eyes along x and y, each -1 to 1. */
+  const aim = (x: number, y: number) => {
+    const far = Math.max(1, Math.hypot(x, y))
+    el?.style.setProperty('--gx', (x / far).toFixed(3))
+    el?.style.setProperty('--gy', (y / far).toFixed(3))
+    el?.style.setProperty('--look', '1')
+  }
+  /** Turns the eyes to what they rest on, or straight ahead. `box` is where the figure is. */
+  const home = (box?: DOMRect) => {
+    window.clearTimeout(looking)
+    left.delete(looking)
+    const to = (turned ?? rest)?.()
+    if (!el || !to) {
+      for (const name of ['--gx', '--gy', '--look']) el?.style.removeProperty(name)
+      return
+    }
+    const from = box ?? el.getBoundingClientRect()
+    const x = to.x - (from.left + from.width / 2)
+    const y = to.y - (from.top + from.height / 2)
+    el.style.setProperty('--side', x < 0 ? '-1' : '1')
+    aim(x / FAR, y / FAR)
   }
   const ended = (event: AnimationEvent) => {
     // A long press keeps its loop until the press ends.
@@ -128,19 +169,33 @@ export function createActor(on: {
       el?.removeAttribute('data-react')
     }
   }
+  /** What the eyes rest on may have moved each time the figure's loop comes round. */
+  const looped = (event: AnimationEvent) => {
+    if (!rest || hovered || left.has(looking)) return
+    if ((event.target as Element).classList.contains('ym-fig')) home()
+  }
 
   const actor = {
     /** The ref for the figure's element. */
     attach(figure: HTMLElement) {
       el = figure
       figure.addEventListener('animationend', ended)
+      figure.addEventListener('animationiteration', looped)
       return () => {
         figure.removeEventListener('animationend', ended)
+        figure.removeEventListener('animationiteration', looped)
         el = null
       }
     },
     /** Notes when the figure is off screen, until the function it returns is called. */
-    watch: () => watchOnScreen(el),
+    watch: () => watchOnScreen(el, () => shown?.()),
+    /** Runs `run` each time the figure is back on screen, until told to stop. */
+    onShown(run: () => void) {
+      shown = run
+      return () => {
+        shown = null
+      }
+    },
     /** Drops every timer, once the avatar is gone. */
     dispose() {
       stop(timers)
@@ -151,7 +206,35 @@ export function createActor(on: {
       return mood === 'yawn' || mood === 'asleep'
     },
     get busy() {
-      return hovered || mood !== null || el?.hasAttribute('data-react') === true
+      const taken = hovered || leaning || turned !== null || mood !== null
+      const follows = performance.now() - followedAt < FOLLOW_MS
+      return taken || follows || el?.hasAttribute('data-react') === true
+    },
+    /** The pointer is on it. */
+    get hovered() {
+      return hovered
+    },
+    /** It has nothing to do, so it may join in what others do. */
+    get free() {
+      return el?.dataset.state === 'idle' || el?.dataset.state === 'unread'
+    },
+    /** Whether the act playing goes on through a change of state. */
+    get through() {
+      return through
+    },
+    /** When the user last did something with it, or to its Bot. */
+    get touchedAt() {
+      return touchedAt
+    },
+    touch() {
+      touchedAt = performance.now()
+    },
+    /** Counts as a touch, and wakes it if it has dozed off or was about to. */
+    wake() {
+      actor.touch()
+      if (!actor.drowsy) return false
+      actor.act({ move: 'enter-needs', mood: 'surprised', ms: 600 })
+      return true
     },
     get offscreen() {
       return el?.hasAttribute('data-offscreen') === true
@@ -161,11 +244,17 @@ export function createActor(on: {
     /** Runs `run` in `ms`, unless another act starts first. */
     next: (ms: number, run: () => void) => start(left, ms, run),
     /** Ends the act playing and starts the next; an empty one lets the figure rest. */
-    act({ move, way = 1, blink = false, mood: face, ms }: Act = {}) {
+    act({ move, way = 1, blink = false, mood: face, ms, through: goesOn = false }: Act = {}) {
       stop(left)
+      through = goesOn
       if (!hovered) home()
       wear(face ?? null)
-      if (face && ms) actor.next(ms, () => wear(null))
+      if (face && ms) {
+        actor.next(ms, () => {
+          through = false
+          wear(null)
+        })
+      }
       if (!el) return
       el.removeAttribute('data-react')
       el.removeAttribute('data-blink')
@@ -189,14 +278,30 @@ export function createActor(on: {
     },
     /** Looks along x and y, each -1 to 1, for `ms` or until told otherwise. */
     look(x: number, y: number, ms?: number) {
-      const far = Math.max(1, Math.hypot(x, y))
-      el?.style.setProperty('--gx', (x / far).toFixed(3))
-      el?.style.setProperty('--gy', (y / far).toFixed(3))
+      aim(x, y)
       window.clearTimeout(looking)
       left.delete(looking)
       if (ms) looking = actor.next(ms, () => hovered || home())
     },
-    home,
+    home: () => home(),
+    /** Rests the eyes on what `find` gives, or straight ahead; `near`, it leans in to it. */
+    attend(find: (() => Place | null) | null, near = false) {
+      rest = find
+      leaning = near
+      if (!hovered) home()
+      el?.toggleAttribute('data-near', near)
+    },
+    /** What the eyes rest on has moved, and the figure is at `box`. */
+    follow(box: DOMRect) {
+      followedAt = performance.now()
+      if (!hovered) home(box)
+    },
+    /** Turns to what `find` gives, whatever the eyes rest on, until turned back with none. */
+    turn(find: (() => Place | null) | null) {
+      turned = find
+      if (!hovered) home()
+      el?.toggleAttribute('data-turned', find !== null)
+    },
     /** While the pointer is on it, the eyes are the pointer's. */
     hover(on: boolean) {
       hovered = on
