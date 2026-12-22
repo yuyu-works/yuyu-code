@@ -13,7 +13,7 @@ import type {
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
   DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
-  GitPanelChanges, GitPanelStatus, HarnessUninstallPlan, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
+  GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
@@ -111,7 +111,7 @@ import {
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
 import {
-  parseAutoCompactSettings, parseClaudeSettings, parseHarnessUninstallPlan, parseHostEnvironment,
+  parseAutoCompactSettings, parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
 } from './HostAgentsProtocol';
 import {
@@ -639,7 +639,6 @@ export interface LiveSessionUpdate {
   richAgentChanged?: RichAgentStatus;
   agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
-  harnessUninstallPlan?: HarnessUninstallPlan;
   lightAgents?: LightAgentChoice[];
   claudeSettings?: ClaudeSettings;
   autoCompactSettings?: AutoCompactSettings;
@@ -3205,12 +3204,6 @@ export class LiveSessions {
     return this.request('fs.read', { path });
   }
 
-  fsWrite(path: string, text: string, expectedVersion?: string): LiveSessionRequest {
-    const params: WireObject = { path, text };
-    if (expectedVersion !== undefined) params.expectedVersion = expectedVersion;
-    return this.request('fs.write', params);
-  }
-
   fsMkdir(path: string): LiveSessionRequest {
     return this.request('fs.mkdir', { path });
   }
@@ -3219,58 +3212,20 @@ export class LiveSessions {
     return this.request('fs.rename', { from, to });
   }
 
-  fsDelete(path: string, trash: boolean = true): LiveSessionRequest {
-    return this.request('fs.delete', { path, trash });
-  }
-
   forwardsStatus(): LiveSessionRequest {
     return this.request('forwards.status', {});
-  }
-
-  forwardsDiscover(): LiveSessionRequest {
-    return this.request('forwards.discover', {});
-  }
-
-  forwardsCloseAll(): LiveSessionRequest {
-    return this.request('forwards.closeAll', {});
   }
 
   inboxStatus(): LiveSessionRequest {
     return this.request('inbox.status', {});
   }
 
-  syncState(): LiveSessionRequest {
-    return this.request('sync.state', {});
-  }
-
   syncSetEnabled(enabled: boolean): LiveSessionRequest {
     return this.request('sync.setEnabled', { enabled });
   }
 
-  syncSetDomains(domains: string[]): LiveSessionRequest {
-    return this.request('sync.setDomains', { domains });
-  }
-
-  syncSetBackend(backend: string): LiveSessionRequest {
-    return this.request('sync.setBackend', { backend });
-  }
-
-  syncSetAutoTrustPairedKeyHandoff(enabled: boolean): LiveSessionRequest {
-    return this.request('sync.setAutoTrustPairedKeyHandoff', { enabled });
-  }
-
   syncSetRequireExecutableGate(enabled: boolean): LiveSessionRequest {
     return this.request('sync.setRequireExecutableGate', { enabled });
-  }
-
-  syncTrigger(): LiveSessionRequest {
-    return this.request('sync.trigger', {});
-  }
-
-  syncRequestKeyHandoff(peerDeviceId?: string): LiveSessionRequest {
-    const params: WireObject = {};
-    if (peerDeviceId !== undefined && peerDeviceId.length > 0) params.peerDeviceId = peerDeviceId;
-    return this.request('sync.requestKeyHandoff', params);
   }
 
   listTerminals(projectPath?: string): LiveSessionRequest {
@@ -3754,7 +3709,7 @@ export class LiveSessions {
   }
 
   setShellPath(shellPath: string): LiveSessionRequest {
-    return this.request('settings.setShellPath', { shellPath });
+    return this.request('settings.setShellPath', { path: shellPath });
   }
 
   addCustomAgent(name: string, command: string, args: string[] = [], env: Record<string, string> = {}, color?: string): LiveSessionRequest {
@@ -3800,10 +3755,8 @@ export class LiveSessions {
     return this.request('diagnostics.status', null);
   }
 
-  diagnosticsStartRecording(sessionId?: string): LiveSessionRequest {
-    const params: WireObject = {};
-    if (sessionId !== undefined && sessionId.length > 0) params.sessionId = sessionId;
-    return this.request('diagnostics.startRecording', params);
+  diagnosticsStartRecording(): LiveSessionRequest {
+    return this.request('diagnostics.startRecording', null);
   }
 
   diagnosticsStopRecording(): LiveSessionRequest {
@@ -3888,33 +3841,33 @@ export class LiveSessions {
   listPlugins(): LiveSessionRequest { return this.request('plugins.list', null); }
 
   setPluginEnabled(id: string, enabled: boolean): LiveSessionRequest {
-    return this.request('plugins.setEnabled', { id: identifier(id), enabled });
+    return this.request('plugins.setEnabled', { pluginId: identifier(id), enabled });
   }
 
-  setPluginSetting(id: string, key: string, value: boolean | string | null): LiveSessionRequest {
-    return this.request('plugins.setSetting', { id: identifier(id), key, value });
+  setPluginSetting(id: string, key: string, value: boolean | string): LiveSessionRequest {
+    return this.request('plugins.setSetting', { pluginId: identifier(id), key, value });
   }
 
   setPluginSecret(id: string, key: string, value: string | null): LiveSessionRequest {
-    return this.request('plugins.setSecret', { id: identifier(id), key, value });
+    return this.request('plugins.setSecret', { pluginId: identifier(id), key, value });
   }
 
   checkPluginUpdates(): LiveSessionRequest { return this.request('plugins.checkUpdates', null); }
 
   applyPluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.applyUpdate', { id: identifier(id) });
+    return this.request('plugins.applyUpdate', { pluginId: identifier(id) });
   }
 
   declinePluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.declineUpdate', { id: identifier(id) });
+    return this.request('plugins.declineUpdate', { pluginId: identifier(id) });
   }
 
   rollBackPlugin(id: string): LiveSessionRequest {
-    return this.request('plugins.rollBack', { id: identifier(id) });
+    return this.request('plugins.rollBack', { pluginId: identifier(id) });
   }
 
   uninstallPlugin(id: string): LiveSessionRequest {
-    return this.request('plugins.uninstall', { id: identifier(id) });
+    return this.request('plugins.uninstall', { pluginId: identifier(id) });
   }
 
   // Remote Access, Pairing, Activity & Own Relay
@@ -3939,14 +3892,6 @@ export class LiveSessions {
   remoteRetryDirect(): LiveSessionRequest { return this.request('remote.retryDirect', null); }
   remoteRetryRelay(): LiveSessionRequest { return this.request('remote.retryRelay', null); }
   remoteMeasureRelays(): LiveSessionRequest { return this.request('remote.measureRelays', null); }
-
-  remoteRenameDevice(deviceId: string, name: string): LiveSessionRequest {
-    return this.request('remote.renameDevice', { deviceId: identifier(deviceId), name });
-  }
-
-  remoteRemoveDevice(deviceId: string): LiveSessionRequest {
-    return this.request('remote.removeDevice', { deviceId: identifier(deviceId) });
-  }
 
   remoteCheckOwnRelay(url: string, accessKey?: string, pin?: string, insecure?: boolean): LiveSessionRequest {
     const params: WireObject = { url };
@@ -4009,16 +3954,12 @@ export class LiveSessions {
 
   installAgentMethod(agentId: string, methodId?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId) };
-    if (methodId !== undefined && methodId.length > 0) params.methodId = methodId;
+    if (methodId !== undefined && methodId.length > 0) params.method = methodId;
     return this.request('agents.install', params);
   }
 
   reinstallAgent(agentId: string): LiveSessionRequest {
     return this.request('agents.reinstall', { agentId: identifier(agentId) });
-  }
-
-  uninstallAgentPlan(agentId: string): LiveSessionRequest {
-    return this.request('agents.uninstallPlan', { agentId: identifier(agentId) });
   }
 
   uninstallAgent(agentId: string): LiveSessionRequest {
@@ -4041,8 +3982,8 @@ export class LiveSessions {
     return this.request('agents.cancelTask', { agentId: identifier(agentId) });
   }
 
-  skipAgentUpdate(agentId: string, version: string): LiveSessionRequest {
-    return this.request('agents.skipUpdate', { agentId: identifier(agentId), version });
+  skipAgentUpdate(agentId: string): LiveSessionRequest {
+    return this.request('agents.skipUpdate', { agentId: identifier(agentId) });
   }
 
   unskipAgentUpdate(agentId: string): LiveSessionRequest {
@@ -4072,22 +4013,19 @@ export class LiveSessions {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
   }
 
-  setAgentApiKey(agentId: string, key: string, providerId?: string): LiveSessionRequest {
-    const params: WireObject = { agentId: identifier(agentId), key };
-    if (providerId !== undefined && providerId.length > 0) params.providerId = providerId;
-    return this.request('agents.setApiKey', params);
+  setAgentApiKey(agentId: string, key: string): LiveSessionRequest {
+    return this.request('agents.setApiKey', { agentId: identifier(agentId), key });
   }
 
-  clearAgentApiKey(agentId: string, providerId?: string): LiveSessionRequest {
-    const params: WireObject = { agentId: identifier(agentId) };
-    if (providerId !== undefined && providerId.length > 0) params.providerId = providerId;
-    return this.request('agents.clearApiKey', params);
+  clearAgentApiKey(agentId: string): LiveSessionRequest {
+    return this.request('agents.clearApiKey', { agentId: identifier(agentId) });
   }
 
-  agentProviderAction(agentId: string, providerId: string, action: string, payload?: Record<string, string>): LiveSessionRequest {
-    const params: WireObject = { agentId: identifier(agentId), providerId: identifier(providerId), action };
-    if (payload !== undefined) params.payload = payload;
-    return this.request('agents.providerAction', params);
+  // The key of one of the providers the agent signs in to itself; `agents.setApiKey` is the agent's own.
+  setAgentProviderKey(agentId: string, providerId: string, key: string): LiveSessionRequest {
+    return this.request('agents.providerAction', {
+      agentId: identifier(agentId), providerId: identifier(providerId), action: 'set-key', key,
+    });
   }
 
   claudeSettings(): LiveSessionRequest { return this.request('agents.claudeSettings', null); }
@@ -4893,9 +4831,6 @@ export class LiveSessions {
     }
     if (request.method === 'agents.environment' || request.method === 'agents.reloadEnvironment') {
       return { hostEnvironment: parseHostEnvironment(result) };
-    }
-    if (request.method === 'agents.uninstallPlan') {
-      return { harnessUninstallPlan: parseHarnessUninstallPlan(result) };
     }
     if (request.method === 'agents.lightAgents') {
       return { lightAgents: parseLightAgents(result) };

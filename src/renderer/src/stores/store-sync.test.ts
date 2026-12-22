@@ -4,6 +4,7 @@ import type {
   AgentStatus,
   ArchivedSessionItem,
   ArchivedSessionsPage,
+  ArchivedSessionsStats,
   HostParams,
   Project,
   SessionSummary,
@@ -24,6 +25,7 @@ import type {
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
+const hintArtifactHostMock = vi.fn()
 const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
@@ -52,6 +54,9 @@ vi.mock('@renderer/lib/host', () => ({
   learnRoutineHost: () => true,
   learnAgentInboxHost: () => {},
   botHost: () => null,
+  artifactHost: () => null,
+  artifactRefOf: (id: string) => id,
+  hintArtifactHost: (id: string, hostId: string | null) => hintArtifactHostMock(id, hostId),
   botKey: (hostId: string | null, rawId: string) =>
     hostId ? `kettu-host:${hostId}:${rawId}` : rawId,
   forgetBotHost: () => {},
@@ -5058,6 +5063,266 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('changes that come while a session list is being read (#657)', () => {
+    const OTHER_HOST = '0123456789abcdef0123456789abcdef'
+    const LAZY = ['archived-sessions-lazy']
+
+    function makeListed(
+      hostId: string | null,
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: hostId === null ? '/work/app' : `kettu-host:${hostId}:/work/app`,
+        scratch: false,
+        title: `Session ${id}`,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    function makeStats(total: number): ArchivedSessionsStats {
+      return {
+        total,
+        topLevel: total,
+        lastUserStartedAt: null,
+        byProject: {},
+        byProjectTopLevel: {},
+        byBot: {},
+      }
+    }
+
+    /** Animation frames that wait until the test runs them. */
+    function holdFrames(): () => void {
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+      return () => {
+        for (const frame of frames.splice(0)) frame(16)
+      }
+    }
+
+    /** Shows `shown` and starts to read the host's list again, which waits for `answer`. */
+    async function startRead(hostId: string | null, shown: SessionSummary[], features = LAZY) {
+      const { refreshHostSessions } = await import('./archived-sessions')
+      const { cancelPendingSummary, enqueueSessionSummary } = await import('./frame-batch')
+      const { useHostsStore } = await import('./hosts')
+      const { runningByHostCounts, useSessionsStore } = await import('./sessions')
+      useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: OTHER_HOST,
+              name: 'Other Box',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self', features },
+            },
+          ],
+        } as never,
+      })
+      useSessionsStore.getState().upsertMany(shown)
+
+      const list = deferred<SessionSummary[]>()
+      const stats = deferred<ArchivedSessionsStats>()
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.list') return list.promise
+        if (method === 'sessions.archivedStats') return stats.promise
+        return Promise.resolve(undefined)
+      })
+      const done = refreshHostSessions(hostId)
+      await flushMicrotasks()
+      expect(hostAtMock).toHaveBeenCalledWith(hostId, 'sessions.list', expect.anything())
+
+      const byId = () => useSessionsStore.getState().byId
+      return {
+        list,
+        stats,
+        store: useSessionsStore,
+        /** What a `session.summary` event does. */
+        summary: enqueueSessionSummary,
+        /** What a `session.removed` event does. */
+        removed(id: string) {
+          cancelPendingSummary(id)
+          useSessionsStore.getState().remove(id)
+        },
+        async answer(rows: SessionSummary[]) {
+          list.resolve(rows)
+          stats.resolve(makeStats(0))
+          await done
+        },
+        ids: () => Object.keys(byId()).sort(),
+        session: (id: string) => byId()[id],
+        running: () => runningByHostCounts(byId()).get(hostId) ?? 0,
+      }
+    }
+
+    describe.each([
+      { name: 'this computer', hostId: null },
+      { name: 'another computer', hostId: OTHER_HOST },
+    ])('on $name', ({ hostId }) => {
+      it('keeps a session closed that ends before the list answers', async () => {
+        const running = makeListed(hostId, 's1', { status: 'running', updatedAt: 200 })
+        const read = await startRead(hostId, [running])
+        expect(read.running()).toBe(1)
+
+        // A closed session shows the time it was stored with, which can be the earlier one.
+        read.summary({ ...running, status: 'closed', updatedAt: 150 })
+        await read.answer([running])
+
+        expect(read.session('s1')?.status).toBe('closed')
+        expect(read.running()).toBe(0)
+      })
+
+      it('keeps a session closed that ends between the list and the archived counts', async () => {
+        const running = makeListed(hostId, 's1', { status: 'running' })
+        const read = await startRead(hostId, [running])
+        expect(read.running()).toBe(1)
+
+        read.list.resolve([running])
+        await flushMicrotasks()
+        read.summary({ ...running, status: 'closed' })
+        await read.answer([running])
+
+        expect(read.session('s1')?.status).toBe('closed')
+        expect(read.running()).toBe(0)
+      })
+
+      it('does not bring back sessions that are deleted or archived meanwhile', async () => {
+        const archived = makeListed(hostId, 'archived')
+        const rows = [
+          makeListed(hostId, 'kept'),
+          makeListed(hostId, 'deleted'),
+          archived,
+          makeListed(hostId, 'inside', { parentId: 'archived', origin: 'subagent' }),
+        ]
+        const read = await startRead(hostId, rows)
+
+        read.removed('deleted')
+        // The host says nothing of the sub-sessions that go with an archived session.
+        read.summary({ ...archived, archivedAt: 300 })
+        expect(read.ids()).toEqual(['kept'])
+        await read.answer(rows)
+
+        expect(read.ids()).toEqual(['kept'])
+      })
+    })
+
+    it('keeps changes from a host that lists its archived sessions too', async () => {
+      const running = makeListed(OTHER_HOST, 's1', { status: 'running' })
+      const archived = makeListed(OTHER_HOST, 's2')
+      const read = await startRead(OTHER_HOST, [running, archived], [])
+
+      read.summary({ ...running, status: 'closed' })
+      read.summary({ ...archived, archivedAt: 300 })
+      await read.answer([running, archived])
+
+      expect(read.session('s1')?.status).toBe('closed')
+      expect(read.session('s2')?.archivedAt).toBe(300)
+    })
+
+    it('keeps a change that waits for its frame, and ends its turn once', async () => {
+      const runFrames = holdFrames()
+      const running = makeListed(null, 's1', { status: 'running' })
+      const read = await startRead(null, [running])
+      const onTurnEnded = vi.fn()
+
+      read.summary({ ...running, status: 'closed' }, onTurnEnded)
+      expect(read.session('s1')?.status).toBe('running')
+      await read.answer([running])
+      expect(read.session('s1')?.status).toBe('closed')
+
+      runFrames()
+      expect(read.session('s1')?.status).toBe('closed')
+      expect(onTurnEnded).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not bring back sessions whose delete or archive here succeeds meanwhile', async () => {
+      const rows = [
+        makeListed(null, 'kept'),
+        makeListed(null, 'deleted'),
+        makeListed(null, 'archived'),
+        makeListed(null, 'inside', { parentId: 'archived', origin: 'subagent' }),
+      ]
+      const read = await startRead(null, rows)
+
+      read.store.getState().deleteNow('deleted')(true)
+      read.store.getState().archiveNow('archived')(true)
+      await read.answer(rows)
+
+      expect(read.ids()).toEqual(['kept'])
+    })
+
+    it('keeps a sub-session that its archived parent leaves, and those under it', async () => {
+      const parent = makeListed(null, 'parent')
+      const left = makeListed(null, 'left', { parentId: 'parent' })
+      const rows = [parent, left, makeListed(null, 'under', { parentId: 'left' })]
+      const read = await startRead(null, rows)
+
+      read.summary({ ...left, parentId: null })
+      read.summary({ ...parent, archivedAt: 300 })
+      await read.answer(rows)
+
+      expect(read.ids()).toEqual(['left', 'under'])
+      expect(read.session('left')?.parentId).toBeNull()
+    })
+
+    it('keeps a session that starts meanwhile', async () => {
+      const read = await startRead(null, [makeListed(null, 'kept')])
+
+      read.summary(makeListed(null, 'started', { status: 'running' }))
+      await read.answer([makeListed(null, 'kept')])
+
+      expect(read.ids()).toEqual(['kept', 'started'])
+      expect(read.running()).toBe(1)
+    })
+
+    it('takes the rest from the list, over what came before the read', async () => {
+      const runFrames = holdFrames()
+      const { enqueueSessionSummary } = await import('./frame-batch')
+      const running = makeListed(null, 's1', { status: 'running' })
+      enqueueSessionSummary(running)
+      const read = await startRead(null, [makeListed(null, 's1'), makeListed(null, 'gone')])
+
+      await read.answer([{ ...running, status: 'closed' }])
+      runFrames()
+
+      expect(read.ids()).toEqual(['s1'])
+      expect(read.session('s1')?.status).toBe('closed')
+    })
+
+    it('keeps archived counts that were asked for later', async () => {
+      const { refreshArchivedStats, useArchivedStatsStore } = await import('./archived-sessions')
+      const read = await startRead(null, [])
+
+      read.stats.resolve(makeStats(1))
+      await flushMicrotasks()
+      hostAtMock.mockResolvedValueOnce(makeStats(2))
+      await refreshArchivedStats(null)
+      await read.answer([])
+
+      expect(useArchivedStatsStore.getState().byHost['']?.total).toBe(2)
+    })
+  })
+
   describe('Activity view classification for waiting_background Swarm coordinators (#6671)', () => {
     function makeActivitySummary(
       id: string,
@@ -7096,6 +7361,2095 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       syncMod.useSyncDialogStore.getState().close()
       // Non-dialog errors remain intact when closing a dialog.
       expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
+    })
+  })
+
+  describe('Personal Assistant capability gate, ordering, and reassign candidates (#408)', () => {
+    it('hides Personal Assistant UI when personal-agent-v1 is absent and isolates private Bots from candidates', async () => {
+      const botsMod = await import('./bots')
+      const hostsMod = await import('./hosts')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const featuresMod = await import('@shared/yuyu/features')
+
+      const remoteWithFeature = '11111111111111111111111111111111'
+      const remoteLegacy = '22222222222222222222222222222222'
+      const remoteOffline = '33333333333333333333333333333333'
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            name: 'Local Mac',
+            platform: 'darwin',
+            version: '0.2.5',
+            model: 'MacBook Pro',
+          },
+          plainTextKey: false,
+          keyFailed: false,
+          hosts: [
+            {
+              id: remoteWithFeature,
+              publicKey: 'pk-1',
+              name: 'Office Mac',
+              platform: 'darwin',
+              version: '0.2.5',
+              addresses: [],
+              deviceName: 'Local Mac',
+              addedAt: 1000,
+              removed: false,
+              connection: {
+                state: 'online',
+                relay: 'https://relay.example.test',
+                features: [personalMod.PERSONAL_AGENT_V1_FEATURE],
+              },
+              lastOnlineAt: 1000,
+            },
+            {
+              id: remoteLegacy,
+              publicKey: 'pk-2',
+              name: 'Old Linux',
+              platform: 'linux',
+              version: '0.2.1',
+              addresses: [],
+              deviceName: 'Local Mac',
+              addedAt: 1000,
+              removed: false,
+              connection: {
+                state: 'online',
+                relay: 'https://relay.example.test',
+              },
+              lastOnlineAt: 1000,
+            },
+            {
+              id: remoteOffline,
+              publicKey: 'pk-3',
+              name: 'Away Mac',
+              platform: 'darwin',
+              version: '0.2.5',
+              addresses: [],
+              deviceName: 'Local Mac',
+              addedAt: 1000,
+              removed: false,
+              connection: { state: 'offline' },
+              lastOnlineAt: 1000,
+            },
+          ],
+        },
+      })
+
+      expect(personalMod.hostSupportsPersonalAgent(remoteWithFeature)).toBe(true)
+      expect(personalMod.hostSupportsPersonalAgent(remoteLegacy)).toBe(false)
+      expect(personalMod.hostSupportsPersonalAgent(remoteOffline)).toBe(false)
+
+      // Local desktop host falls back to the shared switch when it cannot report personal-agent-v1,
+      // even when bots.list already includes personalBotId / routingMode from #600.
+      botsMod.useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        personalBotByHost: {},
+        routingModeByHost: {},
+      })
+      botsMod.useBotsStore.getState().receiveBotList({ bots: [], requests: [], channels: [] }, null)
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(featuresMod.PERSONAL_AGENT_V1)
+      hostsMod.useHostsStore.setState((prev) => ({
+        status: prev.status
+          ? { ...prev.status, self: { ...prev.status.self, features: [] } }
+          : null,
+      }))
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
+
+      const makeBot = (
+        overrides: Partial<import('@shared/bots').BotView> & {
+          id: string
+          name: string
+          handle: string
+        },
+      ): import('@shared/bots').BotView => ({
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        authorizedHosts: [],
+        unassignedTargetPolicy: 'ask',
+        targetMode: 'all',
+        targets: [],
+        scope: { level: 'read', web: true },
+        limits: {
+          maxConcurrent: null,
+          maxDaily: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        roleMarkdown: '',
+        paused: false,
+        unread: false,
+        status: 'idle',
+        mainSessionId: null,
+        activeCount: 0,
+        needsYouCount: 0,
+        pendingHostCount: 0,
+        todayCount: 0,
+        memoryCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        lastActivityAt: null,
+        ...overrides,
+      })
+
+      const personal = makeBot({
+        id: 'bot-zhuli001',
+        name: 'My Assistant',
+        handle: 'me',
+        createdAt: 3,
+      })
+      const quote = makeBot({ id: 'bot-quote001', name: 'Quotes', handle: 'quotes', createdAt: 1 })
+      const pausedBot = makeBot({
+        id: 'bot-paused01',
+        name: 'Paused Bot',
+        handle: 'paused',
+        paused: true,
+        createdAt: 2,
+      })
+      const secretBot = makeBot({
+        id: 'bot-secret01',
+        name: 'Private HR',
+        handle: 'hr',
+        collab: { acceptHandoffs: true, private: true, exceptions: [] },
+        createdAt: 4,
+      })
+      const whitelistedPrivate = makeBot({
+        id: 'bot-allow001',
+        name: 'VIP Client',
+        handle: 'vip',
+        collab: { acceptHandoffs: true, private: true, exceptions: ['bot-zhuli001'] },
+        createdAt: 5,
+      })
+      const noHandoff = makeBot({
+        id: 'bot-noho0001',
+        name: 'Solo Bot',
+        handle: 'solo',
+        collab: { acceptHandoffs: false, private: false, exceptions: [] },
+        createdAt: 6,
+      })
+
+      botsMod.useBotsStore.getState().receiveBotList(
+        {
+          bots: [quote, pausedBot, personal, secretBot, whitelistedPrivate, noHandoff],
+          requests: [],
+          channels: [],
+          personalBotId: 'bot-zhuli001',
+          routingMode: 'auto',
+        },
+        null,
+      )
+      // With the shared switch off and no local feature declaration, the UI stays hidden even when
+      // personalBotId is stored by the host.
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
+      expect(botsMod.useBotsStore.getState().personalBotByHost['']).toBe('bot-zhuli001')
+
+      // Once the host declares personal-agent-v1 in self.features, that declaration opens the gate.
+      hostsMod.useHostsStore.setState((prev) => ({
+        status: prev.status
+          ? {
+              ...prev.status,
+              self: {
+                ...prev.status.self,
+                features: [personalMod.PERSONAL_AGENT_V1_FEATURE],
+              } as typeof prev.status.self,
+            }
+          : prev.status,
+      }))
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(true)
+
+      // Personal Assistant is pinned to row 0 while preserving other Bots' order.
+      const pinned = personalMod.sortWithPersonalFirst([quote, pausedBot, personal], 'bot-zhuli001')
+      expect(pinned.map((b) => b.id)).toEqual(['bot-zhuli001', 'bot-quote001', 'bot-paused01'])
+
+      // Reassign candidates never leak private Bots without an exception, and mark paused / no_handoffs.
+      const candidates = personalMod.personalAgentReassignCandidates({
+        peers: [personal, quote, pausedBot, secretBot, whitelistedPrivate, noHandoff],
+        originBotId: 'bot-zhuli001',
+        currentTargetBotId: 'bot-quote001',
+      })
+      expect(candidates.map((c) => c.bot.id)).not.toContain('bot-secret01')
+      expect(candidates.find((c) => c.bot.id === 'bot-allow001')?.selectable).toBe(true)
+      expect(candidates.find((c) => c.bot.id === 'bot-quote001')?.disabledReason).toBe('current')
+      expect(candidates.find((c) => c.bot.id === 'bot-paused01')?.disabledReason).toBe('paused')
+      expect(candidates.find((c) => c.bot.id === 'bot-noho0001')?.disabledReason).toBe(
+        'no_handoffs',
+      )
+
+      // Removing the designated Personal Assistant clears personalBotByHost cleanly.
+      botsMod.useBotsStore.getState().receiveRemoved('bot-zhuli001', null)
+      expect(botsMod.useBotsStore.getState().personalBotByHost['']).toBeNull()
+
+      // Handle generator avoids existing handles deterministically.
+      expect(personalMod.pickPersonalHandle('My Assistant', ['me', 'assistant'])).toBe(
+        'my-assistant',
+      )
+      expect(
+        personalMod.pickPersonalHandle('My Assistant', ['me', 'assistant', 'my-assistant']),
+      ).toBe('me-2')
+    })
+
+    it('classifies reassign conflict/quota errors and preserves running work on rejection', async () => {
+      const botsMod = await import('./bots')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'This work request was already reassigned or superseded.',
+        }),
+      ).toMatchObject({ kind: 'already_reassigned', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'This handoff was already reassigned.',
+        }),
+      ).toMatchObject({ kind: 'already_reassigned', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Bot "Quotes" reached its daily dispatch limit (5).',
+        }),
+      ).toMatchObject({ kind: 'quota_or_limit', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Queue is full',
+          data: { reason: 'queue_full' },
+        }),
+      ).toMatchObject({ kind: 'quota_or_limit', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Quotes could not start the work: agent offline',
+          data: { reason: 'bot_start_failed' },
+        }),
+      ).toMatchObject({ kind: 'conflict', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'forbidden',
+          message: 'Project is not authorized for this Bot.',
+        }),
+      ).toMatchObject({ kind: 'rejected', code: 'forbidden' })
+
+      // When bots.reassign rejects (quota limit or concurrent conflict), the original running
+      // request remains running in the store without being marked cancelled or reassignedTo,
+      // and a subsequent retry succeeds cleanly.
+      const originalReq: import('@shared/bots').BotRequest = {
+        id: 'req-running-1',
+        botId: 'bot-zhuli001',
+        title: 'Monthly quote',
+        prompt: 'Draft the monthly quote',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Local Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/quotes',
+        projectName: 'quotes',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'sess-work-1',
+        status: 'running',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+        startedAt: 1000,
+        endedAt: null,
+        archivedAt: null,
+      }
+      botsMod.useBotsStore.setState({
+        requestsById: { [originalReq.id]: originalReq },
+        homes: { 'bot-zhuli001': null },
+      })
+
+      hostAtMock.mockRejectedValueOnce({
+        code: 'conflict',
+        message: 'Bot "Quotes" reached its daily dispatch limit (5).',
+      })
+      await expect(
+        botsMod.useBotsStore.getState().reassign({
+          requestId: originalReq.id,
+          target: { kind: 'bot', botId: 'bot-quote001' },
+          homeHostId: null,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+
+      // Original request stayed running and untouched.
+      const afterReject = botsMod.useBotsStore.getState().requestsById[originalReq.id]
+      expect(afterReject?.status).toBe('running')
+      expect(afterReject?.reassignedTo).toBeUndefined()
+
+      // Concurrent second call returning conflict also leaves original state intact.
+      hostAtMock.mockRejectedValueOnce({
+        code: 'conflict',
+        message: 'This work request was already reassigned or superseded.',
+      })
+      await expect(
+        botsMod.useBotsStore.getState().reassign({
+          requestId: originalReq.id,
+          target: { kind: 'bot', botId: 'bot-quote001' },
+          homeHostId: null,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      expect(botsMod.useBotsStore.getState().requestsById[originalReq.id]?.status).toBe('running')
+
+      // Retry to an available target succeeds and records the replacement request.
+      const replacementReq: import('@shared/bots').BotRequest = {
+        ...originalReq,
+        id: 'req-running-2',
+        reassignedFrom: {
+          kind: 'self',
+          botId: 'bot-zhuli001',
+          requestId: originalReq.id,
+          at: 2000,
+        },
+      }
+      hostAtMock.mockImplementation(async (_home: string | null, method: string) => {
+        if (method === 'bots.reassign') {
+          return {
+            previousRequestId: originalReq.id,
+            request: replacementReq,
+            rememberedMemoryId: null,
+          }
+        }
+        if (method === 'bots.list') {
+          return {
+            bots: [],
+            requests: [
+              {
+                ...originalReq,
+                status: 'cancelled',
+                reassignedTo: {
+                  kind: 'self',
+                  botId: 'bot-zhuli001',
+                  requestId: replacementReq.id,
+                  at: 2000,
+                },
+              },
+              replacementReq,
+            ],
+            channels: [],
+          }
+        }
+        return undefined
+      })
+
+      const result = await botsMod.useBotsStore.getState().reassign({
+        requestId: originalReq.id,
+        target: { kind: 'self', hostId: null, projectPath: null },
+        homeHostId: null,
+      })
+      expect(result.request?.id).toBe('req-running-2')
+    })
+
+    it('keeps remote and offline deliverable artifacts visible after local artifact lists load', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const remoteItem: Extract<import('@shared/bots').BotDeliverable, { kind: 'artifact' }> = {
+        kind: 'artifact',
+        artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2R1',
+        title: 'Remote Report',
+        artifactType: 'document',
+        version: 2,
+        hostId: 'host-remote-1',
+        projectPath: '/work/reports',
+      }
+      const localItem: Extract<import('@shared/bots').BotDeliverable, { kind: 'artifact' }> = {
+        kind: 'artifact',
+        artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2L1',
+        title: 'Local Report',
+        artifactType: 'document',
+        version: 1,
+        hostId: null,
+        projectPath: '/work/local',
+      }
+
+      // Local lists loaded while remote host is offline/unread (or on web where remote hosts are
+      // never added to `hostsRead`): remote deliverable MUST stay visible so its offline notice shows.
+      const stateAfterLocalLoad = {
+        list: [],
+        deleted: [],
+        hidden: new Set<string>(),
+        hostsRead: [] as string[],
+      }
+      expect(delivMod.isDeliverableArtifactVisible(remoteItem, stateAfterLocalLoad, null)).toBe(
+        true,
+      )
+      // Local artifact missing from loaded local list+deleted is genuinely erased and hidden.
+      expect(delivMod.isDeliverableArtifactVisible(localItem, stateAfterLocalLoad, null)).toBe(
+        false,
+      )
+
+      // Explicitly deleted or hidden remote artifacts are hidden immediately.
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, deleted: [{ id: remoteItem.artifactId }] },
+          null,
+        ),
+      ).toBe(false)
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, hidden: new Set([remoteItem.artifactId]) },
+          null,
+        ),
+      ).toBe(false)
+
+      // Once that remote host's lists ARE read directly on a local Bot, absence means erased.
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, hostsRead: ['host-remote-1'] },
+          null,
+        ),
+      ).toBe(false)
+
+      // On a 2-hop remote Bot (botHome = 'host-hub'), remote peer deliverables stay visible
+      // because the 2-hop peer's artifact list is never synced into this client's store.
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          remoteItem,
+          { ...stateAfterLocalLoad, hostsRead: ['host-hub'] },
+          'host-hub',
+        ),
+      ).toBe(true)
+      // And an artifact stored on the remote Bot's own host stays visible until that host is read.
+      expect(
+        delivMod.isDeliverableArtifactVisible(localItem, stateAfterLocalLoad, 'host-hub'),
+      ).toBe(true)
+      expect(
+        delivMod.isDeliverableArtifactVisible(
+          localItem,
+          { ...stateAfterLocalLoad, hostsRead: ['host-hub'] },
+          'host-hub',
+        ),
+      ).toBe(false)
+    })
+
+    it('routes cross-host artifact previews via proxy without polluting hintArtifactHost and surfaces hostOffline', async () => {
+      const botPanelMod = await import('./bot-panel')
+      const proxyMod = await import('@renderer/features/artifacts/proxy')
+      const useArtifactMod = await import('@renderer/features/artifacts/use-artifact')
+
+      const artId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2P1'
+      hintArtifactHostMock.mockClear()
+      // Opening a Bot artifact preview must NOT unconditionally hint `artifactHost(id)` (which
+      // breaks web and 2-hop remote Bots where `useHostsStore` does not track that host).
+      botPanelMod.openBotArtifactPreview({
+        botId: 'bot-zhuli001',
+        artifactId: artId,
+        title: 'Cross-host Deck',
+        hostId: 'host-peer-99',
+        sessionId: 'sess-main-1',
+        projectPath: '/work/deck',
+      })
+      expect(hintArtifactHostMock).not.toHaveBeenCalled()
+      expect(botPanelMod.useBotPanelStore.getState().artifactPreview?.sessionId).toBe('sess-main-1')
+      botPanelMod.closeBotArtifactPreview('bot-zhuli001')
+
+      // Web client with remote deliverable -> proxy mode through primary host (`viaHostId: null`).
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: true,
+          botHome: null,
+          targetHostId: 'host-peer-99',
+          sessionId: 'sess-main-1',
+          directHostKnown: false,
+          directHostAway: false,
+        }),
+      ).toEqual({
+        mode: 'proxy',
+        proxy: { viaHostId: null, hostId: 'host-peer-99', sessionId: 'sess-main-1' },
+        directHintHostId: null,
+        knownOffline: false,
+      })
+
+      // Desktop 2-hop remote Bot -> proxy mode through `botHome` even if peer is unknown locally.
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: false,
+          botHome: 'host-hub',
+          targetHostId: 'host-peer-99',
+          sessionId: 'sess-remote-main',
+          directHostKnown: false,
+          directHostAway: false,
+        }),
+      ).toEqual({
+        mode: 'proxy',
+        proxy: { viaHostId: 'host-hub', hostId: 'host-peer-99', sessionId: 'sess-remote-main' },
+        directHintHostId: null,
+        knownOffline: false,
+      })
+
+      // Desktop local Bot with directly paired peer -> direct mode with hint & known offline flag.
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: false,
+          botHome: null,
+          targetHostId: 'host-peer-direct',
+          sessionId: 'sess-main-1',
+          directHostKnown: true,
+          directHostAway: true,
+        }),
+      ).toEqual({
+        mode: 'direct',
+        proxy: null,
+        directHintHostId: 'host-peer-direct',
+        knownOffline: true,
+      })
+
+      // R2-1: Desktop remote Bot opening an artifact stored on `botHome` itself (`targetHostId === botHome`)
+      // MUST route directly to `botHome` rather than self-proxying (which rejects with 403 forbidden).
+      expect(
+        proxyMod.resolveArtifactPreviewRoute({
+          isWeb: false,
+          botHome: 'host-hub',
+          targetHostId: 'host-hub',
+          sessionId: 'sess-remote-main',
+          directHostKnown: true,
+          directHostAway: false,
+        }),
+      ).toEqual({
+        mode: 'direct',
+        proxy: null,
+        directHintHostId: 'host-hub',
+        knownOffline: false,
+      })
+
+      // R2-2: Proxied multi-file folder export checks `showDirectoryPicker` directly (false in desktop/Node),
+      // and proxied web pages hide direct `openExternal` / unproxied reload controls.
+      expect(proxyMod.canSaveProxiedFolders()).toBe(false)
+      expect(
+        proxyMod.shouldShowDirectWebBar({
+          proxy: { viaHostId: null, hostId: 'host-peer-99' },
+          panel: true,
+          webPage: true,
+          shown: true,
+        }),
+      ).toBe(false)
+      expect(
+        proxyMod.shouldShowDirectWebBar({
+          proxy: null,
+          panel: true,
+          webPage: true,
+          shown: true,
+        }),
+      ).toBe(true)
+
+      // `host_offline` rejection from proxied `artifacts.read` maps to distinct `'hostOffline'`
+      // ViewerError so BotArtifactDrawer can render its dedicated offline card + Retry button.
+      expect(useArtifactMod.readArtifactFailure({ code: 'host_offline', message: 'offline' })).toBe(
+        'hostOffline',
+      )
+      expect(
+        useArtifactMod.readArtifactFailure({ code: 'host_restarted', message: 'restarted' }),
+      ).toBe('unavailable')
+    })
+
+    it('pairs reassigned/undone and recurring same-title handoffs accurately without wiping deliverables', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+
+      const artDelivered: import('@shared/bots').BotDeliverable = {
+        kind: 'artifact',
+        artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2H3',
+        title: 'Weekly Report v3',
+        artifactType: 'document',
+        version: 1,
+        hostId: null,
+        projectPath: '/work/weekly',
+      }
+
+      // Repro: ho-1 handed to Bot A (entry-1), reassigned to Bot B (entry-1 gets `deliverables: []`),
+      // then Undone back to Bot A (ho-3, entry-3), and ho-3 finishes with 1 artifact (result-3).
+      const entry1 = {
+        id: 'entry-1',
+        kind: 'bot_handoff' as const,
+        botId: 'bot-a',
+        botName: 'Bot A',
+        title: 'Weekly Report',
+        prompt: 'Write weekly report',
+        status: 'completed' as const,
+        summary: null,
+        deliverables: [],
+      }
+      const entry2 = {
+        id: 'entry-2',
+        kind: 'bot_handoff' as const,
+        botId: 'bot-b',
+        botName: 'Bot B',
+        title: 'Weekly Report',
+        prompt: 'Write weekly report',
+        status: 'completed' as const,
+        summary: null,
+        deliverables: [],
+      }
+      const entry3 = {
+        id: 'entry-3',
+        kind: 'bot_handoff' as const,
+        botId: 'bot-a',
+        botName: 'Bot A',
+        title: 'Weekly Report',
+        prompt: 'Write weekly report',
+        status: 'completed' as const,
+        summary: 'Done',
+        deliverables: [artDelivered],
+      }
+
+      const ho1: import('@shared/bots').BotHandoffView = {
+        id: 'ho-1',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-a',
+        fromSessionId: 'sess-main',
+        title: 'Weekly Report',
+        status: 'completed',
+        chain: ['bot-me', 'bot-a'],
+        createdAt: 1000,
+        endedAt: 2000,
+        reassignedTo: {
+          kind: 'bot',
+          botId: 'bot-b',
+          botName: 'Bot B',
+          handoffId: 'ho-2',
+          at: 2000,
+        },
+        deliverables: [],
+      }
+      const ho2: import('@shared/bots').BotHandoffView = {
+        id: 'ho-2',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-b',
+        fromSessionId: 'sess-main',
+        title: 'Weekly Report',
+        status: 'completed',
+        chain: ['bot-me', 'bot-b'],
+        createdAt: 2000,
+        endedAt: 3000,
+        reassignedFrom: { kind: 'bot', botId: 'bot-a', handoffId: 'ho-1', at: 2000 },
+        reassignedTo: {
+          kind: 'bot',
+          botId: 'bot-a',
+          botName: 'Bot A',
+          handoffId: 'ho-3',
+          at: 3000,
+        },
+        deliverables: [],
+      }
+      const ho3: import('@shared/bots').BotHandoffView = {
+        id: 'ho-3',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-a',
+        fromSessionId: 'sess-main',
+        title: 'Weekly Report',
+        status: 'completed',
+        chain: ['bot-me', 'bot-a'],
+        createdAt: 3000,
+        endedAt: 4000,
+        reassignedFrom: { kind: 'bot', botId: 'bot-b', handoffId: 'ho-2', at: 3000 },
+        deliverables: [artDelivered],
+      }
+
+      // Host sends ledger newest-first ([ho3, ho2, ho1]).
+      const paired = delivMod.pairHandoffEntriesWithLedger(
+        [entry1, entry2, entry3],
+        [ho3, ho2, ho1],
+        'sess-main',
+      )
+      expect(paired.entryToHandoff.get('entry-1')?.id).toBe('ho-1')
+      expect(paired.entryToHandoff.get('entry-1')?.reassignedTo?.botId).toBe('bot-b')
+      expect(paired.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
+      expect(paired.entryToHandoff.get('entry-3')?.reassignedTo).toBeUndefined()
+
+      // HandoffResultCard for ho-3 MUST match entry-3 (preserving artDelivered), NOT entry-1!
+      const matched = delivMod.matchHandoffResultToEntry({
+        entries: [entry1, entry2, entry3],
+        orderIds: ['entry-1', 'entry-2', 'entry-3', 'res-3'],
+        resultEntryId: 'res-3',
+        handoff: {
+          id: 'ho-3',
+          botId: 'bot-a',
+          title: 'Weekly Report',
+        },
+        ledger: [ho3, ho2, ho1],
+        sessionId: 'sess-main',
+      })
+      expect(matched?.id).toBe('entry-3')
+      expect(
+        delivMod.resolveLiveDeliverables({
+          entry: matched,
+          liveRecord: ho3,
+          fallback: { deliverables: [artDelivered] },
+        }),
+      ).toHaveLength(1)
+
+      // Even if ho-1 aged out of the 7-day ledger leaving only [ho3], entry-3 pairs with ho3 and
+      // entry-1 does NOT hijack ho3.
+      const truncated = delivMod.pairHandoffEntriesWithLedger(
+        [entry1, entry2, entry3],
+        [ho3],
+        'sess-main',
+      )
+      expect(truncated.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
+      expect(truncated.entryToHandoff.get('entry-1')).toBeUndefined()
+
+      // When ledger is empty, result matching still picks the newest matching entry preceding res-3.
+      const matchedNoLedger = delivMod.matchHandoffResultToEntry({
+        entries: [entry1, entry2, entry3],
+        orderIds: ['entry-1', 'entry-2', 'entry-3', 'res-3'],
+        resultEntryId: 'res-3',
+        handoff: {
+          id: 'ho-3',
+          botId: 'bot-a',
+          title: 'Weekly Report',
+        },
+        ledger: [],
+        sessionId: 'sess-main',
+      })
+      expect(matchedNoLedger?.id).toBe('entry-3')
+
+      // Explicit `handoffId` (stamped by #620) takes strict priority and never falls through to fuzzy title match.
+      const explicitOld = { ...entry1, handoffId: 'ho-aged-out' }
+      const explicitPaired = delivMod.pairHandoffEntriesWithLedger(
+        [explicitOld, { ...entry3, handoffId: 'ho-3' }],
+        [ho3],
+        'sess-main',
+      )
+      expect(explicitPaired.entryToHandoff.get('entry-1')).toBeUndefined()
+      expect(explicitPaired.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
+    })
+
+    it('guards local moveRequest to waiting_host with matching targetsHome', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const baseReq: import('@shared/bots').BotRequest = {
+        id: 'req-wait-1',
+        botId: 'bot-zhuli001',
+        title: 'Run tests',
+        prompt: 'Run tests',
+        source: { kind: 'main' },
+        targetHostId: 'host-other',
+        targetHostName: 'Office Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status: 'waiting_host',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+      }
+      const targets: import('@shared/bots').BotHostTarget[] = [
+        {
+          hostId: null,
+          name: 'This Mac',
+          platform: 'darwin',
+          self: true,
+          online: true,
+          projects: [{ path: '/work/app', name: 'app' }],
+          agents: [],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        },
+      ]
+
+      // waiting_host + matching targetsHome -> allowed.
+      expect(
+        personalMod.canMovePersonalRequestLocal({
+          request: baseReq,
+          workspace: false,
+          targets,
+          targetsHome: null,
+          botHome: null,
+        }),
+      ).toBe(true)
+
+      // expired request MUST return false (`bots.moveRequest` strictly requires `waiting_host`).
+      expect(
+        personalMod.canMovePersonalRequestLocal({
+          request: { ...baseReq, status: 'expired' },
+          workspace: false,
+          targets,
+          targetsHome: null,
+          botHome: null,
+        }),
+      ).toBe(false)
+
+      // Stale targets fetched from another host (`targetsHome !== botHome`) MUST return false.
+      expect(
+        personalMod.canMovePersonalRequestLocal({
+          request: baseReq,
+          workspace: false,
+          targets,
+          targetsHome: null,
+          botHome: 'host-remote-bot',
+        }),
+      ).toBe(false)
+    })
+
+    it('previews specialist file deliverables in-place inside the Personal Assistant column', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const botPanelMod = await import('./bot-panel')
+      const calls: string[] = []
+
+      // Specialist Bot file on desktop AND web/remote: opens in-place inside `botId`'s right panel
+      // while reading from `ownerBotId`'s workspace (never reveals in Finder or leaves the chat).
+      delivMod.openDeliverableFile({
+        botId: 'bot-me',
+        ownerBotId: 'bot-quotes',
+        relativePath: 'out/quote.xlsx',
+        openBotSpaceFile: (panelBotId, p, line, ownerId) =>
+          calls.push(`openFile:${panelBotId}:${ownerId ?? panelBotId}:${p}:${line ?? ''}`),
+      })
+      expect(calls).toEqual(['openFile:bot-me:bot-quotes:out/quote.xlsx:'])
+
+      // Store records both panel `botId` and workspace `ownerBotId`.
+      botPanelMod.openBotSpaceFile('bot-me', 'out/quote.xlsx', null, 'bot-quotes')
+      expect(botPanelMod.useBotPanelStore.getState().fileFocus).toMatchObject({
+        botId: 'bot-me',
+        ownerBotId: 'bot-quotes',
+        path: 'out/quote.xlsx',
+      })
+      botPanelMod.takeBotFileFocus()
+    })
+
+    it('compares both hostId and normalized projectPath for self-work reassignment', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      // Switching a running self-work job to the SAME path on a DIFFERENT computer must be allowed!
+      expect(
+        personalMod.isSameSelfReassignTarget({
+          currentTargetKind: 'self',
+          currentHostId: 'host-office',
+          currentProjectPath: '/work/app',
+          selectedHostId: null,
+          selectedProjectPath: '/work/app',
+        }),
+      ).toBe(false)
+
+      // Qualified remote Bot receipt path (`kettu-host:<32-hex-id>:/work/app`) MUST match raw grant path (`/work/app`) on the same host!
+      const remoteHostId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      const qualifiedPath = `kettu-host:${remoteHostId}:/work/app`
+      expect(
+        personalMod.isSameSelfReassignTarget({
+          currentTargetKind: 'self',
+          currentHostId: null,
+          currentProjectPath: qualifiedPath,
+          selectedHostId: null,
+          selectedProjectPath: '/work/app',
+        }),
+      ).toBe(true)
+
+      expect(personalMod.normalizeReassignProjectPath(qualifiedPath)).toBe('/work/app')
+    })
+
+    it('covers sidebar count deduplication, setup row sync gating, undo memory cleanup, and drawer keyboard resize', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const botPanelMod = await import('./bot-panel')
+
+      // #7: needsYouCount already includes awaiting-approval BotRequests — never double count!
+      const waitingReq: import('@shared/bots').BotRequest = {
+        id: 'req-approve-1',
+        botId: 'bot-me',
+        title: 'Deploy',
+        prompt: 'Deploy',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'sess-w1',
+        status: 'waiting_user',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+        startedAt: 1000,
+        endedAt: null,
+        archivedAt: null,
+      }
+      const counts = personalMod.computePersonalSidebarCounts(
+        { id: 'bot-me', needsYouCount: 1, handoffs: [] },
+        [waitingReq],
+        false,
+      )
+      expect(counts.needsCount).toBe(1)
+
+      // #8: Setup row waits for remote `syncedAt[hostId]` and allows rendering on empty supported hosts.
+      expect(
+        personalMod.shouldShowPersonalSetupRow({
+          supportsPersonal: true,
+          away: false,
+          personalBotId: null,
+          hostId: 'host-remote-2',
+          loaded: true,
+          syncedAt: {},
+        }),
+      ).toBe(false)
+      expect(
+        personalMod.shouldShowPersonalSetupRow({
+          supportsPersonal: true,
+          away: false,
+          personalBotId: null,
+          hostId: 'host-remote-2',
+          loaded: true,
+          syncedAt: { 'host-remote-2': 1234 },
+        }),
+      ).toBe(true)
+
+      // #9: Undo removes `rememberedMemoryId` ONLY after reverse reassign succeeds.
+      const removed: Array<[string | null, string, string]> = []
+      await personalMod.undoPersonalReassignment({
+        homeHostId: 'host-remote-2',
+        originBotId: 'kettu-bot:host-remote-2:bot-me',
+        nextHandoffId: 'ho-2',
+        previousTarget: { kind: 'bot', botId: 'bot-a' },
+        rememberedMemoryId: 'mem-route-1',
+        reassign: async () => ({ handoff: { id: 'ho-3' } }),
+        removeMemory: async (home, botId, id) => {
+          removed.push([home, botId, id])
+        },
+      })
+      expect(removed).toEqual([['host-remote-2', 'kettu-bot:host-remote-2:bot-me', 'mem-route-1']])
+
+      removed.length = 0
+      await expect(
+        personalMod.undoPersonalReassignment({
+          homeHostId: null,
+          originBotId: 'bot-me',
+          nextRequestId: 'req-2',
+          previousTarget: { kind: 'self', hostId: null, projectPath: null },
+          rememberedMemoryId: 'mem-route-2',
+          reassign: async () => {
+            throw { code: 'conflict', message: 'already reassigned' }
+          },
+          removeMemory: async (home, botId, id) => {
+            removed.push([home, botId, id])
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      expect(removed).toEqual([])
+
+      // #10: Keyboard resize helper steps width on ArrowLeft/ArrowRight/Home/End within bounds.
+      expect(botPanelMod.stepBotArtifactDrawerWidth(560, 1400, 'ArrowLeft', false)).toBe(592)
+      expect(botPanelMod.stepBotArtifactDrawerWidth(560, 1400, 'ArrowLeft', true)).toBe(688)
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'ArrowLeft', true)).toBe(
+        botPanelMod.MAX_BOT_BROWSER_WIDTH,
+      )
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'ArrowRight', false)).toBe(588)
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'Home', false)).toBe(
+        botPanelMod.MIN_BOT_BROWSER_WIDTH,
+      )
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'End', false)).toBe(
+        botPanelMod.MAX_BOT_BROWSER_WIDTH,
+      )
+      expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'Enter', false)).toBeUndefined()
+    })
+
+    it('aligns #620 workspace boolean on handoff target meta, private Bot auto-route default, and reassign error reasons', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      // Preserves BOTH `workspace: true` (with empty projectPath) AND `workspace: false`.
+      expect(
+        delivMod.readHandoffTargetMeta({
+          workspace: true,
+          projectPath: '',
+          targetHostId: null,
+        }),
+      ).toEqual({
+        workspace: true,
+        projectPath: '',
+        targetHostId: null,
+      })
+      expect(
+        delivMod.readHandoffTargetMeta({
+          workspace: false,
+          projectPath: '/work/shop-admin',
+          projectName: 'shop-admin',
+          targetHostId: 'host-office',
+          targetHostName: 'Office Mac',
+        }),
+      ).toEqual({
+        workspace: false,
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+        targetHostId: 'host-office',
+        targetHostName: 'Office Mac',
+      })
+
+      // When `workspace: true`, display target MUST stay workspace and NEVER fall back to targetBot.routing.defaultTarget!
+      const defaultTarget = { hostId: 'host-office', projectPath: '/work/shop-admin' }
+      expect(
+        delivMod.resolveHandoffDisplayTarget({
+          entryMeta: { workspace: true, projectPath: '', targetHostId: null },
+          primaryDispatch: undefined,
+          linkedRequest: undefined,
+          defaultTarget,
+        }),
+      ).toEqual({
+        isWorkspace: true,
+        targetHostId: null,
+        targetHostFallbackName: '',
+        projectPath: null,
+        projectName: '',
+      })
+
+      // When `workspace: false` + projectPath, shows the explicit project and host.
+      expect(
+        delivMod.resolveHandoffDisplayTarget({
+          entryMeta: {
+            workspace: false,
+            projectPath: '/work/shop-admin',
+            projectName: 'shop-admin',
+            targetHostId: 'host-office',
+            targetHostName: 'Office Mac',
+          },
+          primaryDispatch: undefined,
+          linkedRequest: undefined,
+          defaultTarget: null,
+        }),
+      ).toEqual({
+        isWorkspace: false,
+        targetHostId: 'host-office',
+        targetHostFallbackName: 'Office Mac',
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+      })
+
+      // Private Bot with whitelisted Personal Agent still defaults `acceptAutoRoute` to `false` when unset (#620).
+      expect(
+        personalMod.effectiveAutoRouteEnabled({
+          collab: { acceptHandoffs: true, private: true, exceptions: ['bot-me'] },
+          routing: undefined,
+        }),
+      ).toBe(false)
+      expect(
+        personalMod.effectiveAutoRouteEnabled({
+          collab: { acceptHandoffs: true, private: true, exceptions: ['bot-me'] },
+          routing: { acceptAutoRoute: true, specialties: [], examples: [], defaultTarget: null },
+        }),
+      ).toBe(true)
+
+      // Recognizes #620's structured `already_reassigned` and `daily_limit` error reasons.
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Conflict',
+          data: { reason: 'already_reassigned' },
+        }),
+      ).toMatchObject({ kind: 'already_reassigned' })
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Conflict',
+          data: { reason: 'daily_limit' },
+        }),
+      ).toMatchObject({ kind: 'quota_or_limit' })
+    })
+
+    it('derives real handed-off job states (needs_you / waiting_host / queued / expired) and today-only sidebar failures & counts', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      const baseHandoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-state-1',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'sess-main',
+        title: 'Export 500 error',
+        status: 'running',
+        chain: ['bot-me', 'bot-ops'],
+        createdAt: 1_000,
+        endedAt: null,
+      }
+      const makeLinkedReq = (
+        status: import('@shared/bots').BotRequestStatus,
+        extra?: Partial<import('@shared/bots').BotRequest>,
+      ): import('@shared/bots').BotRequest => ({
+        id: `req-${status}`,
+        botId: 'bot-ops',
+        title: 'Export 500 error',
+        prompt: 'Investigate',
+        source: { kind: 'handoff', handoffId: 'ho-state-1' },
+        targetHostId: 'host-office',
+        targetHostName: 'Office Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status,
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+        ...extra,
+      })
+
+      // Waiting for offline computer -> `waiting_host` + right panel group `'host'`.
+      const waitHost = delivMod.resolveHandoffEffectiveState({
+        handoff: baseHandoff,
+        requestsById: { 'req-waiting_host': makeLinkedReq('waiting_host') },
+      })
+      expect(waitHost.tone).toBe('waiting_host')
+      expect(waitHost.taskGroup).toBe('host')
+
+      // Waiting for user approval -> `needs_you` + right panel group `'you'`.
+      const waitUser = delivMod.resolveHandoffEffectiveState({
+        handoff: baseHandoff,
+        requestsById: { 'req-waiting_user': makeLinkedReq('waiting_user') },
+      })
+      expect(waitUser.tone).toBe('needs_you')
+      expect(waitUser.taskGroup).toBe('you')
+
+      // Queued -> `queued` + right panel group `'queued'`.
+      const queued = delivMod.resolveHandoffEffectiveState({
+        handoff: baseHandoff,
+        requestsById: { 'req-queued': makeLinkedReq('queued') },
+      })
+      expect(queued.tone).toBe('queued')
+      expect(queued.taskGroup).toBe('queued')
+
+      // Expired (via linked request OR raw English host summary when failed) -> `expired`, never raw failed!
+      const expiredByReq = delivMod.resolveHandoffEffectiveState({
+        handoff: { ...baseHandoff, status: 'failed', endedAt: 5_000 },
+        requestsById: { 'req-expired': makeLinkedReq('expired', { endedAt: 5_000 }) },
+      })
+      expect(expiredByReq.tone).toBe('expired')
+
+      const expiredBySummary = delivMod.resolveHandoffEffectiveState({
+        handoff: { ...baseHandoff, status: 'failed', endedAt: 5_000 },
+        entrySummary: 'Task "Export 500 error" expired.',
+        requestsById: {},
+      })
+      expect(expiredBySummary.tone).toBe('expired')
+
+      // Sidebar counts: routes waiting_host handoff into `waitingHostCount` (not `workingCount`),
+      // filters out completed handoffs from 3 days ago, and surfaces standalone failures!
+      const todayNoon = new Date(2026, 11, 22, 12, 0, 0).getTime()
+      const threeDaysAgo = todayNoon - 3 * 24 * 60 * 60_000
+      const oldDone: import('@shared/bots').BotHandoffView = {
+        ...baseHandoff,
+        id: 'ho-old-done',
+        status: 'completed',
+        createdAt: threeDaysAgo,
+        endedAt: threeDaysAgo + 60_000,
+      }
+      const todayDone: import('@shared/bots').BotHandoffView = {
+        ...baseHandoff,
+        id: 'ho-today-done',
+        status: 'completed',
+        createdAt: todayNoon - 120_000,
+        endedAt: todayNoon - 60_000,
+      }
+      const todayFailed: import('@shared/bots').BotHandoffView = {
+        ...baseHandoff,
+        id: 'ho-today-failed',
+        status: 'failed',
+        createdAt: todayNoon - 180_000,
+        endedAt: todayNoon - 90_000,
+      }
+      const counts = personalMod.computePersonalSidebarCounts(
+        {
+          id: 'bot-me',
+          needsYouCount: 0,
+          handoffs: [baseHandoff, oldDone, todayDone, todayFailed],
+        },
+        [],
+        false,
+        {
+          now: todayNoon,
+          requestsById: { 'req-waiting_host': makeLinkedReq('waiting_host') },
+        },
+      )
+      expect(counts.workingCount).toBe(0)
+      expect(counts.waitingHostCount).toBe(1)
+      expect(counts.failedCount).toBe(1)
+      expect(counts.doneToday).toBe(1) // Only today's result; 3-day-old result excluded!
+    })
+
+    it('evaluates formulas and formats currency/dates in proxied sheet previews without leaking raw formulas', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Quote',
+        styles: {
+          money: { format: '¥#,##0', align: 'right' },
+          total: { format: '¥#,##0', bold: true, align: 'right' },
+          day: { format: 'yyyy-mm-dd' },
+        },
+        sheets: [
+          {
+            name: '报价单',
+            cells: {
+              A1: '日期',
+              B1: { v: 46378, s: 'day' },
+              A2: '终端',
+              B2: 200,
+              C2: { v: 1650, s: 'money' },
+              D2: { f: '=B2*C2', s: 'money' },
+              A3: '扫码枪',
+              B3: 200,
+              C3: { v: 98, s: 'money' },
+              D3: { f: '=B3*C3', s: 'money' },
+              A4: '质保',
+              B4: 200,
+              C4: { v: 32, s: 'money' },
+              D4: { f: '=B4*C4', s: 'money' },
+              A5: '含税合计',
+              D5: { f: '=SUM(D2:D4)', s: 'total' },
+              D6: { f: '=XIRR(D2:D4, B2:B4)' },
+            },
+          },
+        ],
+      }
+
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:1')?.display).toBe('2026-12-22')
+      expect(evaluated.cellMap.get('2:3')?.display).toBe('¥330,000')
+      expect(evaluated.cellMap.get('5:3')?.display).toBe('¥356,000')
+      expect(evaluated.cellMap.get('5:3')?.kind).toBe('number')
+      expect(evaluated.cellMap.get('5:3')?.style.bold).toBe(true)
+      // Unsupported formula MUST NOT leak raw `=XIRR(...)` text into display!
+      expect(evaluated.cellMap.get('6:3')?.display).not.toContain('=XIRR')
+      expect(evaluated.cellMap.get('6:3')?.uncalculated).toBe(true)
+      expect(evaluated.hasUncalculatedFormulas).toBe(true)
+    })
+
+    it('keeps reassign dialog unselected & remember-rule opt-in, and aligns setup/settings copy with bots.json', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      expect(personalMod.initialReassignSelection()).toBeNull()
+      expect(personalMod.DEFAULT_REASSIGN_REMEMBER_RULE).toBe(false)
+
+      const [enYuyu, zhYuyu, enBots, zhBots] = await Promise.all([
+        import('@shared/locales/en/yuyu.json'),
+        import('@shared/locales/zh-CN/yuyu.json'),
+        import('@shared/locales/en/bots.json'),
+        import('@shared/locales/zh-CN/bots.json'),
+      ])
+
+      // Setup description must be user-facing copy, not the Bot system prompt ("You are my Personal Assistant.").
+      expect(enYuyu.default.personalAgent.setup.defaultDescription).not.toMatch(/^You are/i)
+      expect(zhYuyu.default.personalAgent.setup.defaultDescription).not.toMatch(/^你是/)
+
+      // Settings hints must reference the exact control labels defined in bots.json.
+      expect(enYuyu.default.personalAgent.settings.routingBlockedHandoff).toContain(
+        enBots.default.collab.accept,
+      )
+      expect(enYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain(
+        enBots.default.collab.exceptions,
+      )
+      expect(zhYuyu.default.personalAgent.settings.routingBlockedHandoff).toContain(
+        zhBots.default.collab.accept,
+      )
+      expect(zhYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain(
+        zhBots.default.collab.exceptions,
+      )
+      expect(zhYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain('个人助理')
+      expect(zhYuyu.default.personalAgent.settings.personalSection).toBe('个人助理')
+    })
+
+    it('preserves settled handoff outcomes over stale/expired requests and handles deleted, offline, and cross-host edge cases', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      const baseReq = (
+        id: string,
+        status: import('@shared/bots').BotRequestStatus,
+        extra?: Partial<import('@shared/bots').BotRequest>,
+      ): import('@shared/bots').BotRequest => ({
+        id,
+        botId: 'bot-ops',
+        title: 'Export 500 error',
+        prompt: 'Investigate',
+        source: { kind: 'handoff', handoffId: 'ho-multi' },
+        targetHostId: 'host-office',
+        targetHostName: 'Office Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status,
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+        ...extra,
+      })
+
+      const todayNoon = new Date(2026, 11, 22, 12, 0, 0).getTime()
+      const completedHandoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-multi',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'sess-main',
+        title: 'Export 500 error',
+        status: 'completed',
+        chain: ['bot-me', 'bot-ops'],
+        createdAt: todayNoon - 300_000,
+        endedAt: todayNoon - 60_000,
+      }
+
+      // 1. Multi-dispatch settled completed handoff: older `expired` attempt + newer `delivered` attempt
+      //    MUST resolve to `done` (never overwritten to `expired`) and count in `doneToday`, not `failedCount`.
+      const expiredAttempt = baseReq('req-old-expired', 'expired', {
+        updatedAt: todayNoon - 200_000,
+        endedAt: todayNoon - 200_000,
+      })
+      const deliveredAttempt = baseReq('req-new-delivered', 'delivered', {
+        updatedAt: todayNoon - 60_000,
+        endedAt: todayNoon - 60_000,
+      })
+      const multiDone = delivMod.resolveHandoffEffectiveState({
+        handoff: completedHandoff,
+        requestsById: {
+          'req-old-expired': expiredAttempt,
+          'req-new-delivered': deliveredAttempt,
+        },
+      })
+      expect(multiDone.tone).toBe('done')
+      expect(multiDone.taskGroup).toBe('done')
+      expect(multiDone.linkedRequest?.id).toBe('req-new-delivered')
+
+      const multiCounts = personalMod.computePersonalSidebarCounts(
+        { id: 'bot-me', needsYouCount: 0, handoffs: [completedHandoff] },
+        [],
+        false,
+        {
+          now: todayNoon,
+          requestsById: {
+            'req-old-expired': expiredAttempt,
+            'req-new-delivered': deliveredAttempt,
+          },
+        },
+      )
+      expect(multiCounts.doneToday).toBe(1)
+      expect(multiCounts.failedCount).toBe(0)
+
+      // 2. Settled completed/failed handoffs MUST NOT be pulled back into active states by stale requests.
+      for (const staleStatus of ['waiting_host', 'queued', 'running', 'waiting_user'] as const) {
+        const resCompleted = delivMod.resolveHandoffEffectiveState({
+          handoff: completedHandoff,
+          requestsById: { [`req-${staleStatus}`]: baseReq(`req-${staleStatus}`, staleStatus) },
+        })
+        expect(resCompleted.tone).toBe('done')
+        expect(resCompleted.taskGroup).toBe('done')
+
+        const resFailed = delivMod.resolveHandoffEffectiveState({
+          handoff: { ...completedHandoff, status: 'failed' },
+          requestsById: { [`req-${staleStatus}`]: baseReq(`req-${staleStatus}`, staleStatus) },
+        })
+        expect(resFailed.tone).toBe('failed')
+        expect(resFailed.taskGroup).toBe('done')
+      }
+
+      // 3. Settled completed handoff whose delivered request awaits a delivery choice (`choose`) stays `needs_you`.
+      const chooseDeliveryReq = baseReq('req-choose', 'delivered', {
+        delivery: {
+          summary: 'Ready to merge',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'main',
+          added: 12,
+          removed: 4,
+          files: 2,
+          reportedAt: todayNoon - 60_000,
+        },
+      })
+      const chooseRes = delivMod.resolveHandoffEffectiveState({
+        handoff: completedHandoff,
+        requestsById: {
+          'req-old-expired': expiredAttempt,
+          'req-choose': chooseDeliveryReq,
+        },
+      })
+      expect(chooseRes.tone).toBe('needs_you')
+      expect(chooseRes.taskGroup).toBe('you')
+
+      // 4. Deleted / missing requests (`requestsById: {}`): running handoff falls back to `entry.dispatches`,
+      //    while a settled completed handoff is NOT overwritten by stale `entry.dispatches`.
+      const fallbackWaiting = delivMod.resolveHandoffEffectiveState({
+        entry: {
+          status: 'sent',
+          summary: null,
+          dispatches: [
+            {
+              requestId: 'req-deleted',
+              title: 'Export 500 error',
+              projectPath: '/work/shop-admin',
+              projectName: 'shop-admin',
+              targetHostId: 'host-office',
+              sessionId: null,
+              status: 'waiting_host',
+            },
+          ],
+        },
+        requestsById: {},
+      })
+      expect(fallbackWaiting.tone).toBe('waiting_host')
+      expect(fallbackWaiting.taskGroup).toBe('host')
+
+      const settledWithOldDispatch = delivMod.resolveHandoffEffectiveState({
+        handoff: completedHandoff,
+        entry: {
+          status: 'completed',
+          summary: null,
+          dispatches: [
+            {
+              requestId: 'req-deleted-expired',
+              title: 'Export 500 error',
+              projectPath: '/work/shop-admin',
+              projectName: 'shop-admin',
+              targetHostId: 'host-office',
+              sessionId: null,
+              status: 'expired',
+            },
+          ],
+        },
+        requestsById: {},
+      })
+      expect(settledWithOldDispatch.tone).toBe('done')
+      expect(settledWithOldDispatch.taskGroup).toBe('done')
+
+      // 5. Offline Bot / cross-host qualified handoffs (`host-a:bot-me` -> `host-a:bot-dev`) and `reassignedTo` priority.
+      const remoteHandoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-remote-1',
+        fromBotId: 'host-a:bot-me',
+        toBotId: 'host-a:bot-dev',
+        fromSessionId: 'host-a:sess-main',
+        title: 'Remote release check',
+        status: 'running',
+        chain: ['host-a:bot-me', 'host-a:bot-dev'],
+        createdAt: todayNoon - 120_000,
+        endedAt: null,
+      }
+      const remoteNoRequests = delivMod.resolveHandoffEffectiveState({
+        handoff: remoteHandoff,
+        requestsById: {},
+      })
+      expect(remoteNoRequests.tone).toBe('running')
+
+      const remoteReassigned = delivMod.resolveHandoffEffectiveState({
+        handoff: {
+          ...remoteHandoff,
+          reassignedTo: {
+            kind: 'bot',
+            botId: 'host-a:bot-qa',
+            botName: 'QA Bot',
+            handoffId: 'ho-remote-2',
+            at: todayNoon - 10_000,
+          },
+        },
+        requestsById: {
+          'host-a:req-still-running': baseReq('host-a:req-still-running', 'running', {
+            botId: 'host-a:bot-dev',
+            source: { kind: 'handoff', handoffId: 'ho-remote-1' },
+          }),
+        },
+      })
+      expect(remoteReassigned.tone).toBe('reassigned')
+      expect(remoteReassigned.taskGroup).toBe('done')
+
+      const remoteSidebar = personalMod.computePersonalSidebarCounts(
+        { id: 'host-a:bot-me', needsYouCount: 0, handoffs: [remoteHandoff] },
+        [],
+        false,
+        { now: todayNoon, requestsById: {} },
+      )
+      expect(remoteSidebar.workingCount).toBe(1)
+      expect(remoteSidebar.hasRunningOutgoing).toBe(true)
+    })
+
+    it('resolves result-footer artifact export hints, botHome offline state, and proxied folder gating', async () => {
+      const proxyMod = await import('@renderer/features/artifacts/proxy')
+      const hostMod = await import('@renderer/lib/host')
+
+      // 1. Direct cross-host export from local Personal Assistant to paired online HOST_B:
+      //    MUST hint HOST_B and produce a HOST_B-qualified artifactRef (never unprefixed local ID).
+      const directPlan = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: null,
+        botHomeName: null,
+        botHomeAway: false,
+        targetHostId: 'host-b',
+        sourceHostName: 'Office Mac',
+        sourceHostKnown: true,
+        sourceHostAway: false,
+        sessionId: 'sess-main',
+        artifactType: 'sheet',
+        canSaveFolders: false,
+      })
+      expect(directPlan.offline).toBe(false)
+      expect(directPlan.canExport).toBe(true)
+      expect(directPlan.route.mode).toBe('direct')
+      expect(directPlan.route.directHintHostId).toBe('host-b')
+      expect(directPlan.exportFormat).toBe('xlsx')
+
+      hintArtifactHostMock.mockClear()
+      const exportAsCalls: Array<[string, number, string]> = []
+      await proxyMod.executeDeliverableArtifactExport({
+        plan: directPlan,
+        artifactId: 'art_r3_direct_host_b',
+        version: 2,
+        hintHost: hostMod.hintArtifactHost,
+        directExportAs: async (ref, version, format) => {
+          exportAsCalls.push([ref, version, format])
+          return true
+        },
+        directExportFiles: async () => true,
+      })
+      expect(hintArtifactHostMock).toHaveBeenCalledWith('art_r3_direct_host_b', 'host-b')
+      expect(exportAsCalls).toEqual([['host-b:art_r3_direct_host_b', 2, 'xlsx']])
+
+      // 2. Proxied `page` / `canvas` artifact without `showDirectoryPicker` MUST gate `canExport` to `false`.
+      const proxiedCanvasNoPicker = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: false,
+        targetHostId: 'host-b',
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'canvas',
+        canSaveFolders: false,
+      })
+      expect(proxiedCanvasNoPicker.route.mode).toBe('proxy')
+      expect(proxiedCanvasNoPicker.offline).toBe(false)
+      expect(proxiedCanvasNoPicker.canExport).toBe(false)
+      hintArtifactHostMock.mockClear()
+      expect(
+        await proxyMod.executeDeliverableArtifactExport({
+          plan: proxiedCanvasNoPicker,
+          artifactId: 'art_r3_proxied_canvas',
+          version: 1,
+          hintHost: hostMod.hintArtifactHost,
+          directExportAs: async () => true,
+          directExportFiles: async () => true,
+        }),
+      ).toBe(false)
+      expect(hintArtifactHostMock).not.toHaveBeenCalled()
+
+      // Proxied typed artifact (`sheet`) still exports cleanly via blob download without directory picker.
+      const proxiedSheetNoPicker = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: false,
+        targetHostId: 'host-b',
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'sheet',
+        canSaveFolders: false,
+      })
+      expect(proxiedSheetNoPicker.route.mode).toBe('proxy')
+      expect(proxiedSheetNoPicker.canExport).toBe(true)
+
+      // 3. Remote Personal Assistant whose `botHome` (`host-a`) is offline:
+      //    MUST treat both `host-a`-local (`targetHostId: null`) and 2-hop peer (`targetHostId: 'host-b'`)
+      //    deliverables as offline and disable export!
+      const remoteLocalOffline = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: true,
+        targetHostId: null,
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'document',
+        canSaveFolders: true,
+      })
+      expect(remoteLocalOffline.offline).toBe(true)
+      expect(remoteLocalOffline.offlineHostName).toBe('Studio Mac')
+      expect(remoteLocalOffline.canExport).toBe(false)
+
+      const remoteTwoHopOffline = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: true,
+        targetHostId: 'host-b',
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'sheet',
+        canSaveFolders: true,
+      })
+      expect(remoteTwoHopOffline.offline).toBe(true)
+      expect(remoteTwoHopOffline.offlineHostName).toBe('Studio Mac')
+      expect(remoteTwoHopOffline.canExport).toBe(false)
+    })
+
+    it('clamps whole-column ranges in proxied sheet formula evaluation without silent miscalculation', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+
+      // 1. 501+ row table (600 rows) + 52-week wide table (53 columns, A..BA):
+      //    MUST evaluate all populated rows and columns accurately without truncating at 500x50.
+      const detailCells: Record<string, string | number> = { A1: 'SKU', B1: 'Amount' }
+      for (let row = 2; row <= 600; row++) {
+        detailCells[`A${row}`] = `SKU-${row}`
+        detailCells[`B${row}`] = 1
+      }
+      const weeklyCells: Record<string, string | number> = { A1: 'Metric', A2: 'Sales' }
+      for (let week = 1; week <= 52; week++) {
+        const col = sheetEval.columnName(week) // B (1) .. BA (52)
+        weeklyCells[`${col}1`] = `W${week}`
+        weeklyCells[`${col}2`] = 10
+      }
+
+      const largeBook: import('@shared/artifact-sheet').Workbook = {
+        title: 'Large Tables',
+        sheets: [
+          {
+            name: 'Summary',
+            cells: {
+              A1: { f: '=SUM(Detail!B2:B600)' },
+              A2: { f: '=VLOOKUP("SKU-550", Detail!A1:B600, 2, FALSE)' },
+              A3: { f: '=SUM(Weekly!B2:BA2)' },
+              A4: { f: '=VLOOKUP("Sales", Weekly!A1:BA2, 53, FALSE)' },
+              A5: { f: '=SUM(Detail!B2:B1048576)' },
+              A6: { f: '=VLOOKUP("SKU-550", Detail!A1:B1048576, 2, FALSE)' },
+            },
+          },
+          { name: 'Detail', cells: detailCells },
+          { name: 'Weekly', cells: weeklyCells },
+        ],
+      }
+      const largeEval = sheetEval.evaluateProxiedSheet(largeBook, 0)
+      expect(largeEval.cellMap.get('1:0')?.display).toBe('599')
+      expect(largeEval.cellMap.get('2:0')?.display).toBe('1')
+      expect(largeEval.cellMap.get('3:0')?.display).toBe('520')
+      expect(largeEval.cellMap.get('4:0')?.display).toBe('10')
+      expect(largeEval.cellMap.get('5:0')?.display).toBe('599')
+      expect(largeEval.cellMap.get('6:0')?.display).toBe('1')
+      expect(largeEval.hasUncalculatedFormulas).toBe(false)
+
+      // 2. Blank-sensitive functions (`COUNTBLANK`, `COUNTIF` matching blanks) MUST NOT silently
+      //    undercount: finite ranges <= budget evaluate accurately, and clamped whole-column ranges
+      //    fail-closed (`uncalculated: true`) so the Export Excel banner is shown.
+      const blankBook: import('@shared/artifact-sheet').Workbook = {
+        title: 'Blank Counts',
+        sheets: [
+          {
+            name: 'Data',
+            cells: {
+              A1: 'x',
+              A2: 'y',
+              A3: 'x',
+              B1: { f: '=COUNTBLANK(A1:A1000)' },
+              B2: { f: '=COUNTIF(A1:A1000, "")' },
+              B3: { f: '=COUNTIF(A1:A1048576, "x")' },
+              B4: { f: '=COUNTBLANK(A1:A1048576)' },
+              B5: { f: '=COUNTIF(A1:A1048576, "")' },
+              B6: { f: '=COUNTIF(A1:A1048576, "<>x")' },
+            },
+          },
+        ],
+      }
+      const blankEval = sheetEval.evaluateProxiedSheet(blankBook, 0)
+      expect(blankEval.cellMap.get('1:1')?.display).toBe('997')
+      expect(blankEval.cellMap.get('2:1')?.display).toBe('997')
+      expect(blankEval.cellMap.get('3:1')?.display).toBe('2')
+      // Whole-column blank-sensitive queries MUST degrade (`uncalculated: true`), never return wrong counts!
+      expect(blankEval.cellMap.get('4:1')?.uncalculated).toBe(true)
+      expect(blankEval.cellMap.get('5:1')?.uncalculated).toBe(true)
+      expect(blankEval.cellMap.get('6:1')?.uncalculated).toBe(true)
+      expect(blankEval.hasUncalculatedFormulas).toBe(true)
+
+      // 3. Genuine dense range exceeding cell budget (> 10,000 populated cells) MUST fail-closed
+      //    (`uncalculated: true`) instead of silently dropping cells.
+      const denseCells: Record<string, string | number> = { A1: 'x' }
+      denseCells['Z501'] = 1 // 26 cols * 501 rows = 13,026 cells in populated bounding box
+      const denseBook: import('@shared/artifact-sheet').Workbook = {
+        title: 'Dense',
+        sheets: [
+          { name: 'Summary', cells: { A1: { f: '=SUM(Grid!A1:Z501)' } } },
+          { name: 'Grid', cells: denseCells },
+        ],
+      }
+      const denseEval = sheetEval.evaluateProxiedSheet(denseBook, 0)
+      expect(denseEval.cellMap.get('1:0')?.uncalculated).toBe(true)
+      expect(denseEval.hasUncalculatedFormulas).toBe(true)
+    })
+
+    it('matches Excel across 13 formulas, whole-column B:B refs, fill contrast, and truncation counts', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Excel Parity',
+        sheets: [
+          {
+            name: 'Sheet1',
+            cells: {
+              // B1:B5 = 10..50, C1:C5 = 甲, 乙, 甲, 丙, 乙, A2 blank, E1 = #DIV/0!, E2 = 7
+              B1: 10,
+              B2: 20,
+              B3: 30,
+              B4: 40,
+              B5: 50,
+              C1: '甲',
+              C2: '乙',
+              C3: '甲',
+              C4: '丙',
+              C5: '乙',
+              E1: { f: '=1/0' },
+              E2: 7,
+              F1: { f: '=IF(A2=0,"y","n")' },
+              F2: { f: '=IF(A2>=0,"y","n")' },
+              F3: { f: '=ROUND(1.005,2)' },
+              F4: { f: '=ROUND(-2.5,0)' },
+              F5: { f: '=VLOOKUP(25,B1:C5,2)' },
+              F6: { f: '=VLOOKUP(25,B1:C5,2,TRUE)' },
+              F7: { f: '=MATCH(25,B1:B5)' },
+              F8: { f: '=MATCH(25,B1:B5,1)' },
+              F9: { f: '=COUNTIF(C1:C5,"乙*")' },
+              F10: { f: '=SUMIF(C1:C5,"*甲*",B1:B5)' },
+              F11: { f: '=SUM(E1:E2)' },
+              F12: { f: '=2^3^2' },
+              F13: { f: '=RIGHT("abc",0)' },
+              F14: { f: '=SUM(B:B)' },
+              F15: { f: '=MATCH("丙",C1:C5,0)' },
+            },
+          },
+        ],
+      }
+
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:5')?.display).toBe('y') // IF(A2=0,"y","n")
+      expect(evaluated.cellMap.get('2:5')?.display).toBe('y') // IF(A2>=0,"y","n")
+      expect(evaluated.cellMap.get('3:5')?.display).toBe('1.01') // ROUND(1.005,2)
+      expect(evaluated.cellMap.get('4:5')?.display).toBe('-3') // ROUND(-2.5,0)
+      expect(evaluated.cellMap.get('5:5')?.display).toBe('乙') // VLOOKUP(25,B1:C5,2)
+      expect(evaluated.cellMap.get('6:5')?.display).toBe('乙') // VLOOKUP(25,B1:C5,2,TRUE)
+      expect(evaluated.cellMap.get('7:5')?.display).toBe('2') // MATCH(25,B1:B5)
+      expect(evaluated.cellMap.get('8:5')?.display).toBe('2') // MATCH(25,B1:B5,1)
+      expect(evaluated.cellMap.get('9:5')?.display).toBe('2') // COUNTIF(C1:C5,"乙*")
+      expect(evaluated.cellMap.get('10:5')?.display).toBe('40') // SUMIF(C1:C5,"*甲*",B1:B5)
+      expect(evaluated.cellMap.get('11:5')?.display).toBe('#DIV/0!') // SUM(E1:E2) propagates error
+      expect(evaluated.cellMap.get('12:5')?.display).toBe('64') // 2^3^2 left-associative
+      expect(evaluated.cellMap.get('13:5')?.display).toBe('') // RIGHT("abc",0)
+      expect(evaluated.cellMap.get('14:5')?.display).toBe('150') // SUM(B:B)
+      expect(evaluated.cellMap.get('15:5')?.display).toBe('4') // MATCH("丙",C1:C5,0) exact match
+      expect(evaluated.hasUncalculatedFormulas).toBe(false)
+
+      // Dark-mode contrast on explicit fills & mid-tone fills: picks whichever ink has higher WCAG
+      // contrast, and lightens dark unfilled text colors in dark mode.
+      expect(sheetEval.fillContrastColor('#eef2f7')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#ed7d31')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#70ad47')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#5b9bd5')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#00b050')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#1e3a5f')).toBe('var(--hud-ink)')
+      expect(sheetEval.fillContrastColor(undefined)).toBeUndefined()
+      // Explicit white text on low-contrast mid-tone fill is overridden to dark ink; high-contrast
+      // explicit colors on fills are preserved.
+      expect(sheetEval.resolveProxiedCellTextColor('#ffffff', '#ed7d31', false)).toBe(
+        'var(--bot-figure-ink)',
+      )
+      expect(sheetEval.resolveProxiedCellTextColor('#9c0006', '#ffc7ce', true)).toBe('#9c0006')
+      expect(sheetEval.resolveProxiedCellTextColor('#1f3864', undefined, false)).toBe('#1f3864')
+      for (const darkColor of ['#1f3864', '#595959', '#c00000']) {
+        const lightened = sheetEval.resolveProxiedCellTextColor(darkColor, undefined, true)
+        expect(lightened).toMatch(/^color-mix\(in srgb, /)
+        expect(lightened).toContain('var(--hud-ink)')
+        expect(lightened).not.toBe(darkColor)
+      }
+
+      // 1,200-row sheet tracks totalRows=1200 and truncatedRows=true while rendering first 500 rows.
+      const longCells: Record<string, string | number> = {}
+      for (let r = 1; r <= 1200; r++) {
+        longCells[`A${r}`] = `客户 ${r}`
+        longCells[`B${r}`] = 1
+      }
+      longCells['C1'] = '=SUM(B1:B1200)'
+      const longEval = sheetEval.evaluateProxiedSheet(
+        {
+          title: 'Long List',
+          sheets: [{ name: 'List', cells: { ...longCells, C1: { f: '=SUM(B1:B1200)' } } }],
+        },
+        0,
+      )
+      expect(longEval.maxRow).toBe(500)
+      expect(longEval.totalRows).toBe(1200)
+      expect(longEval.truncatedRows).toBe(true)
+      expect(longEval.cellMap.get('1:2')?.display).toBe('1200')
+    })
+
+    it('rounds tiny float remainders, compares/stringifies numbers at 15 sig digits, and fails closed on uncalculated IFERROR and date-text COUNTIF', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Reconciliation',
+        sheets: [
+          {
+            name: 'Check',
+            cells: {
+              B2: 19.9,
+              C2: 3,
+              D2: 59.7,
+              F3: { f: '=XIRR(B2:C2, D2:D2)' },
+              D5: 46350, // 2026-11-24
+              D6: 46360, // 2026-12-04
+              D7: 46378, // 2026-12-22
+              G1: { f: '=ROUND(B2*C2-D2,2)' },
+              G2: { f: '=IF(ROUND(B2*C2-D2,2)=0,"yes","no")' },
+              G3: { f: '=IF(B2*C2=D2,"yes","no")' },
+              G4: { f: '="Total "&B2*C2' },
+              G5: { f: '=IFERROR(F3,0)' },
+              G6: { f: '=COUNTIF(D5:D7,">=2026-12-01")' },
+              G7: { f: '=IFERROR(1/0,0)' },
+            },
+          },
+        ],
+      }
+
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:6')?.display).toBe('0')
+      expect(evaluated.cellMap.get('2:6')?.display).toBe('yes')
+      expect(evaluated.cellMap.get('3:6')?.display).toBe('yes')
+      expect(evaluated.cellMap.get('4:6')?.display).toBe('Total 59.7')
+      // Uncalculated dependency inside IFERROR MUST stay uncalculated (not silently return 0)!
+      expect(evaluated.cellMap.get('5:6')?.uncalculated).toBe(true)
+      // Date-text comparison in COUNTIF MUST fail closed as uncalculated!
+      expect(evaluated.cellMap.get('6:6')?.uncalculated).toBe(true)
+      // Genuine Excel error inside IFERROR still catches and returns fallback!
+      expect(evaluated.cellMap.get('7:6')?.display).toBe('0')
+      expect(evaluated.cellMap.get('7:6')?.uncalculated).toBe(false)
+      expect(evaluated.hasUncalculatedFormulas).toBe(true)
+    })
+
+    it('shows long numbers without a format in full, such as order numbers and barcodes', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const { cellMap } = sheetEval.evaluateProxiedSheet(
+        {
+          title: 'Orders',
+          sheets: [
+            {
+              name: 'Orders',
+              cells: {
+                A1: 20261222000123, // order numbers of 14 digits that differ in the last three
+                A2: 20261222000124,
+                A3: 6901234567892, // a barcode of 13 digits
+                A4: 6222021234567891, // 16 digits
+                A5: 98765432109.87,
+                A6: { f: '=A3*1' },
+                A7: { f: '=0.1+0.2' },
+              },
+            },
+          ],
+        },
+        0,
+      )
+      expect([1, 2, 3, 4, 5, 6, 7].map((row) => cellMap.get(`${row}:0`)?.display)).toEqual([
+        '20261222000123',
+        '20261222000124',
+        '6901234567892',
+        '6222021234567891',
+        '98765432109.87',
+        '6901234567892',
+        '0.3',
+      ])
+    })
+
+    it('localizes host offline/retry errors and strips Markdown when copying replies', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+
+      // Localizes "<host> is still offline." with interpolated host name.
+      const zhT = (key: string, params?: Record<string, unknown>) => {
+        if (key === 'personalAgent.errors.hostStillOffline') {
+          return `${params?.host ?? ''} 仍未上线。`
+        }
+        if (key === 'personalAgent.errors.botPaused') {
+          return `「${params?.name ?? ''}」已暂停。`
+        }
+        return key
+      }
+      expect(
+        personalMod.formatPersonalActionError(new Error('办公室 Mac mini is still offline.'), zhT),
+      ).toBe('办公室 Mac mini 仍未上线。')
+      expect(
+        personalMod.formatPersonalActionError(new Error('Bot "运维助手" is paused.'), zhT),
+      ).toBe('「运维助手」已暂停。')
+
+      // Strips Markdown markers while preserving line breaks, lists, link URLs, and snake_case identifiers.
+      expect(
+        delivMod.markdownToPlainText(
+          '## 报价完成\n\n200 台、含税合计 **¥356,000**。\n\n* *明细*：`shop_admin` 见 [报价单](https://example.com/quote)\n- 备注：~~旧价格~~ 已更新',
+        ),
+      ).toBe(
+        '报价完成\n\n200 台、含税合计 ¥356,000。\n\n- 明细：shop_admin 见 报价单 (https://example.com/quote)\n- 备注：旧价格 已更新',
+      )
+    })
+
+    it('localizes reassign/move host errors, formats tables and links in plain text, and restores focus target after reassign', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const zhMod = await import('@shared/locales/zh-CN/yuyu.json')
+      const zhErrors = zhMod.default.personalAgent.errors as Record<string, string>
+      const zhT = (key: string, params?: Record<string, unknown>) => {
+        const subKey = key.replace(/^personalAgent\.errors\./, '')
+        const tpl = zhErrors[subKey] ?? key
+        return tpl.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(params?.[k] ?? ''))
+      }
+
+      // Reassign refusals: detail is localized in Chinese while classification still uses raw English.
+      const limitErr = Object.assign(
+        new Error('Bot "财务助手" reached its daily dispatch limit (20).'),
+        { code: 'conflict' },
+      )
+      const classifiedLimit = personalMod.classifyReassignError(limitErr, zhT)
+      expect(classifiedLimit.kind).toBe('quota_or_limit')
+      expect(classifiedLimit.detail).toBe('「财务助手」今天已达到派发上限（20 次）。')
+
+      const pausedReassignErr = Object.assign(
+        new Error('Bot "运维助手" is paused. Resume it before reassigning work to it.'),
+        { code: 'conflict' },
+      )
+      const classifiedPaused = personalMod.classifyReassignError(pausedReassignErr, zhT)
+      expect(classifiedPaused.kind).toBe('conflict')
+      expect(classifiedPaused.detail).toBe('「运维助手」已暂停，请先恢复后再改派给它。')
+
+      const assignedErr = Object.assign(new Error('This job is already assigned to "设计助手".'), {
+        code: 'conflict',
+      })
+      expect(personalMod.classifyReassignError(assignedErr, zhT).detail).toBe(
+        '这件事已经交给「设计助手」处理了。',
+      )
+
+      const movedErr = Object.assign(new Error('Bot "设计助手" moved to another computer.'), {
+        code: 'conflict',
+      })
+      expect(personalMod.classifyReassignError(movedErr, zhT).detail).toBe(
+        '「设计助手」已迁移到另一台电脑。',
+      )
+
+      const alreadyReassignedErr = Object.assign(
+        new Error('This handoff was already reassigned.'),
+        { code: 'conflict' },
+      )
+      const classifiedAlready = personalMod.classifyReassignError(alreadyReassignedErr, zhT)
+      expect(classifiedAlready.kind).toBe('already_reassigned')
+      expect(classifiedAlready.detail).toBe('这件事已经改派过了。')
+
+      // Run-on-this-computer (moveRequest) refusals are localized too.
+      expect(
+        personalMod.formatPersonalActionError(
+          new Error('Request req_123 is not waiting for its computer.'),
+          zhT,
+        ),
+      ).toBe('这件事已不再等待电脑上线。')
+      expect(
+        personalMod.formatPersonalActionError(new Error('办公室 Mac mini is offline.'), zhT),
+      ).toBe('办公室 Mac mini 已离线。')
+
+      // Markdown tables drop pipes and delimiter rows; links preserve URLs without mangling underscores.
+      expect(
+        delivMod.markdownToPlainText(
+          [
+            '| 型号 | 数量 | 金额 |',
+            '| --- | ---: | ---: |',
+            '| **A100** | 200 | ¥356,000 |',
+            '| B\\|200 | 10 | [明细](https://example.com/q4__report_final) |',
+            '',
+            '另见 [**汇总**](https://example.com/a_(b) "Summary") 与 [https://same.test](https://same.test) 和 ![图](https://example.com/x.png)',
+          ].join('\n'),
+        ),
+      ).toBe(
+        [
+          '型号\t数量\t金额',
+          'A100\t200\t¥356,000',
+          'B|200\t10\t明细 (https://example.com/q4__report_final)',
+          '',
+          '另见 汇总 (https://example.com/a_(b)) 与 https://same.test 和 图',
+        ].join('\n'),
+      )
+
+      // Post-reassign focus helper prefers the new receipt, then falls back to the message composer.
+      const newLead = {
+        textContent: 'New',
+        hasAttribute: () => false,
+      } as unknown as HTMLElement
+      const composerBox = {
+        getAttribute: (name: string) => (name === 'role' ? 'textbox' : null),
+      } as unknown as HTMLElement
+      const stubRoot = {
+        querySelector: (selector: string) => {
+          if (selector.includes('data-personal-handoff-id="ho_new"')) return newLead
+          if (selector.includes('[data-composer]')) return composerBox
+          return null
+        },
+        querySelectorAll: () => [newLead],
+      } as unknown as ParentNode
+      const exactTarget = personalMod.findPersonalReassignFocusTarget(stubRoot, {
+        nextHandoffId: 'ho_new',
+      })
+      expect(exactTarget?.textContent).toBe('New')
+
+      const composerFallback = personalMod.findPersonalReassignFocusTarget(stubRoot, {
+        nextRequestId: 'req_not_mounted_yet',
+      })
+      expect(composerFallback?.getAttribute('role')).toBe('textbox')
+
+      const noComposerRoot = {
+        querySelector: () => null,
+        querySelectorAll: () => [newLead],
+      } as unknown as ParentNode
+      expect(personalMod.findPersonalReassignFocusTarget(noComposerRoot, {})?.textContent).toBe(
+        'New',
+      )
     })
   })
 })
