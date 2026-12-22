@@ -79,7 +79,7 @@ import type { AgentDisplayRow } from '../components/NewSessionBlocks';
 import { ComposerMenuLayer, NewSessionComposer } from '../components/NewSessionComposer';
 import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
 import { StepPickSheet } from '../components/StepPickSheet';
-import { showAppToast } from '../components/ToastOverlay';
+import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
 import { resolveNewWorktree } from '../components/WorktreeSheet';
@@ -1391,12 +1391,12 @@ export struct NewSessionPage {
           onDismiss: (): void => { this.showAgentSheet = false; },
           onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
           onSignInAgent: (id: string): void => this.openManageAgents(id),
-          onInstallAgent: (id: string): void => {
-            void this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId));
-          },
-          onUpdateAgent: (id: string): void => {
-            void this.store.updateHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId));
-          },
+          onInstallAgent: (id: string): void => toastFailure(
+            this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.lang()),
+          onUpdateAgent: (id: string): void => toastFailure(
+            this.store.updateHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.lang()),
           onManageAgents: (): void => this.openManageAgents(),
         });
       }
