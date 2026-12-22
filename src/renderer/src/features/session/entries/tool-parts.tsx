@@ -5,6 +5,7 @@ import { singleLineCommandPreview } from '@shared/command-preview'
 import type { ToolContent } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { basename, dirname } from '@renderer/lib/format'
+import { toolText } from '@renderer/lib/host-words'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
 import { CarriedImage } from '../media/carried-image'
@@ -78,7 +79,7 @@ export function ContentBlock({
             forceOpenNonce={forceOpenNonce}
           >
             <div className="min-w-0">
-              <Markdown markdown={content.markdown} className="markdown-compact" />
+              <Markdown markdown={toolText(content)} className="markdown-compact" />
             </div>
           </Clamp>
         </div>

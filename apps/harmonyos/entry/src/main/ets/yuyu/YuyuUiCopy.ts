@@ -55,6 +55,7 @@ export interface YuyuUiCopy {
   requestFailed: string;
   planFallback: string;
   providerContextShort: string;
+  providerModelsMissing: string;
   syncAnotherDevice: string;
   agentFallback: string;
   genUiFallbackTitle: string;
@@ -108,6 +109,7 @@ const EN: YuyuUiCopy = {
   requestFailed: 'Request failed',
   planFallback: 'Plan',
   providerContextShort: 'Ctx',
+  providerModelsMissing: 'No longer listed at the address. Pick the ones to remove.',
   syncAnotherDevice: 'Another device',
   agentFallback: 'Agent',
   genUiFallbackTitle: 'Interactive card',
@@ -161,6 +163,7 @@ const ZH: YuyuUiCopy = {
   requestFailed: '请求失败',
   planFallback: '套餐',
   providerContextShort: '上下文',
+  providerModelsMissing: '供应商已不再列出这些模型，勾选要移除的。',
   syncAnotherDevice: '另一台设备',
   agentFallback: '智能体',
   genUiFallbackTitle: '交互卡片',

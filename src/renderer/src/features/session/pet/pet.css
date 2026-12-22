@@ -1,0 +1,33 @@
+/* A pet (features/session/pet): a window of 30 by 32 cells on its sheet, each --cell wide, so a
+   frame is one change of background-position. Moving the whole sheet with a transform instead would
+   make a layer of all of it, some 6 MB at 2x. */
+.kettu-pet {
+  width: calc(30 * var(--cell));
+  height: calc(32 * var(--cell));
+  background-repeat: no-repeat;
+  background-size: calc(240 * var(--cell)) calc(416 * var(--cell));
+  image-rendering: pixelated;
+}
+
+/* On New session's composer: from its top right corner, over its card (2) and under its own menus
+   (5). Only what is above the composer takes the pointer; a click on what hangs into it goes to the
+   composer. */
+.kettu-pet-seat {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: 0;
+}
+.kettu-pet-seat > .kettu-pet {
+  position: absolute;
+  pointer-events: none;
+}
+.kettu-pet__hit {
+  position: absolute;
+  top: calc(7 * var(--cell));
+  left: calc(3 * var(--cell));
+  width: calc(24 * var(--cell));
+  height: calc(21 * var(--cell));
+  cursor: default;
+  pointer-events: auto;
+}

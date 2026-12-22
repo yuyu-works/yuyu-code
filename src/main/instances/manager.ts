@@ -16,6 +16,7 @@ import {
   parseServerConfigImport,
   parseTeamInviteLink,
   redactTeamInviteUrl,
+  serverAddressError,
   type CertificateSummary,
   type CertificateTrustRecord,
   type EffectiveInstancePolicy,
@@ -38,6 +39,7 @@ import {
   type TrustServerResult,
 } from '@shared/instances'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
 import type { Logger } from '../log'
@@ -433,13 +435,6 @@ export class InstanceManager {
       imported?.origin ?? normalizeInstanceOrigin(rawInput, this.options.originOptions)
 
     if (!normalizedOrigin) {
-      const trimmed = rawInput.trim()
-      const errorCode =
-        trimmed.startsWith('{') || /^yuyu:\/\//i.test(trimmed)
-          ? 'invalid-config'
-          : /^http:\/\//i.test(trimmed)
-            ? 'http-not-allowed'
-            : 'invalid-url'
       return {
         ok: false,
         normalizedOrigin: null,
@@ -451,15 +446,20 @@ export class InstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode,
+        errorCode: serverAddressError(rawInput),
       }
     }
 
-    // If managed device policy locks the server origin, refuse probing any other server.
-    if (
-      this.managedPolicy?.lockedInstanceOrigin &&
-      this.managedPolicy.lockedInstanceOrigin !== normalizedOrigin
-    ) {
+    // Refuse any other server when managed device policy locks the origin, and the official service,
+    // which needs no adding.
+    const lockedOrigin = this.managedPolicy?.lockedInstanceOrigin
+    const refusal =
+      lockedOrigin && lockedOrigin !== normalizedOrigin
+        ? 'managed-mismatch'
+        : isYuyuServiceUrl(normalizedOrigin, [this.options.officialAccountOrigin])
+          ? 'official-service'
+          : null
+    if (refusal) {
       return {
         ok: false,
         normalizedOrigin,
@@ -471,7 +471,7 @@ export class InstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode: 'managed-mismatch',
+        errorCode: refusal,
       }
     }
 
@@ -819,31 +819,34 @@ export class InstanceManager {
     const index = this.instances.findIndex(
       (item) => item.id === record.id || item.origin === record.origin,
     )
-    if (index >= 0) {
-      // If origin kept the same URL but installation UUID changed, drop old storage reference.
-      const prev = this.instances[index]!
-      if (prev.id !== record.id) {
-        this.clearMemoryToken(prev.id)
-        this.accounts.delete(prev.id)
-      }
-      this.instances[index] = record
-    } else {
-      this.instances.push(record)
+    const replaced = index >= 0 ? this.instances[index]! : null
+    const previousActiveId = this.activeInstanceId
+    if (replaced) this.instances[index] = record
+    else this.instances.push(record)
+    if (input.activate !== false) this.activeInstanceId = record.id
+    try {
+      await this.persistRegistry()
+    } catch (error) {
+      // Not saved, so not added either. The probe stays, so that trying again can work.
+      this.instances = this.instances.flatMap((item) =>
+        item !== record ? [item] : replaced ? [replaced] : [],
+      )
+      if (this.activeInstanceId === record.id) this.activeInstanceId = previousActiveId
+      throw error
     }
+    this.probes.delete(normalizedOrigin)
 
+    // If origin kept the same URL but installation UUID changed, drop old storage reference.
+    if (replaced && replaced.id !== record.id) {
+      this.clearMemoryToken(replaced.id)
+      this.accounts.delete(replaced.id)
+    }
     if (!this.accounts.has(record.id)) {
       this.accounts.set(record.id, emptySession(record.id))
     }
-
-    this.probes.delete(normalizedOrigin)
-    if (input.activate !== false) {
-      if (this.activeInstanceId !== record.id) {
-        await this.revokeAndExpireInstance(this.activeInstanceId)
-      }
-      this.activeInstanceId = record.id
+    if (this.activeInstanceId !== previousActiveId) {
+      await this.revokeAndExpireInstance(previousActiveId)
     }
-
-    await this.persistRegistry()
     this.options.onPolicyOrInstanceChanged?.()
     this.emit()
     return { ok: true, instance: { ...record }, snapshot: this.snapshot() }

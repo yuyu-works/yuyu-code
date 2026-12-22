@@ -114,8 +114,9 @@ sandbox stays loaded between calls, with its variables and its pending timers, u
 
 - the plugin is turned off, removed, updated, rolled back or reloaded from its folder;
 - the script passes a limit, which stops it: a call, listener or timer callback that runs too long
-  without yielding (2 seconds, 500 ms for the two hooks that answer in 500 ms) or memory past
-  64 MB. Three such stops in a minute turn the plugin off until the user turns it on again;
+  without yielding (2 seconds, 500 ms for the two hooks that answer in 500 ms), memory past 64 MB,
+  or a host function name longer than 256 characters. Three such stops in a minute, or loads that
+  threw, turn the plugin off until the user turns it on again;
 - Kettu's plugin host or agent host restarts, as when the app quits or is updated, or crashes.
 
 Nothing unloads a script for being idle, and a timer neither keeps a script loaded nor drops it:
@@ -125,7 +126,8 @@ more. Its timers and everything in memory go with the sandbox, which no listener
 and a script that was dropped runs again only when something it declares wakes it. A script that
 must keep going therefore starts its timers from code a declared trigger runs, keeps what it needs
 to resume in `storage`, and reads that when it loads. A script holds at most 256 pending timers
-and 256 calls that have not been answered.
+and 256 calls that have not been answered, whose arguments come to at most 4 MB of JSON together. A
+call past either limit fails with `busy`.
 
 ## Events
 

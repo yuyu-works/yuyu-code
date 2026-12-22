@@ -7,6 +7,7 @@ import {
   botTargetDisplayName,
   isBotRequestWorking,
   standardBotLimits,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
@@ -180,7 +181,7 @@ export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: A
       return { prefix: null, text: latest.summary, attention: false };
     }
     if (latest.status === 'failed' && latest.error !== undefined && latest.error.length > 0) {
-      return { prefix: s.failed, text: latest.error, attention: true };
+      return { prefix: s.failed, text: wordedText(latest.errorMessage, latest.error, lang), attention: true };
     }
     if (latest.title.length > 0) {
       return { prefix: null, text: latest.title, attention: false };

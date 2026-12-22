@@ -17,6 +17,7 @@ import {
   parseInstanceIdentityProviders,
   parseServerConfigImport,
   parseTeamInviteLink,
+  serverAddressError,
   withinServerLimit,
   type CertificateSummary,
   type EffectiveInstancePolicy,
@@ -35,6 +36,7 @@ import {
   type TrustServerInput,
   type TrustServerResult,
 } from '@shared/instances'
+import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 
 const REGISTRY_KEY = 'yuyu.instances.v1.registry'
 const PROBE_TTL_MS = 10 * 60_000
@@ -387,13 +389,6 @@ export class WebInstanceManager {
     const imported = parseServerConfigImport(rawInput)
     const normalizedOrigin = imported?.origin ?? normalizeInstanceOrigin(rawInput)
     if (!normalizedOrigin) {
-      const trimmed = rawInput.trim()
-      const errorCode =
-        trimmed.startsWith('{') || /^yuyu:\/\//i.test(trimmed)
-          ? 'invalid-config'
-          : /^http:\/\//i.test(trimmed)
-            ? 'http-not-allowed'
-            : 'invalid-url'
       return {
         ok: false,
         normalizedOrigin: null,
@@ -405,14 +400,18 @@ export class WebInstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode,
+        errorCode: serverAddressError(rawInput),
       }
     }
 
-    if (
-      this.options.managedPolicy?.lockedInstanceOrigin &&
-      this.options.managedPolicy.lockedInstanceOrigin !== normalizedOrigin
-    ) {
+    const lockedOrigin = this.options.managedPolicy?.lockedInstanceOrigin
+    const refusal =
+      lockedOrigin && lockedOrigin !== normalizedOrigin
+        ? 'managed-mismatch'
+        : isYuyuServiceUrl(normalizedOrigin, [this.options.officialAccountOrigin])
+          ? 'official-service'
+          : null
+    if (refusal) {
       return {
         ok: false,
         normalizedOrigin,
@@ -424,7 +423,7 @@ export class WebInstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        errorCode: 'managed-mismatch',
+        errorCode: refusal,
       }
     }
 

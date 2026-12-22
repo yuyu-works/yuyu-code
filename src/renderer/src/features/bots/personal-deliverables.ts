@@ -278,7 +278,7 @@ export interface HandoffEffectiveState {
   ended?: HandoffEnding
 }
 
-const HOST_ENDING_RE = /^Task ".+" (expired|was cancelled)\.$/s
+const HOST_ENDING_RE = /^(?:Task ".+"|Parent task) (expired|was cancelled)\.$/s
 
 /** Reads the sentence, always English, with which a host closes an expired or cancelled job. */
 export function readHostEnding(text: string | null | undefined): HandoffEnding | null {

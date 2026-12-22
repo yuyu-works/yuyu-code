@@ -306,6 +306,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.mediaParser.finish(message.id, message.image))
         }
         break
+      case 'plugin-job-prepare-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishPrepare(message.callId, message.result))
+        }
+        break
+      case 'plugin-job-execute-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishExecute(message.callId, message.result))
+        }
+        break
+      case 'plugin-job-download-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishDownload(message.callId, message.result))
+        }
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&

@@ -55,11 +55,14 @@ node ../../tools/yuyu/android-strings.mjs
 node tools/page-runtime/generate.mjs ../..
 node ../../tools/yuyu/bot-figures.mjs
 node ../../tools/yuyu/bot-felt.mjs
+node ../../tools/yuyu/host-messages.mjs
 ```
 
 `bot-figures.mjs` compiles the desktop's Bot avatar figures into `app/src/main/assets/bot-figures.json`
 and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints the plush felt into
 `app/src/main/assets/bot-felt/` in Chrome; run it when the felt or a plush shape changes.
+`host-messages.mjs` writes the words for what a computer sends into the iPhone kit, from where the
+build of `yuyu-kit` copies them.
 
 ## Release & Signing
 

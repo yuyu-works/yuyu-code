@@ -28,7 +28,7 @@ struct BotDispatchCard: View {
   private var sessionId: String? { liveRequest?.sessionId ?? entry.sessionId }
   private var summaryText: String? { liveRequest?.summary ?? entry.summary }
   private var errorText: String? {
-    let live = liveRequest?.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let live = liveRequest?.shownError?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let live, !live.isEmpty { return live }
     let staticErr = entry.error?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let staticErr, !staticErr.isEmpty { return staticErr }
@@ -369,7 +369,15 @@ struct BotHandoffRow: View {
   let model: SessionModel
   @Environment(AppModel.self) private var app
 
+  /// The job, where it was cancelled or expired.
+  private var ended: BotRoutingReceiptCard.JobPresentation? {
+    guard entry.status == .failed else { return nil }
+    let job = BotRoutingReceiptCard.JobPresentation(handoff: entry, model: model)
+    return job.endedEarly ? job : nil
+  }
+
   var body: some View {
+    let ended = ended
     Button {
       app.open(BotRef(hostId: model.host.id, botId: entry.botId))
     } label: {
@@ -395,8 +403,13 @@ struct BotHandoffRow: View {
             if entry.fromBot == true {
               BotMiniTag("Handoff")
             }
-            Text(statusWord)
-              .foregroundStyle(statusColor)
+            if let state = ended?.stateWords {
+              Text(verbatim: state)
+                .foregroundStyle(Palette.ink3)
+            } else {
+              Text(statusWord)
+                .foregroundStyle(statusColor)
+            }
           }
           .lineLimit(1)
           if let title = entry.title, !title.isEmpty {
@@ -405,7 +418,7 @@ struct BotHandoffRow: View {
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
           }
-          if let text = preview, !text.isEmpty {
+          if let text = preview(ended), !text.isEmpty {
             Text(verbatim: text)
               .foregroundStyle(Palette.threadMuted)
               .lineLimit(2)
@@ -431,7 +444,11 @@ struct BotHandoffRow: View {
     .padding(.vertical, 2)
   }
 
-  private var preview: String? {
+  private func preview(_ ended: BotRoutingReceiptCard.JobPresentation?) -> String? {
+    if let ended {
+      let words = BotDeliverableCard.words(entry.summary, failure: ended.failure)
+      return words.failure ?? words.summary ?? entry.prompt
+    }
     if let summary = entry.summary, !summary.isEmpty { return summary }
     return entry.prompt.isEmpty ? nil : entry.prompt
   }

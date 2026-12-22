@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
+import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import type { Welcome } from '@shared/remote/protocol'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
@@ -40,6 +41,7 @@ function stubBrowserGlobals() {
 function createFakeLink(requestImpl: (method: string, params?: unknown) => Promise<unknown>) {
   const messageListeners = new Set<(message: Record<string, unknown>) => void>()
   const stateListeners = new Set<(state: LinkState) => void>()
+  const adminListeners = new Set<(event: HostAdminEvent) => void>()
   const request = vi.fn(requestImpl)
   let currentState: LinkState = { kind: 'connecting' }
   const link = {
@@ -57,7 +59,10 @@ function createFakeLink(requestImpl: (method: string, params?: unknown) => Promi
       messageListeners.add(listener)
       return () => messageListeners.delete(listener)
     },
-    onAdminEvent: () => () => {},
+    onAdminEvent: (listener: (event: HostAdminEvent) => void) => {
+      adminListeners.add(listener)
+      return () => adminListeners.delete(listener)
+    },
     onHostEvent: () => () => {},
     onTerminalEvent: () => () => {},
     onDeviceEvent: () => () => {},
@@ -73,6 +78,9 @@ function createFakeLink(requestImpl: (method: string, params?: unknown) => Promi
     },
     emitMessage: (message: Record<string, unknown>) => {
       for (const listener of messageListeners) listener(message)
+    },
+    emitAdmin: (event: HostAdminEvent) => {
+      for (const listener of adminListeners) listener(event)
     },
   }
 }
@@ -173,6 +181,32 @@ describe('webApi avatars and resync recovery', () => {
       expect(rewatchAll).toHaveBeenCalledTimes(1)
       expect(rewatchGit).toHaveBeenCalledWith(null)
     })
+  })
+
+  it("shows the host's alerts in the page's language", async () => {
+    stubBrowserGlobals()
+    vi.stubGlobal('navigator', { ...navigator, languages: ['zh-CN'] })
+    const { webApi } = await import('./api')
+    const fake = createFakeLink(async () => null)
+    const api = webApi(fake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+    const shown: unknown[] = []
+    api.app.onAttention((notice) => shown.push(notice))
+
+    const ended = { kind: 'turn-ended', sessionId: 's-1', body: 'Tests pass.' } as const
+    const title = 'Fix login · done'
+    const titleTemplate = { key: 'attention.done', params: { title: 'Fix login' } } as const
+    fake.emitAdmin({ type: 'attention', attention: { ...ended, title, titleTemplate } })
+    fake.emitAdmin({ type: 'attention', attention: { ...ended, title } })
+    expect(shown).toEqual([
+      { ...ended, title: 'Fix login · 已完成' },
+      { ...ended, title },
+    ])
   })
 
   it('rejects two-way pairing locally in the web client', async () => {

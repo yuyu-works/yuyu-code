@@ -618,7 +618,7 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.EndMerge -> {
-                            val msg = need.error?.takeIf { it.isNotBlank() } ?: if (need.conflicts.size == 1) {
+                            val msg = need.shownError?.takeIf { it.isNotBlank() } ?: if (need.conflicts.size == 1) {
                                 YuyuStrings.t("1 file conflicts. Resolve it in the task's worktree, then retry.")
                             } else {
                                 YuyuStrings.tf(
