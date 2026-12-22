@@ -26,7 +26,7 @@ import {
   type PluginHookReply,
   type PluginLogSource,
 } from '@shared/plugin-host'
-import type { Engine } from './engine'
+import { ENGINE_MAX_MEMORY_BYTES, ENGINE_MIN_MEMORY_BYTES, type Engine } from './engine'
 
 export interface EnvironmentLimits {
   callMs: number
@@ -89,6 +89,9 @@ const BOOTSTRAP = `(function (native) {
     }
   }
   const outOfMemory = (error) => {
+    // QuickJS falls back to a catchable null when it runs out of memory and cannot allocate an
+    // InternalError, and unwinding a function frame can free local allocations before catch runs;
+    // treat null as out-of-memory here to stay consistent with the host's thrown() check.
     if (error === null) return true
     try {
       if (
@@ -183,7 +186,20 @@ const BOOTSTRAP = `(function (native) {
       const run = timers.get(a)
       if (!run) return
       timers.delete(a)
-      run()
+      const failed = (error) => {
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          return
+        }
+        native.log('error', 'A timer callback failed: ' + describe(error))
+      }
+      try {
+        const result = run()
+        if (result && typeof result.then === 'function') result.then(undefined, failed)
+      } catch (error) {
+        if (outOfMemory(error)) native.settle(0, 0, '${OUT_OF_MEMORY}')
+        throw error
+      }
     } else if (kind === 'event') {
       const set = listeners.get(a)
       if (!set) return
@@ -304,8 +320,32 @@ function refusal(error: unknown): string {
   return JSON.stringify({ code, message: errorText(error) } satisfies PluginCallFailure)
 }
 
+function resolveLimits(overrides?: Partial<EnvironmentLimits>): EnvironmentLimits {
+  const limits: EnvironmentLimits = { ...DEFAULT_LIMITS }
+  if (overrides) {
+    if (overrides.callMs !== undefined) limits.callMs = overrides.callMs
+    if (overrides.beforeSendMs !== undefined) limits.beforeSendMs = overrides.beforeSendMs
+    if (overrides.answerMs !== undefined) limits.answerMs = overrides.answerMs
+    if (overrides.actionMs !== undefined) limits.actionMs = overrides.actionMs
+    if (overrides.memoryBytes !== undefined) limits.memoryBytes = overrides.memoryBytes
+    if (overrides.stackBytes !== undefined) limits.stackBytes = overrides.stackBytes
+    if (overrides.messageChars !== undefined) limits.messageChars = overrides.messageChars
+    if (overrides.pending !== undefined) limits.pending = overrides.pending
+  }
+  if (
+    !Number.isFinite(limits.memoryBytes) ||
+    limits.memoryBytes < ENGINE_MIN_MEMORY_BYTES ||
+    limits.memoryBytes > ENGINE_MAX_MEMORY_BYTES
+  ) {
+    throw failure(
+      'invalid',
+      `Plugin memory limit must be between ${ENGINE_MIN_MEMORY_BYTES} and ${ENGINE_MAX_MEMORY_BYTES} bytes`,
+    )
+  }
+  return limits
+}
+
 export class PluginEnvironment {
-  private readonly limits: EnvironmentLimits
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
   private nextCall = 1
@@ -317,51 +357,70 @@ export class PluginEnvironment {
 
   private constructor(
     private readonly options: EnvironmentOptions,
+    private readonly limits: EnvironmentLimits,
     private readonly runtime: QuickJSRuntime,
     private readonly vm: QuickJSContext,
     private readonly entry: QuickJSHandle,
-  ) {
-    this.limits = { ...DEFAULT_LIMITS, ...options.limits }
-  }
+  ) {}
 
   /**
    * A new engine with `source` run in it. Rejects when the script throws as it loads; when it
    * passes a limit it also reports the crash.
    */
   static async create(options: EnvironmentOptions, source: string): Promise<PluginEnvironment> {
-    const limits = { ...DEFAULT_LIMITS, ...options.limits }
+    const limits = resolveLimits(options.limits)
     const runtime = (await options.engine.instantiate(limits.memoryBytes)).newRuntime()
-    runtime.setMemoryLimit(limits.memoryBytes)
-    runtime.setMaxStackSize(limits.stackBytes)
-    const vm = runtime.newContext()
     // Set before the environment exists, so the handler and the host functions can name it.
     const self: { current: PluginEnvironment | null } = { current: null }
-    runtime.setInterruptHandler(() => self.current?.overdue() ?? false)
-    const native = vm.newObject()
-    const expose = (
-      name: string,
-      run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => string | void,
-    ) =>
-      vm
-        .newFunction(name, (...args) => {
-          const text = self.current ? run(self.current, ...args) : undefined
-          return typeof text === 'string' ? vm.newString(text) : vm.undefined
-        })
-        .consume((handle) => vm.setProp(native, name, handle))
-    expose('call', (env, id, name, json) =>
-      env.hostCall(vm.getNumber(id!), vm.getString(name!), vm.getString(json!)),
-    )
-    expose('settle', (env, id, ok, text) =>
-      env.settle(vm.getNumber(id!), vm.getNumber(ok!) === 1, vm.getString(text!)),
-    )
-    expose('timer', (env, id, ms) => env.startTimer(vm.getNumber(id!), vm.getNumber(ms!)))
-    expose('clearTimer', (env, id) => env.clearTimer(vm.getNumber(id!)))
-    expose('log', (env, level, text) => env.guestLog(vm.getString(level!), vm.getString(text!)))
-    const boot = vm.unwrapResult(vm.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
-    const entry = vm.unwrapResult(vm.callFunction(boot, vm.undefined, native))
-    boot.dispose()
-    native.dispose()
-    const environment = new PluginEnvironment(options, runtime, vm, entry)
+    let vm: QuickJSContext | null = null
+    let native: QuickJSHandle | null = null
+    let boot: QuickJSHandle | null = null
+    let entry: QuickJSHandle | null = null
+    try {
+      runtime.setMemoryLimit(limits.memoryBytes)
+      runtime.setMaxStackSize(limits.stackBytes)
+      vm = runtime.newContext()
+      const ctx = vm
+      runtime.setInterruptHandler(() => self.current?.overdue() ?? false)
+      native = ctx.newObject()
+      const nativeObj = native
+      const expose = (
+        name: string,
+        run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => string | void,
+      ) =>
+        ctx
+          .newFunction(name, (...args) => {
+            const text = self.current ? run(self.current, ...args) : undefined
+            return typeof text === 'string' ? ctx.newString(text) : ctx.undefined
+          })
+          .consume((handle) => ctx.setProp(nativeObj, name, handle))
+      expose('call', (env, id, name, json) =>
+        env.hostCall(ctx.getNumber(id!), ctx.getString(name!), ctx.getString(json!)),
+      )
+      expose('settle', (env, id, ok, text) =>
+        env.settle(ctx.getNumber(id!), ctx.getNumber(ok!) === 1, ctx.getString(text!)),
+      )
+      expose('timer', (env, id, ms) => env.startTimer(ctx.getNumber(id!), ctx.getNumber(ms!)))
+      expose('clearTimer', (env, id) => env.clearTimer(ctx.getNumber(id!)))
+      expose('log', (env, level, text) => env.guestLog(ctx.getString(level!), ctx.getString(text!)))
+      boot = ctx.unwrapResult(ctx.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
+      entry = ctx.unwrapResult(ctx.callFunction(boot, ctx.undefined, native))
+      boot.dispose()
+      boot = null
+      native.dispose()
+      native = null
+    } catch (error) {
+      for (const part of [entry, boot, native, vm, runtime]) {
+        if (!part) continue
+        try {
+          part.dispose()
+        } catch {
+          // Best-effort cleanup on failed initialization.
+        }
+      }
+      throw error
+    }
+    const environment = new PluginEnvironment(options, limits, runtime, vm, entry)
     self.current = environment
     const failed = environment.enter(limits.callMs, () => vm.evalCode(source, 'plugin.js'))
     if (failed !== null) {
@@ -535,8 +594,10 @@ export class PluginEnvironment {
         text = OUT_OF_MEMORY
       } else {
         const dumped: unknown = this.vm.dump(error)
-        if (dumped === null) text = OUT_OF_MEMORY
-        else if (typeof dumped === 'object') {
+        if (dumped === null) {
+          dumpFailed = true
+          text = 'null'
+        } else if (typeof dumped === 'object') {
           const { name, message } = dumped as { name?: unknown; message?: unknown }
           text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
         } else {

@@ -12,6 +12,8 @@ const WASM_PAGE_BYTES = 64 * 1024
 // The compiled module imports linear memory with a declared minimum of 256 pages (16 MiB).
 const WASM_MIN_PAGES = 256
 const WASM_MAX_PAGES = 32_768
+export const ENGINE_MIN_MEMORY_BYTES = WASM_MIN_PAGES * WASM_PAGE_BYTES
+export const ENGINE_MAX_MEMORY_BYTES = WASM_MAX_PAGES * WASM_PAGE_BYTES
 
 // Node's types name no WebAssembly global.
 declare const WebAssembly: {
