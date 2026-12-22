@@ -424,4 +424,51 @@ describe('team egress bridge', () => {
       expect(resp.status, `expected 403 for ${tc.label}`).toBe(403)
     }
   })
+
+  it('lets no new request out while it is held', async () => {
+    const hits: string[] = []
+    const server = http.createServer((req, res) => {
+      hits.push(req.url!)
+      res.end('ok')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const { port } = server.address() as net.AddressInfo
+    const socketPath = path.join(await tempFolder('te-hold-'), 'api.sock')
+    const bridgeToken = 'bridge-token-hold-0123456789abcdef'
+    const bridge = await startTeamEgressBridge({
+      ...{ socketPath, bridgeToken, targetBaseUrl: `http://127.0.0.1:${port}/v1` },
+      ...{ authKind: 'bearer', localApiKey: 'key' },
+    })
+    cleanups.push(() => bridge.close())
+    const headers = { [BRIDGE_TOKEN_HEADER]: bridgeToken }
+    const settled: string[] = []
+    const ask = (name: string) => {
+      const answer = udsRequest(socketPath, { path: `/v1/${name}`, headers })
+      const end = () => void settled.push(name)
+      answer.then(end, end)
+      return answer
+    }
+
+    bridge.setHeld(true)
+    const first = ask('first')
+    const gone = http.get({ socketPath, path: '/v1/gone', headers })
+    gone.on('error', () => {})
+    expect((await udsRequest(socketPath, { path: '/v1/models' })).status).toBe(403)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    gone.destroy()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect([hits, settled]).toEqual([[], []])
+    bridge.setHeld(false)
+    expect(await first).toEqual({ status: 200, body: 'ok' })
+    expect(hits).toEqual(['/v1/first'])
+
+    bridge.setHeld(true)
+    const last = ask('last')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await bridge.close()
+    await last.catch(() => {})
+    expect(settled).toEqual(['first', 'last'])
+    expect(hits).toEqual(['/v1/first'])
+  })
 })

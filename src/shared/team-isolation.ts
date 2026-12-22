@@ -156,6 +156,11 @@ export interface TeamModelDestinationInput {
   headers?: Readonly<Record<string, string>>
   /** Member's local API key for the intranet endpoint; never persisted into shared state or logs. */
   localApiKey?: string | null
+  /**
+   * One of this computer's own providers, instead of `localApiKey` and `headers`. The host adds
+   * them itself, so that no key travels, and only while the provider still is what is named here.
+   */
+  localProviderId?: string
 }
 
 /** Redacted model destination summary exposed in the "Will Load" manifest (never holds secrets). */
@@ -307,6 +312,14 @@ export interface TeamToolConfirmationRequest {
 
 export type TeamToolConfirmationDecision = 'allow_once' | 'reject_once'
 
+/**
+ * What a live run has to wait with. `confirmations`: nothing can be allowed, as while the member
+ * has to sign in again. `all`: no tool starts and no model request leaves either, as while nobody
+ * knows whether the run may go on.
+ */
+export const TEAM_RUN_HOLDS = ['none', 'confirmations', 'all'] as const
+export type TeamRunHold = (typeof TEAM_RUN_HOLDS)[number]
+
 export type TeamIsolatedRunStatus =
   | 'preparing'
   | 'running'
@@ -352,6 +365,8 @@ export interface TeamIsolatedRunSnapshot {
   pendingConfirmations: TeamToolConfirmationRequest[]
   audit: TeamAuditEvent[]
   worktreePreserved: boolean
+  /** Whether every process of the run was seen to be gone. False too while it goes on. */
+  processesGone: boolean
   stopReason: string | null
   revocationReason: string | null
   error: string | null
@@ -405,6 +420,10 @@ export interface TeamStartRunParams extends Omit<TeamPreviewManifestParams, 'mod
   confirmWrites?: boolean
   /** Timeout (ms) before an unanswered tool confirmation auto-rejects. */
   confirmationTimeoutMs?: number
+  /** The run's ID, a UUID, for a caller that has to know it before the run starts. */
+  runId?: string
+  /** Ends the run, keeping its worktree, once the agent is done with `initialPrompt`. */
+  endWhenDone?: boolean
 }
 
 /** Target selector for revoking active isolated runs. */

@@ -14,6 +14,7 @@ import {
 } from './clean-worktree'
 import {
   validateTeamAnswerConfirmation,
+  validateTeamHold,
   validateTeamRevoke,
   validateTeamStartRun,
 } from './validate'
@@ -172,6 +173,42 @@ describe('clean-worktree resource validation', () => {
         'linux',
       ),
     ).toThrow(/absolute path/)
+  })
+
+  it('takes a run ID that names a folder, and a provider without a key beside it', () => {
+    const start = (more: object, destination: object = {}) =>
+      validateTeamStartRun(
+        {
+          scope: {
+            ...{ instanceId: 'i', instanceName: 'I', teamId: 't', teamName: 'T' },
+            ...{ projectId: 'p', projectName: 'P', taskId: 'k', attempt: 1 },
+          },
+          ...{ harnessId: 'pi', sourceRepoPath: '/work/app', boundRepoId: 'b1' },
+          ...{ baseCommit: 'a'.repeat(40), teamPolicy: null, projectRole: 'member' },
+          userChoice: 'read',
+          modelDestination: {
+            ...{ providerName: 'Intranet', protocol: 'chat', baseUrl: 'http://10.0.1.50/v1' },
+            ...{ modelId: 'corp', authKind: 'bearer' },
+            ...{ credentialSource: 'member_local_intranet_api', ...destination },
+          },
+          ...more,
+        },
+        'linux',
+      )
+    const runId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    expect(start({ runId, endWhenDone: true }, { localProviderId: 'intranet' })).toMatchObject({
+      ...{ runId, endWhenDone: true, modelDestination: { localProviderId: 'intranet' } },
+    })
+    for (const wrong of ['../../home', runId.toUpperCase(), `${runId}/..`, 'run-1', 7]) {
+      expect(() => start({ runId: wrong }), String(wrong)).toThrow()
+    }
+    for (const beside of [{ localApiKey: 'k' }, { headers: { 'x-a': '1' } }]) {
+      expect(() => start({}, { localProviderId: 'intranet', ...beside })).toThrow()
+    }
+    expect(() => start({}, { localProviderId: '../x' })).toThrow()
+
+    expect(validateTeamHold({ runId, hold: 'all' })).toEqual({ runId, hold: 'all' })
+    expect(() => validateTeamHold({ runId, hold: 'some' })).toThrow()
   })
 
   it('excludes sibling branch, stash, and tag objects from isolated .git/objects', async () => {

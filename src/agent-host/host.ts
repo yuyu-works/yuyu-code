@@ -325,6 +325,7 @@ import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
 import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
+import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
@@ -1927,8 +1928,6 @@ export class AgentHost {
       renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
       post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
     })
-    const localWindows = (): string[] =>
-      this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id))
     const hostHomeDir = options.homeDir ?? os.homedir()
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
@@ -1952,11 +1951,12 @@ export class AgentHost {
       resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
       resolveSystemNode: () =>
         options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
-      onRunChanged: (run) => this.hub.send(localWindows(), { type: 'teamIsolation.changed', run }),
+      onRunChanged: (run) =>
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.changed', run }),
       onConfirmationAsked: (request) =>
-        this.hub.send(localWindows(), { type: 'teamIsolation.confirmationAsked', request }),
+        this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.confirmationAsked', request }),
       onConfirmationSettled: (runId, requestId, outcome) =>
-        this.hub.send(localWindows(), {
+        this.hub.send(this.hub.localPorts(), {
           type: 'teamIsolation.confirmationSettled',
           runId,
           requestId,
@@ -13472,7 +13472,7 @@ export class AgentHost {
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
-        return this.teamIsolation.startRun(params)
+        return this.teamIsolation.startRun(withLocalProvider(params, this.providers))
       },
       'teamIsolation.sendPrompt': async ({ runId, text }, { device }) => {
         if (device) {
@@ -13510,6 +13510,15 @@ export class AgentHost {
           )
         }
         return this.teamIsolation.answerToolConfirmation(runId, requestId, decision)
+      },
+      'teamIsolation.hold': ({ runId, hold }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.hold(runId, hold)
       },
       'teamIsolation.emergencyStop': ({ runId, reason }, { device }) => {
         if (device) {

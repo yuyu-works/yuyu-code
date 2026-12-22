@@ -35,6 +35,7 @@ import {
   type TeamIsolatedRunStatus,
   type TeamPreviewManifestParams,
   type TeamRevokeTarget,
+  type TeamRunHold,
   type TeamStartRunParams,
   type TeamToolConfirmationDecision,
   type TeamToolConfirmationRequest,
@@ -134,6 +135,11 @@ interface LiveTeamRun {
   stderrTail: string
   redactedSecrets: string[]
   worktreePreserved: boolean
+  processesGone: boolean
+  hold: TeamRunHold
+  endWhenDone: boolean
+  /** How the agent's last message failed, or null when it did not. */
+  agentError: string | null
   preparingPromise: Promise<void> | null
   stoppingPromise: Promise<{ snapshot: TeamIsolatedRunSnapshot; verifiedDead: boolean }> | null
 }
@@ -198,6 +204,8 @@ function redactSecrets(text: string, secrets: readonly string[]): string {
 export class TeamIsolationExecutor {
   private readonly runs = new Map<string, LiveTeamRun>()
   private readonly revokedScopes = new Set<string>()
+  /** Runs revoked by ID, which one that has not begun yet must not outlive. */
+  private readonly revokedRunIds = new Set<string>()
   private readonly now: () => number
 
   constructor(private readonly deps: TeamIsolationExecutorDeps) {
@@ -491,7 +499,9 @@ export class TeamIsolationExecutor {
       }
     }
 
-    const runId = randomUUID()
+    const runId = params.runId ?? randomUUID()
+    if (this.runs.has(runId)) throw new HostError('conflict', 'A run with this ID exists already.')
+    if (this.revokedRunIds.has(runId)) throw new HostError('forbidden', 'The run was revoked.')
     const createdAt = this.now()
     const runDir = path.join(this.deps.isolationRoot, 'runs', runId)
     const workspacePath = path.join(runDir, 'workspace')
@@ -536,6 +546,10 @@ export class TeamIsolationExecutor {
       stderrTail: '',
       redactedSecrets,
       worktreePreserved: false,
+      processesGone: false,
+      hold: 'none',
+      endWhenDone: params.endWhenDone ?? false,
+      agentError: null,
       preparingPromise: null,
       stoppingPromise: null,
     }
@@ -631,6 +645,7 @@ export class TeamIsolationExecutor {
           customHeaders: params.modelDestination.headers,
           allowedCidrs: params.teamPolicy?.allowedApiCidrs,
         })
+        live.bridge.setHeld(live.hold === 'all')
       }
       assertNotRevokedOrStopped()
 
@@ -702,6 +717,9 @@ export class TeamIsolationExecutor {
       void sandbox.exited.then(async ({ code, signal }) => {
         await live.bridge?.close().catch(() => {})
         live.gate.close('Sandbox process exited.')
+        if (live.status === 'running' || live.status === 'awaiting_confirmation') {
+          live.processesGone = (await sandbox.killTree()).verifiedDead
+        }
         if (live.status === 'running' || live.status === 'awaiting_confirmation') {
           live.status = code === 0 ? 'completed' : 'failed'
           live.endedAt = this.now()
@@ -775,7 +793,8 @@ export class TeamIsolationExecutor {
         if (live.egressDir) {
           await rm(live.egressDir, { recursive: true, force: true }).catch(() => {})
         }
-        await live.sandbox?.killTree().catch(() => {})
+        const killed = await live.sandbox?.killTree().catch(() => null)
+        live.processesGone = !live.sandbox || killed?.verifiedDead === true
         live.rpc?.end()
 
         const wasRevoked =
@@ -837,6 +856,10 @@ export class TeamIsolationExecutor {
             code: 'initial_prompt_failed',
           })
           this.emitRunChanged(live)
+          if (live.endWhenDone) {
+            live.agentError = live.error
+            this.endDone(live, false)
+          }
         }
       })
     }
@@ -882,10 +905,23 @@ export class TeamIsolationExecutor {
     ) {
       throw new HostError('forbidden', `Cannot approve tools on ${live.status} run "${runId}".`)
     }
+    if (live.hold !== 'none' && decision === 'allow_once') {
+      throw new HostError('conflict', `Nothing can be allowed while run "${runId}" is on hold.`)
+    }
     const answered = live.gate.answer(requestId, decision)
     if (!answered) {
       throw notFound(`Pending tool confirmation "${requestId}" was not found or already settled.`)
     }
+    return this.snapshotOf(live)
+  }
+
+  /** Makes a live run wait, or go on again. What it does already is not interrupted. */
+  hold(runId: string, hold: TeamRunHold): TeamIsolatedRunSnapshot {
+    const live = this.runs.get(runId)
+    if (!live) throw notFound(`Unknown team isolated run: ${runId}`)
+    live.hold = hold
+    live.gate.setHold(hold)
+    live.bridge?.setHeld(hold === 'all')
     return this.snapshotOf(live)
   }
 
@@ -911,6 +947,8 @@ export class TeamIsolationExecutor {
   ): Promise<{ revokedRunIds: string[]; verifiedDead: boolean }> {
     if ('teamId' in target) {
       this.revokedScopes.add(this.scopeKey(target.teamId, target.projectId, target.taskId))
+    } else {
+      this.revokedRunIds.add(target.runId)
     }
     const matching = [...this.runs.values()].filter((live) => {
       if ('runId' in target) return live.runId === target.runId
@@ -1010,6 +1048,12 @@ export class TeamIsolationExecutor {
   }
 
   private handlePiEvent(live: LiveTeamRun, event: PiEvent): void {
+    if (event.type === 'message_end' && event.message.role === 'assistant') {
+      const { stopReason, errorMessage } = event.message
+      live.agentError = stopReason === 'error' ? errorMessage || 'The model request failed.' : null
+    } else if (event.type === 'agent_settled' && live.endWhenDone) {
+      this.endDone(live, event.aborted ?? false)
+    }
     if (event.type !== 'extension_ui_request') return
     const req = event as PiUiRequest
     // Only `__kettu_permission__` confirm dialogs are handled; every other UI dialog is denied.
@@ -1031,6 +1075,19 @@ export class TeamIsolationExecutor {
     }
   }
 
+  /** Ends a run whose agent has nothing left to do. Its worktree stays. */
+  private endDone(live: LiveTeamRun, aborted: boolean): void {
+    if (live.status !== 'running' && live.status !== 'awaiting_confirmation') return
+    const failed = aborted || live.agentError !== null
+    if (failed) live.error = redactSecrets(live.agentError ?? 'Aborted.', live.redactedSecrets)
+    void this.terminateRunWithVerification(
+      live,
+      failed ? 'failed' : 'completed',
+      failed ? 'agent_failed' : 'agent_done',
+      false,
+    )
+  }
+
   private terminateRun(
     live: LiveTeamRun,
     finalStatus: 'stopped' | 'revoked',
@@ -1044,7 +1101,7 @@ export class TeamIsolationExecutor {
 
   private async terminateRunWithVerification(
     live: LiveTeamRun,
-    finalStatus: 'stopped' | 'revoked',
+    finalStatus: 'stopped' | 'revoked' | 'completed' | 'failed',
     reason: string,
     isRevocation: boolean,
   ): Promise<{ snapshot: TeamIsolatedRunSnapshot; verifiedDead: boolean }> {
@@ -1102,14 +1159,16 @@ export class TeamIsolationExecutor {
       }
 
       const endedAt = this.now()
-      const effectiveFinal: 'stopped' | 'revoked' =
-        live.revoked || isRevocation ? 'revoked' : finalStatus
+      const effectiveFinal = live.revoked || isRevocation ? 'revoked' : finalStatus
+      live.processesGone = verifiedDead
       live.status = effectiveFinal
       live.endedAt = endedAt
       live.updatedAt = endedAt
       if (effectiveFinal === 'revoked') {
         live.revocationReason ??= reason
         live.audit.push({ at: endedAt, action: 'revoked', code: live.revocationReason })
+      } else if (effectiveFinal === 'completed' || effectiveFinal === 'failed') {
+        live.audit.push({ at: endedAt, action: `run_${effectiveFinal}`, code: reason })
       } else {
         live.stopReason = reason
         live.audit.push({ at: endedAt, action: 'emergency_stop', code: reason })
@@ -1149,6 +1208,7 @@ export class TeamIsolationExecutor {
       pendingConfirmations: live.gate.pendingRequests(),
       audit: [...live.audit],
       worktreePreserved: live.worktreePreserved,
+      processesGone: live.processesGone,
       stopReason: live.stopReason,
       revocationReason: live.revocationReason,
       error: live.error,

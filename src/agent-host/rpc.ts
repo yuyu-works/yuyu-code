@@ -397,6 +397,11 @@ export class PortHub {
     return false
   }
 
+  /** The ports of this computer's app, the main process's own included: no paired device's. */
+  localPorts(): string[] {
+    return [...this.ports.keys()].filter((portId) => !this.devices.has(portId))
+  }
+
   /** All open full client ports (desktop windows and paired devices; excludes panel-only ports). */
   interactivePorts(): string[] {
     const out: string[] = []

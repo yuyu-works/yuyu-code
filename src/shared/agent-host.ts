@@ -384,6 +384,7 @@ import type {
   TeamIsolatedRunSnapshot,
   TeamPreviewManifestParams,
   TeamRevokeTarget,
+  TeamRunHold,
   TeamStartRunParams,
   TeamToolConfirmationDecision,
   TeamToolConfirmationRequest,
@@ -416,6 +417,7 @@ export type {
   TeamProjectRole,
   TeamRepoInstructionEntry,
   TeamRevokeTarget,
+  TeamRunHold,
   TeamSandboxBackend,
   TeamStartRunParams,
   TeamTaskScope,
@@ -4949,6 +4951,10 @@ export interface HostContract {
     params: { runId: string; requestId: string; decision: TeamToolConfirmationDecision }
     result: TeamIsolatedRunSnapshot
   }
+  'teamIsolation.hold': {
+    params: { runId: string; hold: TeamRunHold }
+    result: TeamIsolatedRunSnapshot
+  }
   'teamIsolation.emergencyStop': {
     params: { runId: string; reason?: string }
     result: TeamIsolatedRunSnapshot
@@ -5688,6 +5694,7 @@ export const HOST_METHODS = [
   'teamIsolation.getRun',
   'teamIsolation.listRuns',
   'teamIsolation.answerToolConfirmation',
+  'teamIsolation.hold',
   'teamIsolation.emergencyStop',
   'teamIsolation.revoke',
   'teamIsolation.inspectWorktree',

@@ -236,6 +236,7 @@ describe('team isolation compatibility matrix and hard boundaries', () => {
     expect(isOtherHostMethod('teamIsolation.previewManifest')).toBe(false)
     expect(isOtherHostMethod('teamIsolation.startRun')).toBe(false)
     expect(isOtherHostMethod('teamIsolation.answerToolConfirmation')).toBe(false)
+    expect(isOtherHostMethod('teamIsolation.hold')).toBe(false)
     expect(isOtherHostMethod('teamIsolation.emergencyStop')).toBe(false)
     expect(isOtherHostMethod('teamIsolation.revoke')).toBe(false)
   })
