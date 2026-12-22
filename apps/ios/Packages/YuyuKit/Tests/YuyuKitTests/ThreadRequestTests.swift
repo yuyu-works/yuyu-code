@@ -339,14 +339,17 @@ private final class RecordingChannel: HostChannel {
   @Test func sendsOnlyWhatAPublishTakes() async throws {
     let channel = RecordingChannel()
     let client = HostClient(channel: channel)
-    try await client.answerPublish(
-      "s", entryId: "p:1", decision: .confirm, visibility: .onlyMe, notes: nil, handle: "amigo")
-    try await client.answerPublish("s", entryId: "p:1", decision: .later, visibility: .everyone, notes: "x")
+    try await ShownLanguageTestGate.withLanguage("en") {
+      try await client.answerPublish(
+        "s", entryId: "p:1", decision: .confirm, visibility: .onlyMe, notes: nil, handle: "amigo")
+      try await client.answerPublish("s", entryId: "p:1", decision: .later, visibility: .everyone, notes: "x")
+    }
     #expect(
       channel.requests[0].params == [
         "sessionId": "s", "entryId": "p:1", "decision": "confirm", "visibility": "private", "handle": "amigo",
+        "locale": "en",
       ])
-    #expect(channel.requests[1].params == ["sessionId": "s", "entryId": "p:1", "decision": "later"])
+    #expect(channel.requests[1].params == ["sessionId": "s", "entryId": "p:1", "decision": "later", "locale": "en"])
   }
 
   @Test func submitsAFormsValuesAsTheirTypes() async throws {
