@@ -3086,6 +3086,110 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
   })
 
+  it.each(['a refused approval', 'the user declined'] as const)(
+    '4 takes only an approval by safety code after %s',
+    async (how) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const member = makeManager(memberDir, memberId)
+      const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+      const team = server.teams.get(teamId)!
+      const askedBy = async () => (await secretsOf(memberDir, memberId, teamId))!.pendingEnrollment!
+      const first = await askedBy()
+      const keysOf = (d: typeof first) => ({
+        sign: fromBase64(d.signB64),
+        kem: fromBase64(d.kemB64),
+      })
+      const check = async (request: string) => {
+        const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+        if (!shown.ok) throw new Error('reveal failed')
+        const confirmedSafetyCodeGroups = shown.data.safetyCode.split(' ')
+        const approval = { teamId, requestId: request, method: 'admin-sas' } as const
+        const done = await owner.approveDeviceRequest({ ...approval, confirmedSafetyCodeGroups })
+        if (!done.ok) throw new Error(`approval failed: ${done.code}`)
+        await member.syncTeam(server.instanceId, teamId)
+      }
+      if (how === 'the user declined') {
+        await check(requestId)
+        await member.confirmMethod4Join(teamId, false)
+      } else {
+        const unchecked = await buildTeamAddMemberAndDeviceCommit({
+          state: team.state,
+          signer: signingDevice((await secretsOf(ownerDir, ownerId, teamId))!.device!),
+          memberAccountId: memberId,
+          memberDevice: keysOf(first),
+          memberDeviceKind: 1,
+          method: 4,
+          requestId,
+        })
+        force(team, unchecked, teamId)
+        await member.syncTeam(server.instanceId, teamId)
+        expect(summaryOf(member, teamId)?.lockState.level).toBe('alarm')
+      }
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+
+      // Whoever got into the record with the first request says that they have scanned the second.
+      expect((await member.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      expect(member.snapshot().byTeamId[teamId]!.myPendingEnrollment?.qrPayload).toBeNull()
+      const next = await askedBy()
+      const scanned = buildTeamAddOwnDeviceCommit({
+        state: team.state,
+        signer: signingDevice(first),
+        accountId: memberId,
+        newDevice: keysOf(next),
+        newDeviceKind: 1,
+        method: 1,
+        requestId: next.requestId,
+      })
+      const before = { state: team.state, commits: [...team.commits] }
+      force(team, scanned, teamId)
+      await member.syncTeam(server.instanceId, teamId)
+      expect(summaryOf(member, teamId)).toMatchObject({
+        myDeviceStatus: 'pending-enroll',
+        lockState: { level: 'alarm', reasonCode: 'invalid_signature' },
+      })
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+
+      // Nobody can scan it now, but the numbers let it in, once the user has seen what it joins.
+      Object.assign(team, before)
+      await owner.syncTeam(server.instanceId, teamId)
+      expect((await owner.revokeDevice(teamId, first.deviceId)).ok).toBe(true)
+      expect((await member.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      const last = await askedBy()
+      expect((await owner.startSasChallenge(teamId, last.requestId)).ok).toBe(true)
+      await check(last.requestId)
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('needs-method4-confirm')
+      expect((await member.confirmMethod4Join(teamId, true)).ok).toBe(true)
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+    },
+  )
+
+  it('4 takes no approval by a link that this computer never had', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const team = server.teams.get(teamId)!
+    team.members.set(memberId, { accountId: memberId, role: 'member', status: 'active' })
+    const member = makeManager(memberDir, memberId)
+    const asked = await member.startOwnDeviceEnrollment(teamId, server.instanceId)
+    if (!asked.ok) throw new Error('request failed')
+    const { signB64, kemB64 } = (await secretsOf(memberDir, memberId, teamId))!.pendingEnrollment!
+    const byLink = await buildTeamAddMemberAndDeviceCommit({
+      state: team.state,
+      signer: signingDevice((await secretsOf(ownerDir, ownerId, teamId))!.device!),
+      memberAccountId: memberId,
+      memberDevice: { sign: fromBase64(signB64), kem: fromBase64(kemB64) },
+      memberDeviceKind: 1,
+      method: 3,
+      requestId: asked.data.requestId,
+    })
+    force(team, byLink, teamId)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)?.lockState).toMatchObject({
+      level: 'alarm',
+      reasonCode: 'invalid_signature',
+    })
+    expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
   it('4 refuses an approval on a record without the entry that the invite named', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

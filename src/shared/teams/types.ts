@@ -201,7 +201,8 @@ export interface MyPendingEnrollmentView {
   requestId: string
   deviceId: string
   fingerprint: string
-  qrPayload: string
+  /** What another device of the account scans. Null when only a safety code counts. */
+  qrPayload: string | null
   inviteId: string | null
   hasLinkMac: boolean
   challenges: TeamSasChallengeView[]
