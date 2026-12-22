@@ -52,7 +52,6 @@ import type {
   WorkflowLocale,
   WorkflowOrigin,
   WorkflowOutcome,
-  WorkflowPace,
   WorkflowProblem,
   WorkflowRefresh,
   WorkflowSettings,
@@ -127,12 +126,6 @@ function parseNeedKind(value: unknown): TaskNeedKind {
     return s;
   }
   return 'unknown';
-}
-
-function parsePace(value: unknown): WorkflowPace {
-  const s = str(value);
-  if (s === 'quick' || s === 'thorough') return s;
-  return 'balanced';
 }
 
 function parseStepBy(value: unknown): WorkflowStepBy {
@@ -879,7 +872,8 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
     from,
   };
   if (typeof raw.text === 'string') view.text = raw.text;
-  if (raw.pace !== undefined) view.pace = parsePace(raw.pace);
+  // A computer that sends no pace, or one this app does not know, has none to show.
+  if (raw.pace === 'quick' || raw.pace === 'balanced' || raw.pace === 'thorough') view.pace = raw.pace;
   const paceReason = optStr(raw.paceReason);
   if (paceReason !== undefined) view.paceReason = paceReason;
   const workflowHash = optStr(raw.workflowHash);
