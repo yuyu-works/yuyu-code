@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1114,6 +1116,7 @@ internal fun BotPeekContextSheet(
 }
 
 /** The moves dragging makes in the strip. The sheet stays open, so that one can follow another. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotPeekReorderRow(place: Int, places: Int, onMoveTo: (place: Int) -> Unit) {
     val colors = Palette.colors
@@ -1131,7 +1134,7 @@ private fun BotPeekReorderRow(place: Int, places: Int, onMoveTo: (place: Int) ->
                 .weight(1f)
                 .padding(start = 12.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = YuyuServiceText.botReorder(chinese),
                     style = YuyuType.rowTitle.copy(fontSize = 15.sp),
