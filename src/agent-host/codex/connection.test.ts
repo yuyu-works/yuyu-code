@@ -5443,6 +5443,102 @@ describe('nested subagents', () => {
       },
     ])
   })
+
+  it('replays a grandchild under the agent that started it when the root messaged it too', async () => {
+    const { server, connection } = await connect()
+    server.history.set('root', [
+      { turnId: 'r1', item: activity('started', 'a1', 'worker', '/root/worker') },
+      { turnId: 'r1', item: activity('interacted', 'a2', 'helper', '/root/worker/helper') },
+    ])
+    server.history.set('worker', [
+      { turnId: 'w1', item: activity('started', 'b1', 'helper', '/root/worker/helper') },
+    ])
+    const targets = { root: threadTarget(), worker: threadTarget(), helper: threadTarget() }
+    for (const [id, one] of Object.entries(targets)) {
+      one.state.replaying = true
+      connection.register(id, one.target)
+    }
+    await connection.loadSession('root', '/project')
+    expect(
+      targets.worker.effects.flatMap((e) => (e.kind === 'subagent' ? [e.sessionId] : [])),
+    ).toEqual(['helper'])
+  })
+
+  it('allows a resumed subagent to link its own unknown child via sendInput and routes sibling runs to root after unload', async () => {
+    const { server, connection } = await connect()
+    await connection.resumeSession('root-resumed', '/project')
+    const root = threadTarget()
+    const worker = threadTarget()
+    const done = (threadId: string, item: unknown) =>
+      server.notify('item/completed', { threadId, turnId: 't', item })
+    connection.register('root-resumed', root.target)
+
+    done('root-resumed', activity('interacted', 'a1', 'worker', '/root/worker'))
+    await until(() => root.effects.some((e) => e.kind === 'subagent' && e.sessionId === 'worker'))
+    connection.register('worker', worker.target)
+
+    // Without replay, worker sends input to its own previously unseen child via older collab tools.
+    done('worker', {
+      type: 'collabAgentToolCall',
+      id: 'c1',
+      tool: 'sendInput',
+      status: 'completed',
+      senderThreadId: 'worker',
+      receiverThreadIds: ['child-of-worker'],
+      prompt: 'Continue work',
+      agentsStates: {},
+    })
+    server.notify('turn/started', { threadId: 'child-of-worker', turn: turn('cw-1') })
+    await until(() =>
+      worker.effects.some(
+        (e) =>
+          e.kind === 'subagent' && e.sessionId === 'child-of-worker' && e.state?.kind === 'running',
+      ),
+    )
+
+    // If worker messages an unknown sibling before root does and then unloads, root still gets runs.
+    done('worker', activity('interacted', 'a2', 'other', '/root/other'))
+    await until(() => worker.effects.some((e) => e.kind === 'subagent' && e.sessionId === 'other'))
+    connection.unregister('worker', worker.target, { unload: true })
+
+    done('root-resumed', activity('interacted', 'a3', 'other', '/root/other'))
+    server.notify('turn/started', { threadId: 'other', turn: turn('o-1') })
+    await until(() =>
+      root.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === 'other' && e.state?.kind === 'running',
+      ),
+    )
+  })
+
+  it('flushes buffered child turn effects at the end of replay so finished subagents do not show as running', async () => {
+    const { server, connection } = await connect()
+    server.history.set('root-flush', [
+      { turnId: 'r1', item: activity('started', 'a1', 'child-early', '/root/child-early') },
+    ])
+    // Child turn started before loadSession learned the parent link.
+    server.notify('turn/started', { threadId: 'child-early', turn: turn('ce-1') })
+    await tick()
+
+    const root = threadTarget()
+    root.state.replaying = true
+    connection.register('root-flush', root.target)
+    await connection.loadSession('root-flush', '/project')
+    root.state.replaying = false
+
+    // Child now completes; the pre-load running event was already flushed during replay.
+    server.notify('turn/completed', { threadId: 'child-early', turn: turn('ce-1', 'completed') })
+    server.notify('item/completed', {
+      threadId: 'root-flush',
+      turnId: 'r2',
+      item: activity('interacted', 'a2', 'child-early', '/root/child-early'),
+    })
+    await until(() => root.effects.filter((e) => e.kind === 'subagent').length >= 4)
+
+    const states = root.effects
+      .filter((e) => e.kind === 'subagent' && e.sessionId === 'child-early' && e.state)
+      .map((e) => (e.kind === 'subagent' ? e.state?.kind : undefined))
+    expect(states).toEqual(['running', 'idle'])
+  })
 })
 
 describe('fast mode', () => {

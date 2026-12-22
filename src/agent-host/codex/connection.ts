@@ -980,6 +980,8 @@ export class CodexConnection implements AgentConnection {
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
+  /** Subagent threads whose parent was settled by thread metadata, `spawnAgent`, or `started`. */
+  private readonly settledParents = new Set<string>()
   /** Formal titles observed for subagent threads (from thread metadata or renames). */
   private readonly subagentTitles = new Map<string, string>()
   /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
@@ -1868,7 +1870,7 @@ export class CodexConnection implements AgentConnection {
     if (
       parentId &&
       parentId !== response.thread.id &&
-      this.learnChild(response.thread.id, parentId, true)
+      this.learnChild(response.thread.id, parentId, 'thread')
     ) {
       const title = subagentTitle(response.thread)
       if (title) {
@@ -1999,17 +2001,18 @@ export class CodexConnection implements AgentConnection {
     enqueue(record.id, rootReplay.children)
     while (queue.length > 0) {
       const { childId, parentId } = queue.shift()!
+      const effectiveParentId = this.parents.get(childId) ?? parentId
       // A subagent's own history, for a child Kettu shows; still backfill its title from metadata.
       if (!this.targets.has(childId)) {
-        await this.backfillSubagentTitle(childId, parentId, null, null)
+        await this.backfillSubagentTitle(childId, effectiveParentId, null, null)
         continue
       }
-      const childRecord = this.threads.get(childId) ?? this.child(childId, parentId)
+      const childRecord = this.threads.get(childId) ?? this.child(childId, effectiveParentId)
       try {
         const childReplay = await this.replay(childRecord)
         await this.backfillSubagentTitle(
           childId,
-          parentId,
+          this.parents.get(childId) ?? effectiveParentId,
           childReplay.thread,
           childReplay.firstUserText,
         )
@@ -2019,7 +2022,12 @@ export class CodexConnection implements AgentConnection {
           'warn',
           `Could not replay Codex subagent ${childId}: ${(error as Error).message}`,
         )
-        await this.backfillSubagentTitle(childId, parentId, null, null)
+        await this.backfillSubagentTitle(
+          childId,
+          this.parents.get(childId) ?? effectiveParentId,
+          null,
+          null,
+        )
       }
     }
     this.scheduleContextSync(record.id)
@@ -2097,6 +2105,7 @@ export class CodexConnection implements AgentConnection {
       const target = this.targets.get(record.id)
       if (target) target.apply(record.mapper.replay(hydrated, target.context(), record.id))
     }
+    for (const child of children) this.flushOrphanChildTurns(child)
     return { children, thread, firstUserText }
   }
 
@@ -2899,31 +2908,41 @@ export class CodexConnection implements AgentConnection {
     return false
   }
 
-  private learnChild(child: string, parent: string, authoritative = false): boolean {
+  private learnChild(
+    child: string,
+    parent: string,
+    kind: 'guess' | 'spawn' | 'thread' = 'guess',
+  ): boolean {
     if (child === parent) return false
     const existing = this.parents.get(child)
-    if (existing === parent) return true
+    if (existing === parent) {
+      if (kind !== 'guess') this.settledParents.add(child)
+      return true
+    }
     if (this.isAncestor(child, parent)) return false
-    if (!authoritative && (existing !== undefined || this.isKnownRoot(child))) return false
+    if (kind !== 'thread' && this.isKnownRoot(child)) return false
+    if (kind === 'guess' && existing !== undefined) return false
+    if (kind === 'spawn' && existing !== undefined && this.settledParents.has(child)) return false
     this.parents.delete(child)
     this.parents.set(child, parent)
-    if (this.parents.size > KNOWN_CHILDREN) this.parents.delete(this.parents.keys().next().value!)
+    if (kind !== 'guess') this.settledParents.add(child)
+    else this.settledParents.delete(child)
+    if (this.parents.size > KNOWN_CHILDREN) {
+      const oldest = this.parents.keys().next().value!
+      this.parents.delete(oldest)
+      this.settledParents.delete(oldest)
+    }
     return true
   }
 
   private learnItemChildren(item: ThreadItem, ownerThreadId: string): string[] {
-    const allowNew =
-      item.type !== 'collabAgentToolCall' ||
-      item.tool === 'spawnAgent' ||
-      !this.parents.has(ownerThreadId)
+    const settles =
+      (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') ||
+      (item.type === 'subAgentActivity' && item.kind === 'started')
+    const kind = settles ? 'spawn' : 'guess'
     const learned: string[] = []
     for (const child of childThreads(item, ownerThreadId)) {
-      if (this.parents.get(child) === ownerThreadId) {
-        learned.push(child)
-        continue
-      }
-      if (!allowNew) continue
-      if (this.learnChild(child, ownerThreadId)) learned.push(child)
+      if (this.learnChild(child, ownerThreadId, kind)) learned.push(child)
     }
     return learned
   }
@@ -3511,7 +3530,7 @@ export class CodexConnection implements AgentConnection {
   private threadStarted(thread: Thread | undefined): void {
     const parentId = thread ? subagentParentId(thread) : null
     if (!thread || !parentId || parentId === thread.id) return
-    if (!this.learnChild(thread.id, parentId, true)) return
+    if (!this.learnChild(thread.id, parentId, 'thread')) return
     const title = subagentTitle(thread)
     if (title) this.noteFormalSubagentTitle(thread.id, title, parentId)
     this.toParent(thread.id, [
@@ -3560,6 +3579,7 @@ export class CodexConnection implements AgentConnection {
     }
     record.watch?.('turn')
     if (this.parents.has(threadId)) {
+      this.flushOrphanChildTurns(threadId)
       this.toParent(threadId, [childTurnEffect(threadId, null, null)])
     } else if (
       !record.known &&
@@ -3816,6 +3836,7 @@ export class CodexConnection implements AgentConnection {
     const usage = running?.usage ? addUsage(before, running.usage) : before
     const tokens = usage ? totals(usage) : null
     if (this.parents.has(threadId)) {
+      this.flushOrphanChildTurns(threadId)
       this.toParent(threadId, [childTurnEffect(threadId, turn, tokens)])
     } else if (
       !record.known &&
