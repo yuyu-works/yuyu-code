@@ -4376,6 +4376,24 @@
           }
         }
       }
+    },
+    "Poke": {
+      "comment": "VoiceOver custom action on a Bot profile header that pokes the Bot avatar.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poke"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "戳一戳"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -22,7 +22,12 @@ struct BotAvatarMotionTests {
     #expect(!small.allowsAmbientBehavior(for: .idle))
     #expect(small.allowsInteraction)
 
-    let medium = BotAvatarMotionPolicy(size: 30, surface: .hero, interactive: true)
+    let belowBurst = BotAvatarMotionPolicy(size: 31.5, surface: .hero, interactive: true)
+    #expect(belowBurst.isMotionAllowed)
+    #expect(!belowBurst.allowsParticles)
+    #expect(!belowBurst.allowsAmbientBehavior(for: .idle))
+
+    let medium = BotAvatarMotionPolicy(size: 32, surface: .hero, interactive: true)
     #expect(medium.isMotionAllowed)
     #expect(medium.allowsParticles)
     #expect(!medium.allowsAmbientBehavior(for: .idle))
@@ -32,9 +37,9 @@ struct BotAvatarMotionTests {
     #expect(!belowAmbient.allowsAmbientBehavior(for: .idle))
 
     #expect(BotAvatarMotionPolicy.minimumMotionSize == 20)
-    #expect(BotAvatarMotionPolicy.minimumParticleSize == 30)
+    #expect(BotAvatarMotionPolicy.minimumParticleSize == 32)
     #expect(BotAvatarMotionPolicy.minimumAmbientSize == 38)
-    #expect(BotAvatarMotionPolicy.ambientIntervalRangeMs == 3000...7000)
+    #expect(BotAvatarMotionPolicy.ambientIntervalRangeMs == 2600...7200)
 
     let large = BotAvatarMotionPolicy(size: 38, surface: .hero, interactive: true)
     #expect(large.allowsParticles)
@@ -46,23 +51,43 @@ struct BotAvatarMotionTests {
     #expect(!large.allowsAmbientBehavior(for: .paused))
   }
 
-  @Test func listSurfaceAnimatesOnlyWorkingAndNeedsStates() {
-    let list = BotAvatarMotionPolicy(size: 54, surface: .list, interactive: false)
-    #expect(list.allowsContinuousLoop(for: .working))
-    #expect(list.allowsContinuousLoop(for: .needs))
-    #expect(!list.allowsContinuousLoop(for: .idle))
-    #expect(!list.allowsContinuousLoop(for: .paused))
-    #expect(!list.allowsContinuousLoop(for: .done))
-    #expect(!list.allowsContinuousLoop(for: .unread))
+  @Test func listSurfacePlaysOneCyclePerStateWithNoFidgetsBurstsOrInteraction() {
+    let list = BotAvatarMotionPolicy(size: 54, surface: .list, interactive: true)
+    for state in BotFigureState.allCases {
+      #expect(list.loopMode(for: state) == .once)
+      #expect(!list.allowsContinuousLoop(for: state))
+      #expect(!list.allowsAmbientBehavior(for: state))
+    }
 
     #expect(list.allowsStateTransition(to: .working))
     #expect(list.allowsStateTransition(to: .needs))
-    #expect(!list.allowsStateTransition(to: .idle))
-    #expect(!list.allowsStateTransition(to: .paused))
-    #expect(!list.allowsStateTransition(to: .done))
-    #expect(!list.allowsAmbientBehavior(for: .idle))
+    #expect(list.allowsStateTransition(to: .idle))
+    #expect(list.allowsStateTransition(to: .paused))
+    #expect(list.allowsStateTransition(to: .done))
+    #expect(!list.allowsStateTransition(to: .unread))
     #expect(!list.allowsParticles)
     #expect(!list.allowsInteraction)
+
+    // Finishing work on a list avatar plays the entrance move without throwing confetti.
+    var engine = BotAvatarReactionEngine()
+    let doneEffects = engine.transitionState(from: .working, to: .done, set: .geo, policy: list, nowMs: 100)
+    #expect(doneEffects == [.playMove(id: 1, move: .enterDone, durationMs: 980)])
+    let atConfettiWindow = engine.tick(set: .geo, policy: list, nowMs: 300)
+    #expect(atConfettiWindow.isEmpty)
+  }
+
+  @Test func onceModeLoopsPlayOneCycleAndStopAtIdentity() {
+    // Working bob plays for 680 ms on geo, then rests at identity.
+    let midBob = BotAvatarMotionCurve.sampleLoop(state: .working, set: .geo, elapsedMs: 340, repeatOnce: true)
+    #expect(midBob.offsetYFraction < -0.01)
+    let afterBob = BotAvatarMotionCurve.sampleLoop(state: .working, set: .geo, elapsedMs: 680, repeatOnce: true)
+    #expect(afterBob == .identity)
+    let laterBob = BotAvatarMotionCurve.sampleLoop(state: .working, set: .geo, elapsedMs: 1020, repeatOnce: true)
+    #expect(laterBob == .identity)
+
+    // Idle blink plays once in 5200 ms, then stays open.
+    #expect(BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: 5200 * 0.96, doubleBlink: false, repeatOnce: true) < 0.15)
+    #expect(BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: 5200 * 1.96, doubleBlink: false, repeatOnce: true) == 1.0)
   }
 
   @Test func reduceMotionInvisibleAndBackgroundFreezeAllAnimation() {
@@ -74,6 +99,7 @@ struct BotAvatarMotionTests {
     for policy in [reduced, hidden, background, still] {
       #expect(!policy.isMotionAllowed)
       for state in BotFigureState.allCases {
+        #expect(policy.loopMode(for: state) == .none)
         #expect(!policy.allowsContinuousLoop(for: state))
         #expect(!policy.allowsStateTransition(to: state))
         #expect(!policy.allowsAmbientBehavior(for: state))
@@ -203,8 +229,8 @@ struct BotAvatarMotionTests {
     #expect(secondUpEffects.isEmpty)
   }
 
-  @Test func longPressBelow30PtPetsWithoutEmittingHearts() {
-    let compactHero = BotAvatarMotionPolicy(size: 28, surface: .hero, interactive: true)
+  @Test func longPressBelow32PtPetsWithoutEmittingHearts() {
+    let compactHero = BotAvatarMotionPolicy(size: 30, surface: .hero, interactive: true)
     var engine = BotAvatarReactionEngine()
     engine.pointerDown(policy: compactHero, nowMs: 0)
     let onset = engine.tick(set: .geo, policy: compactHero, nowMs: 480)
@@ -267,14 +293,14 @@ struct BotAvatarMotionTests {
     let confetti = engine.tick(set: .blob, policy: hero, nowMs: 360)
     #expect(confetti == [.emitConfetti])
 
-    // Transitioning below 30 pt skips confetti even on hero.
-    let smallHero = BotAvatarMotionPolicy(size: 28, surface: .hero, interactive: true)
+    // Transitioning below 32 pt skips confetti even on hero.
+    let smallHero = BotAvatarMotionPolicy(size: 30, surface: .hero, interactive: true)
     _ = engine.transitionState(from: .working, to: .done, set: .geo, policy: smallHero, nowMs: 500)
     let noConfetti = engine.tick(set: .geo, policy: smallHero, nowMs: 700)
     #expect(noConfetti.isEmpty)
   }
 
-  @Test func stateTransitionWhilePettingEndsPetClearsHappyMoodAndStopsHearts() {
+  @Test func stateTransitionWhilePettingEndsPetClearsHappyMoodStopsHeartsAndSuppressesReleaseTap() {
     var engine = BotAvatarReactionEngine()
     engine.pointerDown(policy: hero, nowMs: 0)
     _ = engine.tick(set: .blob, policy: hero, nowMs: 480)
@@ -290,9 +316,33 @@ struct BotAvatarMotionTests {
     #expect(!engine.isPetting)
     #expect(engine.mood == nil)
 
+    // Lifting the finger after the interrupted pet does not trigger a stray poke.
+    let (wasLong, upEffects) = engine.pointerUp(set: .blob, policy: hero, nowMs: 700)
+    #expect(wasLong)
+    #expect(upEffects.isEmpty)
+
     // No further hearts fire past the old 1100 ms beat window.
     let later = engine.tick(set: .blob, policy: hero, nowMs: 2000)
     #expect(!later.contains(.emitHearts))
+  }
+
+  @Test func reduceMotionMidPetStopsImmediatelyAndSuppressesReleasePoke() {
+    var engine = BotAvatarReactionEngine()
+    engine.pointerDown(policy: hero, nowMs: 0)
+    _ = engine.tick(set: .blob, policy: hero, nowMs: 480)
+    #expect(engine.isPetting)
+    #expect(engine.mood == .happy)
+
+    let reduced = BotAvatarMotionPolicy(size: 64, surface: .hero, interactive: true, reduceMotion: true)
+    let stopEffects = engine.tick(set: .blob, policy: reduced, nowMs: 600)
+    #expect(stopEffects == [.stopMove, .setMood(nil)])
+    #expect(!engine.isPetting)
+    #expect(engine.activeMove == nil)
+    #expect(engine.mood == nil)
+
+    let (wasLong, upEffects) = engine.pointerUp(set: .blob, policy: hero, nowMs: 700)
+    #expect(wasLong)
+    #expect(upEffects.isEmpty)
   }
 
   @Test func ambientBehaviorsRespectStateSizeAndBusyGuards() {
@@ -389,5 +439,77 @@ struct BotAvatarMotionTests {
     #expect(BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: 240, doubleBlink: true) > 0.9)
     #expect(BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: 360, doubleBlink: true) < 0.15)
     #expect(BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: 600, doubleBlink: true) == 1.0)
+  }
+
+  // MARK: - Off-screen scroll visibility & bounded particle pruning
+
+  @Test func scrollingOffScreenCancelsMotionAndResumesOnlyWhenVisibleAndActive() {
+    var engine = BotAvatarReactionEngine()
+    engine.pointerDown(policy: hero, nowMs: 0)
+    _ = engine.tick(set: .blob, policy: hero, nowMs: 480)
+    #expect(engine.isPetting)
+    #expect(engine.mood == .happy)
+
+    // Scrolled out of a ScrollView viewport while still mounted and app active.
+    let scrolledOut = BotAvatarMotionPolicy(
+      size: 84, surface: .hero, interactive: true, reduceMotion: false, isVisible: false, isAppActive: true)
+    #expect(!scrolledOut.isMotionAllowed)
+    #expect(!scrolledOut.allowsAmbientBehavior(for: .idle))
+    #expect(!scrolledOut.allowsParticles)
+
+    let exitEffects = engine.tick(set: .blob, policy: scrolledOut, nowMs: 600)
+    #expect(exitEffects == [.stopMove, .setMood(nil)])
+    #expect(!engine.isPetting)
+    #expect(engine.activeMove == nil)
+    #expect(engine.mood == nil)
+
+    // State transitions while scrolled off-screen skip entrance moves and confetti.
+    let hiddenTransition = engine.transitionState(
+      from: .working, to: .done, set: .blob, policy: scrolledOut, nowMs: 700)
+    #expect(hiddenTransition.isEmpty)
+    #expect(engine.nextDeadlineMs() == nil)
+
+    // Scrolled back into view while app is backgrounded: still paused.
+    let visibleButBackground = BotAvatarMotionPolicy(
+      size: 84, surface: .hero, interactive: true, reduceMotion: false, isVisible: true, isAppActive: false)
+    #expect(!visibleButBackground.isMotionAllowed)
+    #expect(!visibleButBackground.allowsAmbientBehavior(for: .idle))
+    #expect(engine.tap(set: .blob, policy: visibleButBackground, nowMs: 800).isEmpty)
+
+    // Resumes only when both visible and active.
+    let visibleAndActive = BotAvatarMotionPolicy(
+      size: 84, surface: .hero, interactive: true, reduceMotion: false, isVisible: true, isAppActive: true)
+    #expect(visibleAndActive.isMotionAllowed)
+    #expect(visibleAndActive.allowsAmbientBehavior(for: .idle))
+    let resumedTap = engine.tap(set: .blob, policy: visibleAndActive, nowMs: 900)
+    #expect(resumedTap == [.setMood(.surprised), .playMove(id: 2, move: .poke, durationMs: 756)])
+  }
+
+  @Test func sustainedPettingPrunesExpiredHeartsEveryBeatAndTracksEarliestExpiry() {
+    var buffer = BotFigureParticleBuffer()
+    let beats: [Double] = [0.0, 1.1, 2.2, 3.3, 4.4, 5.5]
+
+    for (index, now) in beats.enumerated() {
+      buffer.emit(.heart, size: 64, now: now)
+      let expectedCount = index == 0 ? 3 : 6
+      #expect(buffer.particles.count == expectedCount)
+      #expect(buffer.particles.allSatisfy { $0.endsAt > now })
+      if index == 0 || index == 1 {
+        // Beat 1's earliest heart expires at 1.3 s (not the latest 1.6 s or Beat 2's 2.7 s).
+        #expect(abs((buffer.nextExpiry ?? 0) - 1.3) < 1e-6)
+      }
+    }
+
+    // Pruning mid-flight removes Beat 5's expired hearts while keeping Beat 6 live.
+    let removedMid = buffer.prune(at: 6.05)
+    #expect(removedMid == 3)
+    #expect(buffer.particles.count == 3)
+    #expect(abs((buffer.nextExpiry ?? 0) - 6.8) < 1e-6)
+
+    // Once Beat 6 finishes, all particles clear cleanly.
+    let removedFinal = buffer.prune(at: 7.2)
+    #expect(removedFinal == 3)
+    #expect(buffer.particles.isEmpty)
+    #expect(buffer.nextExpiry == nil)
   }
 }

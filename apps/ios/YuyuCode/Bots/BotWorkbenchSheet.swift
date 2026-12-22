@@ -1,6 +1,6 @@
+import YuyuKit
 import SwiftUI
 import UIKit
-import YuyuKit
 
 /// 40pt 四分段 Bot 工作台 Sheet（替代旧 `BotInfoSheet`，对齐高保真设计稿帧 09 / 10 / 11 / 12）：
 /// - Header with the Bot avatar, name, handle, host and project count.
@@ -229,9 +229,7 @@ struct BotWorkbenchSheet: View {
         host: host,
         botId: liveBot.id,
         fallbackName: liveBot.name,
-        ground: Palette.desk,
-        surface: .hero,
-        interactive: true
+        ground: Palette.desk
       )
 
       VStack(alignment: .leading, spacing: 1.5) {

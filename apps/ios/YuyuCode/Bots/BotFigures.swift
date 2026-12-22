@@ -394,7 +394,9 @@ nonisolated struct BotFigurePainter {
   ) {
     let rig = BotFigureFaceRig.geo(for: preset)
     let isDizzy = expression.mood == .dizzy
-    let canAnimateEyes = !isDizzy && expression.mood == nil && (state == .idle || state == .working || state == .needs)
+    let canAnimateEyes =
+      !isDizzy && expression.mood == nil
+      && (state == .idle || state == .working || state == .needs || state == .unread)
     let blinkScale = canAnimateEyes ? expression.eyeScaleY : 1.0
     let hasGaze = canAnimateEyes && (abs(expression.gazeX) > 0.001 || abs(expression.gazeY) > 0.001)
     var eyeIndex = 0

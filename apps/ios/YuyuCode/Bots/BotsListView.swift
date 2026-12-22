@@ -1,5 +1,5 @@
-import SwiftUI
 import YuyuKit
+import SwiftUI
 
 /// Bots 主列表页与按主机推入的 Bots 页（对齐高保真设计稿帧 02 / 03 / 04）：
 /// - 顶栏右侧增加 `+` 按钮，直接拉起 `BotEditorSheet` 新建 Bot；
@@ -407,17 +407,14 @@ struct BotsListView: View {
         BotAvatarView(
           avatar: .preset(preset: .owl, palette: .indigo),
           size: 46,
-          ground: Palette.app,
-          surface: .hero
+          ground: Palette.app
         )
         .opacity(0.92)
 
         BotAvatarView(
           avatar: .preset(preset: .fox, palette: .fox),
           size: 64,
-          ground: Palette.app,
-          surface: .hero,
-          interactive: true
+          ground: Palette.app
         )
         .padding(3)
         .background(Palette.app, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -427,8 +424,7 @@ struct BotsListView: View {
         BotAvatarView(
           avatar: .preset(preset: .penguin, palette: .amber),
           size: 46,
-          ground: Palette.app,
-          surface: .hero
+          ground: Palette.app
         )
         .opacity(0.92)
       }

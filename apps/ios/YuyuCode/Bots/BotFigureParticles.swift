@@ -2,42 +2,16 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Particle kind emitted beside a preset Bot avatar (never clipped by the avatar squircle).
-enum BotFigureParticleKind: Sendable {
-  case confetti
-  case heart
-}
-
-/// One confetti piece or floating heart with precomputed deterministic trajectory matching desktop
-/// `motion.ts` (`particles(kind, size)`).
-struct BotFigureParticle: Identifiable, Sendable {
-  let id: UInt64
-  let kind: BotFigureParticleKind
-  let startedAt: TimeInterval
-  let duration: TimeInterval
-  /// Starting origin as fraction of avatar `size` (`0...1`).
-  let originX: Double
-  let originY: Double
-  /// Displacement in points over `duration`.
-  let dx: Double
-  let dy: Double
-  let width: Double
-  let height: Double
-  let isRound: Bool
-  let spinDegrees: Double
-  let fromScale: Double
-  let toScale: Double
-  let palette: BotAvatarPalette
-}
-
 /// Manages active confetti and heart particle batches for one avatar without polling when empty.
+/// Delegates pruning to `BotFigureParticleBuffer` and always schedules cleanup for the earliest
+/// particle expiry so sustained petting never accumulates dead particles.
 @Observable
 final class BotFigureParticleStore {
-  private(set) var particles: [BotFigureParticle] = []
-  @ObservationIgnored private var nextId: UInt64 = 0
+  private var buffer = BotFigureParticleBuffer()
   @ObservationIgnored private var pruneTask: Task<Void, Never>?
+  @ObservationIgnored private var scheduledExpiry: TimeInterval?
 
-  private static let confettiPalettes: [BotAvatarPalette] = [.fox, .amber, .cyan, .rose, .indigo, .sage]
+  var particles: [BotFigureParticle] { buffer.particles }
 
   isolated deinit {
     pruneTask?.cancel()
@@ -45,76 +19,42 @@ final class BotFigureParticleStore {
 
   /// Spawns one confetti burst (16 pieces) or heart beat (3 hearts) scaled to `size`.
   func emit(_ kind: BotFigureParticleKind, size: CGFloat, now: TimeInterval = Date.now.timeIntervalSinceReferenceDate) {
-    let u = Double(size) / 100.0
-    let batch: [BotFigureParticle]
-    switch kind {
-    case .heart:
-      batch = (0..<3).map { i in
-        nextId &+= 1
-        return BotFigureParticle(
-          id: nextId,
-          kind: .heart,
-          startedAt: now,
-          duration: (1300.0 + Double(i) * 150.0) / 1000.0,
-          originX: 0.50 + Double(i - 1) * 0.16 + Double.random(in: -0.03...0.03),
-          originY: 0.34,
-          dx: Double.random(in: -9.0...9.0) * u,
-          dy: -48.0 * u,
-          width: 16.0 * u,
-          height: 15.0 * u,
-          isRound: false,
-          spinDegrees: 0,
-          fromScale: 0.4,
-          toScale: 1.1,
-          palette: .rose)
-      }
-    case .confetti:
-      batch = (0..<16).map { i in
-        nextId &+= 1
-        let angle = -Double.pi / 2 + Double.random(in: -1.3...1.3)
-        let distance = Double.random(in: 34.0...64.0)
-        let round = i.isMultiple(of: 3)
-        return BotFigureParticle(
-          id: nextId,
-          kind: .confetti,
-          startedAt: now,
-          duration: Double.random(in: 1.1...1.5),
-          originX: 0.50,
-          originY: 0.42,
-          dx: cos(angle) * distance * u,
-          dy: (sin(angle) * distance + 26.0) * u,
-          width: (round ? 5.2 : 4.0) * u,
-          height: (round ? 5.2 : 8.0) * u,
-          isRound: round,
-          spinDegrees: Double.random(in: -360.0...360.0),
-          fromScale: 0.6,
-          toScale: 1.0,
-          palette: Self.confettiPalettes[i % Self.confettiPalettes.count])
-      }
-    }
-    particles.append(contentsOf: batch)
-    schedulePrune()
+    buffer.emit(kind, size: Double(size), now: now)
+    schedulePrune(now: now)
   }
 
   func clear() {
     pruneTask?.cancel()
     pruneTask = nil
-    if !particles.isEmpty {
-      particles.removeAll()
+    scheduledExpiry = nil
+    if !buffer.particles.isEmpty {
+      buffer.clear()
     }
   }
 
-  private func schedulePrune() {
+  private func schedulePrune(now: TimeInterval = Date.now.timeIntervalSinceReferenceDate) {
+    guard let earliestEnd = buffer.nextExpiry else {
+      pruneTask?.cancel()
+      pruneTask = nil
+      scheduledExpiry = nil
+      return
+    }
+    // Keep an already-scheduled earlier cleanup intact so new heart beats never postpone eviction.
+    if pruneTask != nil, let scheduled = scheduledExpiry, scheduled <= earliestEnd + 0.02 {
+      return
+    }
     pruneTask?.cancel()
-    guard let latestEnd = particles.map({ $0.startedAt + $0.duration }).max() else { return }
-    let delay = max(0.05, latestEnd - Date.now.timeIntervalSinceReferenceDate + 0.05)
+    scheduledExpiry = earliestEnd
+    let delay = max(0.02, earliestEnd - now + 0.02)
     pruneTask = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
       guard !Task.isCancelled, let self else { return }
-      let now = Date.now.timeIntervalSinceReferenceDate
-      self.particles.removeAll { now >= $0.startedAt + $0.duration }
-      if !self.particles.isEmpty {
-        self.schedulePrune()
+      let tickNow = Date.now.timeIntervalSinceReferenceDate
+      self.pruneTask = nil
+      self.scheduledExpiry = nil
+      self.buffer.prune(at: tickNow)
+      if !self.buffer.particles.isEmpty {
+        self.schedulePrune(now: tickNow)
       }
     }
   }
@@ -241,7 +181,7 @@ final class BotAvatarTouchView: UIView {
   }
 }
 
-/// Custom single-touch recognizer that yields immediately when the finger moves more than 10 pt
+/// Custom single-touch recognizer that yields immediately when the finger moves more than 12 pt
 /// in window coordinates (so scrolling a `List` or `ScrollView` never feels sticky) while reporting
 /// exact finger-down and finger-up timing for 480 ms long-press petting and 900 ms triple-taps.
 private final class BotAvatarPressRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
@@ -251,7 +191,7 @@ private final class BotAvatarPressRecognizer: UIGestureRecognizer, UIGestureReco
 
   private var activeTouch: UITouch?
   private var startWindowPoint: CGPoint = .zero
-  private let maxDragDistance: CGFloat = 10
+  private let maxDragDistance: CGFloat = 12
 
   override init(target: Any?, action: Selector?) {
     super.init(target: target, action: action)

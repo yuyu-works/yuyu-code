@@ -129,12 +129,22 @@ public enum BotFigureAmbientBehavior: String, Hashable, Sendable, CaseIterable {
 
 /// Placement surface governing motion restraint on mobile screens.
 public enum BotFigureSurface: String, Hashable, Sendable, CaseIterable {
-  /// Standalone subject (Bot profile header, empty chat hero, avatar picker preview).
+  /// Standalone subject (Bot profile header, empty chat hero, avatar picker preview, chat header).
   case hero
-  /// Repeated rows, strips, badges, or cards where only active working/needs-you Bots animate.
+  /// Repeated rows, strips, badges, or cards: desktop sidebar quiet mode (plays one cycle per state
+  /// change with no idle fidgets, no bursts, and no touch reactions).
   case list
   /// Always static (picker grid, offline host, quiet preview, widgets).
   case still
+}
+
+/// How many cycles a state's resting loop plays on a given surface.
+public enum BotFigureLoopMode: Hashable, Sendable {
+  case none
+  /// Desktop `data-quiet` (`--ym-repeat: 1`): plays one cycle per state, then rests still.
+  case once
+  /// Continuous looping on standalone hero surfaces (`--ym-repeat: infinite`).
+  case continuous
 }
 
 /// Per-set physics tuning matching desktop `monster.css` (`--sq`, `--up`, `--dur`, `--ease`).
@@ -178,12 +188,12 @@ extension BotAvatarSet {
 public struct BotAvatarMotionPolicy: Hashable, Sendable {
   /// Avatars smaller than 20 pt never animate.
   public static let minimumMotionSize: Double = 20
-  /// Avatars smaller than 30 pt never emit confetti or hearts.
-  public static let minimumParticleSize: Double = 30
-  /// Ambient idle behaviors run only at 38 pt and above.
+  /// Avatars smaller than 32 pt never emit confetti or hearts (matching desktop `size >= 32`).
+  public static let minimumParticleSize: Double = 32
+  /// Ambient idle behaviors run only at 38 pt and above (matching desktop `size >= 38`).
   public static let minimumAmbientSize: Double = 38
-  /// Delay range (milliseconds) between idle ambient behaviors (3–7 seconds).
-  public static let ambientIntervalRangeMs: ClosedRange<Int> = 3000...7000
+  /// Delay range (milliseconds) between idle ambient behaviors (matching desktop `2.6–7.2 s`).
+  public static let ambientIntervalRangeMs: ClosedRange<Int> = 2600...7200
 
   public var size: Double
   public var surface: BotFigureSurface
@@ -213,31 +223,31 @@ public struct BotAvatarMotionPolicy: Hashable, Sendable {
     size >= Self.minimumMotionSize && surface != .still && !reduceMotion && isVisible && isAppActive
   }
 
-  /// Whether the avatar may run its continuous state loop in `state`.
-  /// In lists, only `.working` and `.needs` animate; all other states hold still.
-  public func allowsContinuousLoop(for state: BotFigureState) -> Bool {
-    guard isMotionAllowed else { return false }
+  /// Loop playback mode for `state`: hero surfaces loop continuously, list surfaces play one cycle
+  /// (matching desktop sidebar `--ym-repeat: 1`), and still/hidden/reduced surfaces stay static.
+  public func loopMode(for state: BotFigureState) -> BotFigureLoopMode {
+    guard isMotionAllowed else { return .none }
     switch surface {
     case .still:
-      return false
+      return .none
     case .list:
-      return state == .working || state == .needs
+      return .once
     case .hero:
-      return true
+      return .continuous
     }
   }
 
+  /// Whether the avatar may run its state loop continuously in `state`.
+  public func allowsContinuousLoop(for state: BotFigureState) -> Bool {
+    loopMode(for: state) == .continuous
+  }
+
   /// Whether entering `state` may play a one-shot entrance transition.
+  /// Both `.hero` and `.list` play state-change entrances once (matching desktop `motion.ts`);
+  /// lists omit ambient fidgets and particle bursts.
   public func allowsStateTransition(to state: BotFigureState) -> Bool {
     guard isMotionAllowed, BotFigureMove.entrance(for: state) != nil else { return false }
-    switch surface {
-    case .still:
-      return false
-    case .list:
-      return state == .working || state == .needs
-    case .hero:
-      return true
-    }
+    return surface != .still
   }
 
   /// Whether periodic ambient behaviors may run in `state`.
@@ -253,7 +263,7 @@ public struct BotAvatarMotionPolicy: Hashable, Sendable {
 
   /// Whether tap, triple-tap, and hold reactions are active on this avatar.
   public var allowsInteraction: Bool {
-    interactive && isMotionAllowed
+    interactive && surface == .hero && isMotionAllowed
   }
 }
 
@@ -784,15 +794,64 @@ public enum BotAvatarMotionCurve {
     }
   }
 
-  /// Evaluates the continuous state loop (`.ym-fig` in desktop `monster.css`) for `state` and `set`.
+  /// Single-cycle duration (ms) of the body state loop for `state` and `set`, or `0` when static.
+  public static func loopDurationMs(state: BotFigureState, set: BotAvatarSet) -> Double {
+    switch (set, state) {
+    case (.geo, .idle), (.geo, .unread): 3800
+    case (.geo, .working): 680
+    case (.geo, .needs): 3000
+    case (.geo, .paused), (.geo, .done): 0
+    case (.blob, .idle), (.blob, .unread): 3400
+    case (.blob, .working): 900
+    case (.blob, .needs): 3000
+    case (.blob, .paused): 4800
+    case (.blob, .done): 2400
+    }
+  }
+
+  /// Single-cycle duration (ms) of the beside-prop loop for `state` and `set`, or `0` when static.
+  public static func besideDurationMs(state: BotFigureState, set: BotAvatarSet) -> Double {
+    switch state {
+    case .needs: set == .geo ? 3000 : 1600
+    case .paused: 2600
+    case .done: 1400
+    case .working where set == .blob: 1100
+    default: 0
+    }
+  }
+
+  /// Total duration (ms) needed to finish one cycle of body, beside-prop, and idle-blink loops
+  /// in quiet list mode (`--ym-repeat: 1`).
+  public static func onceCycleDurationMs(
+    state: BotFigureState,
+    set: BotAvatarSet,
+    includeBeside: Bool = true
+  ) -> Double {
+    let body = loopDurationMs(state: state, set: set)
+    let beside = includeBeside ? besideDurationMs(state: state, set: set) : 0
+    let blink = state == .idle ? 5200.0 : 0.0
+    return max(body, beside, blink)
+  }
+
+  /// Evaluates the state loop (`.ym-fig` in desktop `monster.css`) for `state` and `set`.
+  /// When `repeatOnce` is `true` (quiet list mode), plays one cycle for `0 < elapsedMs < period`
+  /// and returns `.identity` afterward.
   public static func sampleLoop(
     state: BotFigureState,
     set: BotAvatarSet,
-    elapsedMs: Double
+    elapsedMs: Double,
+    repeatOnce: Bool = false
   ) -> BotAvatarMotionTransform {
-    func phase(_ periodMs: Double) -> Double {
-      let wrapped = elapsedMs.truncatingRemainder(dividingBy: periodMs)
-      return (wrapped < 0 ? wrapped + periodMs : wrapped) / periodMs
+    let period = loopDurationMs(state: state, set: set)
+    guard period > 0 else { return .identity }
+
+    let progress: Double
+    if repeatOnce {
+      guard elapsedMs > 0, elapsedMs < period else { return .identity }
+      progress = elapsedMs / period
+    } else {
+      let wrapped = elapsedMs.truncatingRemainder(dividingBy: period)
+      progress = (wrapped < 0 ? wrapped + period : wrapped) / period
     }
 
     switch (set, state) {
@@ -803,7 +862,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.5, y: 0, sx: 1.014, sy: 0.986, rot: 0),
           Keyframe(t: 1.0, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(3800),
+        progress: progress,
         ease: (0.42, 0, 0.58, 1))
     case (.geo, .working):
       return evaluateKeyframes(
@@ -812,7 +871,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.5, y: -0.016, sx: 1, sy: 1, rot: 0),
           Keyframe(t: 1.0, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(680),
+        progress: progress,
         ease: (0.42, 0, 0.58, 1))
     case (.geo, .needs):
       return evaluateKeyframes(
@@ -824,7 +883,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.14, y: 0, sx: 1, sy: 1, rot: 0),
           Keyframe(t: 1.00, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(3000),
+        progress: progress,
         ease: (0, 0, 0.58, 1))
     case (.geo, .paused), (.geo, .done):
       return .identity
@@ -836,7 +895,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.5, y: 0, sx: 1.032, sy: 0.968, rot: 0),
           Keyframe(t: 1.0, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(3400),
+        progress: progress,
         ease: (0.42, 0, 0.58, 1))
     case (.blob, .working):
       return evaluateKeyframes(
@@ -845,7 +904,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.5, y: -0.013, sx: 1.018, sy: 0.982, rot: 0),
           Keyframe(t: 1.0, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(900),
+        progress: progress,
         ease: (0.42, 0, 0.58, 1))
     case (.blob, .needs):
       return evaluateKeyframes(
@@ -857,7 +916,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.18, y: 0, sx: 1, sy: 1, rot: 0),
           Keyframe(t: 1.00, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(3000),
+        progress: progress,
         ease: (0, 0, 0.58, 1))
     case (.blob, .paused):
       return evaluateKeyframes(
@@ -866,7 +925,7 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.5, y: 0, sx: 1.028, sy: 0.972, rot: 0),
           Keyframe(t: 1.0, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(4800),
+        progress: progress,
         ease: (0.42, 0, 0.58, 1))
     case (.blob, .done):
       return evaluateKeyframes(
@@ -875,25 +934,23 @@ public enum BotAvatarMotionCurve {
           Keyframe(t: 0.5, y: -0.01, sx: 1, sy: 1, rot: 0),
           Keyframe(t: 1.0, y: 0, sx: 1, sy: 1, rot: 0),
         ],
-        progress: phase(2400),
+        progress: progress,
         ease: (0.42, 0, 0.58, 1))
     }
   }
 
   /// Whether `state` and `set` have any continuous visual loop (body, eyes, or beside props).
   public static func hasContinuousAnimation(state: BotFigureState, set: BotAvatarSet) -> Bool {
-    switch (set, state) {
-    case (.geo, .paused):
-      // Paused geometric monster still drifts its floating "z" prop on hero surfaces.
-      return true
-    default:
-      return true
-    }
+    onceCycleDurationMs(state: state, set: set) > 0
   }
 
   /// Evaluates vertical eye scale (`1.0` open down to `0.08` shut) for either the periodic idle
   /// blink (`5.2s`) or the one-shot ambient double-blink (`0.6s`).
-  public static func eyeBlinkScaleY(elapsedMs: Double, doubleBlink: Bool) -> Double {
+  public static func eyeBlinkScaleY(
+    elapsedMs: Double,
+    doubleBlink: Bool,
+    repeatOnce: Bool = false
+  ) -> Double {
     if doubleBlink {
       let duration = 600.0
       guard elapsedMs > 0, elapsedMs < duration else { return 1 }
@@ -903,8 +960,14 @@ public enum BotAvatarMotionCurve {
         progress: t)
     }
     let period = 5200.0
-    let wrapped = elapsedMs.truncatingRemainder(dividingBy: period)
-    let t = (wrapped < 0 ? wrapped + period : wrapped) / period
+    let t: Double
+    if repeatOnce {
+      guard elapsedMs > 0, elapsedMs < period else { return 1 }
+      t = elapsedMs / period
+    } else {
+      let wrapped = elapsedMs.truncatingRemainder(dividingBy: period)
+      t = (wrapped < 0 ? wrapped + period : wrapped) / period
+    }
     return interpolateScalar(
       [(0.0, 1.0), (0.93, 1.0), (0.96, 0.08), (1.0, 1.0)],
       progress: t)
@@ -914,40 +977,43 @@ public enum BotAvatarMotionCurve {
   public static func sampleBeside(
     state: BotFigureState,
     set: BotAvatarSet,
-    elapsedMs: Double
+    elapsedMs: Double,
+    repeatOnce: Bool = false
   ) -> BotAvatarBesideTransform {
-    func phase(_ periodMs: Double) -> Double {
-      let wrapped = elapsedMs.truncatingRemainder(dividingBy: periodMs)
-      return (wrapped < 0 ? wrapped + periodMs : wrapped) / periodMs
+    let period = besideDurationMs(state: state, set: set)
+    guard period > 0 else { return .identity }
+
+    let p: Double
+    if repeatOnce {
+      guard elapsedMs > 0, elapsedMs < period else { return .identity }
+      p = elapsedMs / period
+    } else {
+      let wrapped = elapsedMs.truncatingRemainder(dividingBy: period)
+      p = (wrapped < 0 ? wrapped + period : wrapped) / period
     }
 
     switch state {
     case .needs:
-      let t = phase(3000)
       if set == .geo {
-        let s = interpolateScalar([(0, 1), (0.05, 1.18), (0.10, 0.94), (0.16, 1), (1, 1)], progress: t)
-        let r = interpolateScalar([(0, 0), (0.05, -8), (0.10, 4), (0.16, 0), (1, 0)], progress: t)
+        let s = interpolateScalar([(0, 1), (0.05, 1.18), (0.10, 0.94), (0.16, 1), (1, 1)], progress: p)
+        let r = interpolateScalar([(0, 0), (0.05, -8), (0.10, 4), (0.16, 0), (1, 0)], progress: p)
         return BotAvatarBesideTransform(scale: s, rotationDegrees: r)
       }
-      let p = phase(1600)
       let pulse = 1.0 + 0.14 * sin(p * .pi)
       return BotAvatarBesideTransform(scale: pulse)
     case .paused:
-      let p = phase(2600)
       let wave = 0.5 - 0.5 * cos(p * 2 * .pi)
       return BotAvatarBesideTransform(
         offsetXFraction: 0.015 * wave,
         offsetYFraction: -0.025 * wave,
         opacity: 0.45 + 0.40 * wave)
     case .done:
-      let p = phase(1400)
       let wave = 0.5 - 0.5 * cos(p * 2 * .pi)
       return BotAvatarBesideTransform(
         scale: 0.72 + 0.32 * wave,
         rotationDegrees: 14 * wave,
         opacity: 0.55 + 0.45 * wave)
     case .working where set == .blob:
-      let p = phase(1100)
       let y = interpolateScalar([(0, 0), (0.3, -0.018), (0.6, 0), (1, 0)], progress: p)
       return BotAvatarBesideTransform(offsetYFraction: y)
     default:
@@ -1059,5 +1125,118 @@ public enum BotAvatarMotionCurve {
       u = (lo + hi) * 0.5
     }
     return sampleY(u)
+  }
+}
+
+// MARK: - Burst Particle Buffer
+
+/// Particle kind emitted beside a preset Bot avatar (never clipped by the avatar squircle).
+public enum BotFigureParticleKind: String, Hashable, Sendable {
+  case confetti
+  case heart
+}
+
+/// One confetti piece or floating heart with precomputed deterministic trajectory matching desktop
+/// `motion.ts` (`particles(kind, size)`).
+public struct BotFigureParticle: Identifiable, Hashable, Sendable {
+  public let id: UInt64
+  public let kind: BotFigureParticleKind
+  public let startedAt: TimeInterval
+  public let duration: TimeInterval
+  /// Starting origin as fraction of avatar `size` (`0...1`).
+  public let originX: Double
+  public let originY: Double
+  /// Displacement in points over `duration`.
+  public let dx: Double
+  public let dy: Double
+  public let width: Double
+  public let height: Double
+  public let isRound: Bool
+  public let spinDegrees: Double
+  public let fromScale: Double
+  public let toScale: Double
+  public let palette: BotAvatarPalette
+
+  public var endsAt: TimeInterval { startedAt + duration }
+}
+
+/// Bounded particle buffer that prunes expired entries on every emission and tracks the earliest
+/// upcoming expiry so sustained petting never accumulates dead particles until release.
+public struct BotFigureParticleBuffer: Equatable, Sendable {
+  public private(set) var particles: [BotFigureParticle] = []
+  private var nextId: UInt64 = 0
+
+  private static let confettiPalettes: [BotAvatarPalette] = [.fox, .amber, .cyan, .rose, .indigo, .sage]
+
+  public init() {}
+
+  /// Earliest expiry timestamp across live particles, or `nil` when empty.
+  public var nextExpiry: TimeInterval? {
+    particles.map(\.endsAt).min()
+  }
+
+  /// Removes every particle whose lifetime has elapsed at `now`.
+  @discardableResult
+  public mutating func prune(at now: TimeInterval) -> Int {
+    let before = particles.count
+    particles.removeAll { now >= $0.endsAt }
+    return before - particles.count
+  }
+
+  /// Prunes expired particles first, then appends one heart beat (3) or confetti burst (16).
+  public mutating func emit(_ kind: BotFigureParticleKind, size: Double, now: TimeInterval) {
+    prune(at: now)
+    let u = size / 100.0
+    switch kind {
+    case .heart:
+      for i in 0..<3 {
+        nextId &+= 1
+        particles.append(
+          BotFigureParticle(
+            id: nextId,
+            kind: .heart,
+            startedAt: now,
+            duration: (1300.0 + Double(i) * 150.0) / 1000.0,
+            originX: 0.50 + Double(i - 1) * 0.16 + Double.random(in: -0.03...0.03),
+            originY: 0.34,
+            dx: Double.random(in: -9.0...9.0) * u,
+            dy: -48.0 * u,
+            width: 16.0 * u,
+            height: 15.0 * u,
+            isRound: false,
+            spinDegrees: 0,
+            fromScale: 0.4,
+            toScale: 1.1,
+            palette: .rose))
+      }
+    case .confetti:
+      for i in 0..<16 {
+        nextId &+= 1
+        let angle = -Double.pi / 2 + Double.random(in: -1.3...1.3)
+        let distance = Double.random(in: 34.0...64.0)
+        let round = i.isMultiple(of: 3)
+        particles.append(
+          BotFigureParticle(
+            id: nextId,
+            kind: .confetti,
+            startedAt: now,
+            duration: Double.random(in: 1.1...1.5),
+            originX: 0.50,
+            originY: 0.42,
+            dx: cos(angle) * distance * u,
+            dy: (sin(angle) * distance + 26.0) * u,
+            width: (round ? 5.2 : 4.0) * u,
+            height: (round ? 5.2 : 8.0) * u,
+            isRound: round,
+            spinDegrees: Double.random(in: -360.0...360.0),
+            fromScale: 0.6,
+            toScale: 1.0,
+            palette: Self.confettiPalettes[i % Self.confettiPalettes.count]))
+      }
+    }
+  }
+
+  public mutating func clear() {
+    particles.removeAll()
   }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 extension BotAvatarPreset {
@@ -33,6 +34,8 @@ struct BotFigureView: View {
   var surface: BotFigureSurface = .list
   var interactive = false
   var quiet = false
+  /// Incrementing counter from an enclosing header's VoiceOver "Poke" action.
+  var pokeTrigger: Int = 0
   var onEmitParticles: ((BotFigureParticleKind) -> Void)? = nil
   var onClearParticles: (() -> Void)? = nil
 
@@ -40,7 +43,8 @@ struct BotFigureView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.scenePhase) private var scenePhase
 
-  @State private var isVisible = false
+  @State private var isMounted = false
+  @State private var isInViewport = true
   @State private var done = false
   @State private var seenBotId: String?
   @State private var engine = BotAvatarReactionEngine()
@@ -51,7 +55,12 @@ struct BotFigureView: View {
   @State private var gazeTransitionStartedAtMs: Double = 0
   @State private var doubleBlinkStartedAtMs: Double?
   @State private var ambientStepTask: Task<Void, Never>?
-  @State private var phaseOffsetMs = Double.random(in: 0...1400)
+  @State private var phaseOffsetMs = Double.random(in: 0...3000)
+  @State private var onceLoopStartedAtMs: Double?
+  @State private var onceLoopActive = false
+  @State private var onceLoopGeneration: UInt64 = 0
+
+  private var isVisible: Bool { isMounted && isInViewport }
 
   private var effectiveSurface: BotFigureSurface { quiet ? .still : surface }
 
@@ -73,11 +82,15 @@ struct BotFigureView: View {
   private var needsFrameDriver: Bool {
     guard policy.isMotionAllowed else { return false }
     if engine.activeMove != nil || doubleBlinkStartedAtMs != nil || ambientStepTask != nil { return true }
-    if policy.allowsContinuousLoop(for: state) {
+    switch policy.loopMode(for: state) {
+    case .continuous:
       if state == .paused && set == .geo && BotFigures.isCompact(size) { return false }
       return true
+    case .once:
+      return onceLoopActive
+    case .none:
+      return false
     }
-    return false
   }
 
   private var ambientTaskKey: String {
@@ -88,11 +101,16 @@ struct BotFigureView: View {
     "\(deadlineVersion)/\(policy.isMotionAllowed)/\(engine.nextDeadlineMs() ?? -1)"
   }
 
+  private var onceLoopTaskKey: String {
+    "\(onceLoopGeneration)/\(onceLoopActive)/\(policy.loopMode(for: state) == .once)"
+  }
+
   var body: some View {
-    let resolvedState = BotFigures.figureState(for: state, mood: engine.mood, set: set)
+    let shownMood = policy.isMotionAllowed ? engine.mood : nil
+    let resolvedState = BotFigures.figureState(for: state, mood: shownMood, set: set)
     let figure = BotFigures.figure(set: set, preset: preset, state: resolvedState, outfit: outfit, size: size)
     let dark = colorScheme == .dark
-    let showBeside = engine.mood == nil
+    let showBeside = shownMood == nil
 
     TimelineView(.animation(paused: !needsFrameDriver)) { timeline in
       let nowMs = timeline.date.timeIntervalSinceReferenceDate * 1000.0
@@ -114,7 +132,7 @@ struct BotFigureView: View {
             dark: dark
           )
           .equatable()
-          .opacity(engine.mood == nil ? (figure.fade ?? 1) : 1)
+          .opacity(shownMood == nil ? (figure.fade ?? 1) : 1)
           .rotationEffect(.degrees(loop.rotationDegrees), anchor: UnitPoint(x: 0.5, y: 0.52))
           .scaleEffect(x: loop.scaleX, y: loop.scaleY, anchor: UnitPoint(x: 0.5, y: 0.92))
           .offset(y: loop.offsetYFraction * size)
@@ -152,22 +170,40 @@ struct BotFigureView: View {
       }
     }
     .allowsHitTesting(policy.allowsInteraction)
+    .onScrollVisibilityChange(threshold: 0.01) { visible in
+      isInViewport = visible
+    }
     .onAppear {
-      isVisible = true
+      isMounted = true
       seenBotId = botId
       if previousFigureState == nil {
         previousFigureState = state
+        if policy.loopMode(for: state) == .once {
+          startOnceLoop(for: state, staggered: true)
+        }
       }
     }
     .onDisappear {
-      isVisible = false
+      isMounted = false
+      stopOnceLoop()
       stopAllMotion(preserveHoldFlag: false)
+    }
+    .onChange(of: isVisible) { _, visible in
+      if !visible {
+        stopOnceLoop()
+        stopAllMotion(preserveHoldFlag: false)
+      }
     }
     .onChange(of: botId) { _, nextId in
       guard nextId != seenBotId else { return }
       seenBotId = nextId
       done = false
       previousFigureState = state
+      stopOnceLoop()
+      stopAllMotion(preserveHoldFlag: false)
+    }
+    .onChange(of: set) { _, _ in
+      stopOnceLoop()
       stopAllMotion(preserveHoldFlag: false)
     }
     .onChange(of: status) { old, new in
@@ -182,19 +218,31 @@ struct BotFigureView: View {
       cancelAmbientSteps()
       let effects = engine.transitionState(from: prior, to: next, set: set, policy: policy, nowMs: currentNowMs())
       handle(effects)
+      if policy.loopMode(for: next) == .once {
+        startOnceLoop(for: next, staggered: false)
+      } else {
+        stopOnceLoop()
+      }
+    }
+    .onChange(of: pokeTrigger) { oldValue, newValue in
+      guard newValue != oldValue else { return }
+      handleVoiceOverPoke()
     }
     .onChange(of: scenePhase) { _, phase in
       if phase != .active {
+        stopOnceLoop()
         stopAllMotion(preserveHoldFlag: isVisible)
       }
     }
     .onChange(of: reduceMotion) { _, reduced in
       if reduced {
-        stopAllMotion(preserveHoldFlag: false)
+        stopOnceLoop()
+        stopAllMotion(preserveHoldFlag: isVisible)
       }
     }
     .onChange(of: effectiveSurface) { _, next in
       if next == .still {
+        stopOnceLoop()
         stopAllMotion(preserveHoldFlag: false)
       }
     }
@@ -209,13 +257,25 @@ struct BotFigureView: View {
     .task(id: ambientTaskKey) {
       await runAmbientScheduler()
     }
+    .task(id: onceLoopTaskKey) {
+      await runOnceLoopTimeout()
+    }
   }
 
   // MARK: - Frame sampling
 
   private func sampledLoopTransform(at nowMs: Double) -> BotAvatarMotionTransform {
-    guard policy.allowsContinuousLoop(for: state) else { return .identity }
-    return BotAvatarMotionCurve.sampleLoop(state: state, set: set, elapsedMs: nowMs + phaseOffsetMs)
+    switch policy.loopMode(for: state) {
+    case .continuous:
+      return BotAvatarMotionCurve.sampleLoop(
+        state: state, set: set, elapsedMs: nowMs + phaseOffsetMs, repeatOnce: false)
+    case .once:
+      guard onceLoopActive, let start = onceLoopStartedAtMs else { return .identity }
+      return BotAvatarMotionCurve.sampleLoop(
+        state: state, set: set, elapsedMs: nowMs - start, repeatOnce: true)
+    case .none:
+      return .identity
+    }
   }
 
   private func sampledReactionTransform(at nowMs: Double) -> BotAvatarMotionTransform {
@@ -225,21 +285,44 @@ struct BotFigureView: View {
   }
 
   private func sampledBesideTransform(at nowMs: Double) -> BotAvatarBesideTransform {
-    guard policy.allowsContinuousLoop(for: state), engine.mood == nil else { return .identity }
-    return BotAvatarMotionCurve.sampleBeside(state: state, set: set, elapsedMs: nowMs + phaseOffsetMs)
+    guard engine.mood == nil else { return .identity }
+    switch policy.loopMode(for: state) {
+    case .continuous:
+      return BotAvatarMotionCurve.sampleBeside(
+        state: state, set: set, elapsedMs: nowMs + phaseOffsetMs, repeatOnce: false)
+    case .once:
+      guard onceLoopActive, let start = onceLoopStartedAtMs else { return .identity }
+      return BotAvatarMotionCurve.sampleBeside(
+        state: state, set: set, elapsedMs: nowMs - start, repeatOnce: true)
+    case .none:
+      return .identity
+    }
   }
 
   private func sampledExpression(at nowMs: Double) -> BotFigureFaceExpression {
+    guard policy.isMotionAllowed else { return .neutral }
     if let mood = engine.mood {
       return BotFigureFaceExpression(mood: mood)
     }
-    guard policy.isMotionAllowed else { return .neutral }
     let eyeScale: Double
     if let blinkStart = doubleBlinkStartedAtMs {
       let elapsed = nowMs - blinkStart
       eyeScale = elapsed < 600 ? BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: elapsed, doubleBlink: true) : 1.0
-    } else if state == .idle && policy.allowsContinuousLoop(for: .idle) {
-      eyeScale = BotAvatarMotionCurve.eyeBlinkScaleY(elapsedMs: nowMs + phaseOffsetMs, doubleBlink: false)
+    } else if state == .idle {
+      switch policy.loopMode(for: .idle) {
+      case .continuous:
+        eyeScale = BotAvatarMotionCurve.eyeBlinkScaleY(
+          elapsedMs: nowMs + phaseOffsetMs, doubleBlink: false, repeatOnce: false)
+      case .once:
+        if onceLoopActive, let start = onceLoopStartedAtMs {
+          eyeScale = BotAvatarMotionCurve.eyeBlinkScaleY(
+            elapsedMs: nowMs - start, doubleBlink: false, repeatOnce: true)
+        } else {
+          eyeScale = 1.0
+        }
+      case .none:
+        eyeScale = 1.0
+      }
     } else {
       eyeScale = 1.0
     }
@@ -297,6 +380,49 @@ struct BotFigureView: View {
     bumpDeadlines()
   }
 
+  private func handleVoiceOverPoke() {
+    cancelAmbientSteps()
+    let effects = engine.tap(set: set, policy: policy, nowMs: currentNowMs())
+    handle(effects)
+    bumpDeadlines()
+  }
+
+  private func startOnceLoop(for targetState: BotFigureState, staggered: Bool) {
+    let duration = BotAvatarMotionCurve.onceCycleDurationMs(
+      state: targetState, set: set, includeBeside: !BotFigures.isCompact(size))
+    guard duration > 0 else {
+      stopOnceLoop()
+      return
+    }
+    let stagger = staggered ? Double.random(in: 0...500) : 0
+    onceLoopStartedAtMs = Date.now.timeIntervalSinceReferenceDate * 1000.0 + stagger
+    onceLoopActive = true
+    onceLoopGeneration &+= 1
+  }
+
+  private func stopOnceLoop() {
+    onceLoopActive = false
+    onceLoopStartedAtMs = nil
+  }
+
+  private func runOnceLoopTimeout() async {
+    guard onceLoopActive, policy.loopMode(for: state) == .once, let start = onceLoopStartedAtMs else { return }
+    let duration = BotAvatarMotionCurve.onceCycleDurationMs(
+      state: state, set: set, includeBeside: !BotFigures.isCompact(size))
+    guard duration > 0 else {
+      onceLoopActive = false
+      return
+    }
+    let nowMs = Date.now.timeIntervalSinceReferenceDate * 1000.0
+    let remainingMs = Int(ceil(start + duration - nowMs)) + 40
+    if remainingMs > 0 {
+      try? await Task.sleep(for: .milliseconds(remainingMs))
+    }
+    if !Task.isCancelled {
+      onceLoopActive = false
+    }
+  }
+
   private func stopAllMotion(preserveHoldFlag: Bool) {
     cancelAmbientSteps()
     let effects = engine.pauseForInactivity(preserveHoldFlag: preserveHoldFlag)
@@ -313,14 +439,25 @@ struct BotFigureView: View {
     guard !effects.isEmpty else { return }
     for effect in effects {
       switch effect {
-      case .playMove:
+      case .playMove(_, let move, _):
         cancelAmbientSteps()
+        switch move {
+        case .poke:
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .dizzy:
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .pet:
+          UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        default:
+          break
+        }
       case .stopMove, .setMood:
         break
       case .performAmbient(let behavior):
         runAmbientEyeBehavior(behavior)
       case .emitHearts:
         if policy.allowsParticles {
+          UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.65)
           onEmitParticles?(.heart)
         }
       case .emitConfetti:

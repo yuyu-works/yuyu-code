@@ -1,5 +1,5 @@
-import SwiftUI
 import YuyuKit
+import SwiftUI
 
 /// 2-step New Bot creation flow (`g8-bots/new.html` + `_newform.html`):
 /// - Step 1 (skipped when `prefill != nil`): Pick `Lives on` computer + starter template or `Start blank`;
@@ -218,7 +218,7 @@ struct NewBotPage: View {
           Button {
             avatarPickerOpen = true
           } label: {
-            BotAvatarView(avatar: avatar, size: 60, fallbackName: name, ground: Palette.card, surface: .hero)
+            BotAvatarView(avatar: avatar, size: 60, fallbackName: name, ground: Palette.card)
               .overlay(alignment: .bottomTrailing) {
                 Image(icon: .edit)
                   .font(Typography.icon(10, .bold))

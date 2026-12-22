@@ -21,16 +21,22 @@ struct BotAvatarView: View {
   var showStatusDot: Bool = true
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
-  /// Surface governing motion restraint: list rows animate only working/needs-you Bots; hero
-  /// headers play full transitions, ambient fidgets, and particle bursts.
+  /// Surface governing motion restraint: list rows play one quiet cycle per state change with no
+  /// ambient fidgets or bursts; hero headers play full loops, ambient fidgets, and bursts.
   var surface: BotFigureSurface = .list
   /// Enables tap, triple-tap, and hold reactions on standalone hero avatars with no conflicting tap action.
   var interactive: Bool = false
+  /// Incrementing trigger forwarded from an enclosing header's VoiceOver "Poke" action.
+  var pokeTrigger: Int = 0
+  /// Keeps decorative avatars hidden from VoiceOver; standalone preview surfaces opt out to attach
+  /// their own labeled accessibility element and custom actions.
+  var accessibilityHidden: Bool = true
 
   @Environment(\.displayScale) private var displayScale
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
   @State private var particleStore = BotFigureParticleStore()
+  @State private var isInViewport = true
 
   private var cornerRadius: CGFloat { size * 0.265 }
 
@@ -47,11 +53,11 @@ struct BotAvatarView: View {
         }
     }
     .overlay {
-      if !particleStore.particles.isEmpty {
+      if !reduceMotion, scenePhase == .active, isInViewport, !particleStore.particles.isEmpty {
         BotFigureParticlesView(
           particles: particleStore.particles,
           size: size,
-          paused: reduceMotion || scenePhase != .active
+          paused: reduceMotion || scenePhase != .active || !isInViewport
         )
       }
     }
@@ -71,10 +77,14 @@ struct BotAvatarView: View {
     .onChange(of: scenePhase) { _, phase in
       if phase != .active { particleStore.clear() }
     }
+    .onScrollVisibilityChange(threshold: 0.01) { visible in
+      isInViewport = visible
+      if !visible { particleStore.clear() }
+    }
     .onDisappear {
       particleStore.clear()
     }
-    .accessibilityHidden(true)
+    .accessibilityHidden(accessibilityHidden)
   }
 
   private var imageKey: AvatarKey? {
@@ -100,6 +110,7 @@ struct BotAvatarView: View {
           surface: offline || quiet ? .still : surface,
           interactive: interactive && !offline && !quiet,
           quiet: quiet || offline,
+          pokeTrigger: pokeTrigger,
           onEmitParticles: { kind in
             particleStore.emit(kind, size: size)
           },
@@ -209,6 +220,23 @@ struct BotAvatarView: View {
     }
     .frame(width: badgeSize, height: badgeSize)
     .offset(x: offset, y: -offset)
+  }
+}
+
+/// Attaches a localized VoiceOver "Poke" action to an enclosing header element without adding a
+/// separate focus stop for the decorative avatar itself.
+struct BotPokeAccessibilityActionModifier: ViewModifier {
+  let enabled: Bool
+  let onPoke: () -> Void
+
+  func body(content: Content) -> some View {
+    if enabled {
+      let label = ShownLanguage.resources(of: .main).localizedString(
+        forKey: "Poke", value: nil, table: "Yuyu")
+      content.accessibilityAction(named: Text(verbatim: label), onPoke)
+    } else {
+      content
+    }
   }
 }
 
