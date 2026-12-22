@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -54,8 +51,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.BotSortMode
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -66,6 +61,8 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.BotAvatarLoadState
+import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -115,14 +112,6 @@ fun BotAvatarView(
 ) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(size * 0.265f)
-
-    var customBitmap by remember(botId, avatar) { mutableStateOf<ImageBitmap?>(null) }
-    if (avatar is BotAvatar.Image && botId != null && host != null && avatar.file.isNotBlank()) {
-        LaunchedEffect(botId, avatar.file) {
-            val dataUrl = host.loadBotAvatarDataUrl(botId, avatar.file) ?: return@LaunchedEffect
-            customBitmap = withContext(Dispatchers.Default) { decodeDataUrlBitmap(dataUrl) }
-        }
-    }
 
     Box(modifier = modifier.size(size)) {
         Box(
@@ -174,47 +163,14 @@ fun BotAvatarView(
                 }
 
                 is BotAvatar.Image -> {
-                    val bmp = customBitmap
-                    if (bmp != null) {
-                        val crop = avatar.crop
-                        val desatFilter = if (offline) {
-                            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.25f) })
-                        } else {
-                            null
-                        }
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = name,
-                            contentScale = ContentScale.Crop,
-                            colorFilter = desatFilter,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    if (crop != null) {
-                                        val s = crop.scale.toFloat().coerceIn(1f, 4f)
-                                        scaleX = s
-                                        scaleY = s
-                                        translationX = crop.x.toFloat() * this.size.width
-                                        translationY = crop.y.toFloat() * this.size.height
-                                    }
-                                },
-                        )
-                    } else {
-                        val initial = name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = initial,
-                                fontSize = (size.value * 0.44f).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = BotAvatarPalette.SLATE.ink(colors.isDark),
-                            )
-                        }
-                    }
+                    BotCustomImageAvatarContent(
+                        avatar = avatar,
+                        name = name,
+                        size = size,
+                        botId = botId,
+                        host = host,
+                        offline = offline,
+                    )
                 }
             }
         }
@@ -276,15 +232,103 @@ fun BotAvatarView(
     }
 }
 
-private fun decodeDataUrlBitmap(dataUrl: String): ImageBitmap? {
-    val comma = dataUrl.indexOf(',')
-    if (comma < 0) return null
-    val b64 = dataUrl.substring(comma + 1).trim()
-    if (b64.isEmpty()) return null
-    return runCatching {
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-    }.getOrNull()
+private class BotAvatarCropMemo {
+    var versionKey: String? = null
+    var crop: BotAvatar.Crop? = null
+}
+
+@Composable
+private fun BotCustomImageAvatarContent(
+    avatar: BotAvatar.Image,
+    name: String,
+    size: Dp,
+    botId: String?,
+    host: HostModel?,
+    offline: Boolean,
+) {
+    val colors = Palette.colors
+    val botCacheVersion by BotAvatarRegistry.version.collectAsState()
+    val botRetryEpoch by BotAvatarRegistry.retryEpoch.collectAsState()
+    val customFile = avatar.file.trim().takeIf { it.isNotEmpty() }
+    val customVersionKey = if (botId != null && host != null && customFile != null) {
+        host.botAvatarVersionKey(botId, customFile).takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+    val hasCustomSource = botId != null && host != null && customVersionKey != null
+    val customState = remember(botCacheVersion, host?.id, botId, customVersionKey) {
+        if (hasCustomSource) {
+            BotAvatarRegistry.resolve(hostId = host!!.id, botId = botId!!, versionKey = customVersionKey!!)
+        } else {
+            BotAvatarLoadState.Fallback
+        }
+    }
+    if (hasCustomSource) {
+        LaunchedEffect(host!!.id, botId!!, customVersionKey!!, botRetryEpoch) {
+            BotAvatarRegistry.load(host = host, botId = botId, versionKey = customVersionKey)
+        }
+    }
+
+    val cropMemo = remember(host?.id, botId) { BotAvatarCropMemo() }
+    when (customState) {
+        is BotAvatarLoadState.Ready -> {
+            // Keep the previous photo's own crop until the replacement version finishes decoding.
+            val crop = if (customState.fileKey == customVersionKey) {
+                cropMemo.versionKey = customVersionKey
+                cropMemo.crop = avatar.crop
+                avatar.crop
+            } else if (cropMemo.versionKey == customState.fileKey) {
+                cropMemo.crop
+            } else {
+                null
+            }
+            val desatFilter = if (offline) {
+                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.25f) })
+            } else {
+                null
+            }
+            Image(
+                bitmap = customState.image,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                colorFilter = desatFilter,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (crop != null) {
+                            val s = crop.scale.toFloat().coerceIn(1f, 4f)
+                            scaleX = s
+                            scaleY = s
+                            translationX = crop.x.toFloat() * this.size.width
+                            translationY = crop.y.toFloat() * this.size.height
+                        }
+                    },
+            )
+        }
+        BotAvatarLoadState.Loading -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
+            )
+        }
+        BotAvatarLoadState.Fallback -> {
+            val initial = name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initial,
+                    fontSize = (size.value * 0.44f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BotAvatarPalette.SLATE.ink(colors.isDark),
+                )
+            }
+        }
+    }
 }
 
 // ============================================================================

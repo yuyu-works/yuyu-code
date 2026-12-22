@@ -55,7 +55,8 @@ function windows(value: Object | null | undefined): UsageLimitsWindow[] {
         .map((item: Object | null | undefined): string => item as string)
       : undefined;
     return { window: text(row.window), label: text(row.label), usedPercent: optionalNumber(row.usedPercent),
-      resetsAt: optionalNumber(row.resetsAt), state: text(row.state), observedAt: numeric(row.observedAt), models };
+      resetsAt: optionalNumber(row.resetsAt), state: text(row.state), observedAt: numeric(row.observedAt), models,
+      extraUsage: optionalBoolean(row.extraUsage) };
   });
 }
 function balances(value: Object | null | undefined): UsageLimitsBalance[] {

@@ -937,11 +937,13 @@ internal fun AccountAvatarView(
     name: String,
     avatarUrl: String?,
     size: Dp,
+    accountId: String? = null,
 ) {
     AccountAvatar(
         name = name,
         avatarUrl = avatarUrl,
         size = size,
+        accountId = accountId,
     )
 }
 
@@ -1848,6 +1850,7 @@ private fun YouSignedInAccountCard(
                 name = shownName,
                 avatarUrl = account.profile.avatarUrl,
                 size = 54.dp,
+                accountId = account.profile.id,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
@@ -2669,6 +2672,7 @@ private fun AccountSettingsSubScreen(
                             name = signedIn.profile.displayName,
                             avatarUrl = signedIn.profile.avatarUrl,
                             size = 76.dp,
+                            accountId = signedIn.profile.id,
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(

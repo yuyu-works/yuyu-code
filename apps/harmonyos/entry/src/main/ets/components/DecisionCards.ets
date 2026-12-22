@@ -42,6 +42,8 @@ import {
 } from './RequestCardParts';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 /** Calls `decisions.answer` through `store.requestHost`. */
 export async function submitDecisionAnswer(
@@ -251,8 +253,11 @@ export struct DecisionDoneLine {
   @Prop textSizeIndex: number = 2;
 
   @State private nowMs: number = Date.now();
-  @State private undoing: boolean = false;
+  @State private pendingTick: number = 0;
   private undoTimer: number = -1;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     this.syncTimer();
@@ -261,6 +266,19 @@ export struct DecisionDoneLine {
   aboutToDisappear(): void {
     clearInterval(this.undoTimer);
     this.undoTimer = -1;
+    this.pendingActions.dispose();
+  }
+
+  private isUndoPending(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isPending('undo');
+  }
+
+  private isUndoSpinning(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner('undo');
   }
 
   private syncTimer(): void {
@@ -318,19 +336,26 @@ export struct DecisionDoneLine {
   }
 
   private canUndoNow(): boolean {
-    return this.online && !this.undoing && decisionCanUndo(this.entry, this.nowMs);
+    return this.online && !this.isUndoPending() && decisionCanUndo(this.entry, this.nowMs);
+  }
+
+  private showUndoTrailing(): boolean {
+    return this.isUndoPending() || (this.online && decisionCanUndo(this.entry, this.nowMs));
   }
 
   private async runUndo(): Promise<void> {
     if (!this.canUndoNow()) return;
-    this.undoing = true;
-    try {
-      await submitDecisionUndo(this.store, this.hostId, this.fullSessionId, this.entry.id, this.lang);
-    } catch (error) {
-      showAppToast((error as Error).message, '', undefined, 'alert-circle', 3.0);
-    } finally {
-      this.undoing = false;
-    }
+    await this.pendingActions.run(
+      'undo',
+      async (): Promise<void> => {
+        await submitDecisionUndo(this.store, this.hostId, this.fullSessionId, this.entry.id, this.lang);
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 3.0);
+        },
+      },
+    );
   }
 
   build() {
@@ -341,8 +366,9 @@ export struct DecisionDoneLine {
       tone: this.entry.status === 'answered' ? 'ok' : 'muted',
       text: this.summaryText(),
       deviceName: this.entry.answer?.device?.name ?? '',
-      trailingLabel: this.canUndoNow() ? requestStrings(this.lang).undo : '',
-      trailingDisabled: this.undoing || !this.online,
+      trailingLabel: this.showUndoTrailing() ? requestStrings(this.lang).undo : '',
+      trailingDisabled: this.isUndoPending() || !this.online,
+      trailingBusy: this.isUndoSpinning(),
       palette: this.palette,
       textSizeIndex: this.textSizeIndex,
       onTrailingClick: (): void => { void this.runUndo(); },
@@ -371,11 +397,30 @@ export struct DecisionThreadCard {
   onOpenCompare: (entry: DecisionEntry, selectedOptionId: string) => void = () => {};
 
   @State private selectedOptionId: string = '';
-  @State private busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State private actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     this.selectedOptionId = defaultDecisionOptionId(this.entry.options);
+  }
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('decision');
+  }
+
+  private isSpinning(kind: DecisionAnswerKind): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`inline:${kind}`);
   }
 
   private ordered(): DecisionOption[] {
@@ -404,16 +449,22 @@ export struct DecisionThreadCard {
   }
 
   private async submitInline(kind: DecisionAnswerKind, optionId?: string): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optionId);
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `inline:${kind}`,
+      async (): Promise<void> => {
+        await submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optionId);
+      },
+      {
+        groupKey: 'decision',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -562,39 +613,75 @@ export struct DecisionThreadCard {
           // Inline fallback controls when rendered outside RequestDock (e.g., standalone card)
           if (!this.answersInDock && this.selectedOption() !== undefined) {
             Column({ space: 7 }) {
-              Button(requestStrings(this.lang).decisionPickAndGo.replace(
-                '{label}',
-                decisionShortLabel(this.selectedOption()!, this.ordered(), this.lang === 'zh-CN'),
-              ))
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 6 }) {
+                  if (this.isSpinning('pick')) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.primaryInk,
+                      dotGridSize: 13,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  }
+                  Text(requestStrings(this.lang).decisionPickAndGo.replace(
+                    '{label}',
+                    decisionShortLabel(this.selectedOption()!, this.ordered(), this.lang === 'zh-CN'),
+                  ))
+                    .fontSize(scaledFont(14, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .width('100%')
                 .height(40)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(11)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.submitInline('pick', this.selectedOption()!.id); });
 
               Row({ space: 8 }) {
-                Button(requestStrings(this.lang).decisionNoneOfThese)
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 5 }) {
+                    if (this.isSpinning('none')) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: this.palette.ink,
+                        dotGridSize: 12,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                    }
+                    Text(requestStrings(this.lang).decisionNoneOfThese)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink);
+                  }
+                }
                   .layoutWeight(1)
                   .height(36)
-                  .fontSize(scaledFont(12.5, this.textSizeIndex))
-                  .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
                   .borderRadius(10)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.isBusy())
                   .onClick((): void => { void this.submitInline('none'); });
 
-                Button(requestStrings(this.lang).decisionAskAnother)
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 5 }) {
+                    if (this.isSpinning('revise')) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: this.palette.ink,
+                        dotGridSize: 12,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                    }
+                    Text(requestStrings(this.lang).decisionAskAnother)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink);
+                  }
+                }
                   .layoutWeight(1)
                   .height(36)
-                  .fontSize(scaledFont(12.5, this.textSizeIndex))
-                  .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
                   .borderRadius(10)
-                  .enabled(this.online && !this.busy)
+                  .enabled(this.online && !this.isBusy())
                   .onClick((): void => { void this.submitInline('revise'); });
               }
               .width('100%');
@@ -636,6 +723,7 @@ export struct DecisionDock {
   @Prop @Watch('onEntryChanged') entry: DecisionEntry;
   @Prop online: boolean = true;
   @Prop busy: boolean = false;
+  @Prop spinnerAction: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -789,8 +877,13 @@ export struct DecisionDock {
       // Primary pick button
       Button({ type: ButtonType.Normal }) {
         Row({ space: 6 }) {
-          if (this.busy) {
-            TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+          if (this.spinnerAction === 'decision:pick') {
+            TurnDots({
+              phase: 'chase',
+              color: this.palette.primaryInk,
+              dotGridSize: 13,
+              reduceMotion: this.store.reduceMotion,
+            });
           } else {
             YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.primaryInk });
           }
@@ -833,12 +926,24 @@ export struct DecisionDock {
           });
         }
 
-        Button(requestStrings(this.lang).decisionNoneOfThese)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 5 }) {
+            if (this.spinnerAction === 'decision:none') {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.ink,
+                dotGridSize: 12,
+                reduceMotion: this.store.reduceMotion,
+              });
+            }
+            Text(requestStrings(this.lang).decisionNoneOfThese)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+          }
+        }
           .layoutWeight(1)
           .height(36)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(11)
@@ -847,12 +952,24 @@ export struct DecisionDock {
             this.onSubmitDecision('none', undefined, this.noteText.trim().length > 0 ? this.noteText.trim() : undefined);
           });
 
-        Button(requestStrings(this.lang).decisionAskAnother)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 5 }) {
+            if (this.spinnerAction === 'decision:revise') {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.ink,
+                dotGridSize: 12,
+                reduceMotion: this.store.reduceMotion,
+              });
+            }
+            Text(requestStrings(this.lang).decisionAskAnother)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+          }
+        }
           .layoutWeight(1.1)
           .height(36)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(11)
@@ -897,8 +1014,11 @@ export struct DecisionCompareSheet {
   @State private flipShowingRight: boolean = true;
   @State private stageWidth: number = 320;
   @State private dragStartRatio: number = 0.5;
-  @State private busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State private errorText: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     this.mode = this.entry.compare;
@@ -914,6 +1034,22 @@ export struct DecisionCompareSheet {
       this.leftId = list[0].id;
       this.rightId = list[0].id;
     }
+  }
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('compare');
+  }
+
+  private isSpinning(kind: DecisionAnswerKind): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`compare:${kind}`);
   }
 
   private ordered(): DecisionOption[] {
@@ -955,19 +1091,25 @@ export struct DecisionCompareSheet {
   }
 
   private async pickSelected(kind: DecisionAnswerKind): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.errorText = '';
-    try {
-      const optId = kind === 'pick' ? this.selectedOption()?.id : undefined;
-      await submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optId);
-      if (this.onAnswered !== undefined) this.onAnswered();
-      this.onDismiss();
-    } catch (error) {
-      this.errorText = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `compare:${kind}`,
+      async (): Promise<void> => {
+        const optId = kind === 'pick' ? this.selectedOption()?.id : undefined;
+        await submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optId);
+        if (this.onAnswered !== undefined) this.onAnswered();
+        this.onDismiss();
+      },
+      {
+        groupKey: 'compare',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.errorText = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   @Builder
@@ -1375,8 +1517,13 @@ export struct DecisionCompareSheet {
         Column({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              if (this.busy) {
-                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+              if (this.isSpinning('pick')) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.primaryInk,
+                  dotGridSize: 13,
+                  reduceMotion: this.store.reduceMotion,
+                });
               } else {
                 YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.primaryInk });
               }
@@ -1393,28 +1540,52 @@ export struct DecisionCompareSheet {
           .height(44)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(13)
-          .enabled(this.online && !this.busy)
+          .enabled(this.online && !this.isBusy())
           .onClick((): void => { void this.pickSelected('pick'); });
 
           Row({ space: 8 }) {
-            Button(requestStrings(this.lang).decisionNoneOfThese)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('none')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.ink,
+                    dotGridSize: 12,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(requestStrings(this.lang).decisionNoneOfThese)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(11)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.pickSelected('none'); });
 
-            Button(requestStrings(this.lang).decisionAskAnother)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('revise')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.ink,
+                    dotGridSize: 12,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(requestStrings(this.lang).decisionAskAnother)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(11)
-              .enabled(this.online && !this.busy)
+              .enabled(this.online && !this.isBusy())
               .onClick((): void => { void this.pickSelected('revise'); });
           }
           .width('100%');

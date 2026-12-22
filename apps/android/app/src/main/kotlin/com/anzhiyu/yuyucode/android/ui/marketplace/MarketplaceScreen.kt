@@ -1060,6 +1060,7 @@ fun MarketplaceScreen(
                             avatarUrl = phoneProfile?.avatarUrl,
                             showDot = yourPageAttentionCount > 0,
                             onClick = { navigateFromMarketplace(AppRoute.MarketYou(activeHost.id)) },
+                            accountId = phoneProfile?.id,
                         )
                     }
                 },
