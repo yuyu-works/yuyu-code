@@ -1,6 +1,6 @@
 # Development
 
-How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.md). Run these commands from `apps/ios`.
+How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.en.md). Run these commands from `apps/ios`.
 
 ## Building
 
@@ -57,6 +57,14 @@ node ../../tools/yuyu/bot-felt.mjs
 ```
 
 The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
+
+## Host messages
+
+A host sends most of the text it writes for the user, such as a failure's notice, a notification or what an always-allow remembers, with the key and params of that text beside it. `HostMessage` words it in the language the app shows, when it is shown, so it follows a switch of language; a key the app does not know, or one that lacks a param, leaves the host's own words. The text is in `Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json`, written from the desktop's catalogs. After that text changes, write it again from the Yuyu Code repository with desktop dependencies installed; CI checks it:
+
+```sh
+node ../../tools/yuyu/host-messages.mjs
+```
 
 ## Notifications
 

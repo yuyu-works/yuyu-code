@@ -167,7 +167,7 @@ export interface PluginLogEntry {
   source?: PluginLogSource
 }
 
-export type PluginCrashReason = 'deadline' | 'memory'
+export type PluginCrashReason = 'deadline' | 'memory' | 'calls' | 'load'
 
 export interface PluginStatus {
   id: string

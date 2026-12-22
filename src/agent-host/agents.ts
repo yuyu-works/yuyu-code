@@ -189,6 +189,7 @@ import {
   type StopTimings,
 } from './agent-process'
 import type { AgentTrees } from './agent-trees'
+import { sparingDoubaoService, treeRoot } from './doubao-service'
 import {
   decideUpdate,
   fetchBrewLatest,
@@ -409,7 +410,7 @@ import { readProviderUsage, type ProviderUsage } from './opencode/provider-usage
 import { pathKey, samePath } from './paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
-import { QUIT_REASON, type ToolOptions } from './process-tree'
+import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { isTransientOrProxyNetworkError, type ProxyHealthMonitor } from './proxy-health'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
@@ -493,6 +494,8 @@ export function processLauncher(
 ): AgentLauncher {
   const cwdFor = (def: AgentDefinition): string =>
     def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir()
+  const controlFor = (def: AgentDefinition): { control?: ProcessControl } =>
+    def.id === 'doubao' ? { control: sparingDoubaoService(processControl(platform)) } : {}
   return {
     launch: (def, spec, env, output) =>
       spawnAgent(spec, {
@@ -501,6 +504,7 @@ export function processLauncher(
         cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
+        ...controlFor(def),
         ...(timings ? { timings } : {}),
         ...(retry?.spawnImpl ? { spawnImpl: retry.spawnImpl } : {}),
       }),
@@ -511,6 +515,7 @@ export function processLauncher(
         cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
+        ...controlFor(def),
         ...(timings ? { timings } : {}),
         ...(signal ? { signal } : {}),
         ...(retry ?? {}),
@@ -3367,7 +3372,8 @@ export class AgentManager {
         : this.deps.launcher.launch(slot.def, run, env, output)
       slot.launched = launched
       if (launched.pid !== null) {
-        this.deps.trees?.launched({ pid: launched.pid, startedAt: launched.startedAt })
+        const { pid, startedAt } = launched
+        this.deps.trees?.launched(treeRoot(slot.id, { pid, startedAt }))
       }
       this.emitProcesses()
       return {
@@ -6202,9 +6208,9 @@ export class AgentManager {
   /** What the agent's process left behind once it exited: CLIs, servers, commands it ran. */
   private reapTree(slot: Slot, launched: AgentRun): Promise<void> {
     const { trees } = this.deps
-    if (!trees || launched.pid === null) return Promise.resolve()
-    const root = { pid: launched.pid, startedAt: launched.startedAt }
-    return trees.reap(root, slot.name, this.tools())
+    const { pid, startedAt } = launched
+    if (!trees || pid === null) return Promise.resolve()
+    return trees.reap(treeRoot(slot.id, { pid, startedAt }), slot.name, this.tools())
   }
 
   /**

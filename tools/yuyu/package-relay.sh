@@ -22,7 +22,7 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 wi
 	mkdir -p "$work/$name/docs"
 	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
 		-ldflags "-s -w -X main.version=$version" -o "$work/$name/$bin" ./cmd/yuyu-relay
-	cp LICENSE THIRD_PARTY_NOTICES.txt README.md "$work/$name/"
+	cp LICENSE THIRD_PARTY_NOTICES.txt README.md README.en.md "$work/$name/"
 	cp docs/deploy.md docs/deploy.zh-CN.md "$work/$name/docs/"
 	if [ "$os" = windows ]; then
 		(cd "$work" && zip -qr "$out/$name.zip" "$name")

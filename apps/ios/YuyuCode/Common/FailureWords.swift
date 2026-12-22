@@ -62,7 +62,7 @@ enum FailureWords {
       computer.map { String(localized: "This is no longer on \($0). It may have changed on another device.") }
         ?? String(localized: "This is no longer on the computer. It may have changed on another device.")
     default:
-      error.message
+      error.localizedDescription
     }
   }
 

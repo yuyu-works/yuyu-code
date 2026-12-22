@@ -241,7 +241,7 @@ struct WorktreeSettingsPage: View {
             localized:
               "Only the owner of this host can change these from here, unless they let paired devices use its terminal."
           )
-          : failure.message
+          : failure.localizedDescription
         error = (failure.code == "invalid_params" ? Self.field(of: failure.message) : nil, message)
       } catch {
         self.error = (nil, error.localizedDescription)

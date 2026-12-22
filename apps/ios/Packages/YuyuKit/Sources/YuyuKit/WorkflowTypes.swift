@@ -112,6 +112,10 @@ public struct Workflow: Codable, Hashable, Sendable {
 public struct WorkflowProblem: Codable, Hashable, Sendable {
   public var at: String
   public var message: String
+  public var code: String?
+  public var params: JSONObject?
+
+  public var shownMessage: String { HostMessage.worded(message, code: code, params: params) ?? message }
 }
 
 /// Official workflows ship with Kettu; the rest are the user's, by how they came.
@@ -538,8 +542,10 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   /// Nil on a person's step.
   public var by: StepPick?
   public var pickedBy: PickedBy
-  /// Why the picking agent chose it.
+  /// Why the picking agent chose it; the computer's own reason has a kind too.
   public var reason: String?
+  public var reasonKind: String?
+  public var reasonParams: JSONObject?
   public var sessionId: String?
   /// The branch it works on: the task's, or a parallel branch's; nil outside Git.
   public var branch: String?
@@ -554,6 +560,8 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   /// The session asks the person something: a permission, a question or a plan.
   public var asking: Bool
   public var merge: Merge?
+
+  public var shownReason: String? { HostMessage.worded(reason, code: reasonKind, params: reasonParams) }
 }
 
 /// Why a step that should start cannot.
@@ -617,10 +625,12 @@ public enum TaskNeed: Hashable, Sendable, Decodable {
   case blocked(stepId: String, reason: BlockedReason)
   case stuck(stepId: String, roundId: String, reason: StuckReason, detail: String?)
   /// Merging the branches at the end conflicted or failed.
-  case endMerge(stepId: String, conflicts: [String], error: String?)
+  case endMerge(stepId: String, conflicts: [String], error: String?, code: String?)
   case unknown
 
-  private enum Keys: String, CodingKey { case kind, stepId, roundId, sessionId, reason, detail, conflicts, error }
+  private enum Keys: String, CodingKey {
+    case kind, stepId, roundId, sessionId, reason, detail, conflicts, error, errorCode
+  }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
@@ -639,7 +649,8 @@ public enum TaskNeed: Hashable, Sendable, Decodable {
     case "end_merge":
       self = .endMerge(
         stepId: try step(), conflicts: try c.decode([String].self, forKey: .conflicts),
-        error: try c.decodeIfPresent(String.self, forKey: .error))
+        error: try c.decodeIfPresent(String.self, forKey: .error),
+        code: try c.decodeIfPresent(String.self, forKey: .errorCode))
     default: self = .unknown
     }
   }
@@ -648,7 +659,7 @@ public enum TaskNeed: Hashable, Sendable, Decodable {
   public var stepId: String? {
     switch self {
     case .person(let id, _), .review(let id, _), .asking(let id, _, _), .blocked(let id, _), .stuck(let id, _, _, _),
-      .endMerge(let id, _, _):
+      .endMerge(let id, _, _, _):
       id
     case .unknown: nil
     }
@@ -838,6 +849,10 @@ public struct CheckLine: Decodable, Hashable, Sendable {
   public var ok: Bool
   /// What did not hold, for the agent and the card.
   public var detail: String?
+  public var errorCode: String?
+  public var errorParams: JSONObject?
+
+  public var shownDetail: String? { HostMessage.worded(detail, code: errorCode, params: errorParams) }
 }
 
 /// What happens after an accepted report or pick, for the card's last line.

@@ -56,6 +56,8 @@ import Testing
     let calls = CallRecorder()
     try await HostClient(channel: calls).answerExtensionChange("s", entryId: "e1", decision: decision)
     #expect(calls.last?.method == "market.answerExtensionChange")
-    #expect(calls.last?.params == ["sessionId": "s", "entryId": "e1", "decision": .string(decision.rawValue)])
+    #expect(calls.last?.params["sessionId"] == "s")
+    #expect(calls.last?.params["entryId"] == "e1")
+    #expect(calls.last?.params["decision"] == .string(decision.rawValue))
   }
 }
