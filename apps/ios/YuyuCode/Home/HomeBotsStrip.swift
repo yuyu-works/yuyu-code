@@ -10,7 +10,8 @@ enum HomeBotsStripStorage {
 
 /// Home's horizontal Bots strip (12-10 hi-fi spec):
 /// - Collapsible header (`Bots N` + chevron; collapsed row shows orange `N waiting` if any, keeping `+`).
-/// - Direct hold-and-drag reorder in place (no separate Edit order screen); hold without moving opens preview peek + menu.
+/// - Direct hold-and-drag reorder in place (no separate Edit order screen); hold without moving opens preview peek + menu,
+///   whose Reorder submenu makes the same moves.
 /// - No computer name under avatars; in `All` view only, shows a 22pt bottom-right OS corner badge (13pt glyph).
 /// - Top-right status indicator: orange dot = waiting, animated 3 dots = working, blue dot = done unseen, gray dot = waiting on offline computer.
 /// - 8pt top padding on the strip so status dots are never clipped.
@@ -1068,7 +1069,7 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       if leftTarget >= 0 && leftTarget < totalCount && !personalIds.contains(currentIds[leftTarget]) {
         actions.append(
           UIAccessibilityCustomAction(name: String(localized: "Move left")) { [weak self] _ in
-            self?.performAccessibilityShift(botId: botId, delta: leftDelta) ?? false
+            self?.performShift(botId: botId, delta: leftDelta) ?? false
           }
         )
       }
@@ -1077,7 +1078,7 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       if rightTarget >= 0 && rightTarget < totalCount && !personalIds.contains(currentIds[rightTarget]) {
         actions.append(
           UIAccessibilityCustomAction(name: String(localized: "Move right")) { [weak self] _ in
-            self?.performAccessibilityShift(botId: botId, delta: rightDelta) ?? false
+            self?.performShift(botId: botId, delta: rightDelta) ?? false
           }
         )
       }
@@ -1097,7 +1098,7 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       }
     }
 
-    private func performAccessibilityShift(botId: String, delta: Int) -> Bool {
+    private func performShift(botId: String, delta: Int) -> Bool {
       guard let collectionView, let dataSource else { return false }
       let currentIds = dataSource.snapshot().itemIdentifiers
       guard let fromIndex = currentIds.firstIndex(of: botId) else { return false }
@@ -1196,7 +1197,9 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       contextMenuConfiguration configuration: UIContextMenuConfiguration,
       dismissalPreviewForItemAt indexPath: IndexPath
     ) -> UITargetedPreview? {
-      makeTargetedPreview(in: collectionView, at: indexPath)
+      // A move from the menu may have put another Bot in the slot the menu opened from.
+      let botId = configuration.identifier as? String
+      return makeTargetedPreview(in: collectionView, at: botId.flatMap { dataSource?.indexPath(for: $0) } ?? indexPath)
     }
 
     func collectionView(
@@ -1304,7 +1307,62 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       manageChildren.append(contentsOf: [pauseAction, settingsAction])
       let manageSection = UIMenu(title: "", options: .displayInline, children: manageChildren)
 
-      return UIMenu(title: "", children: [primarySection, manageSection])
+      var sections: [UIMenuElement] = [primarySection, manageSection]
+      if let reorderMenu = makeReorderMenu(for: item) {
+        sections.append(UIMenu(title: "", options: .displayInline, children: [reorderMenu]))
+      }
+      return UIMenu(title: "", children: sections)
+    }
+
+    /// The moves dragging makes, for a user who holds an avatar and gets the menu. Personal Agents
+    /// keep the front of the strip, so they have none and nothing moves ahead of them.
+    private func makeReorderMenu(for item: HostBot) -> UIMenu? {
+      let personalIds = HomeBotOrder.personalIds(in: bots)
+      let movableIds = bots.map(\.id).filter { !personalIds.contains($0) }
+      guard movableIds.count > 1, let place = movableIds.firstIndex(of: item.id) else { return nil }
+
+      let botId = item.id
+      let isRTL = collectionView?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      let canMoveBack = place > 0
+      let canMoveOn = place < movableIds.count - 1
+      func action(_ title: String, _ image: UIImage?, enabled: Bool, delta: @escaping () -> Int?) -> UIAction {
+        UIAction(title: title, image: image, attributes: enabled ? [] : [.disabled]) { [weak self] _ in
+          guard let self, let delta = delta() else { return }
+          _ = self.performShift(botId: botId, delta: delta)
+        }
+      }
+      return UIMenu(
+        title: String(localized: "Reorder", table: "Yuyu"),
+        subtitle: String(localized: "Or hold and drag the avatar", table: "Yuyu"),
+        image: UIImage(resource: .drag),
+        children: [
+          action(
+            String(localized: "Move to front", table: "Yuyu"),
+            UIImage(systemName: "arrow.backward.to.line"),
+            enabled: canMoveBack
+          ) { [weak self] in self?.distanceToFront(botId: botId) },
+          action(
+            String(localized: "Move left"),
+            UIImage(resource: .arrowLeft),
+            enabled: isRTL ? canMoveOn : canMoveBack
+          ) { isRTL ? 1 : -1 },
+          action(
+            String(localized: "Move right"),
+            UIImage(resource: .arrowRight),
+            enabled: isRTL ? canMoveBack : canMoveOn
+          ) { isRTL ? -1 : 1 },
+        ]
+      )
+    }
+
+    /// Read when the user chooses the move, since Bots may come and go while the menu is open.
+    private func distanceToFront(botId: String) -> Int? {
+      let personalIds = HomeBotOrder.personalIds(in: bots)
+      let currentIds = bots.map(\.id)
+      guard let from = currentIds.firstIndex(of: botId),
+        let front = currentIds.firstIndex(where: { !personalIds.contains($0) })
+      else { return nil }
+      return front - from
     }
 
     // MARK: - UICollectionViewDragDelegate
