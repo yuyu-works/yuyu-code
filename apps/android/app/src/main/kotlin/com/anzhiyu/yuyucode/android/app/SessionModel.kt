@@ -2510,6 +2510,10 @@ class SessionModel(
         }
     }
 
+    /**
+     * Runs the failed or limit-stopped turn again, first handing the session to [switchAgent], or
+     * else to the agent staged in the composer, which would otherwise wait for the next message.
+     */
     fun retryTurn(switchAgent: RetrySwitchAgent? = null) {
         if (!host.isOnline) {
             host.reportActionError(YuyuStrings.t("Host is offline"))
@@ -2517,16 +2521,22 @@ class SessionModel(
         }
         val cur = _state.value
         if (cur.retryingTurn || cur.resumingTurn) return
-        val summary = host.sessionSummary(ref.sessionId)
-        if (summary?.archivedAt != null || summary?.worktree?.isUnreadable == true) return
         if (switchAgent != null) {
-            if (cur.isRunning) return
-            if (summary?.isBotWork == true && summary.canRetryBotWorkWithAgent != true) return
+            val summary = host.sessionSummary(ref.sessionId)
+            if (cur.isRunning || (summary?.isBotWork == true && !summary.canRetryBotWorkWithAgent)) return
         }
+        val handover = switchAgent ?: stagedHandover(cur)
         _state.update { it.copy(retryingTurn = true) }
         scope.launch {
             try {
-                host.client.retry(ref.sessionId, switchAgent)
+                host.client.retry(ref.sessionId, handover)
+                val staged = cur.pendingSwitchAgentId
+                if (handover != null && !staged.isNullOrBlank()) {
+                    // The patches of the switch came before this answer.
+                    flushPendingPatches()
+                    editDraft { if (it.pendingSwitchAgentId == staged) it.copy(switched = true) else it }
+                    settleSwitch()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -2535,6 +2545,16 @@ class SessionModel(
                 _state.update { it.copy(retryingTurn = false) }
             }
         }
+    }
+
+    private fun stagedHandover(cur: SessionUiState): RetrySwitchAgent? {
+        val agentId = cur.pendingSwitchAgentId?.takeIf { cur.switchWaits && !cur.isRunning } ?: return null
+        return RetrySwitchAgent(
+            agentId = agentId,
+            options = cur.pendingSwitchOptions,
+            provider = cur.pendingSwitchProvider,
+            summarize = cur.summarizeBeforeSwitch,
+        )
     }
 
     /**

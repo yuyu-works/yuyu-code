@@ -174,8 +174,7 @@ internal fun resolveNoticeCardActionsMap(
                 primaryAction = if (retryable.cause == NoticeCauses.AGENT_STOPPED) null else NoticePrimaryAction.RETRY,
                 allowAgentSwitch = canSwitch || (
                     origin == SessionOrigin.USER && retryable.cause == NoticeCauses.TURN_FAILED &&
-                        lastTurn?.reason == LastTurn.Reason.FAILED && lastTurn.rateLimited != true &&
-                        lastTurn.switchAgentNoticeId == retryable.id
+                        lastTurn?.reason == LastTurn.Reason.FAILED && lastTurn.switchAgentNoticeId == retryable.id
                     ),
                 showUsageAction = retryable.cause == NoticeCauses.OUT_OF_CREDIT,
                 showCopyDetails = true,
@@ -266,33 +265,31 @@ private fun findLatestTurnResumableNotice(entries: List<ThreadEntry>): NoticeEnt
     return null
 }
 
-/** Bottom bar state when a session's worktree and branch were removed (#418). */
-internal data class WorktreeGoneBarState(
-    val showBar: Boolean,
-    val canRetryInNewWorktree: Boolean,
-    val canArchive: Boolean,
-)
+/** What can still run in a session whose worktree and branch are gone (#418). */
+internal enum class WorktreeGoneNext {
+    /** The next message, which makes a new worktree, so the composer stays. */
+    MESSAGE,
 
-/**
- * Resolves the composer-replacement bar once `summary.worktree.state == "gone"`, mirroring
- * iOS `WorktreeGoneBar` and HarmonyOS `resolveWorktreeGoneBarState`:
- * - When a failed `bot_work` session still offers Retry/Switch on a readable worktree record,
- *   explains that Retry runs the request again in a new worktree.
- * - Otherwise explains that the session can't continue, with Archive for top-level sessions.
- */
-internal fun resolveWorktreeGoneBarState(
+    /** Bot work takes no messages, but Retry on its failed turn makes a new worktree too. */
+    RETRY,
+
+    /** Nothing: the host never makes a worktree again from a record it could not read. */
+    NOTHING,
+}
+
+/** Null while the worktree is there, and where neither a message nor Retry is on offer anyway. */
+internal fun worktreeGoneNext(
     summary: SessionSummary?,
+    isArchived: Boolean,
     noticeActionsById: Map<String, NoticeCardActions>,
-): WorktreeGoneBarState {
-    val wt = summary?.worktree
-    if (summary == null || wt == null || wt.state != "gone") {
-        return WorktreeGoneBarState(showBar = false, canRetryInNewWorktree = false, canArchive = false)
+): WorktreeGoneNext? {
+    val worktree = summary?.worktree?.takeIf { it.state == "gone" } ?: return null
+    return when {
+        isArchived || summary.origin == SessionOrigin.SUBAGENT -> null
+        worktree.isUnreadable -> WorktreeGoneNext.NOTHING
+        !summary.isBotWork -> WorktreeGoneNext.MESSAGE
+        noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY || it.allowAgentSwitch } ->
+            WorktreeGoneNext.RETRY
+        else -> null
     }
-    val canRetryInNewWorktree = !wt.isUnreadable && summary.origin == SessionOrigin.BOT_WORK &&
-        noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY || it.allowAgentSwitch }
-    return WorktreeGoneBarState(
-        showBar = true,
-        canRetryInNewWorktree = canRetryInNewWorktree,
-        canArchive = summary.parentId.isNullOrBlank(),
-    )
 }

@@ -881,8 +881,6 @@ data class LastTurn(
     val limit: Limit? = null,
     /** Scheduled auto-continue timestamp (epoch ms) after a rate-limit reset; null when not scheduled. */
     val continuesAt: Double? = null,
-    /** True when a short-term rate limit (429/RPM/TPM) caused a failed turn rather than plan quota exhaustion. */
-    val rateLimited: Boolean? = null,
     val switchAgentNoticeId: String? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
@@ -1154,7 +1152,7 @@ data class PlanLimit(
     val observedAt: Double = 0.0,
     /** Models counted by a group window, as reported by the agent; null for whole-plan windows or older hosts. */
     val models: List<String>? = null,
-    /** True when the account has extra-usage / overage enabled so hitting 100% does not block turns. */
+    /** True while extra usage lets turns through past the window's quota, so it holds nothing back. */
     val extraUsage: Boolean? = null,
 ) {
     @Serializable(with = PlanLimitStateSerializer::class)
@@ -1630,6 +1628,8 @@ data class ConfigOption(
         val group: String? = null,
         /** Canonical model identifier this choice represents, when reported by the host. */
         val modelId: String? = null,
+        /** Value of the choice this one is shown as: the same model under another name. */
+        val shownAs: String? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */
