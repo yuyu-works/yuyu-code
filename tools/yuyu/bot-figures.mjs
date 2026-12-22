@@ -2,11 +2,11 @@
 // Writes the Bot avatar figures for the phone apps from the desktop app's own: every set, preset
 // and state as the desktop renders it at rest, compiled to fills and strokes in the figure's grid,
 // and each palette's colors. No figure wears an outfit any more: a key names only "none", which
-// is where the apps fall back to for any other. A figure's colors name the palette's part they take (its body,
-// accent or badge) or the theme's tertiary text, so each app colors them itself; the plush set's
-// felt is an image pair that bot-felt.mjs exports, laid in where the desktop lays it. The names of
-// the sets, characters, outfits and palettes go from the desktop's catalogs into the iOS and
-// Android apps' own strings; bot-monsters.mjs writes the HarmonyOS app's.
+// is where the apps fall back to for any other. A figure's colors name the palette's part they
+// take (its body or badge), so each app colors them itself; the plush set's felt is an image pair
+// that bot-felt.mjs exports, laid in where the desktop lays it. The names of the sets, characters,
+// outfits and palettes go from the desktop's catalogs into the iOS and Android apps' own strings;
+// bot-monsters.mjs writes the HarmonyOS app's.
 //
 //   node tools/yuyu/bot-figures.mjs          # write them
 //   node tools/yuyu/bot-figures.mjs --check  # exit 1 while they differ from the desktop's
@@ -80,9 +80,7 @@ const color = colorReader({
   tokens: theme,
   roles: {
     '--c': 'body',
-    '--ym-accent': 'accent',
     '--ym-badge': 'badge',
-    '--text-tertiary': 'text',
   },
   defined: { '--ym-plush': css.plush },
 })
