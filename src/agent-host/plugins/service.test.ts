@@ -892,7 +892,7 @@ describe('updating a plugin', () => {
 
   it('requires a separate review for every compatibility candidate', async () => {
     const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
-    next(h, '2.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '2.0.0', platformPackage({ requires: ['yuyu.pages@2'] }))
     h.market.attack = 'unsigned fallback'
     await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
   })
