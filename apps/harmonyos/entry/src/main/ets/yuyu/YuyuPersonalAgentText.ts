@@ -151,7 +151,7 @@ export interface YuyuPersonalAgentCopy {
   shareNoComputersTitle: string;
   shareNoComputersBody: string;
   sharePairComputerAction: string;
-  shareNoPersonalHostBody: string;
+  shareNoSessionsBody: string;
   shareNoBotsOnSupportedHostBody: string;
   shareDraftNeedsComputer: string;
   shareDraftFull: string;
@@ -343,10 +343,10 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareNothingUsable: '没有识别到可发送的文字、图片或文件',
   shareReadFailed: '没能读取分享过来的内容，请再分享一次',
   shareNoComputersTitle: '先配对一台电脑',
-  shareNoComputersBody: '配对电脑后，就可以把微信、飞书里的消息和文件直接交给个人助理。',
+  shareNoComputersBody: '配对电脑后，就可以把别的应用里的文字、图片和文件分享到鱼鱼 Code。',
   sharePairComputerAction: '去配对电脑',
-  shareNoPersonalHostBody: '当前电脑版本暂不支持直接派活，可先将内容放入会话草稿。',
-  shareNoBotsOnSupportedHostBody: '这台电脑还没有创建 Bot，可以先去 Bot 页建一个「我的助理」，或先放入会话草稿。',
+  shareNoSessionsBody: '还没有会话。先开一个，再分享一次，就能放进它的草稿。',
+  shareNoBotsOnSupportedHostBody: '还没有 Bot，也没有会话。先去 Bot 页建一个「我的助理」，再分享一次。',
   shareDraftNeedsComputer: '图片和文件要等电脑连上，才能放进草稿',
   shareDraftFull: '一份草稿最多放 20 个文件，这份草稿放不下了',
   shareRecentSessionsLabel: '选择要放入草稿的会话',
@@ -537,10 +537,10 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareNothingUsable: 'No shareable text, images, or files found',
   shareReadFailed: 'Could not read what was shared. Please share it again.',
   shareNoComputersTitle: 'Pair a computer first',
-  shareNoComputersBody: 'Pair a computer to send messages, screenshots, and files straight to your Personal Assistant.',
+  shareNoComputersBody: 'Pair a computer to share text, images, and files from other apps to Yuyu Code.',
   sharePairComputerAction: 'Pair a computer',
-  shareNoPersonalHostBody: 'Connected computers do not support Personal Assistant yet. You can save to a session draft.',
-  shareNoBotsOnSupportedHostBody: 'No Bots have been created on this computer yet. Create one in Bots, or save to a session draft.',
+  shareNoSessionsBody: 'No sessions yet. Start one, then share again to put this in its draft.',
+  shareNoBotsOnSupportedHostBody: 'No Bots or sessions yet. Create “My Assistant” in Bots, then share again.',
   shareDraftNeedsComputer: 'Images and files can go into a draft once this computer is connected.',
   shareDraftFull: 'A draft holds up to 20 files, and this one has no room for these.',
   shareRecentSessionsLabel: 'Pick a session for this draft',
