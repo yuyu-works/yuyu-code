@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -51,6 +52,14 @@ internal fun HostUiState.limitBackupAccount(
             )
         }
         .maxByOrNull { it.remainingPercent ?: -1 }
+}
+
+/** What the limit card says above its buttons. */
+internal fun limitCardNote(backup: LimitBackupAccount?, canSwitchAgent: Boolean): String? = when {
+    backup == null -> null
+    backup.remainingPercent != null ->
+        YuyuStrings.tf("Same-model account %@ is ready (%lld%% left).", backup.name, backup.remainingPercent)
+    else -> YuyuStrings.tf("Same-model account %@ is ready.", backup.name)
 }
 
 /**
