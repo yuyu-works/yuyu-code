@@ -9,7 +9,6 @@ import {
   CheckmarkCircle02Icon,
   Copy01Icon,
   RefreshIcon,
-  SecurityCheckIcon,
   ServerStack01Icon,
   Shield01Icon,
   Tick02Icon,
@@ -252,7 +251,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   const fpMatches = Boolean(
     cert && normalizedExpectedFp && fingerprintsMatch(expectedFp, cert.sha256),
   )
-  const fpMismatch = Boolean(expectedFp.trim().length > 0 && !fpMatches)
 
   const canTrust = Boolean(
     step === 'verify' &&
@@ -904,41 +902,10 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                       lines={<FingerprintHex sha256={cert.sha256} />}
                     />
                     <div className="k-row">
-                      <div className="ui-sg-row">
-                        <span className="k-thing">
-                          <span className="k-mark" aria-hidden>
-                            <TeamIcon icon={SecurityCheckIcon} size={20} />
-                          </span>
-                          <span className="ui-sg-label k-lines">
-                            <b className="k-row-title">
-                              <span className="k-name">
-                                {t('teamInstances.addServer.itFpLabel')}
-                              </span>
-                              <span aria-live="polite">
-                                {fpMatches && (
-                                  <span className="yy-team-fp-pill">
-                                    <Pill tone="success">
-                                      {t('teamInstances.addServer.fpMatched')}
-                                    </Pill>
-                                  </span>
-                                )}
-                                {fpMismatch && (
-                                  <span className="yy-team-fp-pill">
-                                    <Pill tone="attention">
-                                      {t('teamInstances.addServer.fpMismatched')}
-                                    </Pill>
-                                  </span>
-                                )}
-                              </span>
-                            </b>
-                            <small data-wrap="">{t('teamInstances.addServer.itFpHint')}</small>
-                          </span>
-                        </span>
-                      </div>
                       <ItFingerprintField
                         label={t('teamInstances.addServer.itFpLabel')}
                         value={expectedFp}
-                        mismatched={fpMismatch}
+                        matched={fpMatches}
                         onChange={setExpectedFp}
                         onEnter={() => {
                           if (canTrust) void handleTrustAndProceed()

@@ -15,7 +15,7 @@ import { randomBytes } from '@noble/hashes/utils.js'
 import { decode, encode, fields } from '@shared/team-crypto/cbor'
 import { apply, initial, type State } from '@shared/team-crypto/chain'
 import { parseCommit } from '@shared/team-crypto/commit'
-import { verifyEnrollment } from '@shared/team-crypto/identity'
+import { fingerprint, verifyEnrollment } from '@shared/team-crypto/identity'
 import { deviceID, digest, generateDevice, message, scopeValues } from '@shared/team-crypto/suite'
 import {
   buildProjectMemberGrantOrRoleCommit,
@@ -80,6 +80,8 @@ class FakeTeamServer {
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
+  /** Company recovery as its discovery document names it, when it offers that. */
+  companyRecovery: Partial<Pick<TeamTransportContext, 'recovery' | 'companyRecoveryKey'>> = {}
   readonly teams = new Map<
     string,
     {
@@ -1732,6 +1734,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       accountName: server.users.get(accountId)?.name ?? null,
       instanceAdmin: false,
       bearer: 'test-bearer',
+      ...server.companyRecovery,
       fetcher: async (url: string, init?: RequestInit) => {
         const { pathname } = new URL(url)
         sent.push(`${init?.method ?? 'GET'} ${pathname}`)
@@ -1817,18 +1820,25 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   }
 
-  async function bootstrapTeam(owner: TeamManager, name = 'Shanque Mobile') {
+  /** A team recovery code that the owner has written down and confirmed. */
+  async function newCode(owner: TeamManager) {
     const prep = await owner.prepareRecoveryCode(3)
     if (!prep.ok) throw new Error('prep failed')
+    const { code, draftToken: recoveryDraftToken, verifyGroups } = prep.data
+    const confirmedGroups = verifyGroups.map((g) => ({ index: g.index, value: g.expected }))
+    return { code, recoveryDraftToken, confirmedGroups }
+  }
+
+  async function bootstrapTeam(owner: TeamManager, name = 'Shanque Mobile') {
+    const { code, ...confirmed } = await newCode(owner)
     const created = await owner.createTeam({
       instanceId: server.instanceId,
       name,
       recoveryMode: 'members-only',
-      recoveryDraftToken: prep.data.draftToken,
-      confirmedGroups: prep.data.verifyGroups.map((g) => ({ index: g.index, value: g.expected })),
+      ...confirmed,
     })
     if (!created.ok) throw new Error(`createTeam failed: ${created.code}`)
-    return { teamId: created.data.teamId, ytrkCode: prep.data.code }
+    return { teamId: created.data.teamId, ytrkCode: code }
   }
 
   it('creates a team with mandatory 4-group YTRK check, runs directed 4-part invite + enroll-mac approval, and rejects YCRS online', async () => {
@@ -3066,6 +3076,37 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
+  it('lets a company recover a team only when the owner has the fingerprint of its key', async () => {
+    const newKey = () => {
+      const { sign, kem } = generateDevice()
+      const named = fingerprint({ sign, kem })
+      return { signPk: toBase64(sign), kemPk: toBase64(kem), fingerprint: named }
+    }
+    const [real, other] = [newKey(), newKey()]
+    server.companyRecovery = { recovery: 'company-optional', companyRecoveryKey: real }
+    const owner = makeManager(ownerDir, ownerId)
+    const confirmed = await newCode(owner)
+    const create = (verifiedCompanyFingerprint?: string) =>
+      owner.createTeam({
+        instanceId: server.instanceId,
+        name: 'Shanque Mobile',
+        recoveryMode: 'company',
+        recoveryDraftToken: confirmed.recoveryDraftToken,
+        confirmedGroups: confirmed.confirmedGroups,
+        verifiedCompanyFingerprint,
+      })
+    for (const wrong of [undefined, '', '12345', other.fingerprint, `${real.fingerprint} 1`]) {
+      expect(await create(wrong)).toMatchObject({ ok: false, code: 'invalid_code' })
+    }
+    expect(server.teams.size).toBe(0)
+    // As IT may write it in a ticket.
+    const created = await create(`Fingerprint: ${real.fingerprint.replaceAll(' ', '-')}.`)
+    if (!created.ok) throw new Error(created.code)
+    const { devices } = server.teams.get(created.data.teamId)!.state
+    const company = [...devices.values()].filter((device) => device.kind === 5)
+    expect(company.map(({ sign, kem }) => fingerprint({ sign, kem }))).toEqual([real.fingerprint])
   })
 
   it('4 lets someone from an open invite into no project that the approver was not shown', async () => {

@@ -24,7 +24,6 @@ import {
   fingerprintsMatch,
   formatCertificateFingerprintLines,
   isPageFingerprint,
-  normalizeFingerprintInput,
   type CertificateTrustRecord,
   type InstanceEgress,
   type InstanceRecovery,
@@ -318,25 +317,30 @@ export function FingerprintHex({
   )
 }
 
-/** The field for IT's fingerprint. It takes nothing copied from a page that shows the server's. */
+/** Asks for IT's fingerprint. It takes nothing copied from a page that shows the server's. */
 export function ItFingerprintField({
   label,
+  hint,
   value,
-  mismatched,
+  matched,
+  mismatchText,
   errorText,
   onChange,
   onEnter,
 }: {
   label: string
+  hint?: string
   value: string
-  mismatched: boolean
+  matched: boolean
+  mismatchText?: string
   errorText?: string | null
   onChange: (value: string) => void
-  onEnter: () => void
+  onEnter?: () => void
 }) {
   const { t } = useTeamText()
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
   const [fromPage, setFromPage] = useState(false)
+  const mismatched = value.trim().length > 0 && !matched
 
   useEffect(() => {
     fieldRef.current?.focus()
@@ -344,6 +348,31 @@ export function ItFingerprintField({
 
   return (
     <>
+      <div className="ui-sg-row">
+        <span className="k-thing">
+          <span className="k-mark" aria-hidden>
+            <TeamIcon icon={SecurityCheckIcon} size={20} />
+          </span>
+          <span className="ui-sg-label k-lines">
+            <b className="k-row-title">
+              <span className="k-name">{label}</span>
+              <span aria-live="polite">
+                {matched && (
+                  <span className="yy-team-fp-pill">
+                    <Pill tone="success">{t('teamInstances.addServer.fpMatched')}</Pill>
+                  </span>
+                )}
+                {mismatched && (
+                  <span className="yy-team-fp-pill">
+                    <Pill tone="attention">{t('teamInstances.addServer.fpMismatched')}</Pill>
+                  </span>
+                )}
+              </span>
+            </b>
+            <small data-wrap="">{hint ?? t('teamInstances.addServer.itFpHint')}</small>
+          </span>
+        </span>
+      </div>
       <textarea
         ref={fieldRef}
         className="k-prompt__textarea yy-team-paste"
@@ -361,7 +390,7 @@ export function ItFingerprintField({
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault()
-            onEnter()
+            onEnter?.()
           }
         }}
       />
@@ -371,7 +400,9 @@ export function ItFingerprintField({
         </div>
       ) : (
         mismatched && (
-          <div className="yy-team-inline-error">{t('teamInstances.addServer.fpMismatchHint')}</div>
+          <div className="yy-team-inline-error">
+            {mismatchText ?? t('teamInstances.addServer.fpMismatchHint')}
+          </div>
         )
       )}
       {errorText && <div className="yy-team-inline-error">{errorText}</div>}
@@ -703,9 +734,7 @@ export function CertChangedPanel({
   copiedDetails: boolean
 }) {
   const { t } = useTeamText()
-  const normalized = normalizeFingerprintInput(expectedFp)
-  const matches = Boolean(normalized && fingerprintsMatch(expectedFp, currentSha256))
-  const mismatched = Boolean(expectedFp.trim().length > 0 && !matches)
+  const matches = fingerprintsMatch(expectedFp, currentSha256)
 
   return (
     <>
@@ -727,35 +756,10 @@ export function CertChangedPanel({
           <FingerprintHex sha256={currentSha256} compareTo={previousSha256} boxed />
         </TeamLine>
         <div className="k-row">
-          <div className="ui-sg-row">
-            <span className="k-thing">
-              <span className="k-mark" aria-hidden>
-                <TeamIcon icon={SecurityCheckIcon} size={20} />
-              </span>
-              <span className="ui-sg-label k-lines">
-                <b className="k-row-title">
-                  <span className="k-name">{t('teamInstances.home.certChangedInput')}</span>
-                  <span aria-live="polite">
-                    {matches && (
-                      <span className="yy-team-fp-pill">
-                        <Pill tone="success">{t('teamInstances.addServer.fpMatched')}</Pill>
-                      </span>
-                    )}
-                    {mismatched && (
-                      <span className="yy-team-fp-pill">
-                        <Pill tone="attention">{t('teamInstances.addServer.fpMismatched')}</Pill>
-                      </span>
-                    )}
-                  </span>
-                </b>
-                <small data-wrap="">{t('teamInstances.addServer.itFpHint')}</small>
-              </span>
-            </span>
-          </div>
           <ItFingerprintField
             label={t('teamInstances.home.certChangedInput')}
             value={expectedFp}
-            mismatched={mismatched}
+            matched={matches}
             errorText={errorText}
             onChange={onExpectedFpChange}
             onEnter={() => {

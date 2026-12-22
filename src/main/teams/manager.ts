@@ -7,6 +7,7 @@
 import { equalBytes } from '@noble/ciphers/utils.js'
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js'
 import {
+  companyFingerprintDigits,
   decodeCanonicalBase64Key32,
   parseNativeTeamInviteDeepLink,
   parseTeamInviteLink,
@@ -1217,7 +1218,8 @@ export class TeamManager {
           message: 'Company recovery is not available on this server',
         }
       }
-      if (input.verifiedCompanyFingerprint?.trim() !== ctx.companyRecoveryKey.fingerprint) {
+      const fromIt = companyFingerprintDigits(input.verifiedCompanyFingerprint ?? '')
+      if (!fromIt || fromIt !== companyFingerprintDigits(ctx.companyRecoveryKey.fingerprint)) {
         return { ok: false, code: 'invalid_code', message: 'Company recovery fingerprint mismatch' }
       }
     }

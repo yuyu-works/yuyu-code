@@ -416,7 +416,10 @@ export interface CreateTeamInput {
   instanceId: string
   name: string
   recoveryMode: TeamRecoveryMode
-  /** Must match discovery `companyRecoveryKey.fingerprint` when `recoveryMode === 'company'`. */
+  /**
+   * For `recoveryMode === 'company'`: the fingerprint that the owner got from IT. The server's
+   * company recovery key has to have it, so it never comes from what the server says.
+   */
   verifiedCompanyFingerprint?: string
   recoveryDraftToken: string
   confirmedGroups: Array<{ index: number; value: string }>

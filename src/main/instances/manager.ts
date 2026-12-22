@@ -630,6 +630,17 @@ export class InstanceManager {
     }
 
     const discovery = parsed.document
+    const { instanceId, mode, recovery, companyRecoveryKey } = discovery
+    if (
+      existingByOrigin?.id === instanceId &&
+      existingByOrigin.mode === mode &&
+      comparison !== 'changed-mismatch'
+    ) {
+      // The company may offer recovery only now, or with another key. What is saved is taken back
+      // only when both fit together. An owner still has to have the key's fingerprint from IT.
+      Object.assign(existingByOrigin, { recovery, companyRecoveryKey })
+      this.emit()
+    }
     const existingById = this.instances.find((item) => item.id === discovery.instanceId) ?? null
     const existing = existingByOrigin ?? existingById
     const effectivePreviousCert = existing?.certificate ?? previousCertificate

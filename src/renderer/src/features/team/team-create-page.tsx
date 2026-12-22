@@ -11,7 +11,7 @@ import {
   Shield01Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
-import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
+import { companyFingerprintDigits, OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import type { PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
 import { productName } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
@@ -40,6 +40,7 @@ import { keyringHelpText } from './team-status-format'
 import {
   BrowserSignInCard,
   Button,
+  ItFingerprintField,
   SetInput,
   SettingSelect,
   StopCard,
@@ -48,7 +49,6 @@ import {
   TeamIcon,
   TeamLine,
   TeamMarks,
-  TeamMono,
   TeamPageLayout,
   TeamSideCard,
 } from './team-parts'
@@ -72,8 +72,9 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     const list: Array<{
       id: string
       name: string
-      recovery: 'members-only' | 'company-optional'
-      companyRecoveryFp?: string
+      /** Where to ask whether the company offers recovery now, and with which key. */
+      companyOrigin?: string
+      companyKeyFp?: string
     }> = []
     if (
       officialStatus?.state === 'signed-in' &&
@@ -83,7 +84,6 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       list.push({
         id: OFFICIAL_INSTANCE_ID,
         name: productName(i18n.language),
-        recovery: 'members-only',
       })
     }
     for (const inst of instancesSnap?.instances ?? []) {
@@ -91,8 +91,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         list.push({
           id: inst.id,
           name: inst.name,
-          recovery: inst.recovery,
-          companyRecoveryFp: inst.companyRecoveryKey?.fingerprint,
+          companyOrigin: inst.origin,
+          companyKeyFp: inst.companyRecoveryKey?.fingerprint,
         })
       }
     }
@@ -105,6 +105,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   )
   const [name, setName] = useState('')
   const [recoveryMode, setRecoveryMode] = useState<TeamRecoveryMode>('members-only')
+  const [itFp, setItFp] = useState('')
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [preparing, setPreparing] = useState(false)
@@ -116,8 +117,19 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     () => signedInServers.find((s) => s.id === selectedServerId) ?? signedInServers[0] ?? null,
     [selectedServerId, signedInServers],
   )
-  const effectiveRecoveryMode: TeamRecoveryMode =
-    currentServer?.recovery === 'company-optional' ? recoveryMode : 'members-only'
+  const { companyOrigin, companyKeyFp } = currentServer ?? {}
+  const effectiveRecoveryMode: TeamRecoveryMode = companyKeyFp ? recoveryMode : 'members-only'
+  const itFpDigits = companyFingerprintDigits(itFp)
+  const itFpMatches =
+    itFpDigits !== null && itFpDigits === companyFingerprintDigits(companyKeyFp ?? '')
+  const recoveryReady = effectiveRecoveryMode === 'members-only' || itFpMatches
+
+  // The company may offer recovery only now, or have changed its key since this server was added.
+  useEffect(() => {
+    if (companyOrigin && !isWeb) {
+      void window.kettu?.instances?.probe(companyOrigin).catch(() => undefined)
+    }
+  }, [companyOrigin])
 
   const leave = useCallback(() => {
     if (prepared?.draftToken) {
@@ -170,6 +182,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   const canCreate =
     Boolean(currentServer) &&
     name.trim().length > 0 &&
+    recoveryReady &&
     prepared !== null &&
     recoveryAnswersMatch(prepared, answers) &&
     !submitting
@@ -185,8 +198,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         instanceId: currentServer.id,
         name: name.trim(),
         recoveryMode: effectiveRecoveryMode,
-        ...(effectiveRecoveryMode === 'company' && currentServer.companyRecoveryFp
-          ? { verifiedCompanyFingerprint: currentServer.companyRecoveryFp }
+        ...(effectiveRecoveryMode === 'company' && itFpDigits
+          ? { verifiedCompanyFingerprint: itFpDigits }
           : {}),
         recoveryDraftToken: prepared.draftToken,
         confirmedGroups: buildConfirmedGroups(prepared, answers),
@@ -408,11 +421,13 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           <span className="yy-team-dock-note" role="status">
             {!name.trim()
               ? t('teamWorkspace.create.nextName')
-              : !prepared
-                ? t('teamWorkspace.create.nextCode')
-                : !recoveryAnswersMatch(prepared, answers)
-                  ? t('teamWorkspace.create.nextVerify')
-                  : t('teamWorkspace.create.nextReady')}
+              : !recoveryReady
+                ? t('teamWorkspace.create.nextCompanyKey')
+                : !prepared
+                  ? t('teamWorkspace.create.nextCode')
+                  : !recoveryAnswersMatch(prepared, answers)
+                    ? t('teamWorkspace.create.nextVerify')
+                    : t('teamWorkspace.create.nextReady')}
           </span>
           <span className="yy-team-dock-actions">
             <Button size="md" variant="secondary" onClick={leave}>
@@ -473,7 +488,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
               <small>{t('teamWorkspace.create.recoveryMembersNote')}</small>
             </span>
           </label>
-          {currentServer?.recovery === 'company-optional' && (
+          {companyKeyFp && (
             <label
               className="yy-team-radio-option"
               data-checked={effectiveRecoveryMode === 'company'}
@@ -487,16 +502,22 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
               <span className="yy-team-radio-option__text">
                 <b>{t('teamWorkspace.create.recoveryCompanyTitle')}</b>
                 <small>{t('teamWorkspace.create.recoveryCompanyNote')}</small>
-                {currentServer.companyRecoveryFp && (
-                  <small>
-                    {t('teamWorkspace.create.companyKeyFpLabel')}:{' '}
-                    <TeamMono>{currentServer.companyRecoveryFp}</TeamMono>
-                  </small>
-                )}
               </span>
             </label>
           )}
         </div>
+        {effectiveRecoveryMode === 'company' && (
+          <div className="k-row">
+            <ItFingerprintField
+              label={t('teamWorkspace.create.companyKeyFpLabel')}
+              hint={t('teamWorkspace.create.companyKeyFpHint')}
+              value={itFp}
+              matched={itFpMatches}
+              mismatchText={t('teamWorkspace.create.companyKeyFpMismatch')}
+              onChange={setItFp}
+            />
+          </div>
+        )}
       </TeamCard>
 
       {!prepared ? (
