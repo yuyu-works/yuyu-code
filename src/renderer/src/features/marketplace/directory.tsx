@@ -254,6 +254,8 @@ export function Directory({
   const cloudOff = useCloudOffHere()
   const catalogOff = useMarketplaceCatalogOffHere()
 
+  // A reset, as on an account change, empties the pages; they are read again then.
+  const generation = useMarketplaceStore((s) => s.communityGeneration)
   const communityKey = !isInstalledView
     ? communityScopeKey(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
     : null
@@ -271,7 +273,7 @@ export function Directory({
     }
     // communityKey tracks tab and activeSearchQuery together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [communityKey, catalogOff, useMarketplaceStore])
+  }, [communityKey, catalogOff, useMarketplaceStore, generation])
 
   const prevCatalogOff = useRef(catalogOff)
   useEffect(() => {
@@ -470,11 +472,12 @@ function DiscoverBody({
   const catalogOff = useMarketplaceCatalogOffHere()
   const isSearching = query.length > 0
 
+  const generation = useMarketplaceStore((s) => s.communityGeneration)
   useEffect(() => {
     if (kind === 'themes' && !catalogOff) {
       void useMarketplaceStore.getState().loadCommunity({ kind: 'avatar-pack' })
     }
-  }, [kind, catalogOff, useMarketplaceStore])
+  }, [kind, catalogOff, useMarketplaceStore, generation])
 
   const communityAvatarPacks = useMemo(() => {
     if (catalogOff) return []
