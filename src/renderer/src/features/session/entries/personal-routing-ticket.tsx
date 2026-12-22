@@ -421,6 +421,7 @@ export function PersonalWorkTicket({
       <div
         className="ks-botcard kpa-ticket"
         data-personal-ticket="self"
+        data-personal-request-id={job.requestId}
         data-state={tone}
         data-attn={tone === 'needs_you' ? '' : undefined}
       >
@@ -869,6 +870,7 @@ export function PersonalHandoffTicket({
         data-entry-id={entry.id}
         data-bot-handoff=""
         data-personal-ticket="handoff"
+        data-personal-handoff-id={handoffId ?? undefined}
         data-state={tone}
         data-attn={tone === 'needs_you' ? '' : undefined}
         className={cn('ks-botcard kpa-ticket', className)}

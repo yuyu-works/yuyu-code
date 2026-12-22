@@ -583,7 +583,12 @@ export function PersonalResultFooter({
         </Button>
       )}
       {failed && onReassign && (
-        <Button type="button" variant="ghost" size="dialog" onClick={onReassign}>
+        <Button
+          type="button"
+          variant={onRetry ? 'ghost' : 'outline'}
+          size="dialog"
+          onClick={onReassign}
+        >
           {t('personalAgent.ticket.giveToOther')}
         </Button>
       )}

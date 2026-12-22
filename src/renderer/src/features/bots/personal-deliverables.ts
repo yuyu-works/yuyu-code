@@ -640,51 +640,170 @@ export function openDeliverableFile(params: {
   openBotSpaceFile(botId, relativePath, null, ownerBotId)
 }
 
+const TABLE_SEPARATOR_RE = /^(?:\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?|\|\s*:?-{3,}:?\s*\|)$/
+
+function hasUnescapedPipe(line: string): boolean {
+  let inCode = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === '`') {
+      inCode = !inCode
+      continue
+    }
+    if (ch === '|' && !inCode) return true
+  }
+  return false
+}
+
+function splitTableRowCells(line: string): string[] {
+  const cells: string[] = []
+  let current = ''
+  let inCode = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!
+    if (ch === '\\' && i + 1 < line.length) {
+      const next = line[i + 1]!
+      if (next === '|' && !inCode) {
+        current += '|'
+        i++
+        continue
+      }
+      current += ch + next
+      i++
+      continue
+    }
+    if (ch === '`') {
+      inCode = !inCode
+      current += ch
+      continue
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(current.trim())
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  cells.push(current.trim())
+  const trimmed = line.trim()
+  if (trimmed.startsWith('|') && cells.length > 0 && cells[0] === '') cells.shift()
+  if (
+    trimmed.endsWith('|') &&
+    !trimmed.endsWith('\\|') &&
+    cells.length > 0 &&
+    cells.at(-1) === ''
+  ) {
+    cells.pop()
+  }
+  return cells
+}
+
+function stripInlineMarkdown(input: string): string {
+  let line = input
+  // Keep URLs intact (protected from `_` / `*` emphasis rules) using null-byte placeholders.
+  const placeholders: string[] = []
+  const stash = (text: string): string => {
+    const idx = placeholders.push(text) - 1
+    return `\u0000${idx}\u0000`
+  }
+
+  // Replace images with their alt text first so they are not treated as links.
+  line = line.replace(/!\[([^\]]*)\]\(((?:[^()\s]|\([^()]*\))*[^)]*)\)/g, '$1')
+  // Preserve link URLs: `[label](url)` -> `label (url)` (avoiding duplication when label === url).
+  line = line.replace(
+    /\[([^\]]+)\]\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
+    (_, rawLabel: string, angledUrl?: string, bareUrl?: string) => {
+      const url = (angledUrl ?? bareUrl ?? '').trim()
+      const cleanLabel = stripInlineFormattingOnly(rawLabel).trim()
+      if (!url) return cleanLabel
+      if (!cleanLabel || cleanLabel === url) return stash(url)
+      return stash(`${cleanLabel} (${url})`)
+    },
+  )
+  // Unwrap angle-bracket autolinks (`<https://example.com>` -> `https://example.com`).
+  line = line.replace(/<(https?:\/\/[^>\s]+)>/g, (_, url: string) => stash(url))
+
+  line = stripInlineFormattingOnly(line)
+  // eslint-disable-next-line no-control-regex
+  return line.replace(/\u0000(\d+)\u0000/g, (_, idx: string) => placeholders[Number(idx)] ?? '')
+}
+
+function stripInlineFormattingOnly(input: string): string {
+  let line = input
+  // Strip inline code backticks while keeping code text.
+  line = line.replace(/`([^`]+)`/g, '$1')
+  // Strip bold, italic, and strikethrough without touching snake_case identifiers (`a_b_c`) or math (`2 * 3`).
+  line = line.replace(/\*\*\*([^\s*](?:[^*]*[^\s*])?)\*\*\*/g, '$1')
+  line = line.replace(/___([^\s_](?:[^_]*[^\s_])?)___/g, '$1')
+  line = line.replace(/\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g, '$1')
+  line = line.replace(/__([^\s_](?:[^_]*[^\s_])?)__/g, '$1')
+  line = line.replace(/~~([^\s~](?:[^~]*[^\s~])?)~~/g, '$1')
+  line = line.replace(/(^|[^\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?=[^\w*]|$)/g, '$1$2')
+  line = line.replace(/(^|[^\w_])_([^\s_](?:[^_]*[^\s_])?)_(?=[^\w_]|$)/g, '$1$2')
+  // Unescape Markdown backslash escapes (`\*`, `\_`, `\[`, etc.).
+  line = line.replace(/\\([\\`*_{}[\]()#+\-.!~|])/g, '$1')
+  return line
+}
+
 /**
  * Converts a Markdown reply into clean plain text suitable for pasting into chat apps (WeChat,
  * Slack, email): strips headings, emphasis (`**`, `*`, `__`, `_`, `~~`), inline code backticks,
- * code fences, and link syntax while preserving line breaks, bullet/numbered lists, and `snake_case`.
+ * code fences, and table pipes/delimiters while preserving line breaks, bullet/numbered lists,
+ * link URLs, and `snake_case`.
  */
 export function markdownToPlainText(markdown: string): string {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
   const out: string[] = []
   let inFence = false
+  let inTable = false
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]!
     const trimmed = rawLine.trim()
     if (/^(`{3,}|~{3,})/.test(trimmed)) {
       inFence = !inFence
+      inTable = false
       continue
     }
     if (inFence) {
       out.push(rawLine)
       continue
     }
-    if (/^[-*_]{3,}$/.test(trimmed)) {
+    // Strip leading blockquote markers before checking table/rule structure.
+    const unquoted = rawLine.replace(/^\s*(?:>\s?)+/, '')
+    const unquotedTrimmed = unquoted.trim()
+    if (TABLE_SEPARATOR_RE.test(unquotedTrimmed)) {
+      inTable = true
+      continue
+    }
+    if (/^[-*_]{3,}$/.test(unquotedTrimmed)) {
+      inTable = false
       continue
     }
 
-    let line = rawLine
-    // Strip leading blockquote markers and heading hashes.
-    line = line.replace(/^\s*(?:>\s?)+/, '')
+    const nextUnquoted = lines[i + 1]?.replace(/^\s*(?:>\s?)+/, '').trim() ?? ''
+    const startsTable = hasUnescapedPipe(unquoted) && TABLE_SEPARATOR_RE.test(nextUnquoted)
+    const isOuterPipedRow = /^\s*\|.*\|\s*$/.test(unquoted) && hasUnescapedPipe(unquoted)
+    const isTableRow = startsTable || isOuterPipedRow || (inTable && hasUnescapedPipe(unquoted))
+
+    if (isTableRow) {
+      const cells = splitTableRowCells(unquoted).map((cell) => stripInlineMarkdown(cell).trim())
+      while (cells.length > 0 && cells.at(-1) === '') cells.pop()
+      out.push(cells.join('\t'))
+      inTable = true
+      continue
+    }
+    inTable = false
+
+    let line = unquoted
     line = line.replace(/^\s*#{1,6}\s+/, '')
     // Normalize `* ` / `+ ` bullets to `- ` so no raw asterisk stays in pasted lists.
     line = line.replace(/^(\s*)[*+]\s+/, '$1- ')
-    // Replace images and links with their visible label.
-    line = line.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    // Strip inline code backticks while keeping code text.
-    line = line.replace(/`([^`]+)`/g, '$1')
-    // Strip bold, italic, and strikethrough without touching snake_case identifiers (`a_b_c`) or math (`2 * 3`).
-    line = line.replace(/\*\*\*([^\s*](?:[^*]*[^\s*])?)\*\*\*/g, '$1')
-    line = line.replace(/___([^\s_](?:[^_]*[^\s_])?)___/g, '$1')
-    line = line.replace(/\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g, '$1')
-    line = line.replace(/__([^\s_](?:[^_]*[^\s_])?)__/g, '$1')
-    line = line.replace(/~~([^\s~](?:[^~]*[^\s~])?)~~/g, '$1')
-    line = line.replace(/(^|[^\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?=[^\w*]|$)/g, '$1$2')
-    line = line.replace(/(^|[^\w_])_([^\s_](?:[^_]*[^\s_])?)_(?=[^\w_]|$)/g, '$1$2')
-    // Unescape Markdown backslash escapes (`\*`, `\_`, `\[`, etc.).
-    line = line.replace(/\\([\\`*_{}[\]()#+\-.!~])/g, '$1')
+    line = stripInlineMarkdown(line)
 
     out.push(line.replace(/[ \t]+$/g, ''))
   }

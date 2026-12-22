@@ -9024,13 +9024,131 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         personalMod.formatPersonalActionError(new Error('Bot "运维助手" is paused.'), zhT),
       ).toBe('「运维助手」已暂停。')
 
-      // Strips Markdown markers while preserving line breaks, lists, and snake_case identifiers.
+      // Strips Markdown markers while preserving line breaks, lists, link URLs, and snake_case identifiers.
       expect(
         delivMod.markdownToPlainText(
           '## 报价完成\n\n200 台、含税合计 **¥356,000**。\n\n* *明细*：`shop_admin` 见 [报价单](https://example.com/quote)\n- 备注：~~旧价格~~ 已更新',
         ),
       ).toBe(
-        '报价完成\n\n200 台、含税合计 ¥356,000。\n\n- 明细：shop_admin 见 报价单\n- 备注：旧价格 已更新',
+        '报价完成\n\n200 台、含税合计 ¥356,000。\n\n- 明细：shop_admin 见 报价单 (https://example.com/quote)\n- 备注：旧价格 已更新',
+      )
+    })
+
+    it('localizes reassign/move host errors, formats tables and links in plain text, and restores focus target after reassign (Opus R3 should-fixes)', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const zhMod = await import('@shared/locales/zh-CN/yuyu.json')
+      const zhErrors = zhMod.default.personalAgent.errors as Record<string, string>
+      const zhT = (key: string, params?: Record<string, unknown>) => {
+        const subKey = key.replace(/^personalAgent\.errors\./, '')
+        const tpl = zhErrors[subKey] ?? key
+        return tpl.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(params?.[k] ?? ''))
+      }
+
+      // Reassign refusals: detail is localized in Chinese while classification still uses raw English.
+      const limitErr = Object.assign(
+        new Error('Bot "财务助手" reached its daily dispatch limit (20).'),
+        { code: 'conflict' },
+      )
+      const classifiedLimit = personalMod.classifyReassignError(limitErr, zhT)
+      expect(classifiedLimit.kind).toBe('quota_or_limit')
+      expect(classifiedLimit.detail).toBe('「财务助手」今天已达到派发上限（20 次）。')
+
+      const pausedReassignErr = Object.assign(
+        new Error('Bot "运维助手" is paused. Resume it before reassigning work to it.'),
+        { code: 'conflict' },
+      )
+      const classifiedPaused = personalMod.classifyReassignError(pausedReassignErr, zhT)
+      expect(classifiedPaused.kind).toBe('conflict')
+      expect(classifiedPaused.detail).toBe('「运维助手」已暂停，请先恢复后再改派给它。')
+
+      const assignedErr = Object.assign(new Error('This job is already assigned to "设计助手".'), {
+        code: 'conflict',
+      })
+      expect(personalMod.classifyReassignError(assignedErr, zhT).detail).toBe(
+        '这件事已经交给「设计助手」处理了。',
+      )
+
+      const movedErr = Object.assign(new Error('Bot "设计助手" moved to another computer.'), {
+        code: 'conflict',
+      })
+      expect(personalMod.classifyReassignError(movedErr, zhT).detail).toBe(
+        '「设计助手」已迁移到另一台电脑。',
+      )
+
+      const alreadyReassignedErr = Object.assign(
+        new Error('This handoff was already reassigned.'),
+        { code: 'conflict' },
+      )
+      const classifiedAlready = personalMod.classifyReassignError(alreadyReassignedErr, zhT)
+      expect(classifiedAlready.kind).toBe('already_reassigned')
+      expect(classifiedAlready.detail).toBe('这件事已经改派过了。')
+
+      // Run-on-this-computer (moveRequest) refusals are localized too.
+      expect(
+        personalMod.formatPersonalActionError(
+          new Error('Request req_123 is not waiting for its computer.'),
+          zhT,
+        ),
+      ).toBe('这件事已不再等待电脑上线。')
+      expect(
+        personalMod.formatPersonalActionError(new Error('办公室 Mac mini is offline.'), zhT),
+      ).toBe('办公室 Mac mini 已离线。')
+
+      // Markdown tables drop pipes and delimiter rows; links preserve URLs without mangling underscores.
+      expect(
+        delivMod.markdownToPlainText(
+          [
+            '| 型号 | 数量 | 金额 |',
+            '| --- | ---: | ---: |',
+            '| **A100** | 200 | ¥356,000 |',
+            '| B\\|200 | 10 | [明细](https://example.com/q4__report_final) |',
+            '',
+            '另见 [**汇总**](https://example.com/a_(b) "Summary") 与 [https://same.test](https://same.test) 和 ![图](https://example.com/x.png)',
+          ].join('\n'),
+        ),
+      ).toBe(
+        [
+          '型号\t数量\t金额',
+          'A100\t200\t¥356,000',
+          'B|200\t10\t明细 (https://example.com/q4__report_final)',
+          '',
+          '另见 汇总 (https://example.com/a_(b)) 与 https://same.test 和 图',
+        ].join('\n'),
+      )
+
+      // Post-reassign focus helper prefers the new receipt, then falls back to the message composer.
+      const newLead = {
+        textContent: 'New',
+        hasAttribute: () => false,
+      } as unknown as HTMLElement
+      const composerBox = {
+        getAttribute: (name: string) => (name === 'role' ? 'textbox' : null),
+      } as unknown as HTMLElement
+      const stubRoot = {
+        querySelector: (selector: string) => {
+          if (selector.includes('data-personal-handoff-id="ho_new"')) return newLead
+          if (selector.includes('[data-composer]')) return composerBox
+          return null
+        },
+        querySelectorAll: () => [newLead],
+      } as unknown as ParentNode
+      const exactTarget = personalMod.findPersonalReassignFocusTarget(stubRoot, {
+        nextHandoffId: 'ho_new',
+      })
+      expect(exactTarget?.textContent).toBe('New')
+
+      const composerFallback = personalMod.findPersonalReassignFocusTarget(stubRoot, {
+        nextRequestId: 'req_not_mounted_yet',
+      })
+      expect(composerFallback?.getAttribute('role')).toBe('textbox')
+
+      const noComposerRoot = {
+        querySelector: () => null,
+        querySelectorAll: () => [newLead],
+      } as unknown as ParentNode
+      expect(personalMod.findPersonalReassignFocusTarget(noComposerRoot, {})?.textContent).toBe(
+        'New',
       )
     })
   })

@@ -18,14 +18,17 @@ import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { openBot, openSettings } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
 import { useBotAgentChoices } from './bot-page-model'
-import { pickPersonalHandle, setPersonalSetupDismissed } from './personal-agent'
+import {
+  formatPersonalActionError,
+  pickPersonalHandle,
+  setPersonalSetupDismissed,
+} from './personal-agent'
 import './personal-agent.css'
 
 const ASSISTANT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'owl', palette: 'indigo' }
@@ -71,12 +74,9 @@ export function PersonalSetupDialog({
     pickedBotId && existingBots.some((bot) => bot.id === pickedBotId) ? pickedBotId : null
 
   const handlePickKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.key !== 'ArrowDown' &&
-      event.key !== 'ArrowUp' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
+    const isNext = event.key === 'ArrowDown' || event.key === 'ArrowRight'
+    const isPrev = event.key === 'ArrowUp' || event.key === 'ArrowLeft'
+    if (!isNext && !isPrev && event.key !== 'Home' && event.key !== 'End') {
       return
     }
     const radios = Array.from(
@@ -90,7 +90,7 @@ export function PersonalSetupDialog({
         ? 0
         : event.key === 'End'
           ? radios.length - 1
-          : event.key === 'ArrowDown'
+          : isNext
             ? focusedIndex < 0
               ? 0
               : (focusedIndex + 1) % radios.length
@@ -124,7 +124,7 @@ export function PersonalSetupDialog({
         onOpenChange(false)
         openBot(selectedBotId)
       } catch (err) {
-        setError(errorMessage(err))
+        setError(formatPersonalActionError(err))
       } finally {
         setBusy(false)
       }
@@ -168,7 +168,7 @@ export function PersonalSetupDialog({
       onOpenChange(false)
       openBot(target.id)
     } catch (err) {
-      setError(errorMessage(err))
+      setError(formatPersonalActionError(err))
     } finally {
       setBusy(false)
     }

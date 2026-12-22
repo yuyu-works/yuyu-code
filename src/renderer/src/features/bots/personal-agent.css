@@ -24,6 +24,12 @@
   padding: 0 6px;
 }
 
+@container top-bar (max-width: 700px) {
+  .kpa-tag--topbar {
+    display: none;
+  }
+}
+
 /* ---------- Sidebar one-click setup guide (Row 1 when unset) ---------- */
 
 .kpa-setup-row {

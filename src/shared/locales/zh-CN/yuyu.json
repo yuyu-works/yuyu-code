@@ -1065,11 +1065,21 @@
     },
     "errors": {
       "hostStillOffline": "{{host}} 仍未上线。",
+      "hostOffline": "{{host}} 已离线。",
       "botPaused": "「{{name}}」已暂停。",
+      "botPausedReassign": "「{{name}}」已暂停，请先恢复后再改派给它。",
+      "botDailyLimit": "「{{name}}」今天已达到派发上限（{{max}} 次）。",
+      "botMoved": "「{{name}}」已迁移到另一台电脑。",
+      "alreadyAssignedToBot": "这件事已经交给「{{name}}」处理了。",
+      "alreadyRunningTarget": "这件事已经在该位置运行了。",
+      "alreadyReassigned": "这件事已经改派过了。",
       "previousStillStopping": "上一次会话还在停止中，请稍后再试。",
+      "requestNotWaiting": "这件事已不再等待电脑上线。",
       "requestStatusChanged": "这件事的状态刚发生了变化，已刷新最新状态。",
+      "computerNotFound": "找不到那台电脑。",
       "hostUnreachable": "暂时连不上 {{host}}，请检查连接后再试。",
-      "requestNotFound": "找不到这件事，可能已被移除。"
+      "requestNotFound": "找不到这件事，可能已被移除。",
+      "botStartFailed": "「{{name}}」未能启动任务：{{reason}}"
     },
     "settings": {
       "personalSection": "个人助理",

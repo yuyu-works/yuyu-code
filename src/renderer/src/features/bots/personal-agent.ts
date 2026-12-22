@@ -119,57 +119,119 @@ export interface ClassifiedReassignError {
 }
 
 const HOST_STILL_OFFLINE_RE = /^(.+?)\s+is still offline\.?$/i
-const BOT_PAUSED_RE = /^Bot\s+"(.+?)"\s+is paused\.?$/i
+const HOST_OFFLINE_RE = /^(.+?)\s+is offline\.?$/i
+const BOT_PAUSED_REASSIGN_RE =
+  /^Bot\s+"(.+?)"\s+is paused\.\s*Resume it before reassigning work to it\.?$/i
+const BOT_PAUSED_RE = /^Bot\s+"(.+?)"\s+is paused(?:\..*|\s.*)?$/i
+const BOT_DAILY_LIMIT_RE = /^Bot\s+"(.+?)"\s+reached its daily dispatch limit\s*\((\d+)\)\.?$/i
+const BOT_MOVED_RE =
+  /^Bot\s+"(.+?)"\s+moved to another computer(?:\.|(?:\s+and cannot be set as the Personal Agent here\.?))?$/i
+const ALREADY_ASSIGNED_TO_BOT_RE =
+  /^This job (?:is|was) already (?:assigned to|owned by)\s+"(.+?)"\.?$/i
+const ALREADY_RUNNING_TARGET_RE = /^This work request is already running on that target\.?$/i
+const ALREADY_REASSIGNED_RE =
+  /^This (?:work request|handoff) was already reassigned(?:\s+or superseded)?\.?$/i
 const PREVIOUS_STOPPING_RE = /^The previous work session has not stopped yet\.?$/i
+const REQUEST_NOT_WAITING_RE = /^Request\s+\S+\s+is not waiting for its computer\.?$/i
 const REQUEST_STATUS_RE = /^Request\s+\S+\s+is in status\s+\S+\.?$/i
+const COMPUTER_NOT_FOUND_RE = /^Computer\s+.+?\s+not found\.?$/i
 const HOST_UNREACHABLE_RE = /^Could not check work session on\s+(.+?)(?::.*|\.?)$/i
-const REQUEST_NOT_FOUND_RE = /^Bot(?: request)?\s+\S+\s+not found\.?$/i
+const REQUEST_NOT_FOUND_RE = /^Bot(?: request| handoff)?\s+\S+\s+not found\.?$/i
+const BOT_START_FAILED_RE = /^(.+?)\s+could not start the work:\s*(.+)$/i
+
+type PersonalErrorKey =
+  | 'personalAgent.errors.hostStillOffline'
+  | 'personalAgent.errors.hostOffline'
+  | 'personalAgent.errors.botPaused'
+  | 'personalAgent.errors.botPausedReassign'
+  | 'personalAgent.errors.botDailyLimit'
+  | 'personalAgent.errors.botMoved'
+  | 'personalAgent.errors.alreadyAssignedToBot'
+  | 'personalAgent.errors.alreadyRunningTarget'
+  | 'personalAgent.errors.alreadyReassigned'
+  | 'personalAgent.errors.previousStillStopping'
+  | 'personalAgent.errors.requestNotWaiting'
+  | 'personalAgent.errors.requestStatusChanged'
+  | 'personalAgent.errors.computerNotFound'
+  | 'personalAgent.errors.hostUnreachable'
+  | 'personalAgent.errors.requestNotFound'
+  | 'personalAgent.errors.botStartFailed'
 
 /**
- * Translates common English host errors from `bots.retryPending`, `bots.moveRequest`, and
- * `bots.cancelRequest` (such as `"<host> is still offline."`) into localized strings so users
+ * Translates common English host errors from `bots.retryPending`, `bots.moveRequest`,
+ * `bots.cancelRequest`, `bots.reassign`, and `bots.setPersonal` into localized strings so users
  * never see raw English sentences in non-English locales.
  */
 export function formatPersonalActionError(
   error: unknown,
-  translate?: (key: string, params?: Record<string, unknown>) => string,
+  translate?: (key: PersonalErrorKey, params?: Record<string, unknown>) => string,
 ): string {
+  const tr = (key: PersonalErrorKey, params?: Record<string, unknown>): string =>
+    translate ? translate(key, params) : i18n.t(`yuyu:${key}`, params)
   const raw = errorMessage(error).trim()
-  const offlineMatch = HOST_STILL_OFFLINE_RE.exec(raw)
+  const stillOfflineMatch = HOST_STILL_OFFLINE_RE.exec(raw)
+  if (stillOfflineMatch) {
+    return tr('personalAgent.errors.hostStillOffline', { host: stillOfflineMatch[1]!.trim() })
+  }
+  const offlineMatch = HOST_OFFLINE_RE.exec(raw)
   if (offlineMatch) {
-    const host = offlineMatch[1]!.trim()
-    return translate
-      ? translate('personalAgent.errors.hostStillOffline', { host })
-      : i18n.t('yuyu:personalAgent.errors.hostStillOffline', { host })
+    return tr('personalAgent.errors.hostOffline', { host: offlineMatch[1]!.trim() })
+  }
+  const pausedReassignMatch = BOT_PAUSED_REASSIGN_RE.exec(raw)
+  if (pausedReassignMatch) {
+    return tr('personalAgent.errors.botPausedReassign', { name: pausedReassignMatch[1]!.trim() })
   }
   const pausedMatch = BOT_PAUSED_RE.exec(raw)
   if (pausedMatch) {
-    const name = pausedMatch[1]!.trim()
-    return translate
-      ? translate('personalAgent.errors.botPaused', { name })
-      : i18n.t('yuyu:personalAgent.errors.botPaused', { name })
+    return tr('personalAgent.errors.botPaused', { name: pausedMatch[1]!.trim() })
+  }
+  const dailyLimitMatch = BOT_DAILY_LIMIT_RE.exec(raw)
+  if (dailyLimitMatch) {
+    return tr('personalAgent.errors.botDailyLimit', {
+      name: dailyLimitMatch[1]!.trim(),
+      max: dailyLimitMatch[2]!.trim(),
+    })
+  }
+  const movedMatch = BOT_MOVED_RE.exec(raw)
+  if (movedMatch) {
+    return tr('personalAgent.errors.botMoved', { name: movedMatch[1]!.trim() })
+  }
+  const assignedMatch = ALREADY_ASSIGNED_TO_BOT_RE.exec(raw)
+  if (assignedMatch) {
+    return tr('personalAgent.errors.alreadyAssignedToBot', { name: assignedMatch[1]!.trim() })
+  }
+  if (ALREADY_RUNNING_TARGET_RE.test(raw)) {
+    return tr('personalAgent.errors.alreadyRunningTarget')
+  }
+  if (ALREADY_REASSIGNED_RE.test(raw)) {
+    return tr('personalAgent.errors.alreadyReassigned')
   }
   if (PREVIOUS_STOPPING_RE.test(raw)) {
-    return translate
-      ? translate('personalAgent.errors.previousStillStopping')
-      : i18n.t('yuyu:personalAgent.errors.previousStillStopping')
+    return tr('personalAgent.errors.previousStillStopping')
+  }
+  if (REQUEST_NOT_WAITING_RE.test(raw)) {
+    return tr('personalAgent.errors.requestNotWaiting')
   }
   if (REQUEST_STATUS_RE.test(raw)) {
-    return translate
-      ? translate('personalAgent.errors.requestStatusChanged')
-      : i18n.t('yuyu:personalAgent.errors.requestStatusChanged')
+    return tr('personalAgent.errors.requestStatusChanged')
+  }
+  if (COMPUTER_NOT_FOUND_RE.test(raw)) {
+    return tr('personalAgent.errors.computerNotFound')
   }
   const unreachableMatch = HOST_UNREACHABLE_RE.exec(raw)
   if (unreachableMatch) {
-    const host = unreachableMatch[1]!.trim()
-    return translate
-      ? translate('personalAgent.errors.hostUnreachable', { host })
-      : i18n.t('yuyu:personalAgent.errors.hostUnreachable', { host })
+    return tr('personalAgent.errors.hostUnreachable', { host: unreachableMatch[1]!.trim() })
   }
   if (REQUEST_NOT_FOUND_RE.test(raw)) {
-    return translate
-      ? translate('personalAgent.errors.requestNotFound')
-      : i18n.t('yuyu:personalAgent.errors.requestNotFound')
+    return tr('personalAgent.errors.requestNotFound')
+  }
+  const startFailedMatch = BOT_START_FAILED_RE.exec(raw)
+  if (startFailedMatch) {
+    const innerReason = formatPersonalActionError(startFailedMatch[2]!.trim(), translate)
+    return tr('personalAgent.errors.botStartFailed', {
+      name: startFailedMatch[1]!.trim(),
+      reason: innerReason,
+    })
   }
   return raw
 }
@@ -179,11 +241,17 @@ export function formatPersonalActionError(
  * reassignment (`conflict` / already reassigned or superseded) from a retryable admission or
  * launch rejection where the original work continues running untouched.
  */
-export function classifyReassignError(error: unknown): ClassifiedReassignError {
+export function classifyReassignError(
+  error: unknown,
+  translate?: (key: PersonalErrorKey, params?: Record<string, unknown>) => string,
+): ClassifiedReassignError {
   const code = portErrorCode(error)
   const rawDetail = formatPortErrorMessage(error)
-  const translated = errorMessage(error)
-  const detail = translated && translated !== '[object Object]' ? translated : rawDetail
+  const translated = formatPersonalActionError(error, translate)
+  const detail =
+    translated && translated !== '[object Object]'
+      ? translated
+      : formatPersonalActionError(rawDetail, translate)
   const data =
     typeof error === 'object' && error !== null && 'data' in error
       ? (error as { data?: { reason?: unknown } }).data
@@ -207,6 +275,76 @@ export function classifyReassignError(error: unknown): ClassifiedReassignError {
     return { kind: 'conflict', code, detail }
   }
   return { kind: 'rejected', code, detail }
+}
+
+function escapeAttrValue(value: string): string {
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, '\\$&')
+}
+
+function findExactReassignReceiptLead(
+  root: ParentNode,
+  ids: { nextRequestId?: string; nextHandoffId?: string },
+): HTMLElement | null {
+  if (ids.nextRequestId) {
+    const el = root.querySelector<HTMLElement>(
+      `[data-personal-ticket][data-personal-request-id="${escapeAttrValue(ids.nextRequestId)}"] .kpa-ticket__lead`,
+    )
+    if (el && !el.hasAttribute('disabled')) return el
+  }
+  if (ids.nextHandoffId) {
+    const el = root.querySelector<HTMLElement>(
+      `[data-personal-ticket][data-personal-handoff-id="${escapeAttrValue(ids.nextHandoffId)}"] .kpa-ticket__lead`,
+    )
+    if (el && !el.hasAttribute('disabled')) return el
+  }
+  return null
+}
+
+/**
+ * Picks a sensible element to focus after confirming a reassignment (when the old receipt's
+ * Reassign button disappears): prefers the newly created receipt, then the message composer,
+ * then the latest visible routing receipt.
+ */
+export function findPersonalReassignFocusTarget(
+  root: ParentNode,
+  ids: { nextRequestId?: string; nextHandoffId?: string },
+): HTMLElement | null {
+  const exact = findExactReassignReceiptLead(root, ids)
+  if (exact) return exact
+  const composer = root.querySelector<HTMLElement>(
+    '[data-composer] [contenteditable="true"], [data-composer] [role="textbox"], [data-composer] textarea',
+  )
+  if (composer) return composer
+  const leads = root.querySelectorAll<HTMLElement>('[data-personal-ticket] .kpa-ticket__lead')
+  return leads.length > 0 ? (leads[leads.length - 1] ?? null) : null
+}
+
+/**
+ * Moves focus to the newly created receipt (or chat composer fallback) after a confirmed
+ * reassignment closes its dialog so keyboard focus never drops to `document.body`.
+ */
+export function scheduleFocusAfterPersonalReassign(ids: {
+  nextRequestId?: string
+  nextHandoffId?: string
+}): void {
+  if (typeof document === 'undefined' || typeof requestAnimationFrame !== 'function') return
+  const focusExact = (): boolean => {
+    const exact = findExactReassignReceiptLead(document, ids)
+    if (!exact) return false
+    exact.focus()
+    return true
+  }
+  requestAnimationFrame(() => {
+    if (focusExact()) return
+    requestAnimationFrame(() => {
+      if (focusExact()) return
+      const active = document.activeElement
+      if (active && active !== document.body && active !== document.documentElement) return
+      findPersonalReassignFocusTarget(document, ids)?.focus()
+    })
+  })
 }
 
 /** Pins the Personal Agent Bot to row 0 while preserving the relative order of all other Bots. */

@@ -28,6 +28,7 @@ import {
   isSameSelfReassignTarget,
   normalizeReassignProjectPath,
   personalAgentReassignCandidates,
+  scheduleFocusAfterPersonalReassign,
   undoPersonalReassignment,
   type ReassignErrorKind,
   type ReassignSelection,
@@ -180,12 +181,9 @@ export function PersonalReassignDialog({
   const effectiveNote = noteTouched ? ruleNote : autoNote
 
   const handleRadioGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.key !== 'ArrowDown' &&
-      event.key !== 'ArrowUp' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
+    const isNext = event.key === 'ArrowDown' || event.key === 'ArrowRight'
+    const isPrev = event.key === 'ArrowUp' || event.key === 'ArrowLeft'
+    if (!isNext && !isPrev && event.key !== 'Home' && event.key !== 'End') {
       return
     }
     const radios = Array.from(
@@ -199,7 +197,7 @@ export function PersonalReassignDialog({
         ? 0
         : event.key === 'End'
           ? radios.length - 1
-          : event.key === 'ArrowDown'
+          : isNext
             ? focusedIndex < 0
               ? 0
               : (focusedIndex + 1) % radios.length
@@ -268,6 +266,7 @@ export function PersonalReassignDialog({
       onOpenChange(false)
       const nextRequestId = result.request?.id
       const nextHandoffId = result.handoff?.id
+      scheduleFocusAfterPersonalReassign({ nextRequestId, nextHandoffId })
       const undoAction =
         nextRequestId || nextHandoffId
           ? {

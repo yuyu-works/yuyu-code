@@ -1068,11 +1068,21 @@
     },
     "errors": {
       "hostStillOffline": "{{host}} is still offline.",
+      "hostOffline": "{{host}} is offline.",
       "botPaused": "{{name}} is paused.",
+      "botPausedReassign": "“{{name}}” is paused. Resume it before reassigning work to it.",
+      "botDailyLimit": "“{{name}}” reached its daily limit ({{max}}).",
+      "botMoved": "“{{name}}” moved to another computer.",
+      "alreadyAssignedToBot": "This job is already assigned to “{{name}}”.",
+      "alreadyRunningTarget": "This job is already running in that location.",
+      "alreadyReassigned": "This job was already reassigned.",
       "previousStillStopping": "The previous work session is still stopping. Try again in a moment.",
+      "requestNotWaiting": "This job is no longer waiting for its computer.",
       "requestStatusChanged": "This job’s status just changed. Showing the latest state.",
+      "computerNotFound": "That computer is no longer available.",
       "hostUnreachable": "Could not reach {{host}}. Check its connection and try again.",
-      "requestNotFound": "This job is no longer available."
+      "requestNotFound": "This job is no longer available.",
+      "botStartFailed": "{{name}} could not start the work: {{reason}}"
     },
     "settings": {
       "personalSection": "Personal Assistant",
