@@ -434,6 +434,9 @@ class InstanceManager(
         return InstanceDiscoveryClient.fetch(origin = origin, fetcher = fetcher)
     }
 
+    /** Saves a company server, or what has changed about a saved one. */
+    fun save(server: ServerInstance): ServerInstance = registry.upsert(server)
+
     /** Destroys a company instance's isolated Keystore key, prefs, and disk directories. */
     fun destroyCompanyInstanceStorage(instanceKey: String) {
         if (instanceKey == ServerInstance.OFFICIAL_KEY) return

@@ -941,7 +941,7 @@ class AppModel(val context: Context) {
         require(instanceManager.isOriginAllowedByManagedPolicy(origin)) {
             "Server origin is blocked by managed device policy"
         }
-        val saved = instanceManager.registry.upsert(companyServer(origin, discovery, trust))
+        val saved = instanceManager.save(companyServer(origin, discovery, trust))
         syncInstanceRegistryState()
         return saved
     }
@@ -3156,36 +3156,14 @@ class AppModel(val context: Context) {
 
     /** The account's computers the relay lists, the ones this device has among them. */
     private suspend fun accountHosts(): AccountHosts {
-        if (!currentInstancePolicy().allowOfficialRelay || _state.value.localMode || !_state.value.relayEnabled) {
-            return AccountHosts.Unavailable
-        }
-        val snapshot = regions.snapshot()
-        val mainOrigin = Relay.origin(regions.main) ?: regions.main
-        val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
-            .associateByTo(LinkedHashMap()) { it.origin }
-        val token = regions.token()
-        // A region relay never gets the account's own token, only a relay token.
-        val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
-        val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
-        val result = Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
-        if (result is AccountHosts.Listed) {
-            OfflineRelayAutoHeal.heal(
-                discovered = result.hosts,
-                knownHostStore = knownHostStore,
-                regions = regions,
-                main = mainOrigin,
-                channelFor = { hostId ->
-                    val model = hostModels[hostId]
-                    val remote = model?.remote
-                    if (remote != null) {
-                        OfflineRelayAutoHeal.handle(remote) { model.isOnline }
-                    } else {
-                        null
-                    }
-                },
-            )
-        }
-        return result
+        if (_state.value.localMode || !_state.value.relayEnabled) return AccountHosts.Unavailable
+        return listAccountHosts(
+            serverInUse = { activeScope },
+            channelFor = { hostId ->
+                val model = hostModels[hostId]
+                model?.remote?.let { remote -> OfflineRelayAutoHeal.handle(remote) { model.isOnline } }
+            },
+        )
     }
 
     /**
