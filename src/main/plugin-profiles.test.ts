@@ -1272,6 +1272,97 @@ describe('profile boundaries', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('releases the profile queue during approve and approvePoll send and keeps paid in-flight sends across package updates', async () => {
+    const pollableTemplate: PlatformProfile = {
+      ...template,
+      operations: [
+        {
+          ...template.operations[0]!,
+          poll: {
+            method: 'GET',
+            path: 'tasks/{jobId}',
+            idField: 'id',
+            statusField: 'status',
+            doneValues: ['done'],
+            failedValues: ['failed'],
+          },
+        },
+      ],
+    }
+    const { store, save } = await setup()
+    const pollOwner = updatePolicy(owner, { templates: [pollableTemplate] })
+    store.activate([pollOwner])
+    const row = (await save()).rows[0]!
+
+    // 1. approve(): while send() is pending, list / inspectForJob / read must NOT block on tail
+    const sendStarted = Promise.withResolvers<void>()
+    const sendGate = Promise.withResolvers<void>()
+    const redeemer = await store.approve(pluginId, row.id, row.revision, 'draw', destination)
+    let sendFinished = false
+    const inFlight = redeemer(async (target, auth, secretValue) => {
+      expect(target).toBe(destination)
+      expect(auth).toBe('bearer')
+      expect(secretValue).toBe(value)
+      sendStarted.resolve()
+      await sendGate.promise
+      sendFinished = true
+    })
+    await sendStarted.promise
+
+    const raced = await Promise.race([
+      Promise.all([
+        store.request(pluginId, { type: 'list' }),
+        store.inspectForJob(pluginId, row.id, row.revision, 'draw'),
+        store.read(pluginId),
+      ]).then(([list, inspected, current]) => ({ ok: true as const, list, inspected, current })),
+      new Promise<{ ok: false }>((resolve) => setTimeout(() => resolve({ ok: false }), 250)),
+    ])
+    expect(raced.ok).toBe(true)
+    if (raced.ok) {
+      expect(raced.list).toHaveLength(1)
+      expect(raced.inspected).toMatchObject({ ok: true, target: destination })
+      expect(raced.current.rows).toHaveLength(1)
+    }
+
+    // Package update while the paid send is already in flight must NOT drop its completion
+    store.activate([{ ...pollOwner, title: 'Sample v2' }])
+    sendGate.resolve()
+    await expect(inFlight).resolves.toBeUndefined()
+    expect(sendFinished).toBe(true)
+
+    // 2. approvePoll(): same non-blocking & package-update preservation guarantees
+    const pollStarted = Promise.withResolvers<void>()
+    const pollGate = Promise.withResolvers<void>()
+    const pollRedeemer = await store.approvePoll(pluginId, row.id, row.revision, 'draw', 'srv-123')
+    let pollFinished = false
+    const inFlightPoll = pollRedeemer(async (pollTarget, auth, secretValue) => {
+      expect(pollTarget).toBe('https://images.example.com/root/tasks/srv-123')
+      expect(auth).toBe('bearer')
+      expect(secretValue).toBe(value)
+      pollStarted.resolve()
+      await pollGate.promise
+      pollFinished = true
+    })
+    await pollStarted.promise
+
+    const pollRaced = await Promise.race([
+      store.inspectForJob(pluginId, row.id, row.revision, 'draw').then((res) => ({
+        ok: true as const,
+        res,
+      })),
+      new Promise<{ ok: false }>((resolve) => setTimeout(() => resolve({ ok: false }), 250)),
+    ])
+    expect(pollRaced.ok).toBe(true)
+    if (pollRaced.ok) {
+      expect(pollRaced.res).toMatchObject({ ok: true, target: destination })
+    }
+
+    store.activate([{ ...pollOwner, title: 'Sample v3' }])
+    pollGate.resolve()
+    await expect(inFlightPoll).resolves.toBeUndefined()
+    expect(pollFinished).toBe(true)
+  })
+
   it('never copies a binding, shares a referenced field or selects a fallback', async () => {
     const { save, store } = await setup()
     const first = (await save()).rows[0]!

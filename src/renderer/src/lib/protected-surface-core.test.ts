@@ -25,15 +25,22 @@ import {
   PROTECTED_ROOT_CLASS,
   PROTECTED_SUPPRESSED_ATTR,
   PROTECTED_SURFACE_BASE_CSS,
+  reconcileElevatedSlotGeometry,
   resolveClippedVisibleRect,
   resolveToastAnchorLayout,
   resolveToastFloorTop,
   rewriteBuiltinCssForShadow,
+  shouldBringModalToFront,
   shouldSuppressElevatedPlaceholder,
   SUPPRESSION_OBSERVED_ATTRS,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
-import { activateTopLayer, deactivateTopLayer, hasActiveModalTopLayer } from './top-layer'
+import {
+  activateTopLayer,
+  deactivateTopLayer,
+  hasActiveModalTopLayer,
+  reconcileTopLayer,
+} from './top-layer'
 
 // Exercises display:none, opacity:0, content spoofing, full-window overlay, color:transparent, and token poisoning.
 export const ADVERSARIAL_THEME_CSS = `
@@ -352,6 +359,119 @@ describe('computeClippedViewportRect', () => {
       clipPath: 'inset(-16px 180px -16px -16px)',
     })
   })
+
+  it('shrinks the flow spacer and re-reads clamped scroll bounds when a bottom-scrolled plan card clamps (#7022)', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    // Before Clamp settles, a tall plan card had a 1400 px spacer and the thread scrolled to its
+    // bottom, placing the slot top far above the viewport (-828..572).
+    const staleSlotRect = {
+      left: 320,
+      top: -828,
+      right: 1000,
+      bottom: 572,
+      width: 680,
+      height: 1400,
+    }
+    // Once spacer.style.height shrinks to 520 px, the browser synchronously clamps scrollTop so
+    // the slot bottom stays at 572 and its top moves into view at 52.
+    const clampedSlotRect = {
+      left: 320,
+      top: 52,
+      right: 1000,
+      bottom: 572,
+      width: 680,
+      height: 520,
+    }
+    const appliedHeights: string[] = []
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect: staleSlotRect,
+      measuredHeight: 520,
+      lastSpacerHeight: '1400px',
+      applySpacerHeight: (heightPx) => {
+        appliedHeights.push(heightPx)
+        return clampedSlotRect
+      },
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(appliedHeights).toEqual(['520px'])
+    expect(result.spacerHeight).toBe('520px')
+    expect(result.geometry).toEqual({
+      left: 320,
+      top: 52,
+      width: 680,
+      height: 520,
+      clipPath: 'none',
+      visible: true,
+    })
+    expect(result.visibleRect).toEqual(clampedSlotRect)
+  })
+
+  it('still writes the measured spacer height when an elevated card mounts off-screen before scroll-to-end (#7022)', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    const offscreenSlot = { left: 320, top: 2400, right: 1000, bottom: 2400, width: 680, height: 0 }
+    const appliedHeights: string[] = []
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect: offscreenSlot,
+      measuredHeight: 520,
+      lastSpacerHeight: '',
+      applySpacerHeight: (heightPx) => {
+        appliedHeights.push(heightPx)
+        return { ...offscreenSlot, bottom: offscreenSlot.top + 520, height: 520 }
+      },
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(appliedHeights).toEqual(['520px'])
+    expect(result.spacerHeight).toBe('520px')
+    expect(result.geometry.visible).toBe(false)
+    expect(result.visibleRect).toBeNull()
+  })
+
+  it('skips spacer writes and re-reads on steady-state scroll ticks when height is unchanged', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    const slotRect = { left: 320, top: 100, right: 1000, bottom: 620, width: 680, height: 520 }
+    let writes = 0
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect,
+      measuredHeight: 520,
+      lastSpacerHeight: '520px',
+      applySpacerHeight: () => {
+        writes += 1
+        return slotRect
+      },
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(writes).toBe(0)
+    expect(result.spacerHeight).toBe('520px')
+    expect(result.geometry.visible).toBe(true)
+    expect(result.geometry.clipPath).toBe('none')
+  })
+
+  it('hides cleanly if resizing the spacer collapses the slot width to zero', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    const slotRect = { left: 320, top: 100, right: 1000, bottom: 620, width: 680, height: 520 }
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect,
+      measuredHeight: 400,
+      lastSpacerHeight: '520px',
+      applySpacerHeight: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(result.spacerHeight).toBe('400px')
+    expect(result.geometry.visible).toBe(false)
+    expect(result.visibleRect).toBeNull()
+  })
 })
 
 describe('createTopLayerCoordinator', () => {
@@ -575,6 +695,69 @@ describe('createTopLayerCoordinator', () => {
 
     env.coordinator.reconcile()
     expect(env.stackNames()).toEqual(['approval', 'modal'])
+  })
+
+  it('stacks a protected path picker above an open protected dialog and honors bringToFront within a tier (#7520)', () => {
+    const env = createFakeBrowserTopLayer()
+    const settings = { name: 'settings', connected: true }
+    const hostPath = { name: 'host-path', connected: true }
+    const hostPathMenu = { name: 'host-path-menu', connected: true }
+    const addAgent = { name: 'add-agent', connected: true }
+
+    env.coordinator.activate({ id: 'settings', handle: settings, tier: 'modal' })
+    env.coordinator.activate({ id: 'add-agent', handle: addAgent, tier: 'protected-modal' })
+    env.coordinator.activate({ id: 'host-path', handle: hostPath, tier: 'protected-modal' })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path'])
+
+    // Re-activating an older protected modal without bringToFront does not displace the topmost one.
+    env.coordinator.activate({ id: 'add-agent', handle: addAgent, tier: 'protected-modal' })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path'])
+
+    // Simulate host-path already mounted beneath a newer protected modal (e.g. reopen during close
+    // transition or replacement request): bringToFront raises it and its owned popover on top.
+    env.coordinator.activate({
+      id: 'host-path-menu',
+      handle: hostPathMenu,
+      tier: 'popover',
+      ownerId: 'host-path',
+    })
+    env.coordinator.activate({
+      id: 'add-agent',
+      handle: addAgent,
+      tier: 'protected-modal',
+      bringToFront: true,
+    })
+    expect(env.stackNames()).toEqual(['settings', 'host-path', 'host-path-menu', 'add-agent'])
+
+    env.coordinator.activate({
+      id: 'host-path',
+      handle: hostPath,
+      tier: 'protected-modal',
+      bringToFront: true,
+    })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path', 'host-path-menu'])
+
+    // A lower tier (non-protected modal) can never overtake a protected modal even with bringToFront.
+    env.coordinator.activate({
+      id: 'settings',
+      handle: settings,
+      tier: 'modal',
+      bringToFront: true,
+    })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path', 'host-path-menu'])
+  })
+})
+
+describe('shouldBringModalToFront (#7520)', () => {
+  it('returns true on open transitions and new activation keys, and false while closed or unchanged', () => {
+    expect(shouldBringModalToFront(false, false, undefined, undefined)).toBe(false)
+    expect(shouldBringModalToFront(false, true, 2, 1)).toBe(false)
+    expect(shouldBringModalToFront(true, false, undefined, undefined)).toBe(true)
+    expect(shouldBringModalToFront(true, false, 1, null)).toBe(true)
+    expect(shouldBringModalToFront(true, true, undefined, undefined)).toBe(false)
+    expect(shouldBringModalToFront(true, true, 1, 1)).toBe(false)
+    expect(shouldBringModalToFront(true, true, 2, 1)).toBe(true)
+    expect(shouldBringModalToFront(true, true, null, 1)).toBe(false)
   })
 })
 
@@ -989,6 +1172,82 @@ describe('hasActiveModalTopLayer', () => {
       deactivateTopLayer('test-toast')
       deactivateTopLayer('test-popover')
       deactivateTopLayer('test-elevated')
+    }
+  })
+
+  it('bypasses the no-op activation cache and re-promotes a protected modal on bringToFront (#7520)', async () => {
+    const stack: string[] = []
+    function createTrackedPopover(name: string) {
+      return {
+        isConnected: true,
+        matches(selector: string) {
+          return selector === ':popover-open' && stack.includes(name)
+        },
+        showPopover() {
+          if (!stack.includes(name)) stack.push(name)
+        },
+        hidePopover() {
+          const idx = stack.indexOf(name)
+          if (idx >= 0) stack.splice(idx, 1)
+        },
+      }
+    }
+
+    const settings = createTrackedPopover('settings')
+    const hostPath = createTrackedPopover('host-path')
+    const addAgent = createTrackedPopover('add-agent')
+
+    try {
+      activateTopLayer({
+        id: 'test-7520-settings',
+        element: settings as unknown as HTMLElement,
+        tier: 'modal',
+      })
+      activateTopLayer({
+        id: 'test-7520-host-path',
+        element: hostPath as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      activateTopLayer({
+        id: 'test-7520-add-agent',
+        element: addAgent as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'host-path', 'add-agent'])
+
+      // Re-activating without bringToFront leaves the existing top-layer order unchanged.
+      activateTopLayer({
+        id: 'test-7520-host-path',
+        element: hostPath as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'host-path', 'add-agent'])
+
+      // Re-activating with bringToFront promotes host-path above add-agent once microtasks flush.
+      activateTopLayer({
+        id: 'test-7520-host-path',
+        element: hostPath as unknown as HTMLElement,
+        tier: 'protected-modal',
+        bringToFront: true,
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'add-agent', 'host-path'])
+
+      // Re-activating a non-protected modal with bringToFront still keeps protected modals on top.
+      activateTopLayer({
+        id: 'test-7520-settings',
+        element: settings as unknown as HTMLElement,
+        tier: 'modal',
+        bringToFront: true,
+      })
+      reconcileTopLayer()
+      expect(stack).toEqual(['settings', 'add-agent', 'host-path'])
+    } finally {
+      deactivateTopLayer('test-7520-host-path')
+      deactivateTopLayer('test-7520-add-agent')
+      deactivateTopLayer('test-7520-settings')
     }
   })
 })

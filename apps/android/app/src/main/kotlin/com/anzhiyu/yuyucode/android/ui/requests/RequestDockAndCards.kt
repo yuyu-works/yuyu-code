@@ -145,6 +145,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
 
 // ============================================================================
@@ -694,6 +695,8 @@ private fun PermissionRequestBody(
                 maxLines = if (compact) 4 else 6,
             )
         }
+
+        AskedAccessRows(tool)
 
         // Tool reason or context description (selectable and expandable when long).
         val reasonText = presentation.reason ?: request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
@@ -3668,6 +3671,7 @@ private fun localizedPermissionFallback(key: String, zhFallback: String): String
 }
 
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+    option.wordedName?.let { return it }
     val trimmed = option.name.trim()
     val lowered = trimmed.lowercase(java.util.Locale.US)
     when (option.id) {

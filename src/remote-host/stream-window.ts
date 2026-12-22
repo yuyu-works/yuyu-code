@@ -1,7 +1,8 @@
 // How many stream bytes a device may have on their way. Pictures and files share its connection
 // with the answers and updates its user waits for, which arrive only after what was sent before
 // them: bytes a fast link carries in milliseconds hold a slow one up for half a minute. So the
-// window follows the pace the device acknowledges at, to about half a second of its link.
+// window follows the pace the device acknowledges at, to about half a second of its link. The
+// outbox keeps a second one that counts every message as a stream's bytes.
 
 /** Where a connection starts, before it has shown how fast it is. */
 export const START_WINDOW = 128 * 1024

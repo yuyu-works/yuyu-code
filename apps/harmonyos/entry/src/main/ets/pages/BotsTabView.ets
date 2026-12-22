@@ -3,9 +3,13 @@
 // - Populated state with N Bots header, BotNeedsApprovalCard, Active now / Quiet sections, compact flat rows
 //   with swipe-to-pause and long-press actions, and bottom Channel plugins card.
 
-import { botSortTimestamp } from '@yuyu/kit';
-import type { BotChannelView, BotView, HostSummary } from '@yuyu/kit';
+import {
+  botSortTimestamp, orderBotsWithPersonalFirst, pickPersonalHandle, standardBotLimits,
+} from '@yuyu/kit';
+import type { BotChannelView, BotView, HostSummary, QueuedBotShare } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
   loadStoredStringListPref,
   loadStoredStringPref,
@@ -31,6 +35,7 @@ import type { BotStarterTemplate } from '../components/BotBadges';
 import { BotChannelsGroupCard } from '../components/BotChannelCardView';
 import { BotChannelConfigSheet } from '../components/BotChannelConfigSheet';
 import { BotCompactRow } from '../components/BotCompactRow';
+import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 
@@ -55,7 +60,7 @@ export struct BotsTabView {
 
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenBotSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
-  onNewBot: (hostId: string, prefill?: NewBotPrefill) => void = () => {};
+  onNewBot: (hostId: string, prefill?: NewBotPrefill, setAsPersonal?: boolean) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenMarketplace?: (hostId: string) => void;
   onOpenHostPlugins?: (hostId: string) => void;
@@ -122,12 +127,72 @@ export struct BotsTabView {
     return list;
   }
 
+  private personalBots(): BotView[] {
+    return this.orderedBots().filter((b: BotView): boolean => this.store.isPersonalBot(b));
+  }
+
+  private isPersonalBotItem(bot: BotView): boolean {
+    return this.store.isPersonalBot(bot);
+  }
+
   private pinnedBots(): BotView[] {
-    return this.orderedBots().filter((b: BotView): boolean => this.isBotPinned(b));
+    return this.orderedBots().filter((b: BotView): boolean => !this.isPersonalBotItem(b) && this.isBotPinned(b));
   }
 
   private unpinnedBots(): BotView[] {
-    return this.orderedBots().filter((b: BotView): boolean => !this.isBotPinned(b));
+    return this.orderedBots().filter((b: BotView): boolean => !this.isPersonalBotItem(b) && !this.isBotPinned(b));
+  }
+
+  private shouldShowPersonalSetupCard(): boolean {
+    const hosts = this.targetHosts().filter((h: HostSummary): boolean =>
+      this.store.hostSupportsPersonalAgent(h.id) && this.store.isHostConnected(h.id));
+    if (hosts.length === 0) return false;
+    return this.personalBots().length === 0;
+  }
+
+  private async togglePersonalBot(bot: BotView): Promise<void> {
+    const copy = personalAgentCopy(this.strings.language);
+    if (!this.store.isHostConnected(bot.hostId)) {
+      this.store.showToast(copy.personalBotOfflineHint);
+      return;
+    }
+    const nextId = this.isPersonalBotItem(bot) ? null : bot.id;
+    try {
+      await this.store.setPersonalBot(bot.hostId, nextId);
+      this.store.showToast(nextId !== null
+        ? copy.personalBotUpdatedToast.replace('{name}', bot.name)
+        : copy.personalBotClearedToast);
+    } catch (error) {
+      this.store.showToast(botActionErrorWords(
+        error instanceof Error ? error : new Error(''), bot.name, copy.jobActionFailed, this.strings.language,
+        this.store.hostById(bot.hostId)?.name), '', undefined, 'alert');
+    }
+  }
+
+  private openCreatePersonalAssistant(): void {
+    const host = this.targetHosts().find((h: HostSummary): boolean =>
+      this.store.hostSupportsPersonalAgent(h.id) && this.store.isHostConnected(h.id));
+    if (host === undefined) return;
+    const copy = personalAgentCopy(this.strings.language);
+    const prefill: NewBotPrefill = {
+      name: copy.assistantDefaultName,
+      handle: pickPersonalHandle(this.store.bots
+        .filter((b: BotView): boolean => b.hostId === host.id)
+        .map((b: BotView): string => b.handle)),
+      description: copy.personalEmptyHeadline,
+      avatar: { kind: 'preset', preset: 'fox', palette: 'indigo' },
+      agentId: '',
+      grants: [],
+      roleMarkdown: '',
+      limits: standardBotLimits(),
+      chatLevel: 'commands',
+    };
+    this.onNewBot(host.id, prefill, true);
+  }
+
+  private scopedOfflineShares(): QueuedBotShare[] {
+    const allowedIds = new Set<string>(this.targetHosts().map((h: HostSummary): string => h.id));
+    return this.store.offlineBotShares.filter((s: QueuedBotShare): boolean => allowedIds.has(s.hostId));
   }
 
   private activeBots(): BotView[] {
@@ -595,6 +660,86 @@ export struct BotsTabView {
   }
 
   @Builder
+  private PickExistingPersonalMenu() {
+    Menu() {
+      ForEach(
+        orderBotsWithPersonalFirst(
+          this.orderedBots().filter((b: BotView): boolean =>
+            this.store.hostSupportsPersonalAgent(b.hostId) && this.store.isHostConnected(b.hostId)),
+          this.store.personalBotIdMap(),
+          this.store.personalAgentSupportedHostSet(),
+        ),
+        (bot: BotView) => {
+          MenuItem({ content: bot.name })
+            .onClick((): void => { void this.togglePersonalBot(bot); });
+        },
+        (b: BotView): string => `pick-pa-${b.hostId}/${b.id}`,
+      );
+    }
+  }
+
+  @Builder
+  private PersonalSetupCard() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({ icon: 'sparkles', iconSize: 16, tint: this.palette.control });
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(10)
+        .backgroundColor(this.palette.controlTint);
+
+        Column({ space: 2 }) {
+          Text(personalAgentCopy(this.strings.language).assistantSetupTitle)
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+          Text(personalAgentCopy(this.strings.language).assistantSetupBody)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top);
+
+      Row({ space: 8 }) {
+        if (this.orderedBots().some((b: BotView): boolean =>
+          this.store.hostSupportsPersonalAgent(b.hostId) && this.store.isHostConnected(b.hostId))) {
+          Button(personalAgentCopy(this.strings.language).assistantSetupPickExisting, { type: ButtonType.Normal })
+            .layoutWeight(1)
+            .height(36)
+            .borderRadius(10)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint)
+            .bindMenu(this.PickExistingPersonalMenu);
+        }
+        Button(personalAgentCopy(this.strings.language).assistantSetupCreateNew, { type: ButtonType.Normal })
+          .layoutWeight(1)
+          .height(36)
+          .borderRadius(10)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.openCreatePersonalAssistant());
+      }
+      .width('100%');
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.palette.card)
+    .borderRadius(16)
+    .border({ width: 0.5, color: this.palette.line });
+  }
+
+  @Builder
   private ChannelConfigSheetBuilder() {
     if (this.selectedChannel !== undefined) {
       BotChannelConfigSheet({
@@ -622,6 +767,20 @@ export struct BotsTabView {
             this.HelloHeader();
           }
 
+          if (this.scopedOfflineShares().length > 0) {
+            ListItem() {
+              Column() {
+                BotShareQueueCard({
+                  store: this.store,
+                  shares: this.scopedOfflineShares(),
+                  palette: this.palette,
+                  lang: this.strings.language,
+                });
+              }
+              .padding({ left: 16, right: 16, bottom: 8 });
+            }
+          }
+
           if (this.waitingItems().length > 0) {
             ListItem() {
               Column() {
@@ -633,6 +792,48 @@ export struct BotsTabView {
                   isDark: this.isDark,
                   onOpenSession: (fid: string): void => this.onOpenSession(fid),
                 });
+              }
+              .padding({ left: 16, right: 16, top: 4, bottom: 8 });
+            }
+          }
+
+          // Row 1: Designated Personal Agent Bot(s) when host advertises `personal-agent-v1`.
+          if (this.personalBots().length > 0) {
+            ForEach(this.personalBots(), (bot: BotView, idx: number) => {
+              ListItem() {
+                Column({ space: 0 }) {
+                  if (idx > 0) {
+                    Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 76, right: 20 });
+                  }
+                  BotCompactRow({
+                    store: this.store,
+                    bot,
+                    showFolderIcon: true,
+                    showEditActions: true,
+                    isPinned: false,
+                    showPinAction: false,
+                    isPersonalAssistant: true,
+                    supportsPersonalAgent: this.store.hostSupportsPersonalAgent(bot.hostId),
+                    palette: this.palette,
+                    strings: this.strings,
+                    isDark: this.isDark,
+                    ownerTab: 1,
+                    onOpen: (): void => this.onOpenBot(bot.hostId, bot.id),
+                    onEdit: (): void => this.openEditBot(bot),
+                    onEditProjects: (): void => this.onOpenBotSettings(bot.hostId, bot.id, 'access'),
+                    onTogglePin: (): void => this.togglePin(bot),
+                    onTogglePersonal: (): void => { void this.togglePersonalBot(bot); },
+                  });
+                }
+              }
+              .swipeAction({
+                end: { builder: (): void => this.SwipePauseAction(bot) },
+              });
+            }, (b: BotView): string => `pa-${b.hostId}/${b.id}:${b.updatedAt}:${b.status}:${b.needsYouCount}:${b.activeCount}:${b.paused}:${this.store.personalAgentRevision}`);
+          } else if (this.shouldShowPersonalSetupCard()) {
+            ListItem() {
+              Column() {
+                this.PersonalSetupCard();
               }
               .padding({ left: 16, right: 16, top: 4, bottom: 8 });
             }
@@ -668,6 +869,8 @@ export struct BotsTabView {
                     showEditActions: true,
                     isPinned: true,
                     showPinAction: true,
+                    isPersonalAssistant: false,
+                    supportsPersonalAgent: this.store.hostSupportsPersonalAgent(bot.hostId),
                     palette: this.palette,
                     strings: this.strings,
                     isDark: this.isDark,
@@ -676,6 +879,7 @@ export struct BotsTabView {
                     onEdit: (): void => this.openEditBot(bot),
                     onEditProjects: (): void => this.onOpenBotSettings(bot.hostId, bot.id, 'access'),
                     onTogglePin: (): void => this.togglePin(bot),
+                    onTogglePersonal: (): void => { void this.togglePersonalBot(bot); },
                   });
                 }
               }
@@ -718,6 +922,8 @@ export struct BotsTabView {
                     showEditActions: true,
                     isPinned: false,
                     showPinAction: true,
+                    isPersonalAssistant: false,
+                    supportsPersonalAgent: this.store.hostSupportsPersonalAgent(bot.hostId),
                     palette: this.palette,
                     strings: this.strings,
                     isDark: this.isDark,
@@ -726,6 +932,7 @@ export struct BotsTabView {
                     onEdit: (): void => this.openEditBot(bot),
                     onEditProjects: (): void => this.onOpenBotSettings(bot.hostId, bot.id, 'access'),
                     onTogglePin: (): void => this.togglePin(bot),
+                    onTogglePersonal: (): void => { void this.togglePersonalBot(bot); },
                   });
                 }
               }
@@ -812,6 +1019,8 @@ export struct BotsTabView {
                     showEditActions: true,
                     isPinned: false,
                     showPinAction: true,
+                    isPersonalAssistant: false,
+                    supportsPersonalAgent: this.store.hostSupportsPersonalAgent(bot.hostId),
                     palette: this.palette,
                     strings: this.strings,
                     isDark: this.isDark,
@@ -820,6 +1029,7 @@ export struct BotsTabView {
                     onEdit: (): void => this.openEditBot(bot),
                     onEditProjects: (): void => this.onOpenBotSettings(bot.hostId, bot.id, 'access'),
                     onTogglePin: (): void => this.togglePin(bot),
+                    onTogglePersonal: (): void => { void this.togglePersonalBot(bot); },
                   });
                 }
               }

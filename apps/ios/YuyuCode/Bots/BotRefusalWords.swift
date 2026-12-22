@@ -52,8 +52,9 @@ extension BotRefusal {
 
 enum BotJobWords {
   /// Why a job did not finish. Nil where the computer only says that it failed, expired or was
-  /// cancelled, which the job's state shows already; an agent's own error keeps its words.
-  static func failure(_ text: String?) -> String? {
+  /// cancelled, which the job's state shows already; an agent's own error keeps its words. `worded`
+  /// is the text as the computer's code for it says it.
+  static func failure(_ text: String?, worded: String? = nil) -> String? {
     guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
       BotJobEnding(text) == nil
     else { return nil }
@@ -90,7 +91,7 @@ enum BotJobWords {
     if let found = text.wholeMatch(of: #/The work it waited for \("(.+)"\) was not done\./#) {
       return String(localized: "The job it waited for, “\(String(found.1))”, wasn’t done.", table: "Yuyu")
     }
-    return BotRefusal(message: text)?.words ?? text
+    return BotRefusal(message: text)?.words ?? worded ?? text
   }
 }
 

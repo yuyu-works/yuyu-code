@@ -27,8 +27,6 @@ import type {
   HostNotificationChoices,
   HostNotificationsPatch,
   HostNotificationsState,
-  HostPairingLinkState,
-  HostRemoteOverview,
   HostSettings,
   HostSettingsPatch,
   HostUpdateStateKind,
@@ -38,8 +36,6 @@ import type {
   InstalledYuyuPlugin,
   OwnRelayCheck,
   OwnRelayConfig,
-  PairedDeviceInfo,
-  PendingPairingRequest,
   PluginContents,
   PluginHeldUpdate,
   PluginItem,
@@ -196,6 +192,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const upd = obj(o.updates) ?? {};
   const usage = obj(o.usage) ?? {};
   const rem = obj(o.remote) ?? {};
+  const direct = obj(rem.direct) ?? {};
   const idle = obj(o.idleSessions);
   const wf = obj(o.workflow);
   const cloud = obj(o.cloud);
@@ -248,6 +245,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       effort: strMap(har.effort),
     },
     addedAgents,
+    disabledAgents: Array.isArray(o.disabledAgents) ? strArray(o.disabledAgents) : undefined,
     proxy: {
       mode: str(proxy.mode) || 'system',
       url: str(proxy.url),
@@ -277,12 +275,11 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     remote: {
       enabled: bool(rem.enabled, true),
       relay: bool(rem.relay, true),
-      direct: bool(rem.direct, true),
-      directAddresses: strArray(rem.directAddresses),
-      directPort: Math.round(num(rem.directPort, 0)),
-      lan: bool(rem.lan, true),
+      direct: bool(direct.enabled, true),
+      directPort: Math.round(num(direct.port, 0)),
+      lan: bool(direct.web, false),
       terminal: optBool(rem.terminal),
-      preventSleep: optBool(rem.preventSleep),
+      preventSleep: optStr(rem.preventSleep),
       name: optStr(rem.name),
       discoverable: optBool(rem.discoverable),
       ownRelayEnabled: optBool(rem.ownRelayEnabled),
@@ -338,6 +335,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.sessionTitles !== undefined) g.sessionTitles = patch.general.sessionTitles;
     out.general = g;
   }
+  if (patch.disabledAgents !== undefined) out.disabledAgents = patch.disabledAgents;
   if (patch.proxy !== undefined) {
     const p: WireObject = {};
     if (patch.proxy.mode !== undefined) p.mode = patch.proxy.mode;
@@ -374,10 +372,12 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     const r: WireObject = {};
     if (patch.remote.enabled !== undefined) r.enabled = patch.remote.enabled;
     if (patch.remote.relay !== undefined) r.relay = patch.remote.relay;
-    if (patch.remote.direct !== undefined) r.direct = patch.remote.direct;
-    if (patch.remote.lan !== undefined) r.lan = patch.remote.lan;
+    const direct: WireObject = {};
+    if (patch.remote.direct !== undefined) direct.enabled = patch.remote.direct;
+    if (patch.remote.lan !== undefined) direct.web = patch.remote.lan;
+    if (patch.remote.directPort !== undefined) direct.port = patch.remote.directPort > 0 ? patch.remote.directPort : null;
+    if (Object.keys(direct).length > 0) r.direct = direct;
     if (patch.remote.terminal !== undefined) r.terminal = patch.remote.terminal;
-    if (patch.remote.preventSleep !== undefined) r.preventSleep = patch.remote.preventSleep;
     if (patch.remote.discoverable !== undefined) r.discoverable = patch.remote.discoverable;
     if (patch.remote.ownRelayEnabled !== undefined) r.ownRelayEnabled = patch.remote.ownRelayEnabled;
     if (patch.remote.relayMode !== undefined) r.relayMode = patch.remote.relayMode;
@@ -385,8 +385,6 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.remote.communityRelay !== undefined) r.communityRelay = patch.remote.communityRelay;
     if (patch.remote.relayOrder !== undefined) r.relayOrder = patch.remote.relayOrder;
     if (patch.remote.webhookRelayId !== undefined) r.webhookRelayId = patch.remote.webhookRelayId;
-    if (patch.remote.directPort !== undefined) r.directPort = patch.remote.directPort;
-    if (patch.remote.directAddresses !== undefined) r.directAddresses = patch.remote.directAddresses;
     if (patch.remote.name !== undefined) r.name = patch.remote.name;
     if (patch.remote.allowUserForwards !== undefined) r.allowUserForwards = patch.remote.allowUserForwards;
     if (patch.remote.allowLanForwards !== undefined) r.allowLanForwards = patch.remote.allowLanForwards;
@@ -988,96 +986,22 @@ export function parseInstalledPlugins(raw: unknown): InstalledYuyuPlugin[] {
 }
 
 // ---------------------------------------------------------------------------
-// remote.* (Overview, Pairing, Activity, Relays, Own Relay)
+// remote.* (Activity, Relays, Own Relay)
 // ---------------------------------------------------------------------------
 
-export function parseHostRemoteOverview(raw: unknown): HostRemoteOverview {
-  const o = obj(raw) ?? {};
-  const relayObj = obj(o.relay);
-  const directObj = obj(o.direct);
-  const pairingObj = obj(o.pairing);
-
-  const devices: PairedDeviceInfo[] = [];
-  const rawDevices = Array.isArray(o.devices) ? o.devices : [];
-  for (let i = 0; i < rawDevices.length; i++) {
-    const d = obj(rawDevices[i]);
-    if (d === undefined) continue;
-    const id = optStr(d.id);
-    if (id === undefined) continue;
-    devices.push({
-      id,
-      name: str(d.name) || id,
-      model: str(d.model),
-      appVersion: str(d.appVersion),
-      osVersion: str(d.osVersion),
-      pairedAt: num(d.pairedAt, 0),
-      lastSeenAt: num(d.lastSeenAt, 0),
-      online: bool(d.online, false),
-      thisDevice: bool(d.thisDevice, false),
-      via: optStr(d.via),
-    });
-  }
-
-  const pendingRequests: PendingPairingRequest[] = [];
-  const rawPending = Array.isArray(o.pendingRequests) ? o.pendingRequests
-    : (Array.isArray(o.pending) ? o.pending : []);
-  for (let i = 0; i < rawPending.length; i++) {
-    const p = obj(rawPending[i]);
-    if (p === undefined) continue;
-    const id = optStr(p.id);
-    if (id === undefined) continue;
-    pendingRequests.push({
-      id,
-      deviceName: str(p.deviceName) || str(p.name) || id,
-      deviceModel: str(p.deviceModel) || str(p.model),
-      osVersion: str(p.osVersion),
-      appVersion: str(p.appVersion),
-      requestedAt: num(p.requestedAt, 0),
-      code: optStr(p.code),
-    });
-  }
-
-  const pairing: HostPairingLinkState | undefined = pairingObj !== undefined && optStr(pairingObj.url) !== undefined ? {
-    url: str(pairingObj.url),
-    expiresAt: num(pairingObj.expiresAt, 0),
-    code: optStr(pairingObj.code),
-  } : undefined;
-
-  return {
-    enabled: bool(o.enabled, true),
-    relay: typeof o.relay === 'boolean' ? o.relay : bool(relayObj?.enabled, true),
-    direct: typeof o.direct === 'boolean' ? o.direct : bool(directObj?.enabled, true),
-    lan: bool(o.lan, true),
-    relayState: optStr(relayObj?.state) ?? optStr(o.relayState),
-    relayUrl: optStr(relayObj?.url) ?? optStr(o.relayUrl),
-    relayError: optStr(relayObj?.error) ?? optStr(o.relayError),
-    ownRelay: optStr(o.ownRelay) ?? optStr(relayObj?.ownUrl),
-    ownRelayPin: optStr(o.ownRelayPin) ?? optStr(relayObj?.ownPin),
-    ownRelayAccessKeySet: optBool(o.ownRelayAccessKeySet) ?? optBool(relayObj?.ownAccessKeySet),
-    ownRelayInsecure: optBool(o.ownRelayInsecure) ?? optBool(relayObj?.ownInsecure),
-    directAddresses: strArray(o.directAddresses ?? directObj?.addresses),
-    directPort: Math.round(num(o.directPort ?? directObj?.port, 0)),
-    devices,
-    pairing,
-    pendingRequests,
-  };
-}
-
-export function parseDeviceActivityList(raw: unknown): DeviceActivityEntry[] {
-  const list = Array.isArray(raw) ? raw : (Array.isArray(obj(raw)?.entries) ? (obj(raw)!.entries as unknown[]) : []);
+/** What a paired device did, newest first; undefined when the answer is no record. */
+export function parseDeviceActivityList(raw: unknown): DeviceActivityEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
   const out: DeviceActivityEntry[] = [];
-  for (let i = 0; i < list.length; i++) {
-    const item = obj(list[i]);
+  for (let i = 0; i < raw.length; i++) {
+    const item = obj(raw[i]);
     if (item === undefined) continue;
-    const time = num(item.time ?? item.at, 0);
-    const kind = str(item.kind ?? item.type) || 'event';
     out.push({
-      id: optStr(item.id) ?? `${time}-${i}`,
-      time,
-      kind,
-      deviceId: optStr(item.deviceId),
-      deviceName: optStr(item.deviceName),
-      detail: optStr(item.detail) ?? optStr(item.message),
+      at: num(item.at, 0),
+      kind: str(item.kind),
+      to: optStr(item.to),
+      title: optStr(item.title),
+      projectPath: optStr(item.projectPath),
     });
   }
   return out;

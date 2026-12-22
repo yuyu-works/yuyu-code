@@ -36,6 +36,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import type { HostSidebarEntry } from '@shared/project-sort'
 import { SORTABLE_DROP_SLOP_Y_PX } from '@shared/sidebar-sortable'
+import { findRoutineProject, selectProjectsRoutines } from '@shared/sidebar-project-routines'
 import {
   aggregateProjectGroupStatus,
   MAX_PROJECT_GROUP_NAME,
@@ -43,6 +44,7 @@ import {
   projectGroupCollapseKey,
   reorderProjectGroupIds,
   resolveProjectDropPlan,
+  resolveProjectGroupEmptyState,
   validateProjectGroupName,
   type ProjectDropPlan,
   type ProjectGroupStatusCounts,
@@ -64,10 +66,11 @@ import { toast } from '@renderer/components/ui/toast'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isProjectRepository } from '@renderer/stores/project-repos'
-import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   groupSessionTree,
   projectGroupSummaries,
@@ -75,6 +78,7 @@ import {
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
+import { useShowsHost } from '@renderer/stores/window-host'
 import { folderStatusCounts, folderStatusText } from './folder-status'
 import { dissolveGroupAndCleanup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
@@ -296,9 +300,9 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   groups,
   shownBotIds,
   away,
+  filtered = false,
   onToggleCollapse,
   onCreateGroup,
-  onDissolveGroup,
   renderProject,
 }: {
   hostId: string | null
@@ -306,21 +310,30 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   groups: readonly ProjectGroup[]
   shownBotIds: ReadonlySet<string> | undefined
   away: boolean
+  /** True while sidebar status filters are active: hides empty groups and disables drag reorder. */
+  filtered?: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const { t } = useTranslation('sidebar')
   const allProjects = useProjectsStore((s) => s.projects)
   const shown = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
-  const partitioned = useMemo(() => partitionProjectsByGroup(shown, groups), [shown, groups])
+  const partitioned = useMemo(() => {
+    const base = partitionProjectsByGroup(shown, groups)
+    if (!filtered) return base
+    return {
+      grouped: base.grouped.filter((entry) => entry.projects.length > 0),
+      ungrouped: base.ungrouped,
+    }
+  }, [shown, groups, filtered])
   const orderedGroupIds = useMemo(
     () => partitioned.grouped.map((entry) => entry.group.id),
     [partitioned.grouped],
   )
-  const canDragProjects = !away && shown.every((project) => project.order !== undefined)
-  const canDragGroups = !away && orderedGroupIds.length > 1
+  const canDragProjects =
+    !away && !filtered && shown.every((project) => project.order !== undefined)
+  const canDragGroups = !away && !filtered && orderedGroupIds.length > 1
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [registry] = useState(() => new DragRegistry())
@@ -594,7 +607,6 @@ export const GroupedProjectList = memo(function GroupedProjectList({
               onMoveUp={() => moveGroupByDelta(group.id, -1)}
               onMoveDown={() => moveGroupByDelta(group.id, 1)}
               onCreateGroup={() => onCreateGroup(hostId)}
-              onDissolveGroup={(memberCount) => onDissolveGroup(hostId, group, memberCount)}
               renderProject={renderProject}
             />
           ))}
@@ -674,7 +686,6 @@ export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectLi
   away,
   onToggleCollapse,
   onCreateGroup,
-  onDissolveGroup,
   renderProject,
   renderNoProject,
 }: {
@@ -684,7 +695,6 @@ export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectLi
   away: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   renderProject: (project: Project) => ReactNode
   renderNoProject: () => ReactNode
 }) {
@@ -728,7 +738,6 @@ export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectLi
             onMoveUp={NOOP}
             onMoveDown={NOOP}
             onCreateGroup={() => onCreateGroup(hostId)}
-            onDissolveGroup={(memberCount) => onDissolveGroup(hostId, entry.group, memberCount)}
             renderProject={(project) => renderProject(project)}
           />
         )
@@ -795,7 +804,6 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   onMoveUp,
   onMoveDown,
   onCreateGroup,
-  onDissolveGroup,
   renderProject,
 }: {
   hostId: string | null
@@ -817,7 +825,6 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   onMoveUp: () => void
   onMoveDown: () => void
   onCreateGroup: () => void
-  onDissolveGroup: (memberCount: number) => void
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const { t } = useTranslation('sidebar')
@@ -891,23 +898,8 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
     [dragHandleRef],
   )
 
-  const totalMembers = useMemo(
-    () =>
-      allProjects.filter(
-        (project) =>
-          hostOfPath(project.path) === hostId &&
-          project.archivedAt == null &&
-          project.groupId === group.id,
-      ).length,
-    [allProjects, group.id, hostId],
-  )
-
   const handleDissolve = () => {
-    if (totalMembers === 0) {
-      void dissolveGroupAndCleanup(hostId, group)
-    } else {
-      onDissolveGroup(totalMembers)
-    }
+    void dissolveGroupAndCleanup(hostId, group)
   }
 
   const toggle = () => onToggleCollapse(collapseKey)
@@ -995,19 +987,28 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
     </button>
   )
 
+  const emptyState = resolveProjectGroupEmptyState({
+    groupId: group.id,
+    canDragProjects,
+    isDropInto,
+    away,
+  })
+  const allowProjectDrop = emptyState.dropTargetId !== undefined
+  const allowGroupDrag = canDragGroup && !away
+
   return (
     <section
       className="kettu-pg-section"
-      data-pg-group-id={group.id}
-      data-dragging={isDraggingGroup || undefined}
-      data-drop={groupDropPos || undefined}
+      data-pg-group-id={allowGroupDrag ? group.id : undefined}
+      data-dragging={allowGroupDrag && isDraggingGroup ? true : undefined}
+      data-drop={allowGroupDrag ? groupDropPos || undefined : undefined}
       aria-label={group.name}
     >
       <div
         className="kettu-pg-head-row"
-        data-pg-header-id={group.id}
+        data-pg-header-id={allowProjectDrop ? group.id : undefined}
         data-menu={moreOpen || ctxOpen || undefined}
-        data-drop={isDropInto ? 'into' : undefined}
+        data-drop={emptyState.dropState}
       >
         {rename.renaming ? (
           <div className="kettu-pg-rename">
@@ -1104,10 +1105,10 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
           ) : (
             <div
               className="kettu-pg-empty"
-              data-pg-empty-id={group.id}
-              data-drop={isDropInto ? 'into' : undefined}
+              data-pg-empty-id={emptyState.dropTargetId}
+              data-drop={emptyState.dropState}
             >
-              {t('projectGroup.emptyHint')}
+              {t(emptyState.hintKey)}
             </div>
           )}
         </div>
@@ -1133,13 +1134,26 @@ function CollapsedGroupStatus({
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
+  const showsHost = useShowsHost()
+  const groupRoutines = useRoutinesStore(
+    useShallow((s) =>
+      selectProjectsRoutines(s.order, s.byId, projects, allProjects, {
+        showsHost,
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      }),
+    ),
+  )
   const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
     useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
         const tree = groupSessionTree(summaries, project, hostId, allProjects, shownBotIds)
-        const tasks = listedTasks(tasksById, projectFolders(project))
-        return folderStatusCounts(tree, { away: false, tasks })
+        const tasks = listedTasks(tasksById, ownedProjectFolders(project, allProjects))
+        const routines = groupRoutines.filter(
+          (routine) => findRoutineProject(routine, allProjects)?.path === project.path,
+        )
+        return folderStatusCounts(tree, { away: false, tasks, routines })
       })
       const aggregated = aggregateProjectGroupStatus(perProject)
       if (!aggregated) return [0, 0, 0, 0, 0, 0, 0]

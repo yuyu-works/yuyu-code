@@ -44,7 +44,7 @@ function stringEnd(source, start) {
 }
 
 /** The offset of the bracket that closes the one at `start`. */
-function closing(source, start) {
+export function closing(source, start) {
   let depth = 0;
   for (let i = start; i < source.length; i++) {
     const c = source[i];

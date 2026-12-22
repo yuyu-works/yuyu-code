@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
@@ -1059,6 +1060,7 @@ private fun BlockingStageBody(
                     )
                 }
             }
+            AskedAccessRows(req.tool)
 
             val facts = buildList {
                 if (presentation.headline.isNotBlank()) {

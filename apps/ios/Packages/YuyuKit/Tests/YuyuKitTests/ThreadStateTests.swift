@@ -706,7 +706,7 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
     var thread = try state([toolEntry()])
     try thread.apply([.entryAppendOutput(id: "t:1", text: head)])
     try thread.apply([.entryAppendOutput(id: "t:1", text: tail)])
-    guard case .tool(let tool) = thread.byId["t:1"], case .markdown(let markdown, let trailing)? = tool.content.last
+    guard case .tool(let tool) = thread.byId["t:1"], case .markdown(let markdown, let trailing, _)? = tool.content.last
     else {
       Issue.record("缺少 markdown 工具输出")
       return

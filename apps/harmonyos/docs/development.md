@@ -66,7 +66,7 @@ Pair a computer to access its sessions. Open a session to read its thread, send 
 
 ## Pairing with Yuyu Code on Your Computer
 
-1. Launch [Yuyu Code](../../../README.md) on macOS, Windows, or Linux (or headless `yuyu daemon`).
+1. Launch [Yuyu Code](../../../README.en.md) on macOS, Windows, or Linux (or headless `yuyu daemon`).
 2. Open **Settings › Remote access › Add device**.
 3. In Yuyu Code for HarmonyOS, tap **Add computer** and scan the QR code or paste the `https://code.anzhiyu.com/pair#...` link.
 4. Compare the 6-digit codes on both screens, tap **Codes match** on the phone, and approve the device on your computer. The app reloads saved computers and attempts to reconnect on launch. For a certificate-pinned relay, the client verifies the leaf public key before sending the WebSocket upgrade or a latency probe.
@@ -93,7 +93,7 @@ For each new build, increment the version. Minor and patch must each be below 10
 
 ## Sideload an unsigned HAP
 
-For a graphical installer or a build from source, see [Install on a device](../README.md#install-on-a-device).
+For a graphical installer or a build from source, see [Install on a device](../README.en.md#install-on-a-device).
 The following commands are for a Mac with Node.js 24 and `java`, `unzip` and `hdc` on
 `PATH`. Run them from the repository root in an interactive terminal.
 

@@ -725,12 +725,12 @@ internal fun AboutSettingsSubScreen(
                 SettingsGroupSection(
                     footer = if (hostVersions.isNotEmpty()) {
                         if (YuyuStrings.isChinese()) {
-                            "你的电脑运行着鱼鱼 Code ${hostVersions.joinToString("、")}。© 2026 Kettu"
+                            "你的电脑运行着鱼鱼 Code ${hostVersions.joinToString("、")}。${copyrightLine()}"
                         } else {
-                            "Your computers run Yuyu Code ${hostVersions.joinToString(", ")}. © 2026 Kettu"
+                            "Your computers run Yuyu Code ${hostVersions.joinToString(", ")}. ${copyrightLine()}"
                         }
                     } else {
-                        "© 2026 Kettu"
+                        copyrightLine()
                     },
                 ) {
                     if (ui.instancePolicy.allowOfficialWebLinks) {
@@ -817,6 +817,9 @@ internal fun AboutSettingsSubScreen(
     }
 }
 
+/** Names this app. The project it is based on is named first in the third-party notices. */
+private fun copyrightLine(): String = "© 2026 ${YuyuBrand.shownName(YuyuStrings.isChinese())}"
+
 // ============================================================================
 // Sub-screen 11: Acknowledgements (open-source licenses, host versions, trademarks)
 // ============================================================================
@@ -869,7 +872,7 @@ internal fun AcknowledgementsSettingsSubScreen(
             appendLine(YuyuStrings.tf("Your computers run Kettu %@.", joined))
         }
         appendLine(YuyuStrings.t("The agents' names and marks are trademarks of their owners."))
-        append("© 2026 Kettu")
+        append(copyrightLine())
     }
 
     Column(

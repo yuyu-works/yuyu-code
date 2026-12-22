@@ -4,11 +4,18 @@
 
 import type { BotLimits } from './BotLimits';
 import type { SessionSummary } from './DomainModels';
+import type { HostMessage } from '../yuyu/HostMessage';
 import {
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
   minBotGrantLevel,
 } from './BotModelsV2';
+import type {
+  BotDeliverable,
+  BotReassignRef,
+  BotRoutingMode,
+  BotRoutingProfile,
+} from './PersonalAgentModels';
 import type {
   BotAuthorizedFolder,
   BotChannelConnectionSpec,
@@ -357,6 +364,7 @@ export interface BotChannelTestResult {
   ok: boolean;
   label?: string;
   error?: string;
+  errorMessage?: HostMessage;
   conflict?: boolean;
 }
 
@@ -450,6 +458,7 @@ export interface BotView {
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
+  routing?: BotRoutingProfile;
   roleChangedAt?: number;
   createdBy?: BotCreatedBy;
   lastWorkAt?: number;
@@ -494,6 +503,7 @@ export interface BotDraft {
   roleMarkdown?: string;
   createdBy?: BotCreatedBy;
   chatLevel?: BotGrantLevel;
+  routing?: BotRoutingProfile;
 }
 
 export interface BotChanges {
@@ -520,6 +530,8 @@ export interface BotChanges {
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
+  routing?: BotRoutingProfile | null;
+  clearRouting?: boolean;
 }
 
 export interface BotHostProject {
@@ -571,12 +583,25 @@ export interface BotWorkspaceList {
   entries: BotWorkspaceEntry[];
 }
 
+export interface BotWorkspaceMediaFile {
+  name: string;
+  kind: 'image' | 'video' | 'audio' | 'document' | 'other';
+  mimeType: string;
+  size: number;
+  width?: number;
+  height?: number;
+  mtimeMs?: number;
+  version?: string;
+}
+
 export interface BotWorkspaceFileContent {
   path: string;
   content: string;
   truncated: boolean;
   size: number;
   binary: boolean;
+  workspacePath?: string;
+  mediaFile?: BotWorkspaceMediaFile;
 }
 
 export type BotRequestStatus =
@@ -654,6 +679,7 @@ export interface BotRequest {
   status: BotRequestStatus;
   summary?: string;
   error?: string;
+  errorMessage?: HostMessage;
   dedupKey?: string;
   createdAt: number;
   updatedAt: number;
@@ -680,6 +706,10 @@ export interface BotRequest {
   escalatedEntryId?: string;
   escalatedSessionId?: string;
   delivery?: BotDelivery;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  deliverables?: BotDeliverable[];
+  routingReason?: string;
 }
 
 export function botRequestQueueOrderKey(req: BotRequest): number {
@@ -706,6 +736,8 @@ export interface BotList {
   bots: BotView[];
   requests: BotRequest[];
   channels: BotChannelView[];
+  personalBotId?: string | null;
+  routingMode?: BotRoutingMode;
 }
 
 export interface BotSendMainResult {
@@ -768,6 +800,16 @@ export interface BotHandoffEntry {
   title?: string;
   endedAt?: number;
   after?: string;
+  handoffId?: string;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  deliverables?: BotDeliverable[];
+  routingReason?: string;
+  targetHostId?: string | null;
+  targetHostName?: string;
+  projectPath?: string;
+  projectName?: string;
+  workspace?: boolean;
 }
 
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit';

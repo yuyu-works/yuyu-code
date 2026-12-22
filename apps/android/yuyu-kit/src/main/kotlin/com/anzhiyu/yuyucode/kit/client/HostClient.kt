@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -56,7 +57,7 @@ class HostClient(
         binaryUploads: Map<String, ByteArray> = emptyMap(),
     ): T {
         val raw = if (binaryUploads.isEmpty()) {
-            channel.request(method, params)
+            request(method, params)
         } else {
             channel.request(method, params, binaryUploads)
         } ?: throw HostRpcException(
@@ -72,7 +73,7 @@ class HostClient(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
     ): T? {
-        val raw = channel.request(method, params)
+        val raw = request(method, params)
         if (raw == null || raw is JsonNull) return null
         return ModelJson.decodeFromJsonElement(raw)
     }
@@ -82,7 +83,17 @@ class HostClient(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
     ) {
-        channel.request(method, params)
+        request(method, params)
+    }
+
+    /**
+     * Asks for the Marketplace's words in the app's language. A request without params stays as it
+     * is, since an older host takes none with it.
+     */
+    internal suspend fun request(method: String, params: JsonObject): JsonElement? {
+        if (!method.startsWith("market.") || params.isEmpty()) return channel.request(method, params)
+        val locale = JsonPrimitive(if (HostMessage.showsChinese()) "zh-CN" else "en")
+        return channel.request(method, JsonObject(params + ("locale" to locale)))
     }
 
     // ------------------------------------------------------------------------
@@ -354,7 +365,9 @@ class HostClient(
     data class RetrySwitchAgent(
         val agentId: String,
         val options: Map<String, ConfigValue> = emptyMap(),
-        val provider: SessionProviderArg = SessionProviderArg.Official,
+        /** Null leaves it to the computer, which starts another agent on its default. */
+        val provider: SessionProviderArg? = SessionProviderArg.Official,
+        val summarize: Boolean = false,
     )
 
     suspend fun retry(sessionId: String, switchAgent: RetrySwitchAgent? = null) {
@@ -364,7 +377,8 @@ class HostClient(
                 put("switchAgent", buildJsonObject {
                     put("agentId", switchAgent.agentId)
                     put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
-                    put("provider", switchAgent.provider.toJsonElement())
+                    if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
+                    if (switchAgent.summarize) put("summarize", true)
                 })
             }
         })

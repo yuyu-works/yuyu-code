@@ -122,7 +122,7 @@ struct BotChannelEntryPage: View {
                     Text(
                       verbatim: testResult.ok
                         ? (testResult.label ?? String(localized: "Connected"))
-                        : (testResult.error ?? String(localized: "Test failed"))
+                        : (testResult.shownError ?? String(localized: "Test failed"))
                     )
                     .font(Typography.scaled(12.5, relativeTo: .caption))
                     .foregroundStyle(testResult.ok ? Palette.online : Palette.danger)

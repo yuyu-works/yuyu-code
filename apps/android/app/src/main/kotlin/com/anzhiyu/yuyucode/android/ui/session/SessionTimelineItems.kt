@@ -209,6 +209,8 @@ import com.anzhiyu.yuyucode.kit.model.parseGenUiActionNotice
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.util.Locale
 
 // ============================================================================
@@ -3167,7 +3169,7 @@ internal fun NoticeCard(
         NoticeIconKind.PAUSE -> YuyuIcon.Pause
         NoticeIconKind.INFO -> YuyuIcon.Info
     }
-    val description = entry.description?.takeIf { it.isNotBlank() }
+    val description = entry.shownDescription?.takeIf { it.isNotBlank() }
     val linkedDescription = remember(description, colors.control, onLinkClick) {
         description?.let {
             buildLinkedText(
@@ -3302,6 +3304,8 @@ internal fun NoticeCard(
 @Composable
 internal fun WorktreeStatusCard(
     worktree: SessionWorktree,
+    /** Once the worktree and its branch are gone, what the session can still do; null to say nothing. */
+    goneNext: WorktreeGoneNext?,
     busy: Boolean,
     onRetry: () -> Unit,
     onSkip: () -> Unit,
@@ -3343,7 +3347,8 @@ internal fun WorktreeStatusCard(
                             "setup" -> YuyuStrings.t("Setting up worktree…")
                             "setup-failed" -> YuyuStrings.t("Worktree setup failed")
                             "missing" -> YuyuStrings.t("Worktree folder missing")
-                            "gone", "removed" -> YuyuStrings.t("Worktree removed")
+                            "gone" -> YuyuStrings.t("Worktree and branch removed")
+                            "removed" -> YuyuStrings.t("Worktree removed")
                             else -> YuyuStrings.tf("Worktree · %@", worktree.branch)
                         },
                         style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
@@ -3357,7 +3362,7 @@ internal fun WorktreeStatusCard(
                 if (worktree.failure != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = worktree.failure!!.message,
+                        text = worktree.failure!!.shownMessage,
                         style = YuyuType.code.copy(fontSize = 12.sp),
                         color = colors.ink2,
                         maxLines = 3,
@@ -3372,6 +3377,18 @@ internal fun WorktreeStatusCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                val next = when (goneNext) {
+                    WorktreeGoneNext.MESSAGE ->
+                        YuyuStrings.t("Your next message creates a new worktree from the latest default branch")
+                    WorktreeGoneNext.RETRY -> YuyuStrings.t("Retry runs the request again in a new worktree")
+                    WorktreeGoneNext.NOTHING ->
+                        YuyuStrings.t("This session's worktree and its branch were removed, so it can't continue.")
+                    null -> null
+                }
+                if (next != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(text = next, style = YuyuType.facts, color = colors.ink2)
                 }
             }
         }
@@ -5722,8 +5739,8 @@ private val KNOWN_TURN_FAILED_TITLES = setOf(
 )
 
 /**
- * Re-localizes generic host-baked turn-failure notice titles into the active in-app language while
- * leaving specific provider failure titles, non-error notices, and other causes verbatim.
+ * Re-localizes generic host-baked turn-failure notice titles into the active in-app language; any
+ * other title is the text of its template, or as the host wrote it.
  */
 internal fun localizeTurnFailedTitle(entry: NoticeEntry): String {
     val turnFailure = entry.cause == NoticeCauses.TURN_FAILED || entry.cause == null
@@ -5731,7 +5748,7 @@ internal fun localizeTurnFailedTitle(entry: NoticeEntry): String {
         val translated = YuyuStrings.t("The turn failed")
         return if (YuyuStrings.isChinese() && translated == "The turn failed") "本轮对话失败" else translated
     }
-    return entry.title
+    return entry.shownTitle
 }
 
 /**

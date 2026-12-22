@@ -5,7 +5,8 @@
 // runs against a deadline.
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
-import { redactLogText, type LogLevel } from '@shared/log/process-log'
+import { redactLogStart, redactLogText, type LogLevel } from '@shared/log/process-log'
+import { CUT_SECRET_CHARS, cutMasked } from '@shared/log/redact'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -27,6 +28,7 @@ import {
   type PluginLogSource,
 } from '@shared/plugin-host'
 import { ENGINE_MAX_MEMORY_BYTES, ENGINE_MIN_MEMORY_BYTES, type Engine } from './engine'
+import { Turns } from './turns'
 
 export interface EnvironmentLimits {
   callMs: number
@@ -37,6 +39,10 @@ export interface EnvironmentLimits {
   stackBytes: number
   messageChars: number
   pending: number
+  /** The arguments of the calls that wait for an answer, all together. */
+  pendingChars: number
+  /** The answers, either way, that wait for the plugin's turn, all together. */
+  waitingChars: number
 }
 
 export const DEFAULT_LIMITS: EnvironmentLimits = {
@@ -48,15 +54,23 @@ export const DEFAULT_LIMITS: EnvironmentLimits = {
   stackBytes: PLUGIN_STACK_LIMIT_BYTES,
   messageChars: PLUGIN_MESSAGE_LIMIT_CHARS,
   pending: PLUGIN_PENDING_LIMIT,
+  pendingChars: 4 * PLUGIN_MESSAGE_LIMIT_CHARS,
+  waitingChars: 16 * PLUGIN_MESSAGE_LIMIT_CHARS,
 }
 
 export interface EnvironmentOptions {
   engine: Engine
+  /** Calls already sent may outlive a reload of the same plugin. */
+  hostCalls?: { count: number; chars: number }
+  /** Shared by every plugin of the process. */
+  turns?: Turns
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
-  callHost(name: string, args: unknown[]): unknown
+  callHost(name: string, args: unknown[], invocation?: string): unknown
   log(level: LogLevel, text: string, source?: PluginLogSource, context?: string): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
+  /** Whether the plugin declares `syncBackend`, expanding `network.fetch` host-call payloads. */
+  syncBackend?: boolean
   limits?: Partial<EnvironmentLimits>
 }
 
@@ -73,6 +87,14 @@ export class PluginScriptError extends PluginRequestError {
 const OUT_OF_MEMORY = 'InternalError: out of memory'
 const LOG_LEVELS: readonly string[] = ['debug', 'info', 'warn', 'error']
 const MAX_TIMER_MS = 2 ** 31 - 1
+const HOST_FUNCTION_NAME_CHARS = 256
+// What a log line is made from: twice its length, so that a secret across the cut is masked whole.
+const LOG_CONTEXT_CHARS = 2 * PLUGIN_LOG_LINE_CHARS
+// The engine looks at the time only within a job, which may be too short for it; the host looks
+// after each of these many.
+const JOBS_AT_A_TIME = 64
+// How many log lines a script may still write once its time is up, until the engine stops it.
+const LATE_LINES = 16
 // What a hook keeps of the listeners that threw: how many messages, and how long each.
 const HOOK_ERRORS_KEPT = 5
 const HOOK_ERROR_CHARS = 500
@@ -81,6 +103,10 @@ const HOOK_ERROR_CHARS = 500
 // only this closure keeps; it returns the one function the host enters the script through.
 const BOOTSTRAP = `(function (native) {
   'use strict'
+  // As much of a text as the host reads, cut here so that no more is copied out of the engine.
+  // Taken before the script runs, which may replace the method.
+  const slice = Function.prototype.call.bind(String.prototype.slice)
+  const brief = (text) => slice(text, 0, ${LOG_CONTEXT_CHARS + 1})
   const module = { exports: {} }
   const pending = new Map()
   const timers = new Map()
@@ -119,7 +145,7 @@ const BOOTSTRAP = `(function (native) {
   const format = (args) =>
     args
       .map((arg) => {
-        if (typeof arg === 'string') return arg
+        if (typeof arg === 'string') return brief(arg)
         if (arg instanceof Error) return arg.stack ? describe(arg) + '\\n' + arg.stack : describe(arg)
         try {
           return json(arg)
@@ -128,7 +154,19 @@ const BOOTSTRAP = `(function (native) {
         }
       })
       .join(' ')
-  const print = (level) => (...args) => native.log(level, format(args))
+  const print = (level) => (...args) => native.log(level, brief(format(args)))
+  // What a script threw, as a log line tells it.
+  const tell = (error) => {
+    if (outOfMemory(error)) return '${OUT_OF_MEMORY}'
+    if (typeof error === 'symbol') return 'Symbol'
+    if (typeof error !== 'object' && typeof error !== 'function') return brief('' + error)
+    const { name, message } = error
+    return (
+      (typeof name === 'string' ? brief(name) : 'Error') +
+      ': ' +
+      (typeof message === 'string' ? brief(message) : '')
+    )
+  }
   globalThis.module = module
   globalThis.exports = module.exports
   globalThis.console = Object.freeze({
@@ -184,8 +222,9 @@ const BOOTSTRAP = `(function (native) {
     return error
   }
   const fail = (callId, error) =>
-    native.settle(callId, 0, outOfMemory(error) ? '${OUT_OF_MEMORY}' : describe(error))
+    native.settle(callId, 0, outOfMemory(error) ? '${OUT_OF_MEMORY}' : brief(describe(error)))
   return (kind, a, b, c) => {
+    if (kind === 'thrown') return tell(a)
     if (kind === 'result') {
       const entry = pending.get(a)
       if (!entry) return
@@ -201,7 +240,7 @@ const BOOTSTRAP = `(function (native) {
           native.settle(0, 0, '${OUT_OF_MEMORY}')
           return
         }
-        native.log('error', 'A timer callback failed: ' + describe(error))
+        native.log('error', brief('A timer callback failed: ' + describe(error)))
       }
       try {
         const result = run()
@@ -219,7 +258,7 @@ const BOOTSTRAP = `(function (native) {
           native.settle(0, 0, '${OUT_OF_MEMORY}')
           return
         }
-        native.log('error', 'A listener of "' + a + '" failed: ' + describe(error))
+        native.log('error', brief('A listener of "' + a + '" failed: ' + describe(error)))
       }
       for (const listener of [...set]) {
         try {
@@ -239,8 +278,8 @@ const BOOTSTRAP = `(function (native) {
       const errors = []
       const failed = (error) => {
         const text = describe(error)
-        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(text.slice(0, ${HOOK_ERROR_CHARS}))
-        native.log('error', 'A listener of "' + b + '" failed: ' + text)
+        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(slice(text, 0, ${HOOK_ERROR_CHARS + CUT_SECRET_CHARS + 1}))
+        native.log('error', brief('A listener of "' + b + '" failed: ' + text))
       }
       const runs = []
       for (const listener of set ? [...set] : []) {
@@ -315,6 +354,12 @@ interface PendingCall {
   maxChars: number
 }
 
+/** A text the script passes. Its length is known before any of it is copied out of the engine. */
+interface ScriptText {
+  chars: number
+  read(): string
+}
+
 function failure(code: PluginRequestError['code'], message: string): PluginRequestError {
   return new PluginRequestError({ code, message })
 }
@@ -325,16 +370,34 @@ function errorText(error: unknown): string {
 
 /** Keep the same bounded input the agent host examines while redacting. */
 function logContext(text: string): string {
-  const limit = 2 * PLUGIN_LOG_LINE_CHARS
-  return text.length > limit ? `${text.slice(0, limit)}...` : text
+  return text.length > LOG_CONTEXT_CHARS ? `${text.slice(0, LOG_CONTEXT_CHARS)}...` : text
 }
 
 function logLine(text: string): string {
   const context = logContext(text)
-  const masked = redactLogText(context)
-  return masked.length > PLUGIN_LOG_LINE_CHARS || context.length > PLUGIN_LOG_LINE_CHARS
-    ? `${masked.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
-    : masked
+  const cut = context.length > LOG_CONTEXT_CHARS
+  return cutMasked(redactLogText(context), PLUGIN_LOG_LINE_CHARS, cut)
+}
+
+/** The messages of the listeners that threw, which leave the process masked, as other errors do. */
+function hookErrors(errors: unknown): string[] {
+  if (!Array.isArray(errors)) return []
+  return errors
+    .slice(0, HOOK_ERRORS_KEPT)
+    .filter((text) => typeof text === 'string')
+    .map((text) => redactLogStart(text, HOOK_ERROR_CHARS))
+}
+
+/** A host call's arguments, parsed only as it starts: they can take far more than their text. */
+function argumentsOf(json: string): unknown[] {
+  let args: unknown
+  try {
+    args = JSON.parse(json)
+  } catch {
+    // Not JSON, which is no list either.
+  }
+  if (Array.isArray(args)) return args
+  throw new PluginCallError('invalid_params', 'The arguments must be a list')
 }
 
 /** A failed host call as the script's side of the engine reads it. */
@@ -355,6 +418,8 @@ function resolveLimits(overrides?: Partial<EnvironmentLimits>): EnvironmentLimit
     if (overrides.stackBytes !== undefined) limits.stackBytes = overrides.stackBytes
     if (overrides.messageChars !== undefined) limits.messageChars = overrides.messageChars
     if (overrides.pending !== undefined) limits.pending = overrides.pending
+    if (overrides.pendingChars !== undefined) limits.pendingChars = overrides.pendingChars
+    if (overrides.waitingChars !== undefined) limits.waitingChars = overrides.waitingChars
   }
   if (
     !Number.isFinite(limits.memoryBytes) ||
@@ -373,19 +438,28 @@ export class PluginEnvironment {
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
   private nextCall = 1
-  private hostCalls = 0
+  private readonly hostCalls: { count: number; chars: number }
+  private readonly turns: Turns
+  private waitingChars = 0
+  private overCallLimit = false
   private deadline = Infinity
+  private lateLines = 0
   private interrupted = false
   private outOfMemory = false
   private disposed = false
+  /** Host-side opaque invocation id active only for the current synchronous/microtask turn. */
+  private activeInvocation: string | undefined = undefined
 
   private constructor(
     private readonly options: EnvironmentOptions,
     private readonly limits: EnvironmentLimits,
-    private readonly runtime: QuickJSRuntime,
-    private readonly vm: QuickJSContext,
-    private readonly entry: QuickJSHandle,
-  ) {}
+    private runtime: QuickJSRuntime | null,
+    private vm: QuickJSContext | null,
+    private entry: QuickJSHandle | null,
+  ) {
+    this.hostCalls = options.hostCalls ?? { count: 0, chars: 0 }
+    this.turns = options.turns ?? new Turns()
+  }
 
   /**
    * A new engine with `source` run in it. Rejects when the script throws as it loads; when it
@@ -414,19 +488,28 @@ export class PluginEnvironment {
       ) =>
         ctx
           .newFunction(name, (...args) => {
-            const text = self.current ? run(self.current, ...args) : undefined
+            const current = self.current
+            const text = current ? run(current, ...args) : undefined
             return typeof text === 'string' ? ctx.newString(text) : ctx.undefined
           })
           .consume((handle) => ctx.setProp(nativeObj, name, handle))
-      expose('call', (env, id, name, json) =>
-        env.hostCall(ctx.getNumber(id!), ctx.getString(name!), ctx.getString(json!)),
+      const textOf = (handle: QuickJSHandle): ScriptText => ({
+        // The script may have replaced what makes the text; anything but a string is refused.
+        chars:
+          ctx.typeof(handle) === 'string'
+            ? ctx.getProp(handle, 'length').consume((length) => ctx.getNumber(length))
+            : Infinity,
+        read: () => ctx.getString(handle),
+      })
+      expose('call', (env, id, name, args) =>
+        env.hostCall(ctx.getNumber(id!), textOf(name!), textOf(args!)),
       )
       expose('settle', (env, id, ok, text) =>
-        env.settle(ctx.getNumber(id!), ctx.getNumber(ok!) === 1, ctx.getString(text!)),
+        env.settle(ctx.getNumber(id!), ctx.getNumber(ok!) === 1, textOf(text!)),
       )
       expose('timer', (env, id, ms) => env.startTimer(ctx.getNumber(id!), ctx.getNumber(ms!)))
       expose('clearTimer', (env, id) => env.clearTimer(ctx.getNumber(id!)))
-      expose('log', (env, level, text) => env.guestLog(ctx.getString(level!), ctx.getString(text!)))
+      expose('log', (env, level, text) => env.guestLog(ctx.getString(level!), textOf(text!)))
       boot = ctx.unwrapResult(ctx.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
       entry = ctx.unwrapResult(ctx.callFunction(boot, ctx.undefined, native))
       boot.dispose()
@@ -446,14 +529,16 @@ export class PluginEnvironment {
     }
     const environment = new PluginEnvironment(options, limits, runtime, vm, entry)
     self.current = environment
-    const failed = environment.enter(limits.callMs, () => vm.evalCode(source, 'plugin.js'))
-    if (failed !== null) {
+    await environment.inTurn(() => {
+      const failed = environment.enter(limits.callMs, () => vm.evalCode(source, 'plugin.js'))
+      if (failed === null) return
       const crashed = environment.disposed
+      // Still in the same turn, so that none of the calls the script made is started.
       environment.dispose()
       const prefix = "The plugin's script failed to load: "
       const context = logContext(prefix + failed)
       throw new PluginScriptError(crashed ? 'crashed' : 'failed', prefix + logLine(failed), context)
-    }
+    })
     return environment
   }
 
@@ -467,12 +552,16 @@ export class PluginEnvironment {
    * `deadline` is `call` or `action`: what each returned or resolved to, in the order they were
    * added. A listener that throws is left out of the answers and its message is kept beside them.
    */
-  hook(
+  async hook(
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    return this.request('hook', name, payload ?? null, deadline) as Promise<PluginHookReply>
+    const reply = await this.request('hook', name, payload ?? null, deadline, invocation)
+    // The script may have replaced what the engine makes the answer with.
+    const { answers, errors } = Object(reply) as Partial<Record<keyof PluginHookReply, unknown>>
+    return { answers: Array.isArray(answers) ? answers : [], errors: hookErrors(errors) }
   }
 
   private request(
@@ -480,6 +569,7 @@ export class PluginEnvironment {
     name: string,
     value: unknown,
     deadline: PluginDeadline,
+    invocation?: string,
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
     // `sync.*` 同步后端钩子需支持传输最大 2 MiB 的密文 Base64 载荷，其他调用保持默认 1 MiB 限制。
@@ -507,22 +597,27 @@ export class PluginEnvironment {
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }, answerMs)
       this.calls.set(id, { resolve, reject, timer, maxChars })
-      const failed = this.dispatch(quick ? this.limits.beforeSendMs : this.limits.callMs, [
-        kind,
-        id,
-        name,
-        text,
-      ])
-      if (failed !== null) this.finish(id)?.reject(failure('failed', logLine(failed)))
+      this.turns.enter(this, () => {
+        // It was given up on, or the plugin was stopped, before its turn came.
+        if (!this.calls.has(id)) return
+        const failed = this.dispatch(
+          quick ? this.limits.beforeSendMs : this.limits.callMs,
+          [kind, id, name, text],
+          invocation,
+        )
+        if (failed !== null) this.finish(id)?.reject(failure('failed', logLine(failed)))
+      })
     })
   }
 
   /** Delivers an event to the listeners the script registered for it. */
-  event(name: string, payload: unknown): void {
+  async event(name: string, payload: unknown): Promise<void> {
     if (this.disposed) throw failure('crashed', 'The plugin has stopped')
-    const failed = this.dispatch(this.limits.callMs, ['event', name, this.encode(payload ?? null)])
-    if (failed === null) return
-    throw failure(this.disposed ? 'crashed' : 'failed', logLine(failed))
+    const text = this.encode(payload ?? null)
+    await this.inTurn(() => {
+      const failed = this.dispatch(this.limits.callMs, ['event', name, text])
+      if (failed !== null) throw failure(this.disposed ? 'crashed' : 'failed', logLine(failed))
+    })
   }
 
   dispose(): void {
@@ -533,9 +628,14 @@ export class PluginEnvironment {
     for (const id of [...this.calls.keys()]) {
       this.finish(id)?.reject(failure('crashed', 'The plugin has stopped'))
     }
-    for (const part of [this.entry, this.vm, this.runtime]) {
+    // An outstanding host answer may still hold this environment.
+    const parts = [this.entry, this.vm, this.runtime]
+    this.entry = null
+    this.vm = null
+    this.runtime = null
+    for (const part of parts) {
       try {
-        part.dispose()
+        part?.dispose()
       } catch (error) {
         // The engine's instance is dropped with it either way.
         this.options.log(
@@ -548,6 +648,7 @@ export class PluginEnvironment {
   }
 
   private overdue(): boolean {
+    if (this.overCallLimit) return true
     if (performance.now() <= this.deadline) return false
     this.interrupted = true
     return true
@@ -561,17 +662,36 @@ export class PluginEnvironment {
     return text
   }
 
-  private dispatch(limitMs: number, args: (string | number)[]): string | null {
-    return this.enter(limitMs, () => {
-      const handles = args.map((arg) =>
-        typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg),
-      )
-      try {
-        return this.vm.callFunction(this.entry, this.vm.undefined, ...handles)
-      } finally {
-        for (const handle of handles) handle.dispose()
-      }
+  /** Settles once `run` had its turn; what it throws rejects. */
+  private inTurn(run: () => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.turns.enter(this, () => {
+        try {
+          resolve(run())
+        } catch (error) {
+          reject(error as Error)
+        }
+      })
     })
+  }
+
+  private dispatch(limitMs: number, args: (string | number)[], invocation?: string): string | null {
+    const { vm, entry } = this
+    if (!vm || !entry) return 'The plugin has stopped'
+    return this.enter(
+      limitMs,
+      () => {
+        const handles = args.map((arg) =>
+          typeof arg === 'string' ? vm.newString(arg) : vm.newNumber(arg),
+        )
+        try {
+          return vm.callFunction(entry, vm.undefined, ...handles)
+        } finally {
+          for (const handle of handles) handle.dispose()
+        }
+      },
+      invocation,
+    )
   }
 
   /**
@@ -581,25 +701,38 @@ export class PluginEnvironment {
   private enter(
     limitMs: number,
     run: () => ReturnType<QuickJSContext['callFunction']>,
+    invocation?: string,
   ): string | null {
-    if (this.disposed) return 'The plugin has stopped'
+    const { runtime, vm } = this
+    if (!runtime || !vm) return 'The plugin has stopped'
     let failed: string | null = null
     this.interrupted = false
+    this.lateLines = 0
     this.deadline = performance.now() + limitMs
+    const prevInvocation = this.activeInvocation
+    this.activeInvocation = invocation
     try {
       const result = run()
-      if (result.error) failed = this.thrown(result.error)
+      if (result.error) failed = this.thrown(vm, result.error)
       else result.value.dispose()
       if (failed === null) {
-        const jobs = this.runtime.executePendingJobs()
-        if (jobs.error) failed = this.thrown(jobs.error)
+        let jobs = runtime.executePendingJobs(JOBS_AT_A_TIME)
+        while (!jobs.error && runtime.hasPendingJob() && !this.overdue()) {
+          jobs = runtime.executePendingJobs(JOBS_AT_A_TIME)
+        }
+        if (jobs.error) failed = this.thrown(vm, jobs.error)
       }
     } catch (error) {
       // The engine could not even take the arguments, which happens when its memory is full.
       this.outOfMemory = true
       failed = errorText(error)
     } finally {
+      this.activeInvocation = prevInvocation
       this.deadline = Infinity
+    }
+    if (this.overCallLimit) {
+      this.crash('calls')
+      return 'It exceeded the host call limit and was stopped'
     }
     if (this.interrupted) {
       this.crash('deadline')
@@ -612,38 +745,33 @@ export class PluginEnvironment {
     return failed
   }
 
-  private thrown(error: QuickJSHandle): string {
-    let text = 'Error'
-    let dumpFailed = false
+  /** What the script threw, told by the engine so that no more is copied than a log line needs. */
+  private thrown(vm: QuickJSContext, error: QuickJSHandle): string {
+    let text: string | null = null
     try {
-      if (this.vm.sameValue(error, this.vm.null)) {
-        text = OUT_OF_MEMORY
-      } else {
-        const dumped: unknown = this.vm.dump(error)
-        if (dumped === null) {
-          dumpFailed = true
-          text = 'null'
-        } else if (typeof dumped === 'object') {
-          const { name, message } = dumped as { name?: unknown; message?: unknown }
-          text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
-        } else {
-          if (dumped === '' && this.vm.typeof(error) === 'object') dumpFailed = true
-          text = String(dumped)
-        }
+      if (vm.sameValue(error, vm.null)) text = OUT_OF_MEMORY
+      else if (this.entry) {
+        const { entry } = this
+        const told = vm
+          .newString('thrown')
+          .consume((kind) => vm.callFunction(entry, vm.undefined, kind, error))
+        const answer = told.error ?? told.value
+        if (!told.error && vm.typeof(answer) === 'string') text = vm.getString(answer)
+        answer.dispose()
       }
     } catch {
-      dumpFailed = true
+      // The engine could not take the call, which happens when its memory is full.
     } finally {
-      if (dumpFailed && this.memoryExhausted()) text = OUT_OF_MEMORY
+      if (text === null) text = this.memoryExhausted(vm) ? OUT_OF_MEMORY : 'Error'
       error.dispose()
     }
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
     return logContext(text)
   }
 
-  private memoryExhausted(): boolean {
+  private memoryExhausted(vm: QuickJSContext): boolean {
     try {
-      const probe = this.vm.evalCode('({ a: 1 })')
+      const probe = vm.evalCode('({ a: 1 })')
       if (probe.error) {
         probe.error.dispose()
         return true
@@ -672,52 +800,95 @@ export class PluginEnvironment {
   // The host functions. Each is called from inside the script, so it never enters the script
   // itself, and throws only what the script may see.
 
+  private hostCallMaxChars(name: string): number {
+    if (this.options.syncBackend === true && name === 'network.fetch') {
+      return Math.max(this.limits.messageChars, PLUGIN_SYNC_MESSAGE_LIMIT_CHARS)
+    }
+    return this.limits.messageChars
+  }
+
   /** Starts a host function for the script; one that cannot start is refused at once. */
-  private hostCall(id: number, name: string, json: string): string | void {
-    if (this.hostCalls >= this.limits.pending) {
+  private hostCall(id: number, name: ScriptText, args: ScriptText): string | void {
+    // Nothing more is read of a script that passed the limit, until the engine stops it.
+    if (this.overCallLimit) return
+    if (name.chars > HOST_FUNCTION_NAME_CHARS) {
+      this.overCallLimit = true
+      return
+    }
+    if (this.hostCalls.count >= this.limits.pending) {
       return refusal(new PluginCallError('busy', 'Too many calls wait for an answer'))
     }
-    if (json.length > this.limits.messageChars) {
+    const called = name.read()
+    const maxChars = this.hostCallMaxChars(called)
+    const { chars } = args
+    if (chars > maxChars) {
       return refusal(new PluginCallError('too_large', 'The arguments are too large'))
     }
-    const args: unknown = JSON.parse(json)
-    if (!Array.isArray(args)) {
-      return refusal(new PluginCallError('invalid_params', 'The arguments must be a list'))
+    if (this.hostCalls.chars + chars > this.limits.pendingChars) {
+      return refusal(new PluginCallError('busy', 'Too many arguments wait for an answer'))
     }
-    this.hostCalls++
+    const json = args.read()
+    const invocation = this.activeInvocation
+    this.hostCalls.count++
+    this.hostCalls.chars += chars
     const answer = (ok: boolean, text: string): void => {
-      this.hostCalls--
-      if (this.disposed) return
-      const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
-      if (failed !== null) {
-        const context = logContext(failed)
-        this.options.log('error', logLine(context), 'host', context)
-      }
+      const fits = this.waitingChars + text.length <= this.limits.waitingChars
+      const passed = fits ? text : refusal(new PluginCallError('busy', 'Too many answers wait'))
+      this.waitingChars += passed.length
+      // The call counts until the script hears of it, so what waits for a turn stays bounded.
+      this.turns.enter(this, () => {
+        this.waitingChars -= passed.length
+        this.hostCalls.count--
+        this.hostCalls.chars -= chars
+        if (this.disposed) return
+        const failed = this.dispatch(
+          this.limits.callMs,
+          ['result', id, ok && fits ? 1 : 0, passed],
+          invocation,
+        )
+        if (failed !== null) {
+          const context = logContext(failed)
+          this.options.log('error', logLine(context), 'host', context)
+        }
+      })
     }
     Promise.resolve()
-      .then(() => this.options.callHost(name, args))
-      .then((value) => this.encode(value ?? null))
+      .then(() =>
+        this.disposed ? null : this.options.callHost(called, argumentsOf(json), invocation),
+      )
+      .then((value) => this.encode(value ?? null, maxChars))
       .then(
         (text) => answer(true, text),
         (error: unknown) => answer(false, refusal(error)),
       )
   }
 
-  private settle(id: number, ok: boolean, text: string): void {
-    if (!ok && text === OUT_OF_MEMORY) this.outOfMemory = true
+  private settle(id: number, ok: boolean, text: ScriptText): void {
+    if (!ok && text.chars === OUT_OF_MEMORY.length && text.read() === OUT_OF_MEMORY) {
+      this.outOfMemory = true
+    }
     // A script past a limit still runs its rejection handlers; the crash answers its calls.
-    if (this.interrupted || this.outOfMemory) return
+    if (this.interrupted || this.outOfMemory || this.overCallLimit) return
+    // A script can answer again and again; only what still waits is read.
     const call = this.finish(id)
     if (!call) return
-    if (!ok) return call.reject(failure('failed', text.slice(0, PLUGIN_LOG_LINE_CHARS)))
-    if (text.length > call.maxChars) {
+    if (text.chars > call.maxChars) {
       return call.reject(failure('too_large', 'The answer is too large to pass'))
     }
-    try {
-      call.resolve(JSON.parse(text))
-    } catch {
-      call.reject(failure('failed', 'The answer is not JSON'))
+    if (!ok) return call.reject(failure('failed', logLine(text.read())))
+    if (this.waitingChars + text.chars > this.limits.waitingChars) {
+      return call.reject(failure('too_large', 'Too many answers wait to be passed'))
     }
+    const json = text.read()
+    this.waitingChars += json.length
+    this.turns.pass(this, () => {
+      this.waitingChars -= json.length
+      try {
+        call.resolve(JSON.parse(json))
+      } catch {
+        call.reject(failure('failed', 'The answer is not JSON'))
+      }
+    })
   }
 
   private startTimer(id: number, ms: number): void {
@@ -726,12 +897,15 @@ export class PluginEnvironment {
     this.timers.set(
       id,
       setTimeout(() => {
-        this.timers.delete(id)
-        const failed = this.dispatch(this.limits.callMs, ['timer', id])
-        if (failed !== null) {
-          const context = logContext(failed)
-          this.options.log('error', logLine(context), 'host', context)
-        }
+        this.turns.enter(this, () => {
+          // It counts until its turn comes, and the script may clear it until then.
+          if (!this.timers.delete(id)) return
+          const failed = this.dispatch(this.limits.callMs, ['timer', id])
+          if (failed !== null) {
+            const context = logContext(failed)
+            this.options.log('error', logLine(context), 'host', context)
+          }
+        })
       }, delay),
     )
   }
@@ -741,8 +915,10 @@ export class PluginEnvironment {
     this.timers.delete(id)
   }
 
-  private guestLog(level: string, text: string): void {
-    const context = logContext(text)
+  private guestLog(level: string, text: ScriptText): void {
+    // Masking and writing a line takes longer than the engine counts it for.
+    if (performance.now() > this.deadline && this.lateLines++ >= LATE_LINES) return
+    const context = logContext(text.read())
     this.options.log(
       LOG_LEVELS.includes(level) ? (level as LogLevel) : 'info',
       logLine(context),

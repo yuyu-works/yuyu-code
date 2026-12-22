@@ -2,9 +2,14 @@ package com.anzhiyu.yuyucode.android.app
 
 import android.content.Context
 import android.content.ContextWrapper
+import com.anzhiyu.yuyucode.android.share.PendingBotShare
+import com.anzhiyu.yuyucode.android.share.discard
+import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
+import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgress
 import com.anzhiyu.yuyucode.kit.instance.InstanceEndpoints
@@ -37,6 +42,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -191,6 +197,81 @@ class InstanceManagerTest {
         assertTrue(manager.refreshManagedPolicy())
         assertTrue(inUse.policyProvider().isLockedDown)
     }
+
+    @Test
+    fun `each server keeps its own shares that wait for its Bots`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val manager = startApp(context, Vaults(context))
+        val company = company(InstancePolicyDocument())
+        val official = manager.createScope(ServerInstance.official()).pendingBotShares
+        val atWork = manager.createScope(company).pendingBotShares
+        official.enqueue(share("home"))
+        atWork.enqueue(share("work"))
+
+        // A server whose certificate changed gets a new scope, while the old one may still be sending.
+        manager.createScope(company).pendingBotShares.enqueue(share("work, later"))
+        atWork.enqueue(share("work, last"))
+
+        val restarted = startApp(context, Vaults(context))
+        fun waiting(server: ServerInstance) =
+            restarted.createScope(server).pendingBotShares.snapshot().map { it.text }
+        assertEquals(listOf("home"), waiting(ServerInstance.official()))
+        assertEquals(listOf("work", "work, later", "work, last"), waiting(company))
+    }
+
+    @Test
+    fun `a waiting share's files are out of another server's reach`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val manager = startApp(context, Vaults(context))
+        val official = manager.createScope(ServerInstance.official()).layout.filesRoot
+        val atWork = manager.createScope(company(InstancePolicyDocument())).layout.filesRoot
+        val shared = File(context.cacheDir, "shared-in/1/quote.txt")
+        shared.parentFile?.mkdirs()
+        shared.writeText("42")
+        val copy = SharedFile(shared.path, "quote.txt", "text/plain").promoteToPersistentShareCopy(context, atWork)
+        assertTrue(File(copy.path).startsWith(atWork), "the copy went to ${copy.path}")
+
+        copy.discard(context, official)
+        assertThrows(IllegalArgumentException::class.java) { copy.readPrepared(context, official) }
+        assertArrayEquals("42".toByteArray(), copy.readPrepared(context, atWork).first)
+        copy.discard(context, atWork)
+        assertFalse(File(copy.path).exists())
+    }
+
+    @Test
+    fun `a send under way brings nothing of a removed server back`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val manager = startApp(context, Vaults(context))
+        val official = manager.createScope(ServerInstance.official())
+        val removed = manager.createScope(company(InstancePolicyDocument()))
+        official.pendingBotShares.enqueue(share("home"))
+        val sending = removed.pendingBotShares.enqueue(share("work"))
+        removed.pendingBotShares.markSending(sending.id)
+
+        manager.destroyCompanyInstanceStorage(removed.instance.key)
+        removed.pendingBotShares.markFailed(sending.id, "offline")
+        assertFalse(removed.layout.filesRoot.exists())
+        assertTrue(File(official.layout.filesRoot, InstanceManager.PENDING_BOT_SHARES_FILENAME).isFile)
+    }
+
+    @Test
+    fun `only a company sign-in that ran out leaves the account's shares waiting`() {
+        val company = company(InstancePolicyDocument())
+        val ranOut = AccountStatus.SignedOut(SignedOutReason.EXPIRED)
+        assertTrue(isCompanySignInExpired(company, ranOut))
+        assertFalse(isCompanySignInExpired(ServerInstance.official(), ranOut))
+        assertFalse(isCompanySignInExpired(company, AccountStatus.SignedOut(SignedOutReason.ADMIN)))
+        assertFalse(isCompanySignInExpired(company, AccountStatus.SignedOut()))
+    }
+
+    private fun share(text: String) = PendingBotShare(
+        hostId = "h1",
+        hostName = "Studio",
+        botId = "bot-me",
+        botName = "My Assistant",
+        text = text,
+        createdAtMs = 1_000L,
+    )
 
     private fun company(policy: InstancePolicyDocument): ServerInstance {
         val origin = "https://yuyu.corp.example"

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.RestrictionsManager
 import android.graphics.BitmapFactory
 import com.anzhiyu.yuyucode.android.BuildConfig
+import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
+import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
@@ -67,7 +69,7 @@ data class PendingCertificateChange(
 /**
  * Isolated runtime container for one server instance (official hosted or a company server).
  * Owns its own hardware-backed Keystore vault, account state, paired hosts, offline cache,
- * drafts, avatars, favicons, relay regions, and egress-guarded HTTP fetchers.
+ * drafts, shares waiting for Bots, avatars, favicons, relay regions, and egress-guarded HTTP fetchers.
  */
 class InstanceScope(
     val instance: ServerInstance,
@@ -81,6 +83,7 @@ class InstanceScope(
     val knownHostStore: KnownHostStore,
     val deviceCache: DeviceCache,
     val drafts: DraftStore,
+    val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
     val accountAvatars: AccountAvatarStore,
     val accountFetcher: AccountHttpFetcher,
@@ -156,6 +159,12 @@ class InstanceManager(
         file = File(context.filesDir, REGISTRY_FILENAME),
         managedPolicy = { managedPolicy },
     )
+
+    /**
+     * Each server's shares that wait for its Bots, one store for as long as the app runs: the same server
+     * gets a new scope when its certificate changes, and two stores on one file would undo each other.
+     */
+    private val pendingBotShares = HashMap<String, PendingBotShareStore>()
 
     /** Reads the management settings again and holds the saved servers to them. True when they changed. */
     fun refreshManagedPolicy(): Boolean {
@@ -235,6 +244,13 @@ class InstanceManager(
         val knownHostStore = KnownHostStore(layout.knownHostsFile)
         val deviceCache = DeviceCache(layout.deviceCacheDir)
         val drafts = DraftStore(layout.draftsDir)
+        val pendingShares = pendingBotShares.getOrPut(instance.key) {
+            PendingBotShareStore(
+                storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
+                uncertainDeliveryMessage =
+                    YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+            )
+        }
 
         val managedPin = if (!instance.isOfficial) {
             managedPolicy?.lockedCertificateSha256
@@ -389,6 +405,7 @@ class InstanceManager(
             knownHostStore = knownHostStore,
             deviceCache = deviceCache,
             drafts = drafts,
+            pendingBotShares = pendingShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,
             accountFetcher = guardedAccountFetcher,
@@ -421,6 +438,7 @@ class InstanceManager(
     fun destroyCompanyInstanceStorage(instanceKey: String) {
         if (instanceKey == ServerInstance.OFFICIAL_KEY) return
         val layout = layoutFor(instanceKey)
+        pendingBotShares.remove(instanceKey)?.close()
         vaultFactory.destroyVault(layout)
         runCatching { context.deleteSharedPreferences(layout.prefsName) }
         layout.deleteCompanyData()
@@ -428,6 +446,7 @@ class InstanceManager(
 
     companion object {
         const val REGISTRY_FILENAME: String = "server_instances.json"
+        const val PENDING_BOT_SHARES_FILENAME: String = "pending_bot_shares.json"
 
         fun effectiveClientVersion(): String =
             BuildConfig.VERSION_NAME.trim().takeIf { it.isNotEmpty() } ?: "0.0.0"

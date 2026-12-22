@@ -13,7 +13,21 @@ struct YouNotificationsView: View {
     let denied = notifications.authorization == .denied
     let device = UIDevice.current.model
     Form {
-      if denied {
+      if !app.instancePolicy.allowsVendorPush {
+        Section {
+          Banner(tone: .neutral, icon: .bellOff) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Push notifications aren’t used here", tableName: "Yuyu").fontWeight(.semibold)
+              Text(
+                "Company servers stay off the internet. Open Yuyu Code to check for updates.",
+                tableName: "Yuyu")
+            }
+            .lineSpacing(2)
+          }
+          .padding(.top, 8)
+          .formBareRow()
+        }
+      } else if denied {
         Section {
           Banner(tone: .fox, icon: .bellOff) {
             VStack(alignment: .leading, spacing: 0) {

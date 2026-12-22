@@ -4,6 +4,19 @@
 
 import { isLocale, type Locale } from '@shared/locale'
 import {
+  AVATAR_PACK_IMAGE_MIMES,
+  AVATAR_PACK_MAX_IMAGE_BYTES,
+  AVATAR_PACK_MODES,
+  AVATAR_PACK_STATES,
+  isAvatarPackImageMime,
+  type AvatarPackMode,
+  type AvatarPackState,
+  type MarketAvatarPackAsset,
+  type MarketAvatarPackSample,
+  type MarketAvatarPackSummary,
+} from '@shared/avatar-packs'
+import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
+import {
   DIRECTORY_CURSOR,
   HANDLE,
   LISTING_ID,
@@ -113,6 +126,7 @@ const KINDS: readonly PublishKind[] = [
   'mcp-server',
   'agent-plugin',
   'theme',
+  'avatar-pack',
 ]
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
@@ -336,6 +350,8 @@ export function parseMineListing(value: unknown): MineListing {
     ...(fields.textLocked === true ? { textLocked: true } : {}),
     current: text(fields.current),
     icon: parseIcon(fields.icon),
+    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
+    ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
     installs: {
       total: isCount(installs?.total) ? installs.total : 0,
@@ -454,6 +470,87 @@ function parseThemeSummary(value: unknown): { theme?: MarketThemeSummary } {
   }
 }
 
+function parseAvatarPackAsset(value: unknown): MarketAvatarPackAsset | null {
+  const fields = record(value)
+  const url = text(fields?.url)
+  const sha256 = text(fields?.sha256)?.toLowerCase() ?? null
+  const type = fields?.type
+  if (
+    url === null ||
+    iconPath(url) === null ||
+    sha256 === null ||
+    !SHA256.test(sha256) ||
+    !isAvatarPackImageMime(type)
+  ) {
+    return null
+  }
+  return { url, sha256, type }
+}
+
+function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPackSummary } {
+  const fields = record(value)
+  if (!fields || !isCount(fields.count)) return {}
+  const states: AvatarPackState[] = []
+  if (Array.isArray(fields.states)) {
+    for (const raw of fields.states) {
+      if (
+        typeof raw === 'string' &&
+        (AVATAR_PACK_STATES as readonly string[]).includes(raw) &&
+        !states.includes(raw as AvatarPackState)
+      ) {
+        states.push(raw as AvatarPackState)
+      }
+    }
+  }
+  const modes: AvatarPackMode[] = []
+  if (Array.isArray(fields.modes)) {
+    for (const raw of fields.modes) {
+      if (
+        typeof raw === 'string' &&
+        (AVATAR_PACK_MODES as readonly string[]).includes(raw) &&
+        !modes.includes(raw as AvatarPackMode)
+      ) {
+        modes.push(raw as AvatarPackMode)
+      }
+    }
+  }
+  const sample: MarketAvatarPackSample[] = []
+  if (Array.isArray(fields.sample)) {
+    for (const raw of fields.sample.slice(0, 4)) {
+      const entry = record(raw)
+      const id = text(entry?.id)
+      const name = text(entry?.name)
+      const mode = AVATAR_PACK_MODES.find((m) => m === entry?.mode)
+      if (!entry || !id || !name || !mode) continue
+      const palette = BOT_AVATAR_PALETTES.find((p) => p === entry.palette) as
+        BotAvatarPalette | undefined
+      const rawStates = record(entry.states)
+      const sampleStates: Partial<Record<AvatarPackState, MarketAvatarPackAsset>> = {}
+      if (rawStates) {
+        for (const st of AVATAR_PACK_STATES) {
+          const parsed = parseAvatarPackAsset(rawStates[st])
+          if (parsed) sampleStates[st] = parsed
+        }
+      }
+      sample.push({
+        id,
+        name,
+        mode,
+        ...(palette ? { palette } : {}),
+        states: sampleStates,
+      })
+    }
+  }
+  return {
+    avatarPack: {
+      count: fields.count,
+      states: states.length > 0 ? states : ['idle'],
+      modes,
+      sample,
+    },
+  }
+}
+
 function parseListing(value: unknown): MarketListing {
   const { fields, base } = listingBase(value, 'listing')
   const version = text(fields.version)
@@ -470,6 +567,7 @@ function parseListing(value: unknown): MarketListing {
       : [version],
     icon: parseIcon(fields.icon),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
+    ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     ...parseAdds(fields.adds),
     ...parseServer(fields.server),
     installs: isCount(fields.installs) ? fields.installs : 0,
@@ -773,7 +871,12 @@ export class MarketApi {
     const search = params.toString()
     const body = await this.json(`/directory${search ? `?${search}` : ''}`, { method: 'GET' })
     if (!Array.isArray(body?.items)) throw unexpected('directory')
-    return { items: body.items.map(parseListing), next: text(body.next) }
+    const total = isCount(body.total) ? body.total : undefined
+    return {
+      items: body.items.map(parseListing),
+      next: text(body.next),
+      ...(total !== undefined ? { total } : {}),
+    }
   }
 
   async listing(id: string): Promise<MarketListing> {
@@ -841,16 +944,13 @@ export class MarketApi {
   async icon(
     url: string,
     maxBytes: number = MARKET_ICON_LIMITS.bytes,
+    accept: string = MARKET_ICON_TYPES.join(', '),
   ): Promise<{ bytes: Uint8Array; sha256: string | null }> {
     const path = iconPath(url)
     if (path === null) {
       throw new MarketApiError({ code: 'invalid', status: null, message: 'Not an icon address.' })
     }
-    const response = await this.send(
-      path,
-      { method: 'GET', headers: { accept: MARKET_ICON_TYPES.join(', ') } },
-      ICON_TIMEOUT_MS,
-    )
+    const response = await this.send(path, { method: 'GET', headers: { accept } }, ICON_TIMEOUT_MS)
     if (!response.ok) await this.refused(response)
     const bytes = await readBody(response, maxBytes)
     if (bytes === null) {
@@ -957,6 +1057,8 @@ export type WithToken = <T>(call: (token: string) => Promise<T>) => Promise<T>
 export interface MarketCallsDeps {
   base: string
   fetch: Fetch
+  /** Dedicated anonymous fetch used for public read-only catalog calls when signed out or in Local mode. */
+  anonymousFetch?: Fetch
   /** Throws when the account is signed out or Kettu's services are off. */
   withToken: WithToken
   /** Whether an error `withToken` threw means there is no sign-in to use. */
@@ -1034,7 +1136,8 @@ export function marketCallOf(value: unknown): MarketCall | null {
       return id() && at() && isText(call.path, 1024) ? (call as MarketCall) : null
     case 'icon':
       return isText(call.url, 1024) &&
-        (call.preview === undefined || typeof call.preview === 'boolean')
+        (call.preview === undefined || typeof call.preview === 'boolean') &&
+        (call.avatar === undefined || typeof call.avatar === 'boolean')
         ? (call as MarketCall)
         : null
     case 'install':
@@ -1076,7 +1179,12 @@ export async function runMarketCall(
       if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
         try {
           const result = await perform(
-            new MarketApi({ base: deps.base, locale: call.locale, token: null, fetch: deps.fetch }),
+            new MarketApi({
+              base: deps.base,
+              locale: call.locale,
+              token: null,
+              fetch: deps.anonymousFetch ?? deps.fetch,
+            }),
             call,
           )
           return { result }
@@ -1151,7 +1259,12 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
     case 'icon': {
       const { bytes, sha256 } = await api.icon(
         call.url,
-        call.preview ? MARKET_PREVIEW_LIMITS.bytes : MARKET_ICON_LIMITS.bytes,
+        call.avatar
+          ? AVATAR_PACK_MAX_IMAGE_BYTES
+          : call.preview
+            ? MARKET_PREVIEW_LIMITS.bytes
+            : MARKET_ICON_LIMITS.bytes,
+        call.avatar ? AVATAR_PACK_IMAGE_MIMES.join(', ') : MARKET_ICON_TYPES.join(', '),
       )
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }

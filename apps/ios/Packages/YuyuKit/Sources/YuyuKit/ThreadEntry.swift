@@ -434,12 +434,27 @@ extension ToolEntry {
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
   public var isBatchSafePermission: Bool {
-    guard let permission, permissionResult == nil else { return false }
+    guard let permission, permissionResult == nil, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
     guard effectivePermissionRisk == .safe else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
+  }
+
+  /// Whether the lock screen and a widget can offer to allow it. Aligned with the desktop's
+  /// `allowOnceOption`, so buttons never appear locally and vanish when background APNs takes over.
+  public var fitsInlineApproval: Bool {
+    guard !asksForAccess else { return false }
+    switch toolKind {
+    case .execute:
+      let raw = (rawInput ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
+    case .edit, .delete, .move:
+      return true
+    default:
+      return false
+    }
   }
 }
 
@@ -588,7 +603,8 @@ public struct ToolDiff: Hashable, Sendable {
 
 public enum ToolContent: Codable, Hashable, Sendable {
   /// Tool Markdown or fenced output block; `trailingNewline` preserves streaming newline boundaries.
-  case markdown(String, trailingNewline: Bool? = nil)
+  /// `permissionLines` says what a list of the access a request asks for has, for `askedAccess`.
+  case markdown(String, trailingNewline: Bool? = nil, permissionLines: [HostMessage]? = nil)
   case diff(ToolDiff)
   case ref(ContentRef)
   case digest(ContentDigest)
@@ -612,7 +628,7 @@ public enum ToolContent: Codable, Hashable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case type, markdown, trailingNewline, path, oldText, newText, oldStart, newStart, atStart, atEnd
+    case type, markdown, trailingNewline, permissionLines, path, oldText, newText, oldStart, newStart, atStart, atEnd
     case hunks, oldLineCount, newLineCount, ref
   }
 
@@ -637,17 +653,19 @@ public enum ToolContent: Codable, Hashable, Sendable {
     default:
       self = .markdown(
         try c.decode(String.self, forKey: .markdown),
-        trailingNewline: try c.decodeIfPresent(Bool.self, forKey: .trailingNewline))
+        trailingNewline: try c.decodeIfPresent(Bool.self, forKey: .trailingNewline),
+        permissionLines: try? c.decodeIfPresent([HostMessage].self, forKey: .permissionLines))
     }
   }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     switch self {
-    case .markdown(let markdown, let trailingNewline):
+    case .markdown(let markdown, let trailingNewline, let permissionLines):
       try c.encode("markdown", forKey: .type)
       try c.encode(markdown, forKey: .markdown)
       try c.encodeIfPresent(trailingNewline, forKey: .trailingNewline)
+      try c.encodeIfPresent(permissionLines, forKey: .permissionLines)
     case .diff(let diff):
       try c.encode("diff", forKey: .type)
       try c.encode(diff.path, forKey: .path)
@@ -698,6 +716,8 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var preferred: Bool?
     /// The option goes with a note the user writes, such as what to change in a plan.
     public var note: Bool?
+    /// What an option that is remembered covers, for `shownName` to say.
+    public var ruleMeta: JSONValue?
 
     public init(
       id: String, name: String, kind: PermissionKind, description: String? = nil, preferred: Bool? = nil,
@@ -894,6 +914,13 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var title: String
   public var description: String?
   public var cause: String?
+  /// What the title and description say, for `shownTitle` and `shownDescription`; none from an
+  /// older host. A provider's failure adds another way to reach it, a page and its own words.
+  public var titleTemplate: HostMessage?
+  public var descriptionTemplate: HostMessage?
+  public var routeTemplate: HostMessage?
+  public var link: String?
+  public var detail: String?
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {

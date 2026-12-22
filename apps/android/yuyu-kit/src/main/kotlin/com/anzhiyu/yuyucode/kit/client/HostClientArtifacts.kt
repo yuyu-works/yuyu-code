@@ -41,19 +41,46 @@ suspend fun HostClient.artifacts(deleted: Boolean = false): List<ArtifactSummary
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<ArtifactSummary>(it) }.getOrNull() }
 }
 
-suspend fun HostClient.readArtifact(id: String, version: Int? = null): ArtifactContent =
+suspend fun HostClient.readArtifact(
+    id: String,
+    version: Int? = null,
+    hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
+): ArtifactContent =
     call("artifacts.read", buildJsonObject {
         put("id", id)
         if (version != null) put("version", version)
+        val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanHostId != null) {
+            put("hostId", cleanHostId)
+        } else if (includeNullHostId) {
+            put("hostId", JsonNull)
+        }
+        sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
     })
 
-suspend fun HostClient.artifactFile(id: String, version: Int, path: String): ByteArray {
+suspend fun HostClient.artifactFile(
+    id: String,
+    version: Int,
+    path: String,
+    hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
+): ByteArray {
     val result = channel.request(
         "artifacts.file",
         buildJsonObject {
             put("id", id)
             put("version", version)
             put("path", path)
+            val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanHostId != null) {
+                put("hostId", cleanHostId)
+            } else if (includeNullHostId) {
+                put("hostId", JsonNull)
+            }
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         },
     ) as? JsonObject
     return result.bytes("bytes")
@@ -64,9 +91,25 @@ suspend fun HostClient.artifactFile(id: String, version: Int, path: String): Byt
         )
 }
 
-suspend fun HostClient.artifactVersions(id: String): List<VersionSummary> {
-    val list = channel.request("artifacts.versions", buildJsonObject { put("id", id) }) as? JsonArray
-        ?: return emptyList()
+suspend fun HostClient.artifactVersions(
+    id: String,
+    hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
+): List<VersionSummary> {
+    val list = channel.request(
+        "artifacts.versions",
+        buildJsonObject {
+            put("id", id)
+            val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanHostId != null) {
+                put("hostId", cleanHostId)
+            } else if (includeNullHostId) {
+                put("hostId", JsonNull)
+            }
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
+        },
+    ) as? JsonArray ?: return emptyList()
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<VersionSummary>(it) }.getOrNull() }
 }
 
@@ -156,7 +199,10 @@ suspend fun HostClient.markSent(id: String, threadIds: List<String>, sessionId: 
  * host. Plain `WEB` and `CANVAS` artifacts are not supported by `artifacts.printPdf` and must be
  * printed locally by the client's WebView.
  */
-suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
+suspend fun HostClient.printArtifactPdf(
+    id: String,
+    version: Int,
+): ByteArray {
     val raw = channel.request(
         "artifacts.printPdf",
         buildJsonObject {
@@ -172,13 +218,27 @@ suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
         )
 }
 
-suspend fun HostClient.exportArtifact(id: String, version: Int, format: String): ArtifactExportFiles {
+suspend fun HostClient.exportArtifact(
+    id: String,
+    version: Int,
+    format: String,
+    hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
+): ArtifactExportFiles {
     val result = channel.request(
         "artifacts.export",
         buildJsonObject {
             put("id", id)
             put("version", version)
             put("format", format)
+            val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanHostId != null) {
+                put("hostId", cleanHostId)
+            } else if (includeNullHostId) {
+                put("hostId", JsonNull)
+            }
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         },
     ) as? JsonObject ?: throw HostRpcException(
         "internal",

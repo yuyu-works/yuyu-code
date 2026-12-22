@@ -4,6 +4,7 @@
 // worker never opens the page's at another version.
 
 import type { AppCommand } from '@shared/ipc'
+import type { Locale } from '@shared/locale'
 
 export interface PushRecord {
   /** The raw public key and the private key's 32 bytes, in base64url, which every host gets. */
@@ -12,6 +13,8 @@ export interface PushRecord {
   hosts: Record<string, Uint8Array>
   /** Whether notifications sound, as Settings > Notifications says. */
   sound: boolean
+  /** The language the page shows; a record of an older page has none. */
+  locale?: Locale
 }
 
 /** A click on a notification, for the page connected to its host. */

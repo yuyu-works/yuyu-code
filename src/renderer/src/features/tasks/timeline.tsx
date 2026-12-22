@@ -32,6 +32,7 @@ import {
   outcomeTitle,
   pickedByText,
   pickLine,
+  pickReason,
   stepHostLabel,
   workflowTitle,
   stepTitle,
@@ -178,6 +179,7 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
   const canOpen = Boolean(session || (round.sessionId && round.hostId))
   const time =
     round.startedAt !== null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
+  const reason = pickReason(round)
   const who = [
     round.by ? pickLine(round.by, hostId, models) : null,
     round.hostName ?? null,
@@ -223,9 +225,9 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
           <span className="shrink-0 text-hint text-(--thread-text) tabular-nums">{time}</span>
         )}
       </header>
-      {round.reason && (
+      {reason && (
         <p className="text-small text-(--thread-muted)" data-selectable="">
-          {t('timeline.why', { reason: round.reason })}
+          {t('timeline.why', { reason })}
         </p>
       )}
       {back ? (

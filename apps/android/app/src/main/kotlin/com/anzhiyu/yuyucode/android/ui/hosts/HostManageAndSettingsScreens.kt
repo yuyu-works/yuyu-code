@@ -1185,9 +1185,9 @@ private fun HarnessItemCard(
                 }.joinToString(" · ")
                 if (info.isNotEmpty()) {
                     Text(text = info, style = YuyuType.facts, color = colors.ink3)
-                } else if (agent.uninstalled != true && !agent.detail.isNullOrBlank()) {
+                } else if (agent.uninstalled != true && !agent.shownDetail.isNullOrBlank()) {
                     // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
-                    Text(text = agent.detail!!, style = YuyuType.facts, color = colors.ink3, maxLines = 2)
+                    Text(text = agent.shownDetail!!, style = YuyuType.facts, color = colors.ink3, maxLines = 2)
                 }
             }
             if (isRunning) {
@@ -1773,7 +1773,7 @@ fun HarnessLogScreen(
     val displayName = harness?.harnessName ?: harness?.name ?: harnessId
     val command = task?.command
     val lines = task?.progress.orEmpty().ifEmpty { harness?.progress.orEmpty() }
-    val taskError = task?.error ?: if (isFailed) harness?.detail else null
+    val taskError = task?.error ?: if (isFailed) harness?.shownDetail else null
 
     Column(
         modifier = Modifier

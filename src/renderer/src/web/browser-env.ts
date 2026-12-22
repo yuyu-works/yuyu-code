@@ -1,6 +1,7 @@
 // Browser environment helpers needed before `window.kettu` is initialized. Keep this module free
 // of `@renderer/*` imports so `web/main.tsx` can evaluate it safely on startup.
 
+import { matchLocale, resolveLocale, type LanguageSetting, type Locale } from '@shared/locale'
 import type { Platform } from '@shared/platform'
 import type { DirectAddress } from '@shared/remote/protocol'
 
@@ -9,6 +10,11 @@ export function devicePlatform(agent: Pick<Navigator, 'userAgent'>): Platform {
   if (/Macintosh|Mac OS X|iPhone|iPad|iPod/.test(agent.userAgent)) return 'darwin'
   if (/Windows/.test(agent.userAgent)) return 'win32'
   return 'linux'
+}
+
+/** The language the page shows under this setting. */
+export function pageLocale(language: LanguageSetting): Locale {
+  return resolveLocale(language, matchLocale(navigator.languages))
 }
 
 /** The page's address as a direct one, with the port its scheme implies when it names none. */

@@ -306,6 +306,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.mediaParser.finish(message.id, message.image))
         }
         break
+      case 'plugin-job-prepare-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishPrepare(message.callId, message.result))
+        }
+        break
+      case 'plugin-job-execute-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishExecute(message.callId, message.result))
+        }
+        break
+      case 'plugin-job-download-result':
+        if (typeof message.callId === 'string') {
+          withCreatedHost((h) => h.pluginJobBridge.finishDownload(message.callId, message.result))
+        }
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -399,6 +414,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           }
         }
         break
+      case 'host:storage-prune-bot-work-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          const dispatched = withHost(
+            (h) => void h.pruneArchivedBotWork(message.requestId, message.options),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:storage-prune-bot-work',
+              requestId: message.requestId,
+              ok: false,
+              error: 'Agent host is not ready',
+            })
+          }
+        }
+        break
       case 'host:sync-apply-request':
         if (
           Number.isSafeInteger(message.requestId) &&
@@ -475,6 +505,24 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'device-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
           withCreatedHost((h) => h.deviceResult(message.callId, message.answer))
+        }
+        break
+      case 'host:reconcile-device-leases':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          Array.isArray(message.sessionIds) &&
+          message.sessionIds.every((id) => typeof id === 'string')
+        ) {
+          const dispatched = withHost((h) =>
+            h.reconcileDeviceLeases(message.requestId, message.sessionIds),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:device-leases-reconciled',
+              requestId: message.requestId,
+              endedSessionIds: [],
+            })
+          }
         }
         break
       case 'terminal-result':

@@ -82,6 +82,7 @@ export const YUYU_STRINGS: Strings = {
     host: {
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
+      'detect.cliFailed': '{{agent}} found {{path}}, but it does not work: {{reason}}',
       'marketPublish.failure.storage_full':
         'Your Marketplace storage is full. Every listing counts, so delete one you no longer need.',
     },
@@ -301,6 +302,7 @@ export const YUYU_STRINGS: Strings = {
         },
     host: {
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
+      'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
       'marketPublish.failure.storage_full':
         '你的市场空间满了。发布的每一项都算在里面，可以删掉不再需要的。',
     },
@@ -375,6 +377,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.devices.emptyHint':
         '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
+      'remote.pair.otherComputer':
+        '也可以在手机 App 或另一台电脑的「设置 › 电脑 › 添加电脑」中输入 8 位配对码或粘贴链接。',
       'remote.relay.note.pinned':
         '桌面版、iPhone、iPad、Android 和鸿蒙版（社区预览）都能按指纹验证证书。浏览器需要使用有域名的中继。',
       ...(!CLOUD_SYNC && {

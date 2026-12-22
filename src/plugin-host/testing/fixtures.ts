@@ -7,6 +7,7 @@ import type { TestFixtures } from '../../../packages/plugin-api/testing'
 import {
   missingPermission,
   optionalPermission,
+  SecretAnswer,
   type PluginApiCall,
 } from '../../agent-host/plugin-runtime/call'
 import { PluginFiles } from '../../agent-host/plugin-runtime/files'
@@ -177,7 +178,8 @@ export function fixtureCalls(
         }
         if (missingPermission(call.permission, permissions))
           throw new PluginCallError('permission_denied', 'Missing permission')
-        return await call.run({ pluginId, permissions }, args)
+        const answer = await call.run({ pluginId, permissions }, args)
+        return answer instanceof SecretAnswer ? answer.result : answer
       } catch (error) {
         stats.denied++
         stats.lastError = error instanceof PluginCallError ? error.code : 'failed'

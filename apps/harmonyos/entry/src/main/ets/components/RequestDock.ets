@@ -86,6 +86,7 @@ import { routineChangeActionHeading } from '../theme/RoutineStrings';
 import { sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
@@ -1140,6 +1141,22 @@ export struct RequestDock {
 
       if (this.inSheet && this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined) {
         this.SheetPermissionPreview(this.current()!.entry!.permission!);
+      }
+
+      if (this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined &&
+        showsAskedAccess(this.current()!.entry!.permission!, this.lang)) {
+        // However long the list is, the answers stay below it at the thumb.
+        Scroll() {
+          AskedAccessRows({
+            permission: this.current()!.entry!.permission!,
+            palette: this.palette,
+            lang: this.lang,
+            textSizeIndex: this.textSizeIndex,
+          });
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 260 })
+        .scrollBar(BarState.On);
       }
 
       if (this.inSheet && this.current()!.kind === 'plan' &&

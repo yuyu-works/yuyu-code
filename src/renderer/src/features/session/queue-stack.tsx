@@ -47,6 +47,7 @@ import {
   type QueuedPrompt,
   type SessionView,
 } from '@shared/thread'
+import { editQueuedMessage } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
 import {
   DropdownMenu,
@@ -63,7 +64,6 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { hostOfSession } from '@renderer/stores/sessions'
-import { restoreAttachments } from './composer/attachments'
 import { composerRunState } from './composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
@@ -279,14 +279,8 @@ export function QueueStack({
   }
   const edit = (item: QueuedPrompt) =>
     act(
-      host('sessions.unqueue', { sessionId, itemId: item.id }).then(() => {
-        if (restoreAttachments(sessionId, item.content) > 0) {
-          onError(t('attachments.limit', { ns: 'composer' }))
-        }
-        const text = promptText(item)
-        emitAppEvent(
-          text ? { kind: 'insert-into-composer', sessionId, text } : { kind: 'focus-composer' },
-        )
+      editQueuedMessage(sessionId, item, hostId).then((overflow) => {
+        if (overflow > 0) onError(t('attachments.limit', { ns: 'composer' }))
       }),
     )
   const discard = async (item: QueuedPrompt) => {
@@ -1484,7 +1478,9 @@ export function QueueReportRow({ from, ended }: { from: FromSession; ended: From
   const display = sessionReportDisplay(ended, displayTitle, today)
   return (
     <span className="ks-report">
-      <span className="ks-report__sentence">{display.sentence}</span>
+      <span className="ks-report__sentence" title={display.retryTime?.title ?? display.sentence}>
+        {display.sentence}
+      </span>
       {sender ? (
         <button
           type="button"

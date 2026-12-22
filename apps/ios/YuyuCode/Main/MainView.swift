@@ -117,6 +117,8 @@ enum AppRoute: Hashable {
   case settings
   /// A page under You.
   case you(YouPage)
+  /// A step of adding a company server.
+  case addServer(AddServerPage)
   case language
 
   /// 转换为供 YuyuKit 导航规划器检查的抽象路由节点。
@@ -182,14 +184,15 @@ struct MainView: View {
     }
     .animation(.snappy, value: app.toast?.id)
     .coversVoiceInput(
-      app.newSession != nil || requests.sheet || app.pairingRequests.front != nil || app.pairing != nil
-        || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
+      app.newSession != nil || requests.sheet || app.pickingComputer || app.pairingRequests.front != nil
+        || app.pairing != nil || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
     .sheet(item: $app.newSession) { target in
       NewSessionView(target: target)
     }
     .sheet(isPresented: $requests.sheet) { RequestSheet() }
+    .sheet(isPresented: $app.pickingComputer) { ComputerPickerSheet() }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .modifier(PairingCover(request: $app.pairing) { app.pairing = nil })
@@ -596,6 +599,7 @@ struct RouteView: View {
       }
     case .settings: YouView()
     case .you(let page): page.view
+    case .addServer(let page): AddServerView(page: page)
     case .language: LanguageView()
     }
   }
@@ -914,7 +918,9 @@ private struct SplitMain: View {
       Group {
         switch app.section {
         case .sessions:
-          if showsDockedSidebar {
+          if showsDockedSidebar && app.showsCompanyHome {
+            ScrollView { CompanyHome() }.scrollBounceBehavior(.basedOnSize).fadesInAfterSwitch()
+          } else if showsDockedSidebar {
             SplitSessionsEmptyView()
           } else {
             HomeView()

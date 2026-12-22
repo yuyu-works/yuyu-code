@@ -79,6 +79,12 @@ const val COMPUTER_LIVE_FEATURE = "computer-live-v1"
 /** welcome feature: host supports reordering queued session prompts via `sessions.moveQueued`. */
 const val QUEUE_REORDER_FEATURE: String = "queue-reorder"
 
+/**
+ * welcome feature: host lets a phone drive a session's browser: take a tab over, open, close and
+ * resize tabs, and move between pages. Without it the phone only watches.
+ */
+const val BROWSER_CONTROL_FEATURE: String = "browser-control"
+
 /** Role declared in `hello` (`control` by default; `data` for independent multiplexed Data Lanes). */
 enum class HelloRole(val rawValue: String) {
     CONTROL("control"),

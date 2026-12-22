@@ -102,6 +102,8 @@ import com.anzhiyu.yuyucode.kit.model.browserSetPageSize
  * - Purple Ask banner when agent requests user action (e.g. sign-in / 2FA)
  * - Scaled viewport stage on [SurfaceDiagonalTray] with [SurfaceInnerGlow], [AgentPointerBadge], tap-guard bubble
  * - Separated `Stop` and `Take over` / `Hand back` [SurfaceOperatorCard].
+ *
+ * A host without `browser-control` answers none of the controls, so its tabs are only shown.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,6 +120,7 @@ fun BrowserLiveScreen(
     val scope = rememberCoroutineScope()
 
     val hostUi by host.state.collectAsState()
+    val canControl = hostUi.supportsBrowserControl
     val session = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
     val sessionUi by session.state.collectAsState()
     val summary = remember(hostUi.sessions, sessionRef.sessionId) {
@@ -149,6 +152,7 @@ fun BrowserLiveScreen(
         BrowserLiveControlController(
             scope = scope,
             api = HostClientBrowserLiveControlApi(host.client, sessionRef.sessionId),
+            canControl = { host.state.value.supportsBrowserControl },
             onTabsRefreshed = { localTabs = it },
             onError = { app.showToast(it) },
         )
@@ -188,7 +192,7 @@ fun BrowserLiveScreen(
     val agentOperating = activeControl == SurfaceControlState.AGENT
 
     fun runBrowserRpc(block: suspend () -> Unit) {
-        controlController.runRpc(block)
+        controlController.runControl(block)
     }
 
     fun normalizeUrl(raw: String): String {
@@ -233,16 +237,18 @@ fun BrowserLiveScreen(
                                 )
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(colors.card)
-                                .border(0.5.dp, colors.line, CircleShape)
-                                .clickable { runBrowserRpc { host.client.browserNewTab(sessionRef.sessionId) } },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = colors.ink)
+                        if (canControl) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.card)
+                                    .border(0.5.dp, colors.line, CircleShape)
+                                    .clickable { runBrowserRpc { host.client.browserNewTab(sessionRef.sessionId) } },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = colors.ink)
+                            }
                         }
                         if (activeTab != null) {
                             Box {
@@ -259,6 +265,7 @@ fun BrowserLiveScreen(
                                 }
                                 BrowserTabMenu(
                                     expanded = moreMenuOpen,
+                                    canControl = canControl,
                                     tab = activeTab,
                                     agentName = agentName,
                                     currentPreset = pageSizePreset,
@@ -324,21 +331,27 @@ fun BrowserLiveScreen(
                     Text(text = YuyuStrings.t("No page open"), style = YuyuType.navTitle, color = colors.ink)
                     Text(
                         text = YuyuStrings.tf(
-                            "Pages %@ opens in this session show here live, or open one yourself.",
+                            if (canControl) {
+                                "Pages %@ opens in this session show here live, or open one yourself."
+                            } else {
+                                "Pages %@ opens show here too, with the sign-ins you make or bring into this browser."
+                            },
                             agentName,
                         ),
                         style = YuyuType.facts,
                         color = colors.ink3,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    YuyuButton(
-                        text = YuyuStrings.t("Open a blank tab"),
-                        icon = YuyuIcon.Plus,
-                        style = YuyuButtonStyle.Primary,
-                        enabled = !busy,
-                        onClick = { runBrowserRpc { host.client.browserNewTab(sessionRef.sessionId) } },
-                    )
+                    if (canControl) {
+                        Spacer(Modifier.height(4.dp))
+                        YuyuButton(
+                            text = YuyuStrings.t("Open a blank tab"),
+                            icon = YuyuIcon.Plus,
+                            style = YuyuButtonStyle.Primary,
+                            enabled = !busy,
+                            onClick = { runBrowserRpc { host.client.browserNewTab(sessionRef.sessionId) } },
+                        )
+                    }
                 }
             }
         } else {
@@ -364,7 +377,7 @@ fun BrowserLiveScreen(
                             selectedTabId = tab.id
                             runBrowserRpc { host.client.browserSelectTab(sessionRef.sessionId, tab.id) }
                         },
-                        onClose = if (tabs.size > 1) {
+                        onClose = if (canControl && tabs.size > 1) {
                             { controlController.closeTab(tab.id) }
                         } else {
                             null
@@ -380,20 +393,22 @@ fun BrowserLiveScreen(
                     .fillMaxWidth()
                     .background(colors.app)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .alpha(if (agentOperating) 0.55f else 1f),
+                    .alpha(if (canControl && agentOperating) 0.55f else 1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                BrowserNavIconButton(
-                    icon = YuyuIcon.ArrowLeft,
-                    enabled = !agentOperating && tab.canGoBack != false,
-                    onClick = { runBrowserRpc { host.client.browserBack(sessionRef.sessionId, tab.id) } },
-                )
-                BrowserNavIconButton(
-                    icon = YuyuIcon.ArrowRight,
-                    enabled = !agentOperating && tab.canGoForward == true,
-                    onClick = { runBrowserRpc { host.client.browserForward(sessionRef.sessionId, tab.id) } },
-                )
+                if (canControl) {
+                    BrowserNavIconButton(
+                        icon = YuyuIcon.ArrowLeft,
+                        enabled = !agentOperating && tab.canGoBack != false,
+                        onClick = { runBrowserRpc { host.client.browserBack(sessionRef.sessionId, tab.id) } },
+                    )
+                    BrowserNavIconButton(
+                        icon = YuyuIcon.ArrowRight,
+                        enabled = !agentOperating && tab.canGoForward == true,
+                        onClick = { runBrowserRpc { host.client.browserForward(sessionRef.sessionId, tab.id) } },
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -413,7 +428,7 @@ fun BrowserLiveScreen(
                     BasicTextField(
                         value = addressDraft,
                         onValueChange = { addressDraft = it },
-                        enabled = !agentOperating,
+                        enabled = canControl && !agentOperating,
                         singleLine = true,
                         textStyle = YuyuType.facts.copy(color = colors.ink),
                         cursorBrush = SolidColor(colors.control),
@@ -429,11 +444,13 @@ fun BrowserLiveScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                BrowserNavIconButton(
-                    icon = YuyuIcon.Refresh,
-                    enabled = !agentOperating,
-                    onClick = { runBrowserRpc { host.client.browserReload(sessionRef.sessionId, tab.id) } },
-                )
+                if (canControl) {
+                    BrowserNavIconButton(
+                        icon = YuyuIcon.Refresh,
+                        enabled = !agentOperating,
+                        onClick = { runBrowserRpc { host.client.browserReload(sessionRef.sessionId, tab.id) } },
+                    )
+                }
             }
 
             // Purple Ask prompt banner when agent paused for user input
@@ -492,9 +509,9 @@ fun BrowserLiveScreen(
                             modifier = Modifier
                                 .width(fit.width.dp)
                                 .height(fit.height.dp)
-                                .pointerInput(activeControl, tab.id) {
+                                .pointerInput(canControl, activeControl, tab.id) {
                                     detectTapGestures {
-                                        if (activeControl == SurfaceControlState.AGENT) {
+                                        if (canControl && activeControl == SurfaceControlState.AGENT) {
                                             showTapGuard = true
                                         }
                                     }
@@ -616,7 +633,11 @@ fun BrowserLiveScreen(
 
             // Bottom operator control card (separated Stop + Take over / Skip + Done / Hand back)
             SurfaceOperatorCard(
-                control = activeControl,
+                control = if (!canControl && activeControl == SurfaceControlState.YOU) {
+                    SurfaceControlState.IDLE
+                } else {
+                    activeControl
+                },
                 title = when (activeControl) {
                     SurfaceControlState.AGENT -> YuyuStrings.tf("%@ is using this tab", agentName)
                     SurfaceControlState.ASKS -> tab.asks?.title ?: YuyuStrings.tf("%@ needs you on this tab", agentName)
@@ -624,7 +645,11 @@ fun BrowserLiveScreen(
                     SurfaceControlState.IDLE -> ""
                 },
                 subtitle = when (activeControl) {
-                    SurfaceControlState.AGENT -> YuyuStrings.t("Take over to tap and type here yourself")
+                    SurfaceControlState.AGENT -> if (canControl) {
+                        YuyuStrings.t("Take over to tap and type here yourself")
+                    } else {
+                        YuyuStrings.tf("The browser runs in Kettu on %@.", hostUi.name)
+                    }
                     SurfaceControlState.ASKS -> tab.asks?.reason ?: YuyuStrings.t("Finish the step, then tap Done")
                     SurfaceControlState.YOU -> YuyuStrings.t("Tap Hand back when you're ready for the agent to continue")
                     SurfaceControlState.IDLE -> ""
@@ -634,17 +659,19 @@ fun BrowserLiveScreen(
                     session.stopTurn()
                     controlController.revokeAccess(tab.id)
                 },
-                onTakeOver = {
-                    controlController.takeOver(tab.id)
+                onTakeOver = if (canControl) {
+                    { controlController.takeOver(tab.id) }
+                } else {
+                    null
                 },
                 onHandBack = {
                     controlController.handBack(tab.id)
                 },
                 onSkip = tab.asks?.entryId?.let { entryId ->
-                    { runBrowserRpc { host.client.answerSurfaceAsk(sessionRef.sessionId, entryId, done = false) } }
+                    { controlController.runRpc { host.client.answerSurfaceAsk(sessionRef.sessionId, entryId, done = false) } }
                 },
                 onDone = tab.asks?.entryId?.let { entryId ->
-                    { runBrowserRpc { host.client.answerSurfaceAsk(sessionRef.sessionId, entryId, done = true) } }
+                    { controlController.runRpc { host.client.answerSurfaceAsk(sessionRef.sessionId, entryId, done = true) } }
                 },
             )
         }
@@ -660,6 +687,7 @@ fun BrowserLiveScreen(
                 tabs = tabs,
                 selectedTabId = activeTab?.id,
                 resolveControl = controlState::resolveControl,
+                canControl = canControl,
                 onSelect = { tab ->
                     selectedTabId = tab.id
                     showAllTabsSheet = false
@@ -702,6 +730,7 @@ private fun BrowserNavIconButton(
 @Composable
 private fun BrowserTabMenu(
     expanded: Boolean,
+    canControl: Boolean,
     tab: SessionBrowserTab,
     agentName: String,
     currentPreset: BrowserPageSizePreset,
@@ -720,30 +749,32 @@ private fun BrowserTabMenu(
         onDismissRequest = onDismiss,
         modifier = Modifier.background(colors.card),
     ) {
-        BrowserPageSizePreset.entries.forEach { preset ->
-            val label = when (preset) {
-                BrowserPageSizePreset.DESKTOP -> YuyuStrings.t("Desktop")
-                BrowserPageSizePreset.TABLET -> YuyuStrings.t("Tablet")
-                BrowserPageSizePreset.PHONE -> YuyuStrings.t("Phone")
+        if (canControl) {
+            BrowserPageSizePreset.entries.forEach { preset ->
+                val label = when (preset) {
+                    BrowserPageSizePreset.DESKTOP -> YuyuStrings.t("Desktop")
+                    BrowserPageSizePreset.TABLET -> YuyuStrings.t("Tablet")
+                    BrowserPageSizePreset.PHONE -> YuyuStrings.t("Phone")
+                }
+                DropdownMenuItem(
+                    text = { Text("$label (${preset.dimensionsText})", style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = {
+                        YuyuIconView(
+                            icon = if (preset == currentPreset) YuyuIcon.Check else YuyuIcon.Computer,
+                            size = 16.dp,
+                            tint = if (preset == currentPreset) colors.control else colors.iconInk,
+                        )
+                    },
+                    onClick = { onDismiss(); onSelectPreset(preset) },
+                )
             }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             DropdownMenuItem(
-                text = { Text("$label (${preset.dimensionsText})", style = YuyuType.body, color = colors.ink) },
-                leadingIcon = {
-                    YuyuIconView(
-                        icon = if (preset == currentPreset) YuyuIcon.Check else YuyuIcon.Computer,
-                        size = 16.dp,
-                        tint = if (preset == currentPreset) colors.control else colors.iconInk,
-                    )
-                },
-                onClick = { onDismiss(); onSelectPreset(preset) },
+                text = { Text(YuyuStrings.t("Reload"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.iconInk) },
+                onClick = { onDismiss(); onReload() },
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-        DropdownMenuItem(
-            text = { Text(YuyuStrings.t("Reload"), style = YuyuType.body, color = colors.ink) },
-            leadingIcon = { YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.iconInk) },
-            onClick = { onDismiss(); onReload() },
-        )
         DropdownMenuItem(
             text = { Text(YuyuStrings.t("Reference in conversation"), style = YuyuType.body, color = colors.ink) },
             leadingIcon = { YuyuIconView(icon = YuyuIcon.At, size = 16.dp, tint = colors.control) },
@@ -761,19 +792,21 @@ private fun BrowserTabMenu(
                 onClick = { onDismiss(); onCopyLink() },
             )
         }
-        if (tab.allowed && tab.by == SessionBrowserTab.Opener.USER) {
+        if (canControl && tab.allowed && tab.by == SessionBrowserTab.Opener.USER) {
             DropdownMenuItem(
                 text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
                 onClick = { onDismiss(); onRevoke() },
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-        DropdownMenuItem(
-            text = { Text(YuyuStrings.t("Close tab"), style = YuyuType.body, color = colors.dangerStrong) },
-            leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
-            onClick = { onDismiss(); onCloseTab() },
-        )
+        if (canControl) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Close tab"), style = YuyuType.body, color = colors.dangerStrong) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
+                onClick = { onDismiss(); onCloseTab() },
+            )
+        }
     }
 }
 
@@ -782,6 +815,7 @@ private fun BrowserAllTabsSheet(
     tabs: List<SessionBrowserTab>,
     selectedTabId: String?,
     resolveControl: (SessionBrowserTab) -> SurfaceControlState,
+    canControl: Boolean,
     onSelect: (SessionBrowserTab) -> Unit,
     onCloseTab: (SessionBrowserTab) -> Unit,
     onNewTab: () -> Unit,
@@ -800,13 +834,15 @@ private fun BrowserAllTabsSheet(
                 color = colors.ink,
                 modifier = Modifier.weight(1f),
             )
-            YuyuButton(
-                text = YuyuStrings.t("New tab"),
-                icon = YuyuIcon.Plus,
-                style = YuyuButtonStyle.Subtle,
-                compact = true,
-                onClick = onNewTab,
-            )
+            if (canControl) {
+                YuyuButton(
+                    text = YuyuStrings.t("New tab"),
+                    icon = YuyuIcon.Plus,
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    onClick = onNewTab,
+                )
+            }
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().height(340.dp),
@@ -860,14 +896,16 @@ private fun BrowserAllTabsSheet(
                                 )
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .clickable { onCloseTab(tab) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            YuyuIconView(icon = YuyuIcon.Close, size = 14.dp, tint = colors.ink3)
+                        if (canControl) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onCloseTab(tab) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                YuyuIconView(icon = YuyuIcon.Close, size = 14.dp, tint = colors.ink3)
+                            }
                         }
                     }
                 }

@@ -1,4 +1,7 @@
-// Composer attachment and clipboard policies.
+// Pure helpers for composer attachment/clipboard policies, picking the visible attachment to
+// remove on empty-box Backspace, and checking capacity before restoring queued attachments.
+
+import { ATTACHMENT_LIMIT } from './attachments'
 
 export interface KeyedAttachment {
   key: string
@@ -241,4 +244,20 @@ export function resolveVisibleAttachmentHiddenKeys(
   attachmentsDisabled: boolean,
 ): ReadonlySet<string> | undefined {
   return attachmentsDisabled ? undefined : hidden
+}
+
+/**
+ * Returns how many queued attachments would exceed `limit` when merged into a draft that already
+ * holds `existingCount` attachments. Returns 0 when the queued message carries no attachments or
+ * all of them fit within `limit`.
+ */
+export function queuedAttachmentOverflow(
+  existingCount: number,
+  incomingCount: number,
+  limit = ATTACHMENT_LIMIT,
+): number {
+  if (incomingCount <= 0) return 0
+  const safeExisting = Math.max(0, existingCount)
+  const total = safeExisting + incomingCount
+  return total > limit ? total - limit : 0
 }

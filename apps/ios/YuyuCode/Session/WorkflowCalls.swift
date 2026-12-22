@@ -50,7 +50,7 @@ enum WorkflowCall {
 
   /// What Kettu answered in words, as the agent read it.
   static func resultText(_ tool: ToolEntry) -> String {
-    tool.content.compactMap { if case .markdown(let text, _) = $0 { text } else { nil } }.joined(separator: "\n")
+    tool.content.compactMap { if case .markdown(let text, _, _) = $0 { text } else { nil } }.joined(separator: "\n")
   }
 }
 

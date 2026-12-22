@@ -237,7 +237,7 @@ struct TaskRoundCard: View {
       .buttonStyle(.plain)
       .disabled(round.sessionId == nil)
       Group {
-        if let reason = round.reason?.noteValue {
+        if let reason = round.shownReason?.noteValue {
           Text("Why: \u{201C}\(reason)\u{201D}")
             .font(.system(size: 13.5))
             .foregroundStyle(Palette.ink2)

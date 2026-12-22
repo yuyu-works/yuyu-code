@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. `CLAUDE.md` imports this 
 
 ## Project
 
-Yuyu Code is an Electron desktop GUI for terminal coding agents: Claude Code, Codex CLI, opencode and Pi. It is in early development. See [README.md](./README.md) for the product vision and features.
+Yuyu Code is an Electron desktop GUI for terminal coding agents: Claude Code, Codex CLI, opencode and Pi. It is in early development. See [README.en.md](./README.en.md) for the product vision and features.
 
 Yuyu Code is only a GUI: it implements no agent. It drives Claude Code through the Claude Agent SDK, Codex through `codex app-server`, DeepSeek Harness through its SDK interface, Pi through its RPC mode, OpenCode through its own server and Cline through Cline's SDK, the last two with the Agent Client Protocol (ACP) as their fallback, and every other agent over ACP.
 
@@ -150,9 +150,9 @@ For isolated macOS tests and screenshots, run `YUYU_ISOLATED_USER_DATA="$(mktemp
 - **Shared code**: `src/shared` is a workspace package that clients outside the browser and Node.js run too. It uses only the globals `src/shared/runtime.d.ts` declares, and `pnpm typecheck` checks it against them; its Node.js-only and page-only files are listed in its `tsconfig.json`.
 - **Comments**: English and ASCII only, and only when they say what the code cannot, such as the reason for a workaround or an edge case. No commented-out code.
 - **Dependencies**: ask the maintainer before adding any. Renderer-only libraries go in `devDependencies` because Vite bundles them; only modules a process loads at runtime instead of from the bundle, such as `node-pty` and `electron-updater`, go in `dependencies`. `pnpm shadcn add` installs into `dependencies`, so move what it adds.
-- **Docs**: Keep `README.md` and `README.zh-CN.md` in sync. The READMEs are for users. Setup and commands live in `CONTRIBUTING.md`.
+- **Docs**: Keep each `README.md` (Chinese, the one GitHub shows) and the `README.en.md` beside it in sync. The READMEs are for users. Setup and commands live in `CONTRIBUTING.md`.
 - **Git**: Conventional Commits 1.0.0 in English, with an imperative subject of at most 50 characters and a body that explains why. No tool-generated trailers or attribution lines. Branches are `<type>/<issue>-<slug>` in kebab-case, such as `fix/123-model-menu-close`. A pull request's title follows the same subject rules, because pull requests land on `dev` as a merge commit that carries it; its description is a sentence or two, `Closes #N` and how it was checked, with no headings. Branch from `dev` and target `dev`; `main` only receives releases from `dev`. Pull requests from outside are not accepted for now, while issues are welcome.
-- **Language**: everything written into the repository is English (code, comments, commits, pull requests), except Chinese product copy and `README.zh-CN.md`.
+- **Language**: everything written into the repository is English (code, comments, commits, pull requests), except Chinese product copy and each `README.md` with a `README.en.md` beside it.
 
 ## Lessons
 
