@@ -69,12 +69,12 @@ function collapseSingleLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-export function extractPermissionCommand(permission: PermissionRequest, folder?: string): string {
+export function extractPermissionCommand(permission: PermissionRequest, folder: string, shown: string): string {
   if (permission.command !== undefined && permission.command.trim().length > 0) {
     return collapseSingleLine(permission.command);
   }
   if (permission.toolKind === 'execute') {
-    const subj = permissionSubject(permission, folder);
+    const subj = permissionSubject(permission, folder, shown);
     if (subj.length > 0) return collapseSingleLine(subj);
   }
   return '';

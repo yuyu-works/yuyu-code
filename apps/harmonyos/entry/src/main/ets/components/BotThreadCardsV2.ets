@@ -17,6 +17,7 @@ import {
   botGrantLevelsUpTo,
   botJobEnding,
   botTargetAccessRequestedLevel,
+  botWorkRequestTitle,
   botWorkRequestWaits,
   defaultBotChat,
   findBotWorkRequest,
@@ -1535,7 +1536,7 @@ export struct BotWorkRequestCard {
           tint: botWorkRequestWaits(this.entry) ? this.palette.att : this.palette.ink3,
         });
         Column({ space: 1 }) {
-          Text(this.entry.toolTitle.length > 0 ? this.entry.toolTitle : this.entry.workSessionTitle)
+          Text(botWorkRequestTitle(this.entry, this.lang))
             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)

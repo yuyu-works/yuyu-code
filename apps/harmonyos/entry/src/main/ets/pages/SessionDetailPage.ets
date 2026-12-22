@@ -1345,7 +1345,7 @@ export struct SessionDetailPage {
     const rev = this.store.swarmRevision;
     if (rev < 0) return [];
     const fallback = workbenchSwarmCopy(this.strings.language).swarmApprovalFallbackTitle;
-    return this.store.swarmApprovalsFor(this.sessionId, fallback);
+    return this.store.swarmApprovalsFor(this.sessionId, fallback, this.strings.language);
   }
 
   private swarmActivityCounts(): SwarmActivityCounts {

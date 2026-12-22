@@ -20,6 +20,7 @@ import {
   isBotPermissionModeAllowed,
   routableBots,
   utf8Encode,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotChat,
@@ -493,6 +494,13 @@ export struct BotChatPage {
     return val.length > 0 ? val : botV2Strings(this.lang()).permissionMode;
   }
 
+  /** The name as shown; the icon and full access go by the computer's own. */
+  private effectiveModeLabel(): string {
+    const val = this.effectiveModeValue();
+    const hit = this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val);
+    return wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
+  }
+
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
     const ceiling = this.chatCeiling();
     if (ceiling === '' || ceiling === 'full') return false;
@@ -840,7 +848,7 @@ export struct BotChatPage {
         ForEach(this.modeConfig()!.choices, (choice: ConfigChoice) => {
           MenuItem({
             content: (this.effectiveModeValue() === choice.value ? '✓ ' : '') +
-              choice.name +
+              wordedText(choice.nameMessage, choice.name, this.lang()) +
               (this.isModeChoiceLocked(choice) ? ' 🔒' : ''),
           })
             .enabled(!this.isModeChoiceLocked(choice))
@@ -1399,7 +1407,7 @@ export struct BotChatPage {
                   tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
                     ? this.palette.dangerStrong : this.palette.ink,
                 });
-                Text(this.effectiveModeName())
+                Text(this.effectiveModeLabel())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())

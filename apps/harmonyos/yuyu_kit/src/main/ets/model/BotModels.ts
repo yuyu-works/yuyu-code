@@ -4,6 +4,7 @@
 
 import type { BotLimits } from './BotLimits';
 import type { SessionSummary } from './DomainModels';
+import { hostMessageText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import {
   isBotChatDefaultCandidate,
@@ -703,6 +704,8 @@ export interface BotRequest {
   queueAt?: number;
   inPlace?: boolean;
   waitingTitle?: string;
+  /** Beside a title only. */
+  waitingTitleMessage?: HostMessage;
   escalatedEntryId?: string;
   escalatedSessionId?: string;
   delivery?: BotDelivery;
@@ -714,6 +717,12 @@ export interface BotRequest {
 
 export function botRequestQueueOrderKey(req: BotRequest): number {
   return req.queueAt ?? req.createdAt;
+}
+
+/** What a job says of itself. That it waits for its computer comes without a message, so it is worded here. */
+export function botRequestSummary(req: BotRequest, shown: string): string | undefined {
+  if (req.status !== 'waiting_host' || req.targetHostName.length === 0) return req.summary;
+  return hostMessageText({ key: 'bot.work.waitsForHost', params: { host: req.targetHostName } }, shown) ?? req.summary;
 }
 
 export function botRequestGroupTaskId(req: BotRequest): string {

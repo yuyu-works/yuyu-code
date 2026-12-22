@@ -14,6 +14,7 @@ import {
   botRequestAwaitsDeliveryAction,
   botRequestCanArchive,
   botRequestOneLineError,
+  botRequestSummary,
   buildBotTaskSections,
   containsArtifactLink,
   groupDoneBotRequestsByChat,
@@ -116,6 +117,10 @@ export struct BotTaskDetailSheet {
     const found = this.store.botRequests.find((r: BotRequest): boolean =>
       r.hostId === this.hostId && r.id === this.request.id);
     return found ?? this.request;
+  }
+
+  private summaryText(): string {
+    return (botRequestSummary(this.liveReq(), this.lang) ?? '').trim();
   }
 
   private fullWorkSessionId(): string {
@@ -405,15 +410,15 @@ export struct BotTaskDetailSheet {
             .backgroundColor(this.palette.subtle)
             .borderRadius(13);
 
-            if (this.liveReq().summary !== undefined && this.liveReq().summary!.trim().length > 0) {
+            if (this.summaryText().length > 0) {
               Column({ space: 4 }) {
                 Text(botV2Strings(this.lang).summaryLabel)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3);
-                if (containsArtifactLink(this.liveReq().summary!)) {
+                if (containsArtifactLink(this.summaryText())) {
                   MarkdownText({
-                    blocks: parseMarkdown(this.liveReq().summary!.trim()),
+                    blocks: parseMarkdown(this.summaryText()),
                     palette: this.palette,
                     language: this.lang,
                     textSizeIndex: this.store.textSizeIndex,
@@ -424,7 +429,7 @@ export struct BotTaskDetailSheet {
                     },
                   });
                 } else {
-                  Text(this.liveReq().summary!.trim())
+                  Text(this.summaryText())
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
                     .width('100%');

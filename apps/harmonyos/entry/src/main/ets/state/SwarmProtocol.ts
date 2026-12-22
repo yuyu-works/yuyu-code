@@ -23,6 +23,7 @@ import {
   parseSwarmMentions,
   parseSwarmRefs,
   parseSwarmTimestamp,
+  permissionTitle,
   rawSessionIdOf,
   stripSwarmPostTitle,
   swarmMemberColorOf,
@@ -652,6 +653,7 @@ export interface SwarmMemberApprovalSource {
 export function extractSwarmPendingApprovals(
   sources: ReadonlyArray<SwarmMemberApprovalSource>,
   fallbackTitle: string,
+  shown: string,
 ): SwarmPendingApproval[] {
   const out: SwarmPendingApproval[] = [];
   for (let i = 0; i < sources.length; i++) {
@@ -667,7 +669,7 @@ export function extractSwarmPendingApprovals(
         entry?.createdAt ?? src.summary.updatedAt;
       if (req.kind === 'permission' && entry?.permission !== undefined) {
         const perm = entry.permission;
-        const title = (perm.title.trim().length > 0 ? perm.title.trim() : '') ||
+        const title = permissionTitle(perm, shown).trim() ||
           (entry.tool?.name?.trim() ?? '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
@@ -690,7 +692,7 @@ export function extractSwarmPendingApprovals(
         out.push(approval);
         added++;
       } else {
-        const title = entry?.permission?.title?.trim() ||
+        const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, shown).trim() : '') ||
           entry?.tool?.name?.trim() ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||
