@@ -285,9 +285,15 @@ import Testing
       "description": "Ask for outside edits or network access",
       "descriptionTemplate": ["key": "codex.mode.workspace-write.description"],
     ]).decode()
+    let result: PermissionResult = try JSONValue.object([
+      "optionId": "exit-plan-workspace-write", "kind": "allow_once",
+      "name": "Workspace access", "nameTemplate": ["key": "codex.mode.workspace-write.name"],
+    ]).decode()
+    guard case .answered(_, _, let details) = result else { throw CancellationError() }
     try await inChinese {
       #expect(PermissionOptionCopy.title(for: option) == "工作区访问")
       #expect(PermissionOptionCopy.description(for: option) == "可改工作区；改外部文件、联网需授权")
+      #expect(details?.shownName == "工作区访问")
     }
   }
 

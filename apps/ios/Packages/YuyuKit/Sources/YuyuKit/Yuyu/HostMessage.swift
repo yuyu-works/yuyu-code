@@ -207,6 +207,10 @@ extension BotWorkRequestEntry {
   public var shownToolTitle: String { toolTitleTemplate?.text ?? YuyuBrand.toolTitle(toolTitle) }
 }
 
+extension PermissionResult.AnswerDetails {
+  public var shownName: String? { nameTemplate?.text ?? name }
+}
+
 extension PendingPermission.Option {
   /// The option's whole name in the shown language, with what it remembers where the computer says
   /// so: "Always allow `pnpm test` in this project". Else the computer's or the agent's own.

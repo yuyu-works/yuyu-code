@@ -827,6 +827,8 @@ public enum PermissionResult: Codable, Hashable, Sendable {
   /// an ask, or the note sent with it.
   public struct AnswerDetails: Codable, Hashable, Sendable {
     public var name: String?
+    /// What the name says when Kettu wrote it, for `shownName`.
+    public var nameTemplate: HostMessage?
     public var questions: [AnsweredQuestion]?
     public var note: String?
     /// The paired device that gave the answer; the host's own windows give none.
@@ -835,10 +837,11 @@ public enum PermissionResult: Codable, Hashable, Sendable {
     public var fields: [AnsweredField]?
 
     public init(
-      name: String?, questions: [AnsweredQuestion]?, note: String?, device: FromDevice? = nil,
-      fields: [AnsweredField]? = nil
+      name: String?, nameTemplate: HostMessage? = nil, questions: [AnsweredQuestion]?, note: String?,
+      device: FromDevice? = nil, fields: [AnsweredField]? = nil
     ) {
       self.name = name
+      self.nameTemplate = nameTemplate
       self.questions = questions
       self.note = note
       self.device = device
@@ -846,7 +849,7 @@ public enum PermissionResult: Codable, Hashable, Sendable {
     }
   }
 
-  enum CodingKeys: String, CodingKey { case optionId, kind, name, questions, note, device, fields }
+  enum CodingKeys: String, CodingKey { case optionId, kind, name, nameTemplate, questions, note, device, fields }
 
   public init(from decoder: any Decoder) throws {
     if let single = try? decoder.singleValueContainer(), let word = try? single.decode(String.self) {
@@ -856,6 +859,7 @@ public enum PermissionResult: Codable, Hashable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let details = AnswerDetails(
       name: try c.decodeIfPresent(String.self, forKey: .name),
+      nameTemplate: try c.decodeIfPresent(HostMessage.self, forKey: .nameTemplate),
       questions: try c.decodeIfPresent([AnsweredQuestion].self, forKey: .questions),
       note: try c.decodeIfPresent(String.self, forKey: .note),
       device: try c.decodeIfPresent(FromDevice.self, forKey: .device),
@@ -875,6 +879,7 @@ public enum PermissionResult: Codable, Hashable, Sendable {
       try c.encode(optionId, forKey: .optionId)
       try c.encode(kind, forKey: .kind)
       try c.encodeIfPresent(details?.name, forKey: .name)
+      try c.encodeIfPresent(details?.nameTemplate, forKey: .nameTemplate)
       try c.encodeIfPresent(details?.questions, forKey: .questions)
       try c.encodeIfPresent(details?.note, forKey: .note)
       try c.encodeIfPresent(details?.device, forKey: .device)
