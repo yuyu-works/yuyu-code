@@ -5,7 +5,8 @@ import Foundation
 // Loaded out-of-process by com.apple.dock.extra from Contents/PlugIns/YuyuDockTile.docktileplugin.
 @objc(YuyuDockTilePlugIn)
 final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
-    private static let appBundleIdentifier = "sh.kettu.app"
+    // yuyu: our app ID (APP_ID), not Kettu's
+    private static let appBundleIdentifier = "com.anzhiyu.yuyucode"
     private static let defaultIconId = "kettu"
     // yuyu: our app ID (APP_ID), so a running Kettu and Yuyu Code do not wake each other's tiles.
     private static let notificationName = Notification.Name("com.anzhiyu.yuyucode.dock-icon-changed")
@@ -144,8 +145,10 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
             return nil
         }
 
+        // yuyu: icon IDs keep the upstream name and our files do not, as in src/main/app-icon.ts
+        let file = normalized.replacingOccurrences(of: "kettu", with: "yuyu")
         for dir in candidateAppIconsDirs() {
-            let iconURL = dir.appendingPathComponent("\(normalized).png", isDirectory: false)
+            let iconURL = dir.appendingPathComponent("\(file).png", isDirectory: false)
             if let image = loadImage(at: iconURL, allowedDirectory: dir) {
                 return image
             }
@@ -182,10 +185,12 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
             )
         }
 
-        appendIfUnique(URL(fileURLWithPath: "/Applications/Kettu.app/Contents/Resources/app-icons", isDirectory: true))
+        // yuyu: our app's name (PRODUCT_NAME), so an installed Kettu never lends us its icons.
+        let installedIcons = "Applications/Yuyu Code.app/Contents/Resources/app-icons"
+        appendIfUnique(URL(fileURLWithPath: "/\(installedIcons)", isDirectory: true))
         appendIfUnique(
             FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Applications/Kettu.app/Contents/Resources/app-icons", isDirectory: true)
+                .appendingPathComponent(installedIcons, isDirectory: true)
         )
 
         return dirs
