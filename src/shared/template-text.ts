@@ -4,20 +4,32 @@
 // switch of language. It reads the catalogs itself, as i18next would have to run in each of those.
 
 import {
+  antigravity as antigravityEn,
   attention as attentionEn,
   bot as botEn,
   claude as claudeEn,
   codex as codexEn,
+  commands as commandsEn,
+  dsh as dshEn,
+  elicitation as elicitationEn,
+  grok as grokEn,
+  joined as joinedEn,
   notice as noticeEn,
+  omp as ompEn,
+  opencode as opencodeEn,
   permission as permissionEn,
+  pi as piEn,
+  planLimitNotice as planLimitNoticeEn,
   planWindow as planWindowEn,
   planWindowInText as planWindowInTextEn,
   project as projectEn,
+  roles as rolesEn,
   routines as routinesEn,
   session as sessionEn,
   tasks as tasksEn,
   workflowFile as workflowFileEn,
   worktree as worktreeEn,
+  zcode as zcodeEn,
 } from './locales/en/host.json'
 import { push as pushEn } from './locales/en/hosts.json'
 import { market as marketEn } from './locales/en/main.json'
@@ -27,20 +39,32 @@ import {
   turnRetry as turnRetryEn,
 } from './locales/en/yuyu.json'
 import {
+  antigravity as antigravityZhCN,
   attention as attentionZhCN,
   bot as botZhCN,
   claude as claudeZhCN,
   codex as codexZhCN,
+  commands as commandsZhCN,
+  dsh as dshZhCN,
+  elicitation as elicitationZhCN,
+  grok as grokZhCN,
+  joined as joinedZhCN,
   notice as noticeZhCN,
+  omp as ompZhCN,
+  opencode as opencodeZhCN,
   permission as permissionZhCN,
+  pi as piZhCN,
+  planLimitNotice as planLimitNoticeZhCN,
   planWindow as planWindowZhCN,
   planWindowInText as planWindowInTextZhCN,
   project as projectZhCN,
+  roles as rolesZhCN,
   routines as routinesZhCN,
   session as sessionZhCN,
   tasks as tasksZhCN,
   workflowFile as workflowFileZhCN,
   worktree as worktreeZhCN,
+  zcode as zcodeZhCN,
 } from './locales/zh-CN/host.json'
 import { push as pushZhCN } from './locales/zh-CN/hosts.json'
 import { market as marketZhCN } from './locales/zh-CN/main.json'
@@ -58,13 +82,15 @@ import {
   type NotificationTemplates,
   type TemplateKey,
 } from './message-templates'
-import { resetTimeText, windowParts } from './plan-limits'
+import { resetTimeText, windowTemplate } from './plan-limits'
 import type { PermissionOption } from './thread'
 import { brandCatalog, brandResources } from './yuyu/brand-text'
 
-// Some params are ids, which these words name: a paused routine's plan window, the status of a
-// session that is busy, and the mode an option switches Claude Code to.
-const ID_ROOTS = ['planWindow', 'planWindowInText', 'session.status', 'claude.mode'] as const
+// Some params are ids, which these words name: the status of a session that is busy.
+const ID_ROOTS = ['session.status'] as const
+
+// A paired host sent what is worded here, so it may nest without end. Its own nest far less deep.
+const MAX_DEPTH = 12
 
 // These leave out why, which the host's own words say, so a viewer keeps to those.
 const LOSSY = new Set(['bot_start_failed', 'git_status_failed'])
@@ -85,20 +111,32 @@ interface Catalogs {
 const CATALOGS: Record<Locale, Catalogs> = {
   en: {
     host: {
+      antigravity: antigravityEn,
       attention: attentionEn,
       bot: botEn,
       claude: claudeEn,
       codex: codexEn,
+      commands: commandsEn,
+      dsh: dshEn,
+      elicitation: elicitationEn,
+      grok: grokEn,
+      joined: joinedEn,
       notice: noticeEn,
+      omp: ompEn,
+      opencode: opencodeEn,
       permission: permissionEn,
+      pi: piEn,
+      planLimitNotice: planLimitNoticeEn,
       planWindow: planWindowEn,
       planWindowInText: planWindowInTextEn,
       project: projectEn,
+      roles: rolesEn,
       routines: routinesEn,
       session: sessionEn,
       tasks: tasksEn,
       workflowFile: workflowFileEn,
       worktree: worktreeEn,
+      zcode: zcodeEn,
     },
     hosts: { push: pushEn },
     main: { market: marketEn },
@@ -106,20 +144,32 @@ const CATALOGS: Record<Locale, Catalogs> = {
   },
   'zh-CN': {
     host: {
+      antigravity: antigravityZhCN,
       attention: attentionZhCN,
       bot: botZhCN,
       claude: claudeZhCN,
       codex: codexZhCN,
+      commands: commandsZhCN,
+      dsh: dshZhCN,
+      elicitation: elicitationZhCN,
+      grok: grokZhCN,
+      joined: joinedZhCN,
       notice: noticeZhCN,
+      omp: ompZhCN,
+      opencode: opencodeZhCN,
       permission: permissionZhCN,
+      pi: piZhCN,
+      planLimitNotice: planLimitNoticeZhCN,
       planWindow: planWindowZhCN,
       planWindowInText: planWindowInTextZhCN,
       project: projectZhCN,
+      roles: rolesZhCN,
       routines: routinesZhCN,
       session: sessionZhCN,
       tasks: tasksZhCN,
       workflowFile: workflowFileZhCN,
       worktree: worktreeZhCN,
+      zcode: zcodeZhCN,
     },
     hosts: { push: pushZhCN },
     main: { market: marketZhCN },
@@ -165,8 +215,8 @@ function tableOf(locale: Locale): ReadonlyMap<string, string> {
  * something to fill it in with: the host's own words are shown then. A paired host sent it, so
  * nothing about its shape is taken for granted.
  */
-export function templateText(template: unknown, locale: Locale): string | null {
-  if (typeof template !== 'object' || template === null) return null
+export function templateText(template: unknown, locale: Locale, depth = 0): string | null {
+  if (typeof template !== 'object' || template === null || depth > MAX_DEPTH) return null
   const { key, params } = template as { key?: unknown; params?: unknown }
   if (typeof key !== 'string') return null
   const given =
@@ -180,21 +230,26 @@ export function templateText(template: unknown, locale: Locale): string | null {
   if (words === undefined) return null
   let whole = true
   const text = words.replace(/{{(\w+)}}/g, (_, name: string) => {
-    const value = paramText(key, name, given, locale)
+    const value = paramText(key, name, given, locale, depth)
     if (value === null) whole = false
     return value ?? ''
   })
   return whole ? text : null
 }
 
-/** A param as its text shows it, an id by its name; null when it is missing or has none here. */
+/**
+ * A param as its text shows it, a template in its words and an id by its name; null when it is
+ * missing or has none here.
+ */
 function paramText(
   key: string,
   name: string,
   params: Record<string, unknown>,
   locale: Locale,
+  depth: number,
 ): string | null {
   const value = params[name]
+  if (typeof value === 'object') return templateText(value, locale, depth + 1)
   if (typeof value !== 'string' && typeof value !== 'number') return null
   if (key === 'session.busy' && name === 'status') {
     return templateText({ key: `session.status.${value}` }, locale)
@@ -202,10 +257,11 @@ function paramText(
   if (key === 'permission.setMode' && name === 'mode') {
     return templateText({ key: `claude.mode.${value}.name` }, locale)
   }
-  if (key.startsWith('routines.paused') && name === 'limit') {
+  const paused = key.startsWith('routines.paused')
+  if (paused && name === 'limit') {
     return windowName(`${value}`, typeof params.label === 'string' ? params.label : null, locale)
   }
-  if (key.startsWith('routines.paused') && name === 'time') {
+  if ((paused || key === 'planLimitNotice.resetTime') && name === 'time') {
     const at = new Date(value).getTime()
     return Number.isNaN(at) ? null : resetTimeText(at, Date.now(), locale)
   }
@@ -214,18 +270,7 @@ function paramText(
 
 /** A plan window inside a sentence, as the host's own `windowName` says it: "Fable weekly". */
 function windowName(window: string, label: string | null, locale: Locale): string | null {
-  const { kind, count, scope, provider } = windowParts({ window, label: label ?? '' })
-  const say = (group: 'planWindow' | 'planWindowInText'): string | null =>
-    templateText({ key: `${group}.${kind}`, params: { count } }, locale)
-  if (scope) {
-    const words = {
-      key: 'planWindowInText.scoped',
-      params: { scope, window: say('planWindowInText') },
-    }
-    return templateText(words, locale) ?? label
-  }
-  const name = say('planWindow')
-  return name === null || provider === null ? (name ?? label) : `${provider} · ${name}`
+  return templateText(windowTemplate({ window, label: label ?? '' }), locale) ?? label
 }
 
 /** `text` as a host wrote it, in `locale` where this version knows the code beside it. */

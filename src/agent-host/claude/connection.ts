@@ -51,7 +51,7 @@ import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
 import { hasQuotaOrRateLimitJsonError } from '../errors'
 import { deleteEnv, getEnv, type Env } from '../find-command'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
   addTokenTotals,
@@ -4362,11 +4362,11 @@ export class ClaudeConnection implements AgentConnection {
     const entry: ToolEntry = {
       kind: 'tool',
       id: entryId,
-      title:
-        request.title ||
-        t(elicitation.kind === 'url' ? 'elicitation.urlTitle' : 'elicitation.formTitle', {
-          server,
-        }),
+      ...(request.title
+        ? { title: request.title }
+        : titled(elicitation.kind === 'url' ? 'elicitation.urlTitle' : 'elicitation.formTitle', {
+            server,
+          })),
       toolKind: 'other',
       status: 'pending',
       content: request.message ? [{ type: 'markdown', markdown: request.message }] : [],

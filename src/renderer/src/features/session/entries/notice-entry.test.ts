@@ -389,6 +389,37 @@ describe('NoticeEntry persisted host notice language switching', () => {
       {
         notice: {
           kind: 'notice',
+          id: 'e:lost-named',
+          severity: 'warning',
+          title: 'This session could not keep all of its settings',
+          titleTemplate: { key: 'notice.lostValues.session.title' },
+          description: 'Mode is Ask before edits instead of Plan only.',
+          descriptionTemplate: {
+            key: 'notice.lostValues.differs',
+            params: {
+              option: { key: 'claude.option.mode' },
+              wanted: { key: 'claude.mode.plan.name' },
+              actual: { key: 'claude.mode.default.name' },
+            },
+          },
+          after: null,
+          noticeCopy: {
+            kind: 'lost_values',
+            subject: 'session',
+            held: false,
+            items: [
+              { type: 'select', option: 'Mode', wanted: 'Plan only', actual: 'Ask before edits' },
+            ],
+          },
+        },
+        zhTitle: '这个会话没能保留全部设置',
+        zhDescPart: '模式 为 编辑前询问，而不是 仅计划。',
+        enTitle: 'This session could not keep all of its settings',
+        enDescPart: 'Mode is Ask before edits instead of Plan only.',
+      },
+      {
+        notice: {
+          kind: 'notice',
           id: 'e:retry',
           severity: 'warning',
           title: 'The model request failed; retrying (2 of 5)',

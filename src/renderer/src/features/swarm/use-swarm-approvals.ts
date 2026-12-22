@@ -5,6 +5,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmPendingApproval, SwarmSnapshot } from '@shared/swarm'
 import {
   askedAccessOf,
+  type BotWorkRequestEntry,
   type PermissionOption,
   type ThreadEntry,
   type ThreadState,
@@ -40,12 +41,10 @@ interface MemberSessionBinding {
 
 const inFlightRequests = new Map<string, string>()
 
-/** None for a request that lists the access it asks for, which only its card shows. */
-function pickAllowOption(
-  options: readonly PermissionOption[],
-  content: ToolEntry['content'] | undefined,
-): PermissionOption | null {
-  if (askedAccessOf(content).length > 0) return null
+/** None for a request that asks for access, which only its card shows. */
+function pickAllowOption(entry: ToolEntry | BotWorkRequestEntry): PermissionOption | null {
+  if (!entry.permission || askedAccessOf(entry) !== null) return null
+  const { options } = entry.permission
   return (
     options.find((o) => o.kind === 'allow_once') ??
     options.find((o) => o.kind === 'allow_always') ??
@@ -87,7 +86,7 @@ function extractEntryApproval(
       (entry.toolKind === 'execute' ? entry.rawInput?.trim() : undefined) ||
       undefined
     const ask = rawDetail && rawDetail !== title ? rawDetail : undefined
-    const allow = pickAllowOption(entry.permission.options, entry.content)
+    const allow = pickAllowOption(entry)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,
@@ -113,7 +112,7 @@ function extractEntryApproval(
     const rawDetail =
       entry.permission.reason?.trim() || entry.reason?.trim() || entry.rawInput?.trim() || undefined
     const ask = rawDetail && rawDetail !== title ? rawDetail : undefined
-    const allow = pickAllowOption(entry.permission.options, entry.content)
+    const allow = pickAllowOption(entry)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,

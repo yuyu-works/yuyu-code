@@ -34,6 +34,7 @@ import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import { HostError } from '../errors'
+import { setLocale } from '../i18n'
 import { MemoryService } from '../memory/service'
 import { RoutinesManager } from '../routines/manager'
 import { routinesFile } from '../storage'
@@ -850,14 +851,18 @@ describe('BotManager & BotTools', () => {
     expect(r2.status).toBe('queued')
 
     // 3. Offline remote host holds work locally as waiting_host.
-    const rOffline = await manager.dispatch({
-      botId: bot.id,
-      targetHostId: 'host-linux',
-      projectPath: '/srv/api',
-      title: '跑集成测试',
-      prompt: 'Run integration tests',
-    })
+    setLocale('zh-CN')
+    const rOffline = await manager
+      .dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: '跑集成测试',
+        prompt: 'Run integration tests',
+      })
+      .finally(() => setLocale('en'))
     expect(rOffline.status).toBe('waiting_host')
+    expect(rOffline.summary).toBe('Linux Build Box 不在线，上线后自动开始。')
 
     // 4. Remote host reconnect starts the waiting work on its own; the slot is taken, so it queues.
     remoteTargets[0]!.online = true
@@ -11646,7 +11651,11 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       kind: 'tool',
       id: 'tool-entry-bash',
       toolCallId: 'call-1',
-      title: 'Run shell command',
+      title: 'https network access to example.com',
+      titleTemplate: {
+        key: 'codex.approval.networkTitle',
+        params: { protocol: 'https', host: 'example.com' },
+      },
       toolKind: 'execute',
       status: 'pending',
       locations: [],
@@ -11769,7 +11778,11 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(h.post).toHaveBeenCalledTimes(1)
     expect(h.post).toHaveBeenCalledWith(
       h.mainId,
-      expect.objectContaining({ kind: 'bot_work_request', content: h.entry.content }),
+      expect.objectContaining({
+        kind: 'bot_work_request',
+        toolTitleTemplate: h.entry.titleTemplate,
+        content: h.entry.content,
+      }),
     )
     await expect(
       h.manager.answerWorkRequestFromBot({
@@ -11791,6 +11804,20 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       answer: { optionId: 'allow-once' },
     })
     expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), result]])
+  })
+
+  it('passes on the plain text a computer before 0.2.6 lists access in', async () => {
+    const h = await remoteApproval()
+    const content = [{ type: 'markdown', markdown: '- Network access' }]
+    const options = [
+      { id: 'allow_permissions_turn', name: 'Allow for this turn', kind: 'allow_once' },
+      { id: 'reject_permissions', name: 'Deny, and keep going', kind: 'reject_once' },
+    ]
+    const permission = { ...h.entry.permission, options }
+    const asked = { ...h.entry, title: 'More permissions', toolKind: 'other', content, permission }
+    h.read.mockResolvedValue({ ok: true, data: [asked] })
+    await h.poll()
+    expect(h.post).toHaveBeenCalledWith(h.mainId, expect.objectContaining({ content }))
   })
 
   it.each([

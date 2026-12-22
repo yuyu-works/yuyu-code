@@ -19,7 +19,7 @@ import { isFullAccessMode } from '@shared/agents'
 import { normalizeModeAlias } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PermissionOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 import {
   AgySessionGrants,
   buildSessionGrantOption,
@@ -96,18 +96,13 @@ export function ompModeOption(current: OmpMode, supportsPlan = true): ConfigOpti
   const offered = supportsPlan ? OMP_MODES : OMP_MODES.filter((mode) => mode !== OMP_PLAN_MODE)
   return {
     id: OMP_MODE_OPTION,
-    name: t('omp.mode.name'),
-    description: t('omp.mode.description'),
+    ...named('omp.mode.name', 'omp.mode.description'),
     category: 'mode',
     type: 'select',
     value: current,
     choices: offered.map((value) => {
       const key = OMP_MODE_KEYS[value]
-      return {
-        value,
-        name: t(`omp.mode.${key}.name`),
-        description: t(`omp.mode.${key}.description`),
-      }
+      return { value, ...named(`omp.mode.${key}.name`, `omp.mode.${key}.description`) }
     }),
   }
 }

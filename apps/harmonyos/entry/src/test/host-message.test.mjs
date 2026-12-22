@@ -164,10 +164,19 @@ const command = (...content) => waiting({ title: 'Run a command', toolKind: 'exe
   { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
   { id: 'cancel', name: 'Deny, and say what to do instead', kind: 'reject_once' },
 ], content);
-const pending = entry => received([entry])[0].permission;
+/** The same request as a Bot passes it on, without content from a computer that sends none. */
+const passedOn = ({ title, content, ...request }) => ({
+  ...request, kind: 'bot_work_request', id: 'e:1', workSessionId: 's:2', toolTitle: title,
+  ...(content.length > 0 ? { content } : {}),
+});
+const pending = entry => {
+  const [kept] = received([entry]);
+  return (kept.botWorkRequest ?? kept).permission;
+};
 
 test('lists the access a request asks for', () => {
-  for (const entry of [accessRequest(accessList(lines)), command(accessList(lines))]) {
+  const own = [accessRequest(accessList(lines)), command(accessList(lines))];
+  for (const entry of [...own, ...own.map(passedOn)]) {
     const permission = pending(entry);
     assert.equal(asksForAccess(permission), true);
     assert.deepEqual(askedAccess(permission, ZH), ['网络访问', '读取 /etc/hosts', `写入 ${folder}`]);
@@ -186,14 +195,16 @@ test("keeps the computer's words for access it cannot word", () => {
   ];
   for (const list of unread) {
     assert.deepEqual(askedAccess(pending(accessRequest(accessList(list))), ZH), written);
+    assert.deepEqual(askedAccess(pending(passedOn(accessRequest(accessList(list)))), ZH), written);
     assert.deepEqual(askedAccess(pending(command(accessList(list))), ZH), written);
   }
 });
 
 test('tells access left unsaid from none asked', () => {
-  const unsaid = pending(accessRequest());
-  assert.equal(asksForAccess(unsaid), true);
-  assert.deepEqual(askedAccess(unsaid, EN), []);
+  for (const unsaid of [accessRequest(), passedOn(accessRequest())].map(pending)) {
+    assert.equal(asksForAccess(unsaid), true);
+    assert.deepEqual(askedAccess(unsaid, EN), []);
+  }
 
   // What an agent repeats or prints of a command is no access.
   const echoes = ['npm ci', '`$ npm ci`', '```\nnpm ERR!\n```'].map(markdown => ({ type: 'markdown', markdown }));
@@ -218,9 +229,14 @@ test('offers no quick answer where the access is not shown', () => {
       isBatchSafePermission(requests[0]), notified?.optionId, approval.approveOptionId ?? undefined, ask.approveOptionId,
     ];
   };
+  const passedOnQuickly = entry =>
+    extractPendingAsk('h1', 's1', { sessionId: 's1', entries: received([passedOn(entry)]), queuedMessages: [] })
+      .approveOptionId;
   assert.deepEqual(quickly(command()), [true, 'allow_once', 'allow_once', 'allow_once']);
+  assert.equal(passedOnQuickly(command()), 'allow_once');
   for (const entry of [accessRequest(accessList(lines)), accessRequest(), command(accessList(lines))]) {
     assert.deepEqual(quickly(entry), [false, undefined, undefined, undefined]);
+    assert.equal(passedOnQuickly(entry), undefined);
   }
 });
 

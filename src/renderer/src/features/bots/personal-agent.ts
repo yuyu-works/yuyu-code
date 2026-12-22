@@ -561,15 +561,16 @@ function startOfLocalDay(now: number): number {
 
 /**
  * Aggregates active self-work requests and outgoing handoffs for the Personal Agent sidebar row.
- * - Uses `bot.needsYouCount` directly for self-work approvals (no double counting) and adds
- *   handed-off specialist requests waiting for user approval.
+ * - Takes `bot.needsYouCount`, which holds what its own chats ask, and adds the handed-off jobs that
+ *   wait for the user somewhere else.
  * - Routes handed-off jobs into their true live buckets (`needs_you`, `waiting_host`, `queued`,
  *   `running`, `failed`/`expired`, `done`) rather than labeling every running handoff as working.
  * - Filters `doneToday` and settled handoff failures to the current local day (`startOfLocalDay`)
  *   so 3+ day old records in the 7-day ledger never inflate today's count.
  */
 export function computePersonalSidebarCounts(
-  bot: Pick<BotView, 'id' | 'needsYouCount' | 'handoffs'>,
+  bot: Pick<BotView, 'id' | 'needsYouCount' | 'handoffs'> &
+    Partial<Pick<BotView, 'chats' | 'mainSessionId'>>,
   requests: readonly BotRequest[],
   unread: boolean,
   options?: {
@@ -579,6 +580,7 @@ export function computePersonalSidebarCounts(
 ): PersonalSidebarCounts {
   const dayStart = startOfLocalDay(options?.now ?? Date.now())
   const requestsById = options?.requestsById ?? {}
+  const ownChats = new Set([bot.mainSessionId, ...(bot.chats ?? []).map((chat) => chat.sessionId)])
   const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
   const activeReqs = requests.filter(
     (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
@@ -594,8 +596,10 @@ export function computePersonalSidebarCounts(
   for (const h of outgoing) {
     const resolved = resolveHandoffEffectiveState({ handoff: h, requestsById })
     const settledAt = h.endedAt ?? h.createdAt
-    if (resolved.tone === 'needs_you') handoffNeedsYou++
-    else if (resolved.tone === 'waiting_host') handoffWaitingHost++
+    if (resolved.tone === 'needs_you') {
+      const askedIn = resolved.linkedRequest?.escalatedSessionId
+      if (!askedIn || !ownChats.has(askedIn)) handoffNeedsYou++
+    } else if (resolved.tone === 'waiting_host') handoffWaitingHost++
     else if (resolved.tone === 'queued') handoffQueued++
     else if (resolved.tone === 'running') handoffWorking++
     else if (resolved.tone === 'failed' || resolved.tone === 'expired') {

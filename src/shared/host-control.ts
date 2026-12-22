@@ -623,6 +623,8 @@ export interface HostActivityRunning {
   turnStartedAt: number
   project?: string
   body?: string
+  /** For a body Kettu wrote, for viewers in another language. */
+  bodyTemplate?: MessageTemplate
   /** Current running phase (for example thinking, writing, execute, edit). */
   phase?: string
   /** Active tool kind used to pick the semantic icon on the Lock Screen card. */
@@ -637,6 +639,8 @@ export interface HostActivityRecent {
   title: string
   endedAt: number
   body?: string
+  /** For a body Kettu wrote, for viewers in another language. */
+  bodyTemplate?: MessageTemplate
   project?: string
   /** Duration of the finished turn in milliseconds. */
   workedMs?: number

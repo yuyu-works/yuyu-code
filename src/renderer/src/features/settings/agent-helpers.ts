@@ -9,6 +9,7 @@ import { readFirstOptions } from '@renderer/features/session/new-session/prepare
 import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { errorMessage, type HostRequest } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { nameWords } from '@renderer/lib/host-words'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
 import {
   optionsLoaded,
@@ -255,7 +256,7 @@ export function startModeView(input: {
   if (!option) return stay(failed && !entry ? 'failed' : 'unused')
   const choices = (option.choices ?? []).map((choice): StartModeChoice => ({
     value: choice.value,
-    name: choice.name,
+    name: nameWords(choice),
     offered: true,
   }))
   if (kept !== null && !choices.some((choice) => choice.value === kept)) {

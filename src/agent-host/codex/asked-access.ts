@@ -1,12 +1,15 @@
 // The access Codex asks for beyond its sandbox, as a card lists it. Allowing answers with the
 // request whole, so anything in it that has no words here must show on the card too.
 
-import { template, type HostTemplateKey, type MessageTemplate } from '@shared/message-templates'
+import { template, type HostTemplateKey, type TemplateParams } from '@shared/message-templates'
 import type { ToolContent } from '@shared/thread'
 import { translate } from '../i18n'
 import type { AdditionalPermissions } from './protocol'
 
-type Line = MessageTemplate & { key: Extract<HostTemplateKey, `codex.approval.${string}`> }
+type Line = {
+  key: Extract<HostTemplateKey, `codex.approval.${string}`>
+  params?: TemplateParams
+}
 type Access = 'read' | 'write' | 'deny'
 
 export interface AskedAccess {

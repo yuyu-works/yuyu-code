@@ -99,7 +99,7 @@ import {
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
 } from '../antigravity-token'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { normalizeLocalPath } from '../paths'
 import {
   AgySuggestionStripper,
@@ -7646,7 +7646,7 @@ export class AcpConnection implements AgentConnection {
           kind: 'notice',
           id: ctx.nextId(),
           severity: 'error',
-          title: t(
+          ...titled(
             full ? 'antigravity.fullAccess.enterFailed' : 'antigravity.fullAccess.leaveFailed',
           ),
           description: message,

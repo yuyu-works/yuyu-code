@@ -14,7 +14,7 @@ import type {
 } from '@shared/thread'
 import { UnsupportedQuestionError, type PermissionAnswer, type SessionTarget } from '../connection'
 import { formFields } from '../elicitation'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { toolEntryId as resolveToolEntryId, type MapperOutput } from '../session-updates'
 import { mapPermissionToolCall } from './mapper'
 
@@ -457,10 +457,11 @@ export async function askDroidInCard(
   const elicitation: PendingElicitation = { kind: 'form', server, message, fields }
   const id = options.fallbackToolCallId
   const toolEntryId = resolveToolEntryId(options.target.context(), id)
+  const title = message.split('\n')[0]
   const entry: ToolEntry = {
     kind: 'tool',
     id: toolEntryId,
-    title: message.split('\n')[0] || t('elicitation.formTitle', { server }),
+    ...(title ? { title } : titled('elicitation.formTitle', { server })),
     toolKind: 'other',
     status: 'pending',
     content: message ? [{ type: 'markdown', markdown: message }] : [],

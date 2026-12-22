@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.ui.bots.syntheticBotWorkToolEntry
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.sessionSwarmState
 import com.anzhiyu.yuyucode.kit.core.HostEvent
@@ -129,7 +130,7 @@ data class SwarmContextState(
         get() = countSwarmActivity(snapshot, approvals, badge)
 }
 
-private data class SwarmMemberSessionBinding(
+internal data class SwarmMemberSessionBinding(
     val memberName: String,
     val sessionId: String,
     val summary: SessionSummary,
@@ -165,7 +166,7 @@ private fun pickRejectOption(options: List<PendingPermission.Option>): PendingPe
     options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
         ?: options.firstOrNull { it.kind == PermissionKind.REJECT_ALWAYS }
 
-private fun extractSwarmApproval(
+internal fun extractSwarmApproval(
     request: ThreadRequest,
     binding: SwarmMemberSessionBinding,
     askedAtMs: Long?,
@@ -206,7 +207,8 @@ private fun extractSwarmApproval(
                 ?: request.entry.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.entry.rawInput?.trim()?.takeIf { it.isNotEmpty() }
             val ask = rawDetail?.takeIf { it != title }
-            val allow = perm?.takeUnless { it.asksForAccess }?.options?.let(::pickAllowOption)
+            val allow = perm?.options?.let(::pickAllowOption)
+                .takeUnless { syntheticBotWorkToolEntry(request.entry).asksForAccess }
             val reject = perm?.options?.let(::pickRejectOption)
             SwarmPendingApproval(
                 memberName = binding.memberName,

@@ -12,7 +12,7 @@ import type {
 } from '@shared/thread'
 import { UnsupportedQuestionError, type PermissionAnswer, type SessionTarget } from '../connection'
 import { formFields } from '../elicitation'
-import { t } from '../i18n'
+import { named, t, titled } from '../i18n'
 import { toolEntryId as resolveToolEntryId } from '../session-updates'
 import { OMP_AUTO_MODE, OMP_DEFAULT_MODE, OMP_MODE_KEYS, type OmpBuildMode } from './omp-access'
 
@@ -118,15 +118,14 @@ export function buildOmpPlanOptions(preferred: OmpBuildMode): PermissionOption[]
       const key = OMP_MODE_KEYS[mode]
       return {
         id,
-        name: t(`omp.mode.${key}.name`),
-        description: t(`omp.mode.${key}.description`),
+        ...named(`omp.mode.${key}.name`, `omp.mode.${key}.description`),
         kind: mode === OMP_DEFAULT_MODE ? 'allow_once' : 'allow_always',
         ...(mode === preferred ? { preferred: true } : {}),
       }
     }),
     {
       id: KEEP_PLANNING_OPTION_ID,
-      name: t('permission.exitPlan.keepPlanning'),
+      ...named('permission.exitPlan.keepPlanning'),
       kind: 'reject_once',
       note: true,
     },
@@ -876,10 +875,11 @@ export async function askOmpInCard(
     message,
     fields,
   }
+  const title = message.split('\n')[0]
   const entry: ToolEntry = {
     kind: 'tool',
     id: toolEntryId,
-    title: message.split('\n')[0] || t('elicitation.formTitle', { server }),
+    ...(title ? { title } : titled('elicitation.formTitle', { server })),
     toolKind: 'other',
     status: 'pending',
     content: message ? [{ type: 'markdown', markdown: message }] : [],

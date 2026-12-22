@@ -21,6 +21,7 @@ import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { host } from '@renderer/lib/host'
+import { choiceWords, nameWords, optionName } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { useFindReveal, useFindRevealNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -41,8 +42,8 @@ const BUILD_MODES: Record<string, string> = {
 function planModeName(config: readonly ConfigOption[] | undefined): string | null {
   for (const option of config ?? []) {
     if (option.category !== 'mode' || option.type !== 'select') continue
-    const choice = option.choices?.find((c) => c.value === 'plan')
-    if (choice) return choice.name
+    const name = choiceWords(option, 'plan')
+    if (name !== null) return name
   }
   return null
 }
@@ -277,7 +278,7 @@ export function PlanCard({
                       onChange={setChosen}
                       options={(modes.length > 0 ? modes : choices).map((o) => ({
                         value: o.id,
-                        label: o.name,
+                        label: optionName(o),
                       }))}
                     />
                   </>
@@ -289,7 +290,7 @@ export function PlanCard({
                     autoComplete="off"
                     value={note}
                     placeholder={t('planCard.keepPlanning', { agent: agentName })}
-                    aria-label={keepOption.name}
+                    aria-label={optionName(keepOption)}
                     onChange={(event) => setNote(event.target.value)}
                     onBlur={() => noteIme.reset()}
                     onCompositionStart={() => noteIme.onCompositionStart()}
@@ -348,7 +349,7 @@ export function PlanSettled({ sessionId, entry }: { sessionId: string; entry: To
     (result.kind === 'allow_once' || result.kind === 'allow_always')
   const keptPlanning = typeof result === 'object' && result !== null && !approved
   const mode =
-    approved && Object.hasOwn(BUILD_MODES, result.optionId) ? (result.name ?? null) : null
+    approved && Object.hasOwn(BUILD_MODES, result.optionId) ? (nameWords(result) ?? null) : null
   const glyph = approved
     ? CheckmarkCircle02Icon
     : keptPlanning
