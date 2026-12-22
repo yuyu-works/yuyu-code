@@ -540,7 +540,7 @@ struct BotWorkbenchSheet: View {
       (req.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
       ? req.summary!
       : String(localized: "Saved locally on \(host.displayName). Dispatch once \(hostName) is back online.")
-    let errorText = rowErrors[req.id] ?? req.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let errorText = rowErrors[req.id] ?? req.shownError?.trimmingCharacters(in: .whitespacesAndNewlines)
 
     return VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 2.5) {
@@ -624,7 +624,7 @@ struct BotWorkbenchSheet: View {
     let canRetry = req.status == .failed
     let failureText: String? = {
       if let err = rowErrors[req.id], !err.isEmpty { return err }
-      if let err = req.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
+      if let err = req.shownError?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
       return nil
     }()
 

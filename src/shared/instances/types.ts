@@ -255,6 +255,8 @@ export interface InstancesSnapshot {
 export type ServerProbeErrorCode =
   | 'invalid-url'
   | 'http-not-allowed'
+  | 'has-path'
+  | 'official-service'
   | 'invalid-config'
   | 'unreachable'
   | 'redirect-refused'

@@ -81,6 +81,7 @@ import {
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { QuestionCard } from '../components/QuestionCard';
+import { permissionOptionLabel } from '../components/RequestCardParts';
 import { RequestDock } from '../components/RequestDock';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -340,7 +341,7 @@ export struct OverviewDetailPage {
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       const answerLabel = option.label.length > 0
-        ? option.label
+        ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
       this.store.recordOverviewResolved({
         key: item.key,

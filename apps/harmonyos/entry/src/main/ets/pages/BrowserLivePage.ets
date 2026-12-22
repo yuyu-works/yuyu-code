@@ -3,9 +3,11 @@
 // - Address bar (Back, Forward, URL input, Reload, `•••` menu with Page Size Desktop/Tablet/Phone).
 // - Scaled viewport stage over `SurfaceDiagonalTray` with `computeBrowserViewportFit`, fox-orange glow + `AgentPointerBadge`,
 //   tap-guard `SurfaceTapGuardBubble`, purple `asks` banner, and unified Liquid Glass `SurfaceOperatorCard`.
+// A host without `browser-control` answers none of the controls, so its tabs are only shown.
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  BROWSER_CONTROL_FEATURE,
   BROWSER_PAGE_SIZES,
   browserPageSizeSpec,
   computeBrowserViewportFit,
@@ -138,6 +140,10 @@ export struct BrowserLivePage {
     return rawIdFromFullSession(this.sessionId);
   }
 
+  private canControl(): boolean {
+    return this.store.hostWelcomeFeatures(this.hostId).includes(BROWSER_CONTROL_FEATURE);
+  }
+
   private hostName(): string {
     return this.store.hostById(this.hostId)?.name ?? (this.language === 'zh-CN' ? '电脑' : 'Host');
   }
@@ -200,7 +206,7 @@ export struct BrowserLivePage {
   }
 
   private async refreshLiveFrame(): Promise<void> {
-    if (this.screenshotUnsupported) return;
+    if (this.screenshotUnsupported || !this.canControl()) return;
     const tab = this.currentTab();
     if (tab === null || tab.released === true || this.hostId.length === 0) return;
     try {
@@ -334,7 +340,8 @@ export struct BrowserLivePage {
 
   private tabMenu(tab: SessionBrowserTab): MenuElement[] {
     const items: MenuElement[] = [];
-    for (let i = 0; i < BROWSER_PAGE_SIZES.length; i++) {
+    const canControl = this.canControl();
+    for (let i = 0; canControl && i < BROWSER_PAGE_SIZES.length; i++) {
       const spec: BrowserPageSizeSpec = BROWSER_PAGE_SIZES[i];
       const label = spec.preset === 'desktop'
         ? `${this.copy().pageSize}: ${this.copy().pageSizeDesktop}`
@@ -349,12 +356,14 @@ export struct BrowserLivePage {
         },
       });
     }
-    items.push({
-      value: this.copy().reload,
-      action: (): void => {
-        void this.runBrowserRpc('browser.reload', buildBrowserTabActionParams(this.rawSessionId(), tab.id));
-      },
-    });
+    if (canControl) {
+      items.push({
+        value: this.copy().reload,
+        action: (): void => {
+          void this.runBrowserRpc('browser.reload', buildBrowserTabActionParams(this.rawSessionId(), tab.id));
+        },
+      });
+    }
     items.push({
       value: this.copy().referenceInConversation,
       action: (): void => this.referenceTab(tab),
@@ -370,7 +379,7 @@ export struct BrowserLivePage {
         action: (): void => this.copyTabLink(tabUrl),
       });
     }
-    if (tab.control === 'agent') {
+    if (canControl && tab.control === 'agent') {
       items.push({
         value: formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()),
         action: (): void => {
@@ -378,12 +387,14 @@ export struct BrowserLivePage {
         },
       });
     }
-    items.push({
-      value: this.copy().closeTab,
-      action: (): void => {
-        void this.runBrowserRpc('browser.closeTab', buildBrowserTabActionParams(this.rawSessionId(), tab.id));
-      },
-    });
+    if (canControl) {
+      items.push({
+        value: this.copy().closeTab,
+        action: (): void => {
+          void this.runBrowserRpc('browser.closeTab', buildBrowserTabActionParams(this.rawSessionId(), tab.id));
+        },
+      });
+    }
     return items;
   }
 
@@ -446,13 +457,15 @@ export struct BrowserLivePage {
       Row({ space: 8 }) {
         Text(`${this.copy().allTabs} (${this.tabs.length})`)
           .fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-        Button(this.copy().newTab)
-          .height(32).fontSize(12.5).fontWeight(600)
-          .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(999)
-          .onClick((): void => {
-            this.allTabsOpen = false;
-            void this.runBrowserRpc('browser.newTab', buildBrowserNewTabParams(this.rawSessionId()));
-          });
+        if (this.canControl()) {
+          Button(this.copy().newTab)
+            .height(32).fontSize(12.5).fontWeight(600)
+            .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(999)
+            .onClick((): void => {
+              this.allTabsOpen = false;
+              void this.runBrowserRpc('browser.newTab', buildBrowserNewTabParams(this.rawSessionId()));
+            });
+        }
       }.width('100%').alignItems(VerticalAlign.Center);
 
       Scroll() {
@@ -471,8 +484,10 @@ export struct BrowserLivePage {
               this.AllTabsSheetRow(tab);
             }, (t: SessionBrowserTab): string => `ut:${t.id}:${t.control ?? ''}:${t.released ? 'r' : ''}`);
           }
-          Text(this.copy().allTabsHint)
-            .fontSize(12).fontColor(this.palette.ink3).width('100%').padding({ top: 4 });
+          if (this.canControl()) {
+            Text(this.copy().allTabsHint)
+              .fontSize(12).fontColor(this.palette.ink3).width('100%').padding({ top: 4 });
+          }
         }.width('100%');
       }.layoutWeight(1).width('100%');
     }
@@ -556,53 +571,56 @@ export struct BrowserLivePage {
         .onClick((): void => { this.allTabsOpen = true; });
 
         // New tab `+`
-        Row() { YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.control }); }
-          .width(32).height(32).borderRadius(16).backgroundColor(this.palette.controlTint)
-          .justifyContent(FlexAlign.Center)
-          .margin({ right: 12 })
-          .onClick((): void => {
-            void this.runBrowserRpc('browser.newTab', buildBrowserNewTabParams(this.rawSessionId()));
-          });
+        if (this.canControl()) {
+          Row() { YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.control }); }
+            .width(32).height(32).borderRadius(16).backgroundColor(this.palette.controlTint)
+            .justifyContent(FlexAlign.Center)
+            .onClick((): void => {
+              void this.runBrowserRpc('browser.newTab', buildBrowserNewTabParams(this.rawSessionId()));
+            });
+        }
       }
       .width('100%')
-      .padding({ top: 6, bottom: 8 })
+      .padding({ top: 6, bottom: 8, right: 12 })
       .backgroundColor(this.palette.app)
       .alignItems(VerticalAlign.Center);
 
       // Address bar
       if (this.currentTab() !== null) {
         Row({ space: 6 }) {
-          Row() {
-            YuyuIcon({
-              icon: 'chevron-left',
-              iconSize: 15,
-              tint: this.currentTab()!.canGoBack === true && this.currentTab()!.control !== 'agent'
-                ? this.palette.ink
-                : this.palette.disabled,
+          if (this.canControl()) {
+            Row() {
+              YuyuIcon({
+                icon: 'chevron-left',
+                iconSize: 15,
+                tint: this.currentTab()!.canGoBack === true && this.currentTab()!.control !== 'agent'
+                  ? this.palette.ink
+                  : this.palette.disabled,
+              });
+            }
+            .width(30).height(30).borderRadius(15)
+            .justifyContent(FlexAlign.Center)
+            .enabled(this.currentTab()!.canGoBack === true && this.currentTab()!.control !== 'agent')
+            .onClick((): void => {
+              void this.runBrowserRpc('browser.goBack', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
             });
-          }
-          .width(30).height(30).borderRadius(15)
-          .justifyContent(FlexAlign.Center)
-          .enabled(this.currentTab()!.canGoBack === true && this.currentTab()!.control !== 'agent')
-          .onClick((): void => {
-            void this.runBrowserRpc('browser.goBack', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
-          });
 
-          Row() {
-            YuyuIcon({
-              icon: 'chevron-right',
-              iconSize: 15,
-              tint: this.currentTab()!.canGoForward === true && this.currentTab()!.control !== 'agent'
-                ? this.palette.ink
-                : this.palette.disabled,
+            Row() {
+              YuyuIcon({
+                icon: 'chevron-right',
+                iconSize: 15,
+                tint: this.currentTab()!.canGoForward === true && this.currentTab()!.control !== 'agent'
+                  ? this.palette.ink
+                  : this.palette.disabled,
+              });
+            }
+            .width(30).height(30).borderRadius(15)
+            .justifyContent(FlexAlign.Center)
+            .enabled(this.currentTab()!.canGoForward === true && this.currentTab()!.control !== 'agent')
+            .onClick((): void => {
+              void this.runBrowserRpc('browser.goForward', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
             });
           }
-          .width(30).height(30).borderRadius(15)
-          .justifyContent(FlexAlign.Center)
-          .enabled(this.currentTab()!.canGoForward === true && this.currentTab()!.control !== 'agent')
-          .onClick((): void => {
-            void this.runBrowserRpc('browser.goForward', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
-          });
 
           Row({ space: 6 }) {
             YuyuIcon({
@@ -610,16 +628,26 @@ export struct BrowserLivePage {
               iconSize: 12,
               tint: this.palette.ink3,
             });
-            TextInput({ text: this.addressDraft, placeholder: this.copy().enterAddress })
-              .fontSize(12.5)
-              .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.ink)
-              .backgroundColor(Color.Transparent)
-              .padding(0)
-              .layoutWeight(1)
-              .enabled(this.currentTab()!.control !== 'agent')
-              .onChange((val: string): void => { this.addressDraft = val; })
-              .onSubmit((): void => { void this.handleNavigate(); });
+            if (this.canControl()) {
+              TextInput({ text: this.addressDraft, placeholder: this.copy().enterAddress })
+                .fontSize(12.5)
+                .fontFamily(MONO_FONT_FAMILY)
+                .fontColor(this.palette.ink)
+                .backgroundColor(Color.Transparent)
+                .padding(0)
+                .layoutWeight(1)
+                .enabled(this.currentTab()!.control !== 'agent')
+                .onChange((val: string): void => { this.addressDraft = val; })
+                .onSubmit((): void => { void this.handleNavigate(); });
+            } else {
+              Text(this.addressDraft)
+                .fontSize(12.5)
+                .fontFamily(MONO_FONT_FAMILY)
+                .fontColor(this.palette.ink2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+            }
           }
           .height(34)
           .padding({ left: 10, right: 10 })
@@ -628,13 +656,15 @@ export struct BrowserLivePage {
           .layoutWeight(1)
           .alignItems(VerticalAlign.Center);
 
-          Row() { YuyuIcon({ icon: 'refresh', iconSize: 14, tint: this.palette.ink2 }); }
-            .width(30).height(30).borderRadius(15)
-            .justifyContent(FlexAlign.Center)
-            .enabled(this.currentTab()!.control !== 'agent')
-            .onClick((): void => {
-              void this.runBrowserRpc('browser.reload', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
-            });
+          if (this.canControl()) {
+            Row() { YuyuIcon({ icon: 'refresh', iconSize: 14, tint: this.palette.ink2 }); }
+              .width(30).height(30).borderRadius(15)
+              .justifyContent(FlexAlign.Center)
+              .enabled(this.currentTab()!.control !== 'agent')
+              .onClick((): void => {
+                void this.runBrowserRpc('browser.reload', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
+              });
+          }
 
           if (this.embedded) {
             Row() { Text('•••').fontSize(13).fontWeight(600).fontColor(this.palette.ink); }
@@ -680,13 +710,15 @@ export struct BrowserLivePage {
               .fontSize(13).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
             Text(formatLiveCopy(this.copy().browserRunsOnHost, 'host', this.hostName()))
               .fontSize(12).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
-            Button(this.copy().newTab)
-              .height(38).fontSize(13.5).fontWeight(600)
-              .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-              .margin({ top: 6 })
-              .onClick((): void => {
-                void this.runBrowserRpc('browser.newTab', buildBrowserNewTabParams(this.rawSessionId()));
-              });
+            if (this.canControl()) {
+              Button(this.copy().newTab)
+                .height(38).fontSize(13.5).fontWeight(600)
+                .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+                .margin({ top: 6 })
+                .onClick((): void => {
+                  void this.runBrowserRpc('browser.newTab', buildBrowserNewTabParams(this.rawSessionId()));
+                });
+            }
           }
           .width('100%').height('100%').padding(28).justifyContent(FlexAlign.Center);
         } else if (this.currentTab()!.released === true) {
@@ -696,12 +728,14 @@ export struct BrowserLivePage {
               .fontSize(15).fontWeight(600).fontColor(this.palette.ink);
             Text(formatLiveCopy(this.copy().wakeTabHint, 'host', this.hostName()))
               .fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
-            Button(this.copy().reload)
-              .height(36).fontSize(13).fontWeight(600)
-              .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
-              .onClick((): void => {
-                void this.runBrowserRpc('browser.reload', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
-              });
+            if (this.canControl()) {
+              Button(this.copy().reload)
+                .height(36).fontSize(13).fontWeight(600)
+                .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
+                .onClick((): void => {
+                  void this.runBrowserRpc('browser.reload', buildBrowserTabActionParams(this.rawSessionId(), this.currentTab()!.id));
+                });
+            }
           }
           .width('100%').height('100%').padding(28).justifyContent(FlexAlign.Center);
         } else {
@@ -770,7 +804,7 @@ export struct BrowserLivePage {
         }
 
         // Tap-guard popover when clicking browser stage while agent operates
-        if (this.tapGuardOpen && this.currentTab()?.control === 'agent') {
+        if (this.canControl() && this.tapGuardOpen && this.currentTab()?.control === 'agent') {
           Column() {
             SurfaceTapGuardBubble({
               title: formatLiveCopy(
@@ -794,7 +828,8 @@ export struct BrowserLivePage {
 
         // Unified Liquid Glass OperatorCard
         if (this.currentTab() !== null &&
-          (this.currentTab()!.control === 'agent' || this.currentTab()!.control === 'asks' || this.currentTab()!.control === 'you')) {
+          (this.currentTab()!.control === 'agent' || this.currentTab()!.control === 'asks' ||
+            (this.currentTab()!.control === 'you' && this.canControl()))) {
           Column() {
             SurfaceOperatorCard({
               mode: this.currentTab()!.control === 'agent'
@@ -806,7 +841,9 @@ export struct BrowserLivePage {
                   ? this.copy().signInThenDone
                   : this.copy().youHaveTab),
               subtitle: this.currentTab()!.control === 'agent'
-                ? this.copy().takeOverTabHint
+                ? (this.canControl()
+                  ? this.copy().takeOverTabHint
+                  : formatLiveCopy(this.copy().browserRunsOnHost, 'host', this.hostName()))
                 : formatLiveCopy(this.copy().agentWaitingForYou, 'agent', this.agentName()),
               stopLabel: this.copy().stopTurn,
               takeOverLabel: this.copy().takeOver,
@@ -814,7 +851,7 @@ export struct BrowserLivePage {
               skipLabel: this.copy().skip,
               doneLabel: this.copy().done,
               showStop: this.currentTab()!.control === 'agent',
-              showTakeOver: this.currentTab()!.control === 'agent',
+              showTakeOver: this.currentTab()!.control === 'agent' && this.canControl(),
               busy: this.controlBusy,
               palette: this.palette,
               isDark: this.isDark,

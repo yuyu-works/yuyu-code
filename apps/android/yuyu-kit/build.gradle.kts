@@ -20,6 +20,7 @@ dependencies {
 
 tasks.processResources {
     from(rootProject.file("../ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json"))
+    from(rootProject.file("../ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json"))
 }
 
 tasks.processTestResources {

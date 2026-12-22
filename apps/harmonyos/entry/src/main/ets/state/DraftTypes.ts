@@ -129,6 +129,12 @@ export function serializeDraftForStorage(draft: SessionDraft): SessionDraft {
   return out;
 }
 
+/** Adds text below what a draft already says. */
+export function joinDraftText(current: string, added: string): string {
+  if (added.trim().length === 0) return current;
+  return current.trim().length > 0 ? `${current}\n\n${added}` : added;
+}
+
 export function isDraftEmpty(draft: SessionDraft): boolean {
   return draft.text.length === 0 &&
     draft.held.length === 0 &&

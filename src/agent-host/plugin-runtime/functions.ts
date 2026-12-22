@@ -12,7 +12,7 @@ import {
   encodingBase64Decode,
   encodingBase64Encode,
 } from '../../plugin-host/host-functions'
-import type { PluginApiCall } from './call'
+import { SecretAnswer, type PluginApiCall } from './call'
 import { relayCall, type PluginChannels } from './channels'
 import type { PluginFiles } from './files'
 import {
@@ -24,6 +24,7 @@ import {
   type HttpTransport,
 } from './network'
 import { ownCalls, type PluginOwnDeps } from './own-api'
+import { jobCalls, type PluginJobsApiDeps } from './jobs-api'
 import { profileCalls, supportsProfiles, type PluginProfileDeps } from './profiles-api'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { providersCalls, type PluginProvidersDeps } from './providers-api'
@@ -61,7 +62,7 @@ export interface PluginBotBridgeDeps {
   inbound(pluginId: string, rawMessage: unknown): Promise<unknown>
   channelStatus(pluginId: string, rawOptions: unknown): unknown
   /** A connection's credentials, for the plugin whose channel the connection is on. */
-  credentials(pluginId: string, rawOptions: unknown): unknown
+  credentials(pluginId: string, rawOptions: unknown): SecretAnswer
 }
 
 export interface PluginConnectorDeps {
@@ -109,6 +110,8 @@ export interface PluginApiDeps {
   info?: PluginInfoDeps
   /** The bridge to protected local settings on desktop hosts. */
   profiles?: PluginProfileDeps
+  /** Host-managed platform 2 background jobs (`yuyu.jobs.*`). */
+  jobs?: PluginJobsApiDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -146,7 +149,10 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     'connector.session': {
       permission: 'kettu.connector',
       run: deps.connector
-        ? ({ pluginId }) => deps.connector!.session(pluginId)
+        ? async ({ pluginId }) => {
+            const session = await deps.connector!.session(pluginId)
+            return new SecretAnswer('session', session, [session.accessToken])
+          }
         : unavailable('connector.session'),
     },
   }
@@ -181,6 +187,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...socketCalls,
     ...ownCalls(deps.own),
     ...profileCalls(deps.profiles),
+    ...jobCalls(deps.jobs),
     'requests.answer': relayCall(deps.channels),
     ...sessionCalls(deps.sessions),
     ...botCalls,

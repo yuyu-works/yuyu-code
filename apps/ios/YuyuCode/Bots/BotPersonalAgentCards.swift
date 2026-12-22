@@ -342,7 +342,13 @@ struct BotRoutingReceiptCard: View {
       return handoffId != nil || (requestId != nil && status != .cancelled)
     }
 
-    var stateWords: String? { jobStateWords(status, stopped: request?.startedAt != nil) }
+    /// The user or the wait ended it, not the Bot that had it.
+    var endedEarly: Bool { status == .cancelled || status == .expired }
+
+    /// Only the assistant's own work reads as stopped; a handed-off job is cancelled, begun or not.
+    var stateWords: String? {
+      jobStateWords(status, stopped: handoffId == nil && !handedOff && request?.startedAt != nil)
+    }
   }
 
   let entryId: String
@@ -893,7 +899,7 @@ extension BotRoutingReceiptCard.JobPresentation {
         request?.routingReason ?? job.routingReason, reassignedFrom: request?.reassignedFrom ?? job.reassignedFrom),
       sessionId: request?.sessionId?.nilIfEmpty ?? job.sessionId?.nilIfEmpty,
       failure: status.isTerminal && status != .delivered
-        ? BotJobWords.failure(request?.error?.nilIfEmpty ?? job.error) : nil,
+        ? BotJobWords.failure(request?.error?.nilIfEmpty ?? job.error, worded: request?.shownError) : nil,
       reassignedTo: request?.reassignedTo ?? job.reassignedTo,
       level: request.flatMap { BotWorkApprovalRouting.executionLevel(agentId: $0.agentId, request: $0) } ?? job.level,
       summary: nil,
@@ -928,7 +934,9 @@ extension BotRoutingReceiptCard.JobPresentation {
     )
     let request = state.request
     let dispatch = entry.dispatches?.first
-    let reasons = [request?.error, live?.error, entry.error, summary]
+    let reasons: [(text: String?, worded: String?)] = [
+      (request?.error, request?.shownError), (live?.error, nil), (entry.error, nil), (summary, nil),
+    ]
     self.init(
       id: entry.id,
       requestId: request?.id ?? dispatch?.requestId,
@@ -951,7 +959,7 @@ extension BotRoutingReceiptCard.JobPresentation {
         live?.routingReason ?? entry.routingReason, reassignedFrom: live?.reassignedFrom ?? entry.reassignedFrom),
       sessionId: request?.sessionId?.nilIfEmpty ?? entry.botSessionId?.nilIfEmpty,
       failure: state.status.isTerminal && state.status != .delivered
-        ? reasons.lazy.compactMap { BotJobWords.failure($0) }.first : nil,
+        ? reasons.lazy.compactMap { BotJobWords.failure($0.text, worded: $0.worded) }.first : nil,
       reassignedTo: live?.reassignedTo ?? entry.reassignedTo,
       level: request.flatMap { BotWorkApprovalRouting.executionLevel(agentId: $0.agentId, request: $0) },
       summary: state.status == .delivered && BotJobEnding(summary) == nil ? summary : nil,
@@ -1755,7 +1763,7 @@ struct BotDeliverableCard: View {
 
   /// What the Bot said and why it did not finish, each only once. A result without words of the
   /// Bot's own is a sentence the computer wrote about how the job ended, which the card says itself.
-  private static func words(_ result: String?, failure: String?) -> (summary: String?, failure: String?) {
+  static func words(_ result: String?, failure: String?) -> (summary: String?, failure: String?) {
     let result = result?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     let own = result.flatMap { BotJobWords.failure($0) == $0 ? $0 : nil }
     return (own, failure == own ? nil : failure)
@@ -1898,7 +1906,7 @@ struct BotDeliverableCard: View {
             Text(verbatim: senderName)
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
-            if let words = jobStateWords(data.status, stopped: data.job?.request?.startedAt != nil) {
+            if let words = jobStateWords(data.status) {
               Text(verbatim: words)
                 .font(Typography.scaled(13, .medium, relativeTo: .footnote))
                 .foregroundStyle(data.status == .failed ? Palette.dangerStrong : Palette.ink3)

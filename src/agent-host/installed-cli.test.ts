@@ -1072,7 +1072,10 @@ describe('Doubao CLI ACP launch', () => {
 
     const supported = buildCatalog(null, 'darwin', 'arm64').find((def) => def.id === 'doubao')
     const unsupported = buildCatalog(null, 'darwin', 'x64').find((def) => def.id === 'doubao')
-    expect(supported?.installs).toEqual({ npm: '@bytedance/doubao-cli' })
+    expect(supported?.installs).toEqual({
+      npm: '@bytedance/doubao-cli',
+      needsInstallScript: true,
+    })
     expect(unsupported?.installs).toBeUndefined()
   })
 })
@@ -1577,6 +1580,55 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     const second = await versions.probe(codexExe, {})
     expect(second).toEqual({ version: '0.166.0' })
     expect(callCount).toBe(3)
+  })
+
+  it('tells a check that was not answered from a program that does not run (#687)', async () => {
+    const answerOf = (result: Partial<ProgramRun>) =>
+      new CliVersions({
+        platform: 'linux',
+        stat: async () => ({ size: 1024, mtimeMs: 99 }),
+        isDesktopApp: async () => false,
+        run: async () => makeProgramRun({ code: null, ...result }),
+      }).probe('/usr/bin/codex', {})
+
+    expect(await answerOf({ timedOut: true })).toHaveProperty('inconclusive', true)
+    expect(await answerOf({ error: 'spawn EBUSY', errorCode: 'EBUSY' })).toHaveProperty(
+      'inconclusive',
+      true,
+    )
+    for (const failed of [
+      { code: 1 },
+      { signal: 'SIGILL' },
+      { error: 'spawn ENOEXEC', errorCode: 'ENOEXEC' },
+    ]) {
+      expect(await answerOf(failed)).toEqual({ error: expect.any(String) })
+    }
+  })
+
+  it('names a file that is no program on Windows, where the shim blames the version of Windows (#687)', async () => {
+    const shim = 'C:\\npm\\opencode.cmd'
+    const exe = 'C:\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe'
+    const answerWith = (text: string) => {
+      const output = new TextRing(1024)
+      output.push(`This version of ${exe} is not compatible with the version of Windows.`)
+      return new CliVersions({
+        platform: 'win32',
+        stat: async () => ({ size: 1024, mtimeMs: 99 }),
+        isDesktopApp: async () => false,
+        files: winFs({
+          [shim]: '"%~dp0\\node_modules\\@opencode\\cli\\bin\\opencode.exe" %*',
+          [exe]: text,
+        }).files,
+        run: async () => makeProgramRun({ code: 1, output }),
+      }).probe(shim, {})
+    }
+    expect(await answerWith('echo "Error: the install script was not run." >&2')).toEqual({
+      error:
+        'opencode.exe is not a program this computer can run, so its install may be incomplete.',
+    })
+    expect(await answerWith('MZ')).toEqual({
+      error: expect.stringContaining('not compatible with the version of Windows'),
+    })
   })
 })
 

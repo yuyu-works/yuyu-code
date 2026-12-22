@@ -2,7 +2,10 @@
 // run, wakes plugins for what their manifests declare, calls them, delivers events and lets the
 // process go once no plugin is loaded.
 
-import { createRedactor } from '@shared/log/redact'
+import { randomBytes } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { addLogSecretSource } from '@shared/log/process-log'
+import { createRedactor, cutMasked, maskableSecrets } from '@shared/log/redact'
 import {
   isPluginId,
   pluginCallWaitMs,
@@ -29,7 +32,13 @@ import { hasPermission } from '@shared/plugins'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
-import { missingPermission, optionalPermission, type PluginApiCall } from './call'
+import {
+  missingPermission,
+  optionalPermission,
+  SecretAnswer,
+  type PluginApiCall,
+  type PluginInvocationContext,
+} from './call'
 
 const STALE_CALL = {
   code: 'unavailable',
@@ -112,10 +121,14 @@ export class PluginHostClient {
   private readonly activeGeneration = new Map<string, number>()
   private readonly inFlightActivations = new Map<string, number>()
   private readonly deactivatedGeneration = new Map<string, number>()
+  private readonly invocations = new Map<string, PluginInvocationContext>()
   private statuses = new Map<string, PluginStatus>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
-  private readonly defaultRedact = createRedactor()
+  /** The secrets each loaded script holds, by what it asked for, which both hosts' logs mask. */
+  private readonly secrets = new Map<string, Map<string, string[]>>()
+  private readonly endMasking = addLogSecretSource(() => this.heldSecrets())
+  private readonly defaultRedact = createRedactor({ secrets: () => this.heldSecrets() })
   private readonly now: () => number
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private readonly timings: PluginHostClientTimings
@@ -147,9 +160,7 @@ export class PluginHostClient {
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
     this.optional.delete(pluginId)
-    const needsDeactivate =
-      this.statuses.get(pluginId)?.state === 'active' ||
-      (this.inFlightActivations.get(pluginId) ?? 0) > 0
+    const needsDeactivate = this.holdsScript(pluginId)
     try {
       if (this.port && needsDeactivate) {
         this.deactivatedGeneration.set(pluginId, generation)
@@ -277,6 +288,7 @@ export class PluginHostClient {
         const remaining = (this.inFlightActivations.get(pluginId) ?? 1) - 1
         if (remaining <= 0) this.inFlightActivations.delete(pluginId)
         else this.inFlightActivations.set(pluginId, remaining)
+        this.forgetSecrets(port)
       }
       this.settleIdle()
     }
@@ -317,8 +329,16 @@ export class PluginHostClient {
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    const reply = await this.request({ type: 'hook', pluginId, name, payload, deadline })
+    const reply = await this.request({
+      type: 'hook',
+      pluginId,
+      name,
+      payload,
+      deadline,
+      ...(invocation ? { invocation } : {}),
+    })
     if (typeof reply !== 'object' || reply === null) return { answers: [], errors: [] }
     const { answers, errors } = reply as Partial<Record<keyof PluginHookReply, unknown>>
     return {
@@ -327,6 +347,30 @@ export class PluginHostClient {
         ? errors.filter((error): error is string => typeof error === 'string')
         : [],
     }
+  }
+
+  /**
+   * Allocates a host-owned invocation token for one live user page action or trusted tool call,
+   * runs `fn(invocationId)`, and immediately revokes the token when `fn` settles.
+   */
+  async runWithInvocation<T>(
+    spec: Omit<PluginInvocationContext, 'id' | 'generation'>,
+    fn: (invocationId: string) => Promise<T>,
+  ): Promise<T> {
+    const id = 'inv_' + randomBytes(18).toString('base64url')
+    const generation = this.generationOf(spec.pluginId)
+    const context: PluginInvocationContext = { ...spec, id, generation }
+    this.invocations.set(id, context)
+    try {
+      return await fn(id)
+    } finally {
+      this.invocations.delete(id)
+    }
+  }
+
+  /** What a plugin may do now: what its install was agreed to with, and what a first use added. */
+  permissionsOf(pluginId: string): readonly string[] {
+    return this.grants.get(pluginId) ?? []
   }
 
   /**
@@ -379,12 +423,12 @@ export class PluginHostClient {
     const redacted = this.options.redact
       ? this.options.redact(pluginId, read)
       : this.defaultRedact(read)
-    const kept = redacted.slice(0, PLUGIN_LOG_LINE_CHARS)
+    const line = cutMasked(redacted, PLUGIN_LOG_LINE_CHARS, text.length > read.length)
     const bounded =
-      redacted.length > PLUGIN_LOG_LINE_CHARS || text.length > read.length
-        ? // A copy, because a slice keeps all of the text it was cut from in memory.
-          `${Buffer.from(kept, 'utf16le').toString('utf16le')}...`
-        : redacted
+      line === redacted
+        ? line
+        : // A copy, because a slice keeps all of the text it was cut from in memory.
+          Buffer.from(line, 'utf16le').toString('utf16le')
     let buffer = this.logBuffers.get(pluginId)
     if (!buffer) {
       buffer = []
@@ -457,10 +501,45 @@ export class PluginHostClient {
     this.settleIdle()
   }
 
+  /** Every secret a loaded script holds now. */
+  *heldSecrets(): Iterable<string> {
+    for (const held of this.secrets.values()) for (const values of held.values()) yield* values
+  }
+
+  /** Has both hosts mask the secrets in `answer`, which the script is about to get. */
+  private holdSecrets(
+    port: PortChannel<AgentToPluginHost>,
+    pluginId: string,
+    call: string,
+    answer: SecretAnswer,
+  ): void {
+    const name = `${call} ${answer.name}`
+    const values = maskableSecrets(answer.secrets.filter((value) => typeof value === 'string'))
+    const held = this.secrets.get(pluginId) ?? new Map<string, string[]>()
+    if (isDeepStrictEqual(held.get(name) ?? [], values)) return
+    this.secrets.set(pluginId, held.set(name, values))
+    port.send({ type: 'log-secrets', pluginId, values: [...held.values()].flat() })
+  }
+
+  /** Lets both hosts show again what only scripts that were unloaded held. */
+  private forgetSecrets(port: PortChannel<AgentToPluginHost>): void {
+    for (const pluginId of this.secrets.keys()) {
+      if (this.holdsScript(pluginId)) continue
+      this.secrets.delete(pluginId)
+      port.send({ type: 'log-secrets', pluginId, values: [] })
+    }
+  }
+
+  /** Whether the plugin host has the plugin's script loaded, or is loading it. */
+  private holdsScript(pluginId: string): boolean {
+    return this.statuses.get(pluginId)?.state === 'active' || this.inFlightActivations.has(pluginId)
+  }
+
   /** Unloads every plugin and lets the plugin host go, for good. */
   stop(): void {
     this.stopped = true
     this.release()
+    this.endMasking()
   }
 
   private release(): void {
@@ -482,6 +561,7 @@ export class PluginHostClient {
   private detach(): void {
     const hadPort = this.port !== null
     this.port = null
+    this.secrets.clear()
     for (const [id, pending] of this.pending) {
       this.pending.delete(id)
       pending.reject(unavailable('The plugin host stopped'))
@@ -497,6 +577,7 @@ export class PluginHostClient {
     this.activeGeneration.clear()
     this.inFlightActivations.clear()
     this.deactivatedGeneration.clear()
+    this.invocations.clear()
     // Only a disabled plugin outlives the process that held it.
     this.statuses = new Map([...this.statuses].filter(([, plugin]) => plugin.state === 'disabled'))
     for (const id of this.statuses.keys()) dropped.delete(id)
@@ -547,6 +628,7 @@ export class PluginHostClient {
           if (plugin.state !== 'active') this.activeGeneration.delete(id)
         }
         this.statuses = next
+        this.forgetSecrets(port)
         this.changed(dropped)
         this.settleIdle()
         return
@@ -644,11 +726,22 @@ export class PluginHostClient {
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const waitMs = pluginCallWaitMs(name, args)
+    const invocation =
+      typeof message.invocation === 'string' ? this.invocations.get(message.invocation) : undefined
+    const verifiedInvocation =
+      invocation && invocation.pluginId === pluginId && invocation.generation === generation
+        ? invocation
+        : undefined
     Promise.race([
       Promise.resolve().then(() => {
         if (stale()) throw new PluginCallError(STALE_CALL.code, STALE_CALL.message)
         return call.run(
-          { pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) },
+          {
+            pluginId,
+            permissions,
+            ...(syncBackend ? { syncBackend: true } : {}),
+            ...(verifiedInvocation ? { invocation: verifiedInvocation } : {}),
+          },
           args,
         )
       }),
@@ -660,9 +753,17 @@ export class PluginHostClient {
       }),
     ])
       .then(
-        (result) => {
-          if (stale()) fail(STALE_CALL)
-          else port.send({ type: 'function-result', callId, result: result ?? null })
+        (answer) => {
+          const secret = answer instanceof SecretAnswer
+          // A script that was unloaded meanwhile gets no secret, which nothing would forget then.
+          const gone =
+            this.port !== port ||
+            generation !== this.generationOf(pluginId) ||
+            !this.holdsScript(pluginId)
+          if ((secret && gone) || stale()) return fail(STALE_CALL)
+          if (secret) this.holdSecrets(port, pluginId, name, answer)
+          const result = secret ? answer.result : answer
+          port.send({ type: 'function-result', callId, result: result ?? null })
         },
         (error: unknown) => {
           const message = error instanceof Error ? error.message : String(error)
@@ -736,6 +837,9 @@ export class PluginHostClient {
   private bumpGeneration(pluginId: string): number {
     const next = this.generationOf(pluginId) + 1
     this.generations.set(pluginId, next)
+    for (const [id, inv] of this.invocations) {
+      if (inv.pluginId === pluginId) this.invocations.delete(id)
+    }
     return next
   }
 

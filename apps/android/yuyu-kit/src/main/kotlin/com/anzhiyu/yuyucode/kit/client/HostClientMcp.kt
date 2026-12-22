@@ -96,7 +96,7 @@ suspend fun HostClient.mcpCalls(
         put("since", since)
         if (!query.isNullOrEmpty()) put("query", query)
     }
-    val answer = channel.request("market.mcpCalls", params) as? JsonObject
+    val answer = request("market.mcpCalls", params) as? JsonObject
     val arr = answer?.get("calls") ?: JsonArray(emptyList())
     return ModelJson.decodeFromJsonElement(arr)
 }
@@ -141,7 +141,7 @@ suspend fun HostClient.editMarketServers(
             )
         ModelJson.decodeFromJsonElement(el)
     } catch (e: HostRpcException) {
-        val msg = e.message
+        val msg = e.hostMessage
         // 仅当旧宿主完全不认识 marketplace.mcpEdit 键本身时回退整表写回；
         // 若报错针对 mcpEdit 子字段（如旧宿主 < v0.1.57 拒绝 terminal 字段），则直接抛出避免覆盖其他字段。
         val unknownMcpEditKey = msg.contains("marketplace.mcpEdit") && !msg.contains("marketplace.mcpEdit.")

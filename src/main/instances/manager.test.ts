@@ -18,7 +18,12 @@ import { ClientNativePluginHost } from '../native-plugins/host'
 import { readRelayFeatures } from '../relay-token'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager } from './manager'
-import { readInstanceCache, readInstanceRegistry, writeInstanceCache } from './storage'
+import {
+  instancesRootDir,
+  readInstanceCache,
+  readInstanceRegistry,
+  writeInstanceCache,
+} from './storage'
 
 interface MockCompanyServer {
   instanceId: string
@@ -254,6 +259,64 @@ const silentLog = {
   warn: () => {},
   error: () => {},
   debug: () => {},
+}
+
+/** A manager for the servers `s<n>.corp.example`, whose certificates this computer trusts. */
+async function loadWithTrustedServers() {
+  const originOf = (n: number) => `https://s${n}.corp.example`
+  const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const inspectCertificate = vi.fn(async (origin: string) => ({
+    sha256: '1'.repeat(64),
+    spkiSha256: 'spki',
+    subject: `CN=${new URL(origin).hostname}`,
+    issuer: 'CN=Public CA',
+    dnsNames: [new URL(origin).hostname],
+    validFrom: '2026-01-01T00:00:00Z',
+    validTo: '2036-01-01T00:00:00Z',
+    authorized: true,
+    authorizationError: null,
+    hostnameMatch: true,
+    expired: false,
+    notYetValid: false,
+    selfSigned: false,
+  }))
+  const userDataPath = mkdtempSync(join(rootTmp, 'ud-trusted-'))
+  const manager = await InstanceManager.load({
+    userDataPath,
+    clientVersion: '0.2.5',
+    officialAccountOrigin: ACCOUNT_URL,
+    openBrowser: async () => {},
+    bringToFront: () => {},
+    failureText: () => 'failed',
+    changed: () => {},
+    log: silentLog as never,
+    managedPolicyPath: join(userDataPath, 'no-managed.json'),
+    inspectCertificate,
+    createProbedFetch: (origin) => async () =>
+      Response.json({
+        schemaVersion: 1,
+        instanceId: idOf(Number(/\d+/.exec(origin)![0])),
+        mode: 'self-hosted',
+        name: 'Corp',
+        identityProviders: [
+          { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
+        ],
+        endpoints: {
+          account: origin,
+          token: '/api/oauth/token',
+          revoke: '/api/oauth/revoke',
+          me: '/api/v1/me',
+        },
+        minimumClientVersion: '0.2.0',
+        modules: ['account'],
+        egress: 'internal',
+        recovery: 'members-only',
+      }),
+  })
+  const probe = (n: number) => manager.probeServer(originOf(n))
+  const trust = (n: number, activate = false) =>
+    manager.trustAndAddServer({ origin: originOf(n), instanceId: idOf(n), activate })
+  return { manager, userDataPath, inspectCertificate, idOf, probe, trust }
 }
 
 beforeAll(() => {
@@ -835,60 +898,8 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
   })
 
   it('refuses a 32nd company server before any request and still updates saved ones', async () => {
-    const originOf = (n: number) => `https://s${n}.corp.example`
-    const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-    const inspectCertificate = vi.fn(async (origin: string) => ({
-      sha256: '1'.repeat(64),
-      spkiSha256: 'spki',
-      subject: `CN=${new URL(origin).hostname}`,
-      issuer: 'CN=Public CA',
-      dnsNames: [new URL(origin).hostname],
-      validFrom: '2026-01-01T00:00:00Z',
-      validTo: '2036-01-01T00:00:00Z',
-      authorized: true,
-      authorizationError: null,
-      hostnameMatch: true,
-      expired: false,
-      notYetValid: false,
-      selfSigned: false,
-    }))
-    const userDataPath = mkdtempSync(join(rootTmp, 'ud-limit-'))
-    const manager = await InstanceManager.load({
-      userDataPath,
-      clientVersion: '0.2.5',
-      officialAccountOrigin: ACCOUNT_URL,
-      openBrowser: async () => {},
-      bringToFront: () => {},
-      failureText: () => 'failed',
-      changed: () => {},
-      log: silentLog as never,
-      managedPolicyPath: join(userDataPath, 'no-managed.json'),
-      inspectCertificate,
-      createProbedFetch: (origin) => async () =>
-        Response.json({
-          schemaVersion: 1,
-          instanceId: idOf(Number(/\d+/.exec(origin)![0])),
-          mode: 'self-hosted',
-          name: 'Corp',
-          identityProviders: [
-            { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
-          ],
-          endpoints: {
-            account: origin,
-            token: '/api/oauth/token',
-            revoke: '/api/oauth/revoke',
-            me: '/api/v1/me',
-          },
-          minimumClientVersion: '0.2.0',
-          modules: ['account'],
-          egress: 'internal',
-          recovery: 'members-only',
-        }),
-    })
-    const probe = (n: number) => manager.probeServer(originOf(n))
-    const trust = (n: number) =>
-      manager.trustAndAddServer({ origin: originOf(n), instanceId: idOf(n), activate: false })
-
+    const { manager, userDataPath, inspectCertificate, idOf, probe, trust } =
+      await loadWithTrustedServers()
     try {
       for (let n = 1; n <= 30; n++) {
         await probe(n)
@@ -916,6 +927,60 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       await manager.removeInstance(idOf(1))
       expect(await probe(32)).toMatchObject({ ok: true })
       expect(await trust(32)).toMatchObject({ ok: true })
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('says what is wrong with an address without contacting it', async () => {
+    const { manager, inspectCertificate } = await loadWithTrustedServers()
+    const refused = [
+      ['https://s1.corp.example/login', 'has-path'],
+      ['it@s1.corp.example', 'has-path'],
+      ['http://s1.corp.example', 'http-not-allowed'],
+      ['ftp://s1.corp.example', 'invalid-url'],
+      ['{"origin":"https://s1.corp.example"', 'invalid-config'],
+      [ACCOUNT_URL, 'official-service'],
+      [JSON.stringify({ origin: RELAY_URL }), 'official-service'],
+    ] as const
+    try {
+      for (const [address, errorCode] of refused) {
+        expect(await manager.probeServer(address), address).toMatchObject({ ok: false, errorCode })
+      }
+      expect(inspectCertificate).not.toHaveBeenCalled()
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('keeps nothing of a server it could not save, and saves it on the next try', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    const folder = instancesRootDir(userDataPath)
+    const saved = async () => (await readInstanceRegistry(userDataPath)).instances
+    try {
+      // A file where the folder belongs makes every write fail.
+      rmSync(folder, { recursive: true, force: true })
+      writeFileSync(folder, '')
+      await probe(1)
+      await expect(trust(1, true)).rejects.toThrow()
+      expect(manager.snapshot()).toMatchObject({
+        activeInstanceId: OFFICIAL_INSTANCE_ID,
+        instances: [],
+      })
+      expect(manager.allowsOfficialCloud()).toBe(true)
+
+      rmSync(folder)
+      expect(await trust(1, true)).toMatchObject({ ok: true })
+      expect(manager.snapshot().activeInstanceId).toBe(idOf(1))
+      expect(await saved()).toEqual(manager.snapshot().instances)
+
+      // Checked again, it stays as it was saved.
+      const before = manager.snapshot().instances
+      await probe(1)
+      rmSync(folder, { recursive: true })
+      writeFileSync(folder, '')
+      await expect(trust(1)).rejects.toThrow()
+      expect(manager.snapshot().instances).toEqual(before)
     } finally {
       manager.stop()
     }

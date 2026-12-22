@@ -6,6 +6,7 @@ import { isWorktreeUnreadable, type SessionWorktree } from '@shared/git'
 import type { CheckLine, CheckNext, PickCheck, ReportCheck } from '@shared/workflow'
 import { yuyuGatewayCallOf, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import { hasToolDigest, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
+import { hostWords } from '@renderer/lib/host-words'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 
 export type WorkflowTool = WorkflowCardTool
@@ -72,7 +73,8 @@ export function savedOf(entry: ToolEntry): SavedWorkflow | null {
   if (result?.saved === false && Array.isArray(result.problems)) {
     const problems = result.problems.flatMap((p: unknown) => {
       if (!isFields(p) || !text(p.message)) return []
-      return [text(p.at) ? `${p.at as string}: ${p.message as string}` : (p.message as string)]
+      const message = hostWords(p.message as string, text(p.code), p.params)
+      return [text(p.at) ? `${p.at as string}: ${message}` : message]
     })
     return { saved: false, problems }
   }

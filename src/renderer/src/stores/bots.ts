@@ -4,7 +4,7 @@
 // wrappers.
 
 import { create } from 'zustand'
-import type { SessionSummary } from '@shared/agent-host'
+import type { HostResult, SessionSummary } from '@shared/agent-host'
 import { applyPackAvatarAcrossHosts } from '@shared/avatar-packs'
 import {
   authorizedHostsFromGrants,
@@ -467,10 +467,7 @@ interface BotsStore {
   /** Takes a group off a Bot's own bot; a later mention there asks again. */
   removeChannelGroup(botId: string, channelKey: string, chatId: string): Promise<void>
   /** Tests a Bot's own connection on a channel, on the Bot's home host. */
-  testChannel(
-    channelKey: string,
-    botId?: string,
-  ): Promise<{ ok: boolean; label?: string; error?: string; conflict?: boolean }>
+  testChannel(channelKey: string, botId?: string): Promise<HostResult<'bots.channelTest'>>
   /** Makes a pairing code for a Bot's own connection, on the Bot's home host. */
   startPairing(channelKey: string, botId?: string): Promise<BotPairingCode>
   connectChannel(

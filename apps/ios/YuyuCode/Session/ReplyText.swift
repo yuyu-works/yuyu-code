@@ -494,7 +494,9 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
     guard case .link(let url) = textItem.content else { return defaultAction }
     guard ReplyLink.canOpen(url) else { return nil }
     // Through the reply's own action, which opens a pull request in its sheet.
-    guard let openURL else { return ArtifactLink(url) == nil ? defaultAction : nil }
+    guard let openURL else {
+      return ArtifactLink(url) == nil && LinkConfirmation.shared.mayOpen(url) ? defaultAction : nil
+    }
     return UIAction { _ in openURL(url) }
   }
 
@@ -518,6 +520,15 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
           })
       }
       return actions.isEmpty ? nil : .init(menu: UIMenu(children: actions))
+    }
+    // The system's own menu and preview would load a page the company server keeps closed.
+    guard LinkConfirmation.shared.mayOpen(url) else {
+      let copy = UIAction(
+        title: String(localized: "Copy link", table: "Yuyu"), image: UIImage(resource: .copy)
+      ) { _ in
+        UIPasteboard.general.string = url.absoluteString
+      }
+      return .init(preview: nil, menu: UIMenu(children: [copy]))
     }
     return .init(menu: defaultMenu)
   }
@@ -823,7 +834,7 @@ final class ReplyTextView: UIView {
           guard let self else { return false }
           if let openURL = self.coordinator.openURL {
             openURL(url)
-          } else if !LocalFileLink.isLocalURL(url), ArtifactLink(url) == nil {
+          } else if !LocalFileLink.isLocalURL(url), ArtifactLink(url) == nil, LinkConfirmation.shared.mayOpen(url) {
             UIApplication.shared.open(url)
           }
           return true

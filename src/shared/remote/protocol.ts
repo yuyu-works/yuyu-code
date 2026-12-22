@@ -135,6 +135,12 @@ export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
 export const SESSION_SETTLE_FEATURE = 'session-settle'
 
 /**
+ * The welcome's feature of a host that moves sub-sessions to the top level (`sessions.setTopLevel`)
+ * and has the `startedSessions.topLevel` setting. Older hosts omit it and clients hide both.
+ */
+export const SESSION_TOP_LEVEL_FEATURE = 'session-top-level'
+
+/**
  * Personal Agent Phase 1 capability: host supports `bots.setPersonal`, `bots.reassign`,
  * `Bot.routing`, deliverable collection and parent-session cross-project/cross-host read proxy,
  * routing receipts/catalog, and aggregated `PushEvent` (`turn-ended`) deliverable metadata.

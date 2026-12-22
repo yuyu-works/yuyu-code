@@ -25,6 +25,8 @@ import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } 
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { ProfileOwner, ProfileRequest } from './plugin-profiles'
+import type { ManagedRequestBodySpec, PluginJobFailureCode } from './plugin-jobs'
+import type { PlatformOperation, PlatformProfile } from './plugin-platform'
 import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
@@ -243,6 +245,7 @@ export type MainToHost =
       parent: Record<string, unknown>
       settings: SettingsFile | null
       crashDir: string | null
+      sensitiveDumpWindows?: readonly { start: number; end: number | null }[]
       screenshot: string | null // PNG in base64, as a forked host's messages are JSON
     }
   | { type: 'host:grant'; requestId: number; grants: AttachmentGrant[] } // answered by host:granted
@@ -371,6 +374,49 @@ export type MainToHost =
   | { type: 'host:live-activity-enabled'; enabled: boolean }
   | { type: 'profile-result'; id: string; value: unknown }
   | { type: 'plugin-media-result'; id: string; image: ProcessedImage | null }
+  | {
+      type: 'plugin-job-prepare-result'
+      callId: string
+      result:
+        | {
+            ok: true
+            profileLabel: string
+            model: string
+            target: string
+            auth: PlatformProfile['auth']
+            templateId: string
+            downloadDomains: string[]
+            bindingDigest: string
+          }
+        | { ok: false; code: 'address_restricted' | 'unavailable' }
+    }
+  | {
+      type: 'plugin-job-execute-result'
+      callId: string
+      result: {
+        ok: boolean
+        sent: boolean
+        failureCode?: PluginJobFailureCode
+        serverJobId?: string
+        pollStatus?: 'pending' | 'done' | 'failed'
+        outputs?: {
+          index: number
+          kind: 'image' | 'url' | 'error'
+          image?: ProcessedImage
+          url?: string
+          errorCode?: PluginJobFailureCode
+        }[]
+      }
+    }
+  | {
+      type: 'plugin-job-download-result'
+      callId: string
+      result: {
+        ok: boolean
+        image?: ProcessedImage
+        errorCode?: PluginJobFailureCode
+      }
+    }
   // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
   | {
       type: 'decision-render-result'
@@ -860,6 +906,59 @@ export type HostToMain =
   | { type: 'host:profile-request'; id: string; pluginId: string; query: ProfileRequest }
   | { type: 'host:plugin-media-parse'; id: string; bytes: Uint8Array }
   | { type: 'host:plugin-media-cancel'; id: string }
+  | {
+      type: 'host:plugin-job-prepare'
+      callId: string
+      pluginId: string
+      profileId: string
+      revision: number
+      operation: string
+    }
+  | {
+      type: 'host:plugin-job-execute'
+      callId: string
+      jobId: string
+      pluginId: string
+      profileId: string
+      revision: number
+      operation: string
+      target: string
+      bodySpec: ManagedRequestBodySpec
+      inputFiles: { path: string; mime: ProcessedImage['mime']; bytes: number }[]
+      resultSpec: PlatformOperation['result']
+      pollSpec?: PlatformOperation['poll']
+      downloadDomains: string[]
+      outputDir: string
+      timeoutMs: number
+    }
+  | {
+      type: 'host:plugin-job-poll'
+      callId: string
+      jobId: string
+      pluginId: string
+      profileId: string
+      revision: number
+      operation: string
+      target: string
+      pollPath: string
+      pollSpec: NonNullable<PlatformOperation['poll']>
+      serverJobId: string
+      resultSpec: PlatformOperation['result']
+      downloadDomains: string[]
+      outputDir: string
+      timeoutMs: number
+    }
+  | {
+      type: 'host:plugin-job-download'
+      callId: string
+      jobId: string
+      url: string
+      downloadDomains: string[]
+      outputDir: string
+      index: number
+      timeoutMs: number
+    }
+  | { type: 'host:plugin-job-abort'; callId: string }
   // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
   | {
       type: 'host:decision-render'

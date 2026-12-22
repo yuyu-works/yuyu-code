@@ -26,6 +26,7 @@ import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.util.Locale
 
 // ============================================================================
@@ -642,8 +643,12 @@ data class BotChannelTestResult(
     val ok: Boolean = false,
     val label: String? = null,
     val error: String? = null,
+    val errorCode: String? = null,
+    val errorParams: JsonObject? = null,
     val conflict: Boolean? = null,
-)
+) {
+    val shownError: String? get() = HostMessage.worded(error, errorCode, errorParams)
+}
 
 /** Partial update payload for `bots.channelConfigure`. */
 data class BotChannelConfigPatch(
@@ -1023,6 +1028,7 @@ data class BotView(
     val chatLevel: BotGrantLevel? = null,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,
+    val routing: BotRoutingProfile? = null,
     val roleChangedAt: Double? = null,
     val createdBy: BotCreatedBy? = null,
     val lastWorkAt: Double? = null,
@@ -1059,6 +1065,9 @@ data class BotView(
 
     /** True when private mode is enabled (hidden from other Bots, direct chats only). */
     val isPrivate: Boolean get() = collab?.isPrivate == true
+
+    /** Effective auto-route eligibility: private Bots default to off unless explicitly enabled in [routing]. */
+    val effectiveAcceptAutoRoute: Boolean get() = routing?.acceptAutoRoute ?: !isPrivate
 
     /**
      * Effective unified resource grants. On legacy hosts that do not send `grants`, derives
@@ -1331,6 +1340,7 @@ data class BotDraft(
     val roleMarkdown: String? = null,
     val createdBy: BotCreatedBy? = null,
     val chatLevel: BotGrantLevel? = null,
+    val routing: BotRoutingProfile? = null,
 ) {
     /** Encodes fields matching the host `bots.create` validator contract. */
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -1362,6 +1372,7 @@ data class BotDraft(
         if (roleMarkdown != null) put("roleMarkdown", roleMarkdown)
         if (createdBy != null) put("createdBy", ModelJson.encodeToJsonElement(BotCreatedBy.serializer(), createdBy))
         if (chatLevel != null) put("chatLevel", chatLevel.rawValue)
+        if (routing != null) put("routing", routing.toJsonObject())
     }
 }
 
@@ -1390,6 +1401,8 @@ data class BotChanges(
     val chatLevel: BotGrantLevel? = null,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,
+    val routing: BotRoutingProfile? = null,
+    val clearRouting: Boolean = false,
 ) {
     /** Encodes only populated keys accepted by the host `bots.update` validator. */
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -1431,6 +1444,11 @@ data class BotChanges(
         if (chatLevel != null) put("chatLevel", chatLevel.rawValue)
         if (notify != null) put("notify", ModelJson.encodeToJsonElement(BotNotify.serializer(), notify))
         if (collab != null) put("collab", ModelJson.encodeToJsonElement(BotCollab.serializer(), collab))
+        if (clearRouting) {
+            put("routing", JsonNull)
+        } else if (routing != null) {
+            put("routing", routing.toJsonObject())
+        }
     }
 }
 
@@ -1660,6 +1678,9 @@ data class BotRequest(
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val summary: String? = null,
     val error: String? = null,
+    /** Which fixed message [error] is, such as `bot_offline` when an expired job's computer stayed away. */
+    val errorCode: String? = null,
+    val errorParams: JsonObject? = null,
     val dedupKey: String? = null,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
@@ -1686,7 +1707,16 @@ data class BotRequest(
     val escalatedEntryId: String? = null,
     val escalatedSessionId: String? = null,
     val delivery: BotDelivery? = null,
+    val reassignedTo: BotReassignRef? = null,
+    val reassignedFrom: BotReassignRef? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
+    val routingReason: String? = null,
+    val replyDraft: String? = null,
+    val replyTo: String? = null,
 ) {
+    val shownError: String? get() = HostMessage.worded(error, errorCode, errorParams)
+
     /** Queue ordering key (smaller appears earlier; `moveToFront` assigns a smaller `queueAt`). */
     val queueOrderKey: Double get() = queueAt ?: createdAt
 
@@ -1765,6 +1795,8 @@ data class BotList(
     val bots: List<BotView> = emptyList(),
     val requests: List<BotRequest> = emptyList(),
     val channels: List<BotChannelView> = emptyList(),
+    val personalBotId: String? = null,
+    val routingMode: BotRoutingMode? = null,
 ) {
     companion object {
         val EMPTY: BotList = BotList()
@@ -1831,6 +1863,21 @@ data class BotHandoffEntry(
     val title: String? = null,
     val endedAt: Double? = null,
     val after: String? = null,
+    val handoffId: String? = null,
+    val reassignedTo: BotReassignRef? = null,
+    val reassignedFrom: BotReassignRef? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
+    val routingReason: String? = null,
+    val targetHostId: String? = null,
+    val targetHostName: String? = null,
+    val projectPath: String? = null,
+    val projectName: String? = null,
+    /** Explicit boolean so `workspace: false` can clear a prior `workspace: true` across JSON patches. */
+    val workspace: Boolean? = null,
+    val workedMs: Double? = null,
+    val replyDraft: String? = null,
+    val replyTo: String? = null,
 ) {
     @Serializable(with = BotHandoffStatusSerializer::class)
     enum class Status(val rawValue: String) {

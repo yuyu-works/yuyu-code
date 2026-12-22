@@ -1,10 +1,13 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { programFailure, runProgram } from './adapter-install'
 import type { SpawnImpl } from './agent-process'
 import { sleepWithAbort } from './spawn-retry'
+import { tempFolder } from './testing/temp'
 
 interface FakeChild extends EventEmitter {
   pid: number | undefined
@@ -183,5 +186,57 @@ describe('runProgram transient EBUSY/ETXTBSY spawn retry (#7028)', () => {
     expect(run.timedOut).toBe(true)
     expect(run.aborted).toBe(false)
     expect(Date.now() - started).toBeLessThan(1_000)
+  })
+})
+
+describe('a program whose install script was skipped (#687)', () => {
+  // What the npm packages of Claude Code, here shortened, and OpenCode hold until it has run.
+  const CLAUDE = `echo "Error: claude native binary not installed." >&2
+echo "" >&2
+echo "Claude Code's install script didn't run, or the binary wasn't downloaded." >&2
+echo "npm 12 and later skip install scripts by default. If your organization" >&2
+echo "restricts install scripts, ask before you run these commands." >&2
+echo "To fix future updates too, or for pnpm and --omit=optional, see:" >&2
+exit 126
+`
+  const OPENCODE = `echo "Error: @opencode/cli's postinstall script was not run." >&2
+echo "" >&2
+echo "This occurs when installation scripts are disabled." >&2
+echo "Run the package postinstall script or reinstall with scripts enabled." >&2
+exit 1
+`
+
+  it.skipIf(process.platform === 'win32').each([
+    [
+      'claude',
+      CLAUDE,
+      "claude exited with code 126. Error: claude native binary not installed. Claude Code's install script didn't run, or the binary wasn't downloaded.",
+    ],
+    [
+      'opencode',
+      OPENCODE,
+      "opencode exited with code 1. Error: @opencode/cli's postinstall script was not run. This occurs when installation scripts are disabled. Run the package postinstall script or reinstall with scripts enabled.",
+    ],
+  ])('is said to be incomplete, in words: %s', async (name, text, said) => {
+    const file = path.join(await tempFolder('yuyu-placeholder-'), name)
+    await writeFile(file, text, { mode: 0o755 })
+    const failure = async (program: string, ...args: string[]) => {
+      const run = await runProgram({
+        program,
+        args,
+        cwd: path.dirname(file),
+        env: { PATH: '/usr/bin:/bin' },
+        platform: process.platform === 'darwin' ? 'darwin' : 'linux',
+        timeoutMs: 5_000,
+      })
+      return programFailure(name, run, 5_000)
+    }
+    expect(await failure('/bin/sh', file)).toBe(said)
+    // Linux hands the file to sh as well, while macOS does not start it.
+    expect(await failure(file)).toBe(
+      process.platform === 'darwin'
+        ? `${name} is not a program this computer can run, so its install may be incomplete.`
+        : said,
+    )
   })
 })

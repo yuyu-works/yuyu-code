@@ -62,6 +62,7 @@ import type {
   WorkflowStepBy,
   WorkflowStepLite,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 
 type WireObj = Record<string, unknown>;
 
@@ -346,7 +347,7 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   for (const item of asArr(raw.problems)) {
     const p = asObj(item);
     if (p === undefined) continue;
-    problems.push({ at: str(p.at), message: str(p.message) });
+    problems.push({ at: str(p.at), message: str(p.message), hostMessage: hostMessage(p.code, p.params) });
   }
   const entry: WorkflowEntry = {
     id,
@@ -813,6 +814,7 @@ function parseTaskNeed(value: unknown): TaskNeedSummary | undefined {
     need.conflicts = strArray(raw.conflicts);
     const error = optStr(raw.error);
     if (error !== undefined) need.error = error;
+    need.errorMessage = hostMessage(raw.errorCode);
   }
   return need;
 }

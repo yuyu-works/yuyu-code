@@ -14,7 +14,7 @@ public enum YuyuBrand {
   /// A page of the site in the language the interface shows, without the scheme: Chinese at the
   /// root and English under /en, the other way round from Kettu's site.
   public static func sitePage(_ path: String) -> String { "\(host)\(showsChinese ? "" : "/en")\(path)" }
-  private static var showsChinese: Bool {
+  static var showsChinese: Bool {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first ?? "en").hasPrefix("zh")
   }
 
@@ -97,6 +97,8 @@ public enum YuyuBrand {
   /// Hosted services. Self-hosted alternatives remain available separately.
   public static let CLOUD_SHARING = true
   public static let CLOUD_SYNC = false
+  /// Company servers, certificate verification, and team entry points (default off).
+  public static let TEAM_INSTANCES = false
   public static let PRO_RELAY = false
   /// Relay nodes other people run and share. Off hides them whole, and only official ones are used.
   public static let SPONSOR_NODES = true

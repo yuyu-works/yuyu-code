@@ -378,13 +378,19 @@
     "simulator": "模拟器 {{name}}",
     "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
   },
+  "agentInstall": {
+    "scriptsOff": "你的 {{tool}} 设置了不运行安装脚本（ignore-scripts），而 {{agent}} 需要运行自己的安装脚本，所以这次什么都没动。想只放开这一次，在终端运行：{{command}}",
+    "putBack": "更新后程序无法运行，已换回原来的 {{version}}。原因：{{reason}}",
+    "notPutBack": "更新后程序无法运行，也没能换回原来的 {{version}}。原因：{{reason}} 可以在终端运行这条命令换回：{{command}}",
+    "notAProgram": "{{name}} 不是这台电脑能运行的程序，可能没有装完整。"
+  },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
     "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
     "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
     "hint": {
-      "doubao": "请用 `npm install -g @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
+      "doubao": "请用 `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
     }
   },
   "doubao": {
@@ -743,6 +749,8 @@
       "openServer": "打开{{server}}",
       "errNotUrl": "这不是网址。以 https:// 开头，比如 https://yuyu.example.com",
       "errHttp": "公司服务器的地址要以 https:// 开头。",
+      "errHasPath": "只填服务器地址就行，不要带后面的路径，比如 https://yuyu.example.com",
+      "errOfficialService": "这是官方服务的地址，不用作为公司服务器添加。",
       "errUnreachable": "连不上 {{host}}。看看是不是连着公司内网或 VPN，地址有没有写错。",
       "errTimeout": "{{host}} 一直没回应。看看是不是连着公司内网或 VPN。",
       "errOffline": "这台电脑没联网。连上网络再试。",
@@ -752,7 +760,7 @@
       "errBadConfig": "这段配置读不懂。把 IT 发来的整段原样粘贴过来。",
       "errManagedMismatch": "这台电脑由公司管理，不能添加其他服务器。",
       "errServerLimit": "最多能加 {{limit}} 台公司服务器。先移除一台不用的，再添加。",
-      "errTrustFailed": "暂时没法保存这台服务器，再试一次。",
+      "errTrustFailed": "没保存成功，再试一次。",
       "webCertUntrustedTitle": "这个浏览器不认识{{server}}的证书",
       "webCertUntrustedBody": "请 IT 在这台电脑上装好公司证书，再刷新。",
       "webSignInNote": "在鱼鱼 Code 桌面版里登录{{server}}。"
@@ -907,6 +915,122 @@
       "errServiceBody": "过一会儿再试；一直这样就找 IT。"
     }
   },
+  "pluginJobs": {
+    "consent": {
+      "title": "确认这次请求",
+      "titleWithPlugin": "{{plugin}} 要发起一次请求",
+      "loading": "正在加载请求详情…",
+      "empty": "当前没有待确认的请求。",
+      "errorFallback": "没能提交你的选择，请重试。",
+      "fields": {
+        "plugin": "插件",
+        "target": "目标地址",
+        "model": "模型",
+        "requests": "请求数",
+        "maxOutputs": "最多张数",
+        "parameters": "参数",
+        "cost": "预计费用",
+        "prompt": "提示词",
+        "refs": "参考图"
+      },
+      "requestCount_other": "{{count}} 次",
+      "outputCount": "最多 {{count}} 张",
+      "outputCountUnknown": "由服务决定",
+      "outputCountInParameters": "由服务决定，见下方参数",
+      "showAll_other": "展开全部（{{count}} 个字符）",
+      "costUnknown": "可能收费，金额由服务商决定",
+      "noPrompt": "无提示词",
+      "noRefs": "无",
+      "refLabel": "参考图 {{index}}（{{width}}×{{height}}）",
+      "remoteMaskedNotice": "此请求来自另一台设备。提示词和参考图已折叠，请展开核对后再确认。",
+      "revealContent": "展开提示词与参考图",
+      "hideContent": "收起提示词与参考图",
+      "revealRequired": "请先展开核对提示词与参考图后再确认。",
+      "expires": "{{time}} 后失效",
+      "arming": "请先核对内容…",
+      "decline": "拒绝",
+      "confirmOnce": "确认这一次",
+      "submitting": "正在提交…",
+      "footerNote": "仅限这一次请求，不支持始终允许。"
+    },
+    "card": {
+      "loading": "正在加载任务状态…",
+      "empty": "暂无任务详情。",
+      "loadError": "没能读取最新任务状态。",
+      "retryLoad": "重新读取",
+      "sentMayBeCharged": "请求已经发出，可能已计费。",
+      "notSentSafe": "未发出，可重新生成。",
+      "unknownTitle": "结果待确认",
+      "unknownExplain": "等待回应期间应用关闭或断线。重新生成前，请先查原任务或核对服务商账单。",
+      "failure": {
+        "address_restricted": {
+          "title": "地址受限",
+          "body": "首版只支持公网 HTTPS 直连，暂不支持代理和局域网地址。"
+        },
+        "download_domain_blocked": {
+          "title": "下载域名未获准",
+          "body": "服务返回的图片地址不在插件已核准的下载域名列表中，已阻止下载。"
+        },
+        "connection_failed": {
+          "title": "连接失败",
+          "bodyNotSent": "发出请求前无法连接服务，未发出，可重新生成。",
+          "bodySent": "请求发出后连接中断，可能已计费。"
+        },
+        "timeout": {
+          "title": "请求超时",
+          "body": "服务在规定时间内没有回应。"
+        },
+        "too_large": {
+          "title": "返回内容过大",
+          "body": "服务返回的数据超过了允许的上限。"
+        },
+        "service_error": {
+          "title": "服务商返回错误",
+          "body": "服务商拒绝了此次请求或处理失败。"
+        },
+        "parse_failed": {
+          "title": "无法解析服务返回",
+          "body": "返回格式或图片内容未能通过校验。"
+        },
+        "quota_exceeded": {
+          "title": "图库空间已满",
+          "body": "请先清理这个插件图库的空间后再生成。"
+        },
+        "revoked": {
+          "title": "配置已变更",
+          "body": "任务完成前插件或服务配置已变更，已停止执行。"
+        },
+        "unavailable": {
+          "title": "服务暂不可用",
+          "body": "请到设置中检查服务配置与密钥状态。"
+        },
+        "cancelled": {
+          "title": "已停止",
+          "body": "任务已停止。"
+        },
+        "declined": {
+          "title": "已拒绝",
+          "body": "你已拒绝这次请求，未向服务发送数据。"
+        },
+        "expired": {
+          "title": "确认已超时",
+          "body": "超过 90 秒未确认，请求已取消且未发送。"
+        }
+      },
+      "actions": {
+        "openSettings": "去设置改地址",
+        "switchService": "换服务",
+        "cancel": "取消",
+        "stop": "停止",
+        "retryDownload": "重新下载",
+        "retryItemDownload": "重试第 {{index}} 张",
+        "checkStatus": "查原任务",
+        "regenerate": "重新生成",
+        "mayChargeAgain": "可能再次收费",
+        "actionFailed": "操作失败，请重试。"
+      }
+    }
+  },
   "queueReorder": {
     "drag": "拖动排序",
     "moreActions": "调整顺序",
@@ -1000,6 +1124,7 @@
       "waitingHostNote": "{{host}} 上线后自动开始",
       "waitingHostExpiry": "约 {{hours}} 小时内有效",
       "expiredNote": "{{host}} 一直没上线",
+      "expiredNoAnswer": "{{hours}} 小时内没人回应",
       "details": {
         "target": "去向",
         "selfTarget": "{{name}}（新开独立会话）",
@@ -1136,6 +1261,22 @@
       "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；私密或关闭自动派活的 Bot 会跳过。",
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
       "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
+    }
+  },
+  "topLevel": {
+    "move": "移到一级",
+    "moveSubSessions": "子会话都移到一级",
+    "moved": "已把「{{title}}」移到一级",
+    "movedMany_other": "已把 {{count}} 个会话移到一级",
+    "movedSome": "{{total}} 个会话中已有 {{done}} 个移到一级。{{error}}",
+    "cannotMove": "这个会话不能移到一级",
+    "closing": "这个会话或它的父会话正在归档或删除",
+    "parentGone": "原来的父会话已经归档或删除，放不回去",
+    "hasSubSessions": "它自己有了子会话，放不回去",
+    "setting": {
+      "name": "单独显示在一级",
+      "description": "打开后，智能体新开的会话直接显示在一级，不缩在父会话下面。以前开的不变。",
+      "keywords": "一级 顶层 子会话 父会话 单独显示 缩进 侧栏"
     }
   }
 }
