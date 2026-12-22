@@ -512,6 +512,6 @@ function isRise(from: number, to: number): boolean {
 }
 
 /** Whether a path's score beats the current one's by enough to move there. */
-function clearlyBetter(score: number, current: number): boolean {
+export function clearlyBetter(score: number, current: number): boolean {
   return score <= current * MOVE_RATIO && current - score >= MIN_MOVE_GAIN
 }

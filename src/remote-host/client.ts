@@ -59,6 +59,7 @@ import {
   PathTimes,
   PROBE_TIMEOUT_MS,
   RECENT_DROP_COOLDOWN_MS,
+  clearlyBetter,
   effectiveRtt,
   failurePenalty,
   rankPaths,
@@ -1833,6 +1834,7 @@ class HostLink {
       ]
     }
     const effective = this.client.resolveEffectivePolicy(host.relay, this.id)
+    let others = routes.filter(({ url }) => url !== current)
     if (!failing && effective.mode === 'priority') {
       const currentTier = this.client.relayTierFor(host.relay, this.id, current)
       if (currentTier !== null) {
@@ -1882,42 +1884,9 @@ class HostLink {
         }
         if (picked === current) return []
         // Only probe same-tier relays for RTT optimization while healthy; never downgrade tiers.
-        const sameTierRoutes = routes.filter(
-          (entry) =>
-            entry.url !== current &&
-            this.client.relayTierFor(host.relay, this.id, entry.url) === currentTier,
+        others = others.filter(
+          ({ url }) => this.client.relayTierFor(host.relay, this.id, url) === currentTier,
         )
-        const currentKey = pathKey({ relay: current })
-        const currentPenalty = this.relayPenalty(current)
-        const currentScore = this.times.score({
-          key: currentKey,
-          relay: true,
-          penaltyMs: currentPenalty,
-        })
-        const currentDegraded =
-          currentPenalty > 0 ||
-          this.times.recentFailureCount(currentKey) > 0 ||
-          this.times.jitterPenalty(currentKey) > 0 ||
-          this.times.isCoolingDown(currentKey)
-        return sameTierRoutes
-          .filter(({ url, rtt, penaltyMs }) => {
-            if (currentDegraded || rtt === null || currentScore === null) return true
-            const candKey = pathKey({ relay: url })
-            const candScore =
-              effectiveRtt(rtt) +
-              penaltyMs +
-              this.times.jitterPenalty(candKey) +
-              failurePenalty(this.times.recentFailureCount(candKey))
-            return candScore <= currentScore * MOVE_RATIO
-          })
-          .slice(0, MAX_REGION_CANDIDATES)
-          .map(({ url, route }) => ({
-            key: pathKey({ relay: url }),
-            open: async (signal) => {
-              const joined = await route(signal)
-              return { transport: joined.transport, via: relayViaOf(joined) }
-            },
-          }))
       }
     }
     const currentKey = pathKey({ relay: current })
@@ -1933,26 +1902,39 @@ class HostLink {
       this.times.recentFailureCount(currentKey) > 0 ||
       this.times.jitterPenalty(currentKey) > 0 ||
       this.times.isCoolingDown(currentKey)
-    return routes
-      .filter(({ url, rtt, penaltyMs }) => {
-        if (url === current) return false
-        if (currentDegraded || rtt === null || currentScore === null) return true
-        const candKey = pathKey({ relay: url })
-        const candScore =
-          effectiveRtt(rtt) +
-          penaltyMs +
-          this.times.jitterPenalty(candKey) +
-          failurePenalty(this.times.recentFailureCount(candKey))
-        return candScore <= currentScore * MOVE_RATIO
-      })
-      .slice(0, MAX_REGION_CANDIDATES)
-      .map(({ url, route }) => ({
-        key: pathKey({ relay: url }),
-        open: async (signal) => {
-          const joined = await route(signal)
-          return { transport: joined.transport, via: relayViaOf(joined) }
-        },
-      }))
+    const scoreOf = ({ url, rtt, penaltyMs }: (typeof routes)[number]): number | null => {
+      if (rtt === null) return null
+      const candKey = pathKey({ relay: url })
+      return (
+        effectiveRtt(rtt) +
+        penaltyMs +
+        this.times.jitterPenalty(candKey) +
+        failurePenalty(this.times.recentFailureCount(candKey))
+      )
+    }
+    const worthMoving = (entry: (typeof routes)[number]): boolean => {
+      const score = scoreOf(entry)
+      return score !== null && currentScore !== null && clearlyBetter(score, currentScore)
+    }
+    return (
+      others
+        .filter((entry) => {
+          const score = scoreOf(entry)
+          if (currentDegraded || score === null || currentScore === null) return true
+          return score <= currentScore * MOVE_RATIO
+        })
+        // Only a few are tried, so a node worth the move goes before those that rank higher only by
+        // its handicap. Off a failing relay any will do, and the rank decides.
+        .sort((a, b) => (failing ? 0 : Number(worthMoving(b)) - Number(worthMoving(a))))
+        .slice(0, MAX_REGION_CANDIDATES)
+        .map(({ url, route }) => ({
+          key: pathKey({ relay: url }),
+          open: async (signal) => {
+            const joined = await route(signal)
+            return { transport: joined.transport, via: relayViaOf(joined) }
+          },
+        }))
+    )
   }
 
   /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */

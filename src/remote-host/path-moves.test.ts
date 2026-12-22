@@ -46,6 +46,7 @@ import { memoryPorts, memoryTransports } from './testing/memory'
 const MAIN = 'https://relay.test'
 const HK = 'https://hk-1.relay.test'
 const SH = 'https://sh-1.relay.test'
+const TK = 'https://tk-1.relay.test'
 const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
 const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
@@ -255,22 +256,22 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 /**
  * A host on the relay at MAIN, which it hears through 250 ms late and sends through `sendsLate` ms
  * late unless `main` says how, and with `regions` also on HK, which it hears at once unless
- * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. With
- * `shMs` it is on SH as well, which it hears through that late and the device ranks last.
+ * `hkTakes` gives the n-th handshake there a time; the device then ranks both, MAIN first. It is
+ * on those of `more` as well, which it hears through that many ms late and the device ranks last.
  */
 async function setup({
   regions = false,
   sendsLate = 0,
   main: mainThrough = (transport) => late(transport, 250, sendsLate),
   hkTakes = () => 0,
-  shMs,
+  more = {},
   keepalive,
 }: {
   regions?: boolean
   sendsLate?: number
   main?: (transport: Transport) => Transport
   hkTakes?: (n: number) => number
-  shMs?: number
+  more?: Record<string, number>
   keepalive?: KeepaliveTimings
 } = {}) {
   if (!vi.isFakeTimers()) stopClock()
@@ -315,8 +316,9 @@ async function setup({
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
       void webSocketTransport(socket, true).then((transport) => {
-        if (socket.url.startsWith(SH.replace('https', 'wss'))) {
-          return server.accept(takes(transport, shMs!), 'official-relay')
+        for (const [url, ms] of Object.entries(more)) {
+          if (!socket.url.startsWith(url.replace('https', 'wss'))) continue
+          return server.accept(takes(transport, ms), 'official-relay')
         }
         if (!socket.url.startsWith(HK.replace('https', 'wss'))) {
           return server.accept(mainThrough(transport), 'official-relay')
@@ -333,7 +335,7 @@ async function setup({
   const plan: RelayRegion[] = [
     { id: 'main', url: MAIN },
     { id: 'hk-1', url: HK },
-    ...(shMs === undefined ? [] : [{ id: 'sh-1', url: SH }]),
+    ...Object.keys(more).map((url) => ({ id: new URL(url).hostname.split('.')[0]!, url })),
   ]
   if (regions) relay.setPlan(plan)
   relay.start()
@@ -627,7 +629,7 @@ describe('a device moving its session between paths', () => {
       regions: true,
       main: (transport) => late(transport, nodes.ms),
       hkTakes: () => nodes.hkMs,
-      shMs: nodes.shMs,
+      more: { [SH]: nodes.shMs },
     })
     const regions = t.client.options.relay!.regions!
     regions.isSponsor = (url) => url !== MAIN
@@ -639,6 +641,31 @@ describe('a device moving its session between paths', () => {
     await until(() => expect(t.connection()).toMatchObject({ relay: nodes.to }))
     expect(t.states).toEqual(['online'])
   })
+
+  it(
+    'tries a sponsor worth a move before two official nodes that rank higher but are not',
+    { timeout: 60_000 },
+    async () => {
+      runClock()
+      const ms: Record<string, number> = { [MAIN]: 120, [HK]: 40, [SH]: 60, [TK]: 62 }
+      const t = await setup({
+        regions: true,
+        main: (transport) => late(transport, ms[MAIN]!),
+        hkTakes: () => ms[HK]!,
+        more: { [SH]: ms[SH]!, [TK]: ms[TK]! },
+      })
+      const regions = t.client.options.relay!.regions!
+      regions.isSponsor = (url) => url === HK
+      t.client.start()
+      await until(() => expect(t.connection()).toMatchObject({ relay: MAIN }))
+
+      const { ranked } = regions
+      regions.ranked = (id) => ranked(id)!.map((region) => ({ ...region, rtt: ms[region.url]! }))
+      t.client.regionsChanged(false)
+      await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
+      expect(t.states).toEqual(['online'])
+    },
+  )
 
   it(
     'moves to a faster region once a second handshake shows the first was held up',
