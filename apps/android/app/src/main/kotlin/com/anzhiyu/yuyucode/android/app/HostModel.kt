@@ -2497,7 +2497,7 @@ class HostModel(
                     }
                     sessionsRevision = baseRev
                     if (syncEpochUnchanged && baseRev != null) {
-                        var next = baseRev
+                        var next: Long = baseRev
                         val replayedAhead = HashSet<Long>()
                         for (event in concurrentEvents) {
                             val evRev = when (event) {
