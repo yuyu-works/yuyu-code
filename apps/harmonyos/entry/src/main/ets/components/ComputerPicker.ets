@@ -311,6 +311,7 @@ export struct ComputerPickerSheet {
       isActive: record.id === this.instanceState.activeId,
       accountStatus: this.account.status,
       accountError: this.account.error,
+      accessTrouble: this.account.accessTrouble,
       lastConnectedAtMs: record.lastCheckedAtMs,
       nowMs: Date.now(),
     }, this.lang);
@@ -750,7 +751,7 @@ export struct ComputerPickerSheet {
                 this.CompanyServerPickerRow(record);
               }
             }, (record: SavedInstanceRecord): string =>
-              `team:${record.id}:${record.name}:${this.instanceState.activeId}:${this.instanceState.rev}:${this.account.status}:${this.account.error}`);
+              `team:${record.id}:${record.name}:${this.instanceState.activeId}:${this.instanceState.rev}:${this.account.status}:${this.account.error}:${this.account.accessTrouble ?? ''}`);
 
             ListItem() {
               Row({ space: 12 }) {

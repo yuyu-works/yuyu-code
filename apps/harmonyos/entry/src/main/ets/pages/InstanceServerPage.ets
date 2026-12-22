@@ -84,6 +84,7 @@ export struct InstanceServerPage {
       isActive: record.id === this.instanceState.activeId,
       accountStatus: this.account.status,
       accountError: this.account.error,
+      accessTrouble: this.account.accessTrouble,
       lastConnectedAtMs: record.lastCheckedAtMs,
       nowMs: Date.now(),
     }, this.strings.language);
