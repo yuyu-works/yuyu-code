@@ -7,7 +7,7 @@
   /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none, and
   /// `-KettuRemoteState` lists what else is different: `displays` for a second one, `controlled` for
   /// another device in control, `windows` for a computer that is no Mac. What is typed or clicked goes
-  /// nowhere. None is in a Release build.
+  /// into the file `-KettuRemoteLog` names, if any. None is in a Release build.
   enum RemoteDesktopGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "remote-desktop" }
 
@@ -22,6 +22,18 @@
       return RemoteDesktopCursorState(
         x: 0.46, y: 0.42, visible: name != "hidden",
         shape: RemoteDesktopCursorState.Shape(rawValue: name) ?? .arrow)
+    }
+
+    /// Adds a line with what a computer would have been sent.
+    static func log(_ event: RemoteDesktopInputEvent) {
+      guard let path = UserDefaults.standard.string(forKey: "KettuRemoteLog"),
+        let line = try? JSONEncoder().encode(event.json)
+      else { return }
+      if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+      guard let file = FileHandle(forWritingAtPath: path) else { return }
+      defer { try? file.close() }
+      _ = try? file.seekToEnd()
+      try? file.write(contentsOf: line + Data("\n".utf8))
     }
 
     /// A desktop with a window of notes, a menu bar and a dock, all made up.
