@@ -804,8 +804,14 @@ private fun ShareSheetScreen(
 
             // Shared chat / text preview card in Personal Agent mode
             if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && hasSharedTextQuote) {
-                YuyuCard(padding = PaddingValues(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                YuyuCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    padding = PaddingValues(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         if (sharedSubject.isNotBlank()) {
                             Text(
                                 text = sharedSubject,
