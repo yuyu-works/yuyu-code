@@ -8766,29 +8766,96 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(remoteTwoHopOffline.canExport).toBe(false)
     })
 
-    it('clamps whole-column ranges in proxied sheet formula evaluation without hanging', async () => {
+    it('clamps whole-column ranges in proxied sheet formula evaluation without silent miscalculation (R4-1)', async () => {
       const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
-      const book: import('@shared/artifact-sheet').Workbook = {
-        title: 'Large Range',
+
+      // 1. 501+ row table (600 rows) + 52-week wide table (53 columns, A..BA):
+      //    MUST evaluate all populated rows and columns accurately without truncating at 500x50.
+      const detailCells: Record<string, string | number> = { A1: 'SKU', B1: 'Amount' }
+      for (let row = 2; row <= 600; row++) {
+        detailCells[`A${row}`] = `SKU-${row}`
+        detailCells[`B${row}`] = 1
+      }
+      const weeklyCells: Record<string, string | number> = { A1: 'Metric', A2: 'Sales' }
+      for (let week = 1; week <= 52; week++) {
+        const col = sheetEval.columnName(week) // B (1) .. BA (52)
+        weeklyCells[`${col}1`] = `W${week}`
+        weeklyCells[`${col}2`] = 10
+      }
+
+      const largeBook: import('@shared/artifact-sheet').Workbook = {
+        title: 'Large Tables',
+        sheets: [
+          {
+            name: 'Summary',
+            cells: {
+              A1: { f: '=SUM(Detail!B2:B600)' },
+              A2: { f: '=VLOOKUP("SKU-550", Detail!A1:B600, 2, FALSE)' },
+              A3: { f: '=SUM(Weekly!B2:BA2)' },
+              A4: { f: '=VLOOKUP("Sales", Weekly!A1:BA2, 53, FALSE)' },
+              A5: { f: '=SUM(Detail!B2:B1048576)' },
+              A6: { f: '=VLOOKUP("SKU-550", Detail!A1:B1048576, 2, FALSE)' },
+            },
+          },
+          { name: 'Detail', cells: detailCells },
+          { name: 'Weekly', cells: weeklyCells },
+        ],
+      }
+      const largeEval = sheetEval.evaluateProxiedSheet(largeBook, 0)
+      expect(largeEval.cellMap.get('1:0')?.display).toBe('599')
+      expect(largeEval.cellMap.get('2:0')?.display).toBe('1')
+      expect(largeEval.cellMap.get('3:0')?.display).toBe('520')
+      expect(largeEval.cellMap.get('4:0')?.display).toBe('10')
+      expect(largeEval.cellMap.get('5:0')?.display).toBe('599')
+      expect(largeEval.cellMap.get('6:0')?.display).toBe('1')
+      expect(largeEval.hasUncalculatedFormulas).toBe(false)
+
+      // 2. Blank-sensitive functions (`COUNTBLANK`, `COUNTIF` matching blanks) MUST NOT silently
+      //    undercount: finite ranges <= budget evaluate accurately, and clamped whole-column ranges
+      //    fail-closed (`uncalculated: true`) so the Export Excel banner is shown.
+      const blankBook: import('@shared/artifact-sheet').Workbook = {
+        title: 'Blank Counts',
         sheets: [
           {
             name: 'Data',
             cells: {
-              A1: 'Item',
-              B1: 'Qty',
-              A2: 'Alpha',
-              B2: 10,
-              A3: 'Beta',
-              B3: 25,
-              C1: { f: '=SUM(B2:B1048576)' },
-              C2: { f: '=VLOOKUP("Beta", A1:B1048576, 2, FALSE)' },
+              A1: 'x',
+              A2: 'y',
+              A3: 'x',
+              B1: { f: '=COUNTBLANK(A1:A1000)' },
+              B2: { f: '=COUNTIF(A1:A1000, "")' },
+              B3: { f: '=COUNTIF(A1:A1048576, "x")' },
+              B4: { f: '=COUNTBLANK(A1:A1048576)' },
+              B5: { f: '=COUNTIF(A1:A1048576, "")' },
+              B6: { f: '=COUNTIF(A1:A1048576, "<>x")' },
             },
           },
         ],
       }
-      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
-      expect(evaluated.cellMap.get('1:2')?.display).toBe('35')
-      expect(evaluated.cellMap.get('2:2')?.display).toBe('25')
+      const blankEval = sheetEval.evaluateProxiedSheet(blankBook, 0)
+      expect(blankEval.cellMap.get('1:1')?.display).toBe('997')
+      expect(blankEval.cellMap.get('2:1')?.display).toBe('997')
+      expect(blankEval.cellMap.get('3:1')?.display).toBe('2')
+      // Whole-column blank-sensitive queries MUST degrade (`uncalculated: true`), never return wrong counts!
+      expect(blankEval.cellMap.get('4:1')?.uncalculated).toBe(true)
+      expect(blankEval.cellMap.get('5:1')?.uncalculated).toBe(true)
+      expect(blankEval.cellMap.get('6:1')?.uncalculated).toBe(true)
+      expect(blankEval.hasUncalculatedFormulas).toBe(true)
+
+      // 3. Genuine dense range exceeding cell budget (> 10,000 populated cells) MUST fail-closed
+      //    (`uncalculated: true`) instead of silently dropping cells.
+      const denseCells: Record<string, string | number> = { A1: 'x' }
+      denseCells['Z501'] = 1 // 26 cols * 501 rows = 13,026 cells in populated bounding box
+      const denseBook: import('@shared/artifact-sheet').Workbook = {
+        title: 'Dense',
+        sheets: [
+          { name: 'Summary', cells: { A1: { f: '=SUM(Grid!A1:Z501)' } } },
+          { name: 'Grid', cells: denseCells },
+        ],
+      }
+      const denseEval = sheetEval.evaluateProxiedSheet(denseBook, 0)
+      expect(denseEval.cellMap.get('1:0')?.uncalculated).toBe(true)
+      expect(denseEval.hasUncalculatedFormulas).toBe(true)
     })
   })
 })

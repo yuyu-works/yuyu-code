@@ -349,13 +349,13 @@ function createWorkbookEvaluator(book: Workbook): WorkbookEvaluator {
   })
 
   const sheetBounds = resolvedBySheet.map((map) => {
-    let maxRow = 0
-    let maxCol = 0
+    let maxRow = -1
+    let maxCol = -1
     for (const cell of map.values()) {
       if (cell.row > maxRow) maxRow = cell.row
       if (cell.col > maxCol) maxCol = cell.col
     }
-    return { maxRow: Math.min(maxRow, MAX_ROWS - 1), maxCol: Math.min(maxCol, MAX_COLS - 1) }
+    return { maxRow, maxCol }
   })
 
   const cache = new Map<string, EvalOutcome>()
@@ -417,21 +417,32 @@ function evalFormulaText(
   }
 
   const clampRange = (range: RefValue) => {
-    const bounds = evaluator.sheetBounds[range.sheetIdx] ?? { maxRow: 0, maxCol: 0 }
-    const rawRMin = Math.min(range.r1, range.r2)
+    const bounds = evaluator.sheetBounds[range.sheetIdx] ?? { maxRow: -1, maxCol: -1 }
+    const rMin = Math.min(range.r1, range.r2)
     const rawRMax = Math.max(range.r1, range.r2)
-    const rawCMin = Math.min(range.c1, range.c2)
+    const cMin = Math.min(range.c1, range.c2)
     const rawCMax = Math.max(range.c1, range.c2)
-    const rMax = rawRMax >= MAX_ROWS ? Math.min(rawRMax, bounds.maxRow) : rawRMax
-    const cMax = rawCMax >= MAX_COLS ? Math.min(rawCMax, bounds.maxCol) : rawCMax
-    return { rMin: rawRMin, rMax, cMin: rawCMin, cMax }
+    const rawCells = (rawRMax - rMin + 1) * (rawCMax - cMin + 1)
+    // Only trim trailing empty cells beyond the sheet's true populated bounds when the raw range
+    // exceeds `MAX_RANGE_CELLS`. Never truncate populated rows or columns.
+    if (rawCells <= MAX_RANGE_CELLS) {
+      return { rMin, rMax: rawRMax, cMin, cMax: rawCMax, clamped: false }
+    }
+    const rMax = Math.min(rawRMax, bounds.maxRow)
+    const cMax = Math.min(rawCMax, bounds.maxCol)
+    const clamped = rMax < rawRMax || cMax < rawCMax
+    return { rMin, rMax, cMin, cMax, clamped }
   }
 
-  const expandArgs = (args: ExprValue[]): { ok: true; values: CellValue[] } | { ok: false } => {
+  const expandArgs = (
+    args: ExprValue[],
+  ): { ok: true; values: CellValue[]; clamped: boolean } | { ok: false } => {
     const out: CellValue[] = []
+    let anyClamped = false
     for (const arg of args) {
       if (isRef(arg)) {
-        const { rMin, rMax, cMin, cMax } = clampRange(arg)
+        const { rMin, rMax, cMin, cMax, clamped } = clampRange(arg)
+        if (clamped) anyClamped = true
         if (rMax < rMin || cMax < cMin) continue
         if ((rMax - rMin + 1) * (cMax - cMin + 1) + out.length > MAX_RANGE_CELLS) {
           return { ok: false }
@@ -447,7 +458,7 @@ function evalFormulaText(
         out.push(arg)
       }
     }
-    return { ok: true, values: out }
+    return { ok: true, values: out, clamped: anyClamped }
   }
 
   const evalFunction = (name: string, args: ExprValue[]): EvalOutcome => {
@@ -520,7 +531,7 @@ function evalFormulaText(
     }
     if (fn === 'COUNTBLANK') {
       const exp = expandArgs(args)
-      if (!exp.ok) return { ok: false }
+      if (!exp.ok || exp.clamped) return { ok: false }
       return { ok: true, value: exp.values.filter((v) => v === null || v === '').length }
     }
     if (fn === 'PRODUCT') {
@@ -599,6 +610,18 @@ function evalFormulaText(
       const sumVals =
         fn !== 'COUNTIF' && args[2] && isRef(args[2]) ? expandArgs([args[2]]) : rangeVals
       if (!sumVals.ok) return { ok: false }
+      // Never silently miscount when trailing empty cells were trimmed and match the criteria
+      // (or when range & sumRange trimmed to different lengths across sheets).
+      if ((rangeVals.clamped || sumVals.clamped) && matchesCriteria(null, critRes.value)) {
+        return { ok: false }
+      }
+      if (
+        sumVals !== rangeVals &&
+        (rangeVals.clamped !== sumVals.clamped ||
+          (rangeVals.clamped && rangeVals.values.length !== sumVals.values.length))
+      ) {
+        return { ok: false }
+      }
       let total = 0
       let count = 0
       for (let i = 0; i < rangeVals.values.length; i++) {
@@ -694,9 +717,15 @@ function evalFormulaText(
       if (!needleRes.ok || !colIdxRes.ok || !exactRes.ok) return { ok: false }
       const colOffset = Math.trunc(toNumber(colIdxRes.value) ?? 0) - 1
       const range = args[1]!
-      const { rMin, rMax, cMin, cMax } = clampRange(range)
-      if (colOffset < 0 || cMin + colOffset > cMax) return { ok: true, value: '#REF!' }
-      if (rMax - rMin + 1 > MAX_RANGE_CELLS) return { ok: false }
+      const bounds = evaluator.sheetBounds[range.sheetIdx] ?? { maxRow: -1, maxCol: -1 }
+      const rMin = Math.min(range.r1, range.r2)
+      const rawRMax = Math.max(range.r1, range.r2)
+      const cMin = Math.min(range.c1, range.c2)
+      const rawCMax = Math.max(range.c1, range.c2)
+      if (colOffset < 0 || cMin + colOffset > rawCMax) return { ok: true, value: '#REF!' }
+      const rMax = rawRMax - rMin + 1 > MAX_RANGE_CELLS ? Math.min(rawRMax, bounds.maxRow) : rawRMax
+      const clampedRows = rMax < rawRMax
+      if (rMax >= rMin && rMax - rMin + 1 > MAX_RANGE_CELLS) return { ok: false }
       for (let r = rMin; r <= rMax; r++) {
         const keyCell = evaluator.evalCell(range.sheetIdx, r, cMin)
         if (!keyCell.ok) return { ok: false }
@@ -704,6 +733,7 @@ function evalFormulaText(
           return evaluator.evalCell(range.sheetIdx, r, cMin + colOffset)
         }
       }
+      if (clampedRows && compareValues(null, needleRes.value) === 0) return { ok: false }
       return { ok: true, value: '#N/A' }
     }
     if (fn === 'INDEX') {
@@ -725,7 +755,9 @@ function evalFormulaText(
       const vals = expandArgs([args[1]!])
       if (!vals.ok) return { ok: false }
       const idx = vals.values.findIndex((v) => compareValues(v, needleRes.value) === 0)
-      return idx >= 0 ? { ok: true, value: idx + 1 } : { ok: true, value: '#N/A' }
+      if (idx >= 0) return { ok: true, value: idx + 1 }
+      if (vals.clamped && compareValues(null, needleRes.value) === 0) return { ok: false }
+      return { ok: true, value: '#N/A' }
     }
     return { ok: false }
   }
