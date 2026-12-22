@@ -13,6 +13,8 @@ export type Patch =
   | { path: string; tint: 'paper' }
 
 export interface GeoRig {
+  /** The body's outline, ears and all. */
+  box: Box
   patches?: readonly Patch[]
   extras?: 'cactus' | 'cheeks'
   /** Where the mouth sits; none on the three without a mouth of their own. */
@@ -24,11 +26,13 @@ const SNOW = 'M0 0H512V136Q478 160 446 140T382 146T318 140T254 150T190 140T126 1
 
 export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
   fox: {
+    box: [48.5, 48, 414.6, 416],
     patches: [{ ellipse: [212, 384, 134, 76], tint: 0.42 }],
     mouth: [153, 319.2, 110.1, 68.6],
     pupils: [[283.3, 93, 121.4, 121]],
   },
   penguin: {
+    box: [66.5, 22, 377, 446],
     patches: [{ ellipse: [254, 410, 120, 74], tint: 0.66 }],
     mouth: [223.1, 309.7, 44.1, 55.1],
     pupils: [
@@ -37,6 +41,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   turtle: {
+    box: [40.5, 42.5, 432, 422.5],
     extras: 'cactus',
     mouth: [242.2, 333.6, 29.9, 44.1],
     pupils: [
@@ -45,6 +50,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   bear: {
+    box: [45.2, 59.1, 419.9, 380.5],
     extras: 'cheeks',
     mouth: [165.3, 290.5, 178.9, 110.6],
     pupils: [
@@ -53,6 +59,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   bat: {
+    box: [47.5, 42.9, 417.2, 404.6],
     patches: [{ rect: [0, 0, 512, 118], tint: 0.42 }],
     mouth: [182.8, 354.5, 147.4, 64.5],
     pupils: [
@@ -61,6 +68,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   lamb: {
+    box: [26.9, 37.7, 458.7, 412.8],
     patches: [{ path: SNOW, tint: 'paper' }],
     mouth: null,
     pupils: [
@@ -69,11 +77,13 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   owl: {
+    box: [45.6, 48.3, 420.6, 414.6],
     patches: [{ circle: [256, 254, 140], tint: 0.4 }],
     mouth: null,
     pupils: [[205.5, 272.5, 101, 99]],
   },
   snail: {
+    box: [108.6, 26, 304.8, 459.2],
     patches: [
       { circle: [318, 404, 26], tint: 0.36 },
       { circle: [196, 446, 17], tint: 0.36 },
@@ -86,6 +96,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   elephant: {
+    box: [27, 121, 457.1, 268],
     patches: [{ rect: [0, 0, 512, 170], tint: 0.28 }],
     mouth: null,
     pupils: [
@@ -95,6 +106,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   rabbit: {
+    box: [48.5, 40.5, 416, 412],
     patches: [
       { ellipse: [176, 138, 30, 68], tint: 0.5 },
       { ellipse: [334, 138, 30, 68], tint: 0.5 },
@@ -106,6 +118,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   lion: {
+    box: [31.8, 54.5, 444.8, 404.5],
     patches: [{ circle: [258, 268, 152], tint: 0.34 }],
     mouth: [239, 300.2, 42.1, 53.4],
     pupils: [
@@ -114,6 +127,7 @@ export const GEO_RIG: Record<BotAvatarPreset, GeoRig> = {
     ],
   },
   whale: {
+    box: [62, 34.5, 382, 428.5],
     patches: [{ ellipse: [256, 480, 176, 72], tint: 0.5 }],
     mouth: [167.7, 318.2, 147.3, 104.8],
     pupils: [

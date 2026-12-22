@@ -1,4 +1,5 @@
 import SwiftUI
+import YuyuKit
 
 /// Face ID: requiring it to open Kettu and how long Kettu may be away before it asks again, then
 /// the answers inside Kettu that ask for it too.
@@ -8,6 +9,7 @@ struct LockView: View {
   @AppStorage(AppLock.delayKey) private var delay = 0
   @AppStorage(AppLock.allowKey) private var beforeAllowing = false
   @AppStorage(AppLock.fullAccessKey) private var beforeFullAccess = false
+  @State private var verifyingFullAccessToggle = false
 
   var body: some View {
     Form {
@@ -41,9 +43,10 @@ struct LockView: View {
         Toggle(isOn: $beforeAllowing) {
           Label("Require it to allow a request", image: .shieldCheck)
         }
-        Toggle(isOn: $beforeFullAccess) {
+        Toggle(isOn: beforeFullAccessBinding) {
           Label("Require it to choose Full access", image: .shield)
         }
+        .disabled(verifyingFullAccessToggle)
       } footer: {
         FormFootnoteMark {
           Text(AppLock.allowRequestsFooter)
@@ -69,6 +72,29 @@ struct LockView: View {
     .yuyuProtectedSurface()
     .animation(.easeInOut(duration: 0.25), value: openKettu)
     .onChange(of: openKettu) { _, enabled in app?.lock.setEnabled(enabled) }
+  }
+
+  private var beforeFullAccessBinding: Binding<Bool> {
+    Binding(
+      get: { beforeFullAccess },
+      set: { requested in
+        guard requested != beforeFullAccess else { return }
+        if requested {
+          beforeFullAccess = true
+          return
+        }
+        guard !verifyingFullAccessToggle else { return }
+        verifyingFullAccessToggle = true
+        Task { @MainActor in
+          defer { verifyingFullAccessToggle = false }
+          beforeFullAccess = await AppLockState.resolveProtectedToggleChange(
+            current: beforeFullAccess,
+            requested: false,
+            authenticate: { await AppLock.mayDisableFullAccessGuard() }
+          )
+        }
+      }
+    )
   }
 
   private func name(_ seconds: Int) -> Text {
