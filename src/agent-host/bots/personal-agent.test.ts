@@ -5,7 +5,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
-import { DEFAULT_BOT_LIMITS, type BotGlobalSettings } from '@shared/bots'
+import {
+  DEFAULT_BOT_LIMITS,
+  effectiveBotAcceptAutoRoute,
+  type BotGlobalSettings,
+} from '@shared/bots'
 import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HostError } from '../errors'
@@ -105,6 +109,9 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
   let sendMessageSpy: ReturnType<typeof vi.fn<BotSessionBridge['sendMessage']>>
   let stopSessionSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['stopSession']>>>
   let deliverReportSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['deliverReport']>>>
+  let upsertReceiptJobSpy: ReturnType<typeof vi.fn<BotSessionBridge['upsertReceiptJob']>>
+  let addHandoffEntrySpy: ReturnType<typeof vi.fn<BotSessionBridge['addHandoffEntry']>>
+  let updateHandoffEntrySpy: ReturnType<typeof vi.fn<BotSessionBridge['updateHandoffEntry']>>
 
   function botJsonOf(botId: string): string {
     return path.join(dir, 'bots', botId, 'bot.json')
@@ -115,6 +122,9 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     sendMessageSpy = vi.fn<BotSessionBridge['sendMessage']>(async () => {})
     stopSessionSpy = vi.fn<NonNullable<BotSessionBridge['stopSession']>>(async () => {})
     deliverReportSpy = vi.fn<NonNullable<BotSessionBridge['deliverReport']>>(async () => true)
+    upsertReceiptJobSpy = vi.fn<BotSessionBridge['upsertReceiptJob']>()
+    addHandoffEntrySpy = vi.fn<BotSessionBridge['addHandoffEntry']>(() => `handoff-entry-${seq++}`)
+    updateHandoffEntrySpy = vi.fn<BotSessionBridge['updateHandoffEntry']>()
     const sessions: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
       createWorkSession: vi.fn(async () => ({ sessionId: `work-${seq++}`, branch: null })),
@@ -126,9 +136,9 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       deleteSession: vi.fn(async () => {}),
       countBotWorkSessions: () => 0,
       isSessionRunning: () => false,
-      upsertReceiptJob: vi.fn(),
-      addHandoffEntry: vi.fn(() => `handoff-entry-${seq++}`),
-      updateHandoffEntry: vi.fn(),
+      upsertReceiptJob: upsertReceiptJobSpy,
+      addHandoffEntry: addHandoffEntrySpy,
+      updateHandoffEntry: updateHandoffEntrySpy,
       addBotEvent: vi.fn(),
       markBotContextDirty: vi.fn(),
     }
@@ -155,6 +165,7 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       emit: (event) => {
         events.push(event)
       },
+      reportDebounceMs: 10,
       log: () => {},
     })
     await manager.load()
@@ -737,5 +748,421 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     ])
     expect(handoffRace.filter((o) => o.status === 'fulfilled')).toHaveLength(1)
     expect(handoffRace.filter((o) => o.status === 'rejected')).toHaveLength(1)
+  })
+
+  it('injects compact Personal Agent routing catalog respecting privacy, pause, and acceptAutoRoute, and resolves Stage A rules', async () => {
+    const personal = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const weekly = await manager.create({
+      name: 'Weekly Reporter',
+      handle: 'weekly',
+      description: 'Compiles Friday team updates and release metrics into a clean summary report.',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'write' }],
+      routing: {
+        acceptAutoRoute: true,
+        specialties: ['weekly report', 'status summary'],
+        defaultTarget: { hostId: null, projectPath: projectDir },
+      },
+    })
+    await manager.create({
+      name: 'Manual Only',
+      handle: 'manual',
+      agentId: 'claude-code',
+      routing: { acceptAutoRoute: false, specialties: ['manual'] },
+    })
+    const privateDefault = await manager.create({
+      name: 'Private Vault',
+      handle: 'vault',
+      agentId: 'claude-code',
+    })
+    await manager.update(privateDefault.id, {
+      collab: { private: true, exceptions: [personal.id] },
+    })
+    const privateOptedIn = await manager.create({
+      name: 'Private Finance',
+      handle: 'finance',
+      description: 'Prepares confidential customer quotes.',
+      agentId: 'claude-code',
+    })
+    await manager.update(privateOptedIn.id, {
+      collab: { private: true, exceptions: [personal.id] },
+      routing: { acceptAutoRoute: true, specialties: ['quotes'] },
+    })
+    const privateHidden = await manager.create({
+      name: 'Secret Hidden',
+      handle: 'secret',
+      agentId: 'claude-code',
+    })
+    await manager.update(privateHidden.id, {
+      collab: { private: true, exceptions: [] },
+      routing: { acceptAutoRoute: true, specialties: ['hidden'] },
+    })
+    const noHandoffs = await manager.create({
+      name: 'Solo Bot',
+      handle: 'solo',
+      agentId: 'claude-code',
+    })
+    await manager.update(noHandoffs.id, { collab: { acceptHandoffs: false } })
+    const pausedBot = await manager.create({
+      name: 'Paused Bot',
+      handle: 'paused',
+      agentId: 'claude-code',
+    })
+    await manager.update(pausedBot.id, { paused: true })
+
+    await manager.setPersonal({ botId: personal.id, routingMode: 'auto' })
+
+    const preamble = await manager.mainContextPreamble(personal.id)
+    expect(preamble).toContain('## Personal Agent routing')
+    expect(preamble).toContain('routingMode=auto')
+    expect(preamble).toContain('@weekly')
+    expect(preamble).toContain('@finance')
+    expect(preamble).not.toContain('@manual')
+    expect(preamble).not.toContain('@vault')
+    expect(preamble).not.toContain('@secret')
+    expect(preamble).not.toContain('@solo')
+    expect(preamble).not.toContain('@paused')
+
+    const catalogSection =
+      preamble!.split('### Specialist Bot routing catalog')[1]?.split('\n\n')[0] ?? ''
+    const catalogLines = catalogSection
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('- @'))
+    expect(catalogLines).toHaveLength(2)
+    for (const line of catalogLines) {
+      expect(line.slice(2).length).toBeLessThanOrEqual(120)
+    }
+
+    // Confirm routingMode=confirm updates the preamble instructions, and specialist Bots do not get the catalog.
+    await manager.setPersonal({ botId: personal.id, routingMode: 'confirm' })
+    const confirmPreamble = await manager.mainContextPreamble(personal.id)
+    expect(confirmPreamble).toContain('routingMode=confirm')
+    const specialistPreamble = await manager.mainContextPreamble(weekly.id)
+    expect(specialistPreamble).not.toContain('### Specialist Bot routing catalog')
+
+    // Stage A deterministic routing: explicit @handle and unique eligible project owner.
+    const explicit = await manager.matchPersonalRoute({ text: '@weekly compile friday notes' })
+    expect(explicit).toMatchObject({ botId: weekly.id, stage: 'explicit_handle' })
+    const byProject = await manager.matchPersonalRoute({
+      text: 'Update changelog',
+      hostId: null,
+      projectPath: projectDir,
+    })
+    expect(byProject).toMatchObject({ botId: weekly.id, stage: 'unique_project_owner' })
+    const deniedPrivate = await manager.matchPersonalRoute({ text: '@secret leak data' })
+    expect(deniedPrivate).toBeNull()
+  })
+
+  it('persists routingReason and target location on receipt jobs and handoff cards', async () => {
+    const personal = await manager.create({
+      name: 'Personal',
+      handle: 'personal',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const specialist = await manager.create({
+      name: 'Weekly Bot',
+      handle: 'weekly',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'write' }],
+      routing: {
+        acceptAutoRoute: true,
+        specialties: ['weekly report'],
+        defaultTarget: { hostId: null, projectPath: projectDir },
+      },
+    })
+    const main = await manager.sendMain({ botId: personal.id, text: 'Handle this' })
+
+    const req = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Fix Build',
+      prompt: 'Fix the failing build.',
+      routingReason: 'Matched AllowedApp project; no specialist Bot owns build fixes.',
+      source: { kind: 'main', sessionId: main.sessionId },
+    })
+    expect(req.routingReason).toBe(
+      'Matched AllowedApp project; no specialist Bot owns build fixes.',
+    )
+    expect(upsertReceiptJobSpy).toHaveBeenCalledWith(
+      main.sessionId,
+      personal.id,
+      expect.objectContaining({
+        requestId: req.id,
+        targetHostId: null,
+        targetHostName: 'Test Mac',
+        projectName: 'AllowedApp',
+        routingReason: 'Matched AllowedApp project; no specialist Bot owns build fixes.',
+      }),
+    )
+
+    const handed = await manager.handoff({
+      botId: specialist.id,
+      sessionId: main.sessionId,
+      title: 'Weekly Report',
+      text: 'Compile this week updates.',
+      routingReason: 'Matches Weekly Bot specialty: weekly report.',
+    })
+    expect(addHandoffEntrySpy).toHaveBeenCalledWith(
+      main.sessionId,
+      expect.objectContaining({
+        handoffId: expect.stringMatching(/^ho-/),
+        botId: specialist.id,
+        routingReason: 'Matches Weekly Bot specialty: weekly report.',
+        targetHostId: null,
+        targetHostName: 'Test Mac',
+        projectPath: projectDir,
+        projectName: 'AllowedApp',
+      }),
+    )
+    expect(handed.requestId).toBeTruthy()
+
+    // Restart and confirm routingReason + target fields survive on both BotRequest and BotHandoffView.
+    await manager.dispose()
+    await startManager()
+    const afterRestart = await manager.list()
+    expect(afterRestart.requests.find((r) => r.id === req.id)?.routingReason).toBe(
+      'Matched AllowedApp project; no specialist Bot owns build fixes.',
+    )
+    const specView = afterRestart.bots.find((b) => b.id === specialist.id)
+    expect(specView?.handoffs?.[0]).toMatchObject({
+      routingReason: 'Matches Weekly Bot specialty: weekly report.',
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      projectPath: projectDir,
+      projectName: 'AllowedApp',
+    })
+  })
+
+  it('distinguishes legacy sync omitting routing from explicit null reset in syncUpsertPersona', async () => {
+    const bot = await manager.create({
+      name: 'Billing Bot',
+      handle: 'billing',
+      agentId: 'claude-code',
+      routing: {
+        acceptAutoRoute: false,
+        specialties: ['invoices', 'quotes'],
+        examples: ['Generate invoice for client'],
+        defaultTarget: { hostId: null, projectPath: projectDir },
+      },
+    })
+
+    // Older sync client omits `routing` entirely: must keep local routing fields intact.
+    const legacyPersona: HostSyncBotPersonaItem = {
+      kind: 'bot_persona',
+      id: bot.id,
+      name: 'Billing Bot Renamed',
+      handle: bot.handle,
+      description: 'Edited on an older device',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: '',
+      limits: DEFAULT_BOT_LIMITS,
+    }
+    await manager.syncUpsertPersona(legacyPersona)
+    const afterLegacy = (await manager.list()).bots.find((b) => b.id === bot.id)
+    expect(afterLegacy?.name).toBe('Billing Bot Renamed')
+    expect(afterLegacy?.routing).toEqual({
+      acceptAutoRoute: false,
+      specialties: ['invoices', 'quotes'],
+      examples: ['Generate invoice for client'],
+      defaultTarget: { hostId: null, projectPath: projectDir },
+    })
+
+    // Newer sync client explicitly passes `routing: null`: clears portable fields, keeps local defaultTarget.
+    await manager.syncUpsertPersona({ ...legacyPersona, routing: null })
+    const afterExplicitReset = (await manager.list()).bots.find((b) => b.id === bot.id)
+    expect(afterExplicitReset?.routing).toEqual({
+      acceptAutoRoute: true,
+      specialties: [],
+      examples: [],
+      defaultTarget: { hostId: null, projectPath: projectDir },
+    })
+  })
+
+  it('defaults private Bots to acceptAutoRoute=false consistently across BotView, persistence, and catalog', async () => {
+    const bot = await manager.create({
+      name: 'HR Bot',
+      handle: 'hr',
+      agentId: 'claude-code',
+      routing: { specialties: ['payroll'] },
+    })
+    expect(effectiveBotAcceptAutoRoute(bot)).toBe(true)
+
+    // Flipping private on automatically defaults acceptAutoRoute to false unless explicitly opted in.
+    const priv = await manager.update(bot.id, { collab: { private: true } })
+    expect(priv.routing?.acceptAutoRoute).toBe(false)
+    expect(effectiveBotAcceptAutoRoute(priv)).toBe(false)
+
+    // Clearing routing to null on a private Bot still exposes acceptAutoRoute=false to clients and omits routing on disk.
+    const privDefault = await manager.update(bot.id, { routing: null })
+    expect(privDefault.routing?.acceptAutoRoute).toBe(false)
+    expect(effectiveBotAcceptAutoRoute(privDefault)).toBe(false)
+    const rawDefault = JSON.parse(await readFile(botJsonOf(bot.id), 'utf8')) as Record<
+      string,
+      unknown
+    >
+    expect('routing' in rawDefault).toBe(false)
+
+    // Explicitly opting a private Bot into acceptAutoRoute=true persists across restart.
+    const privEnabled = await manager.update(bot.id, { routing: { acceptAutoRoute: true } })
+    expect(privEnabled.routing?.acceptAutoRoute).toBe(true)
+    expect(effectiveBotAcceptAutoRoute(privEnabled)).toBe(true)
+
+    await manager.dispose()
+    await startManager()
+    const reloaded = (await manager.list()).bots.find((b) => b.id === bot.id)
+    expect(reloaded?.routing?.acceptAutoRoute).toBe(true)
+    expect(effectiveBotAcceptAutoRoute(reloaded)).toBe(true)
+  })
+
+  it('marks ended handoffs after restart with originalPromptUnavailable and accepts explicit prompt on bots.reassign', async () => {
+    const personal = await manager.create({
+      name: 'Personal',
+      handle: 'personal',
+      agentId: 'claude-code',
+    })
+    const first = await manager.create({
+      name: 'First Bot',
+      handle: 'first',
+      agentId: 'claude-code',
+    })
+    const second = await manager.create({
+      name: 'Second Bot',
+      handle: 'second',
+      agentId: 'claude-code',
+    })
+    const main = await manager.sendMain({ botId: personal.id, text: 'Start handoffs' })
+
+    const h1 = await manager.handoff({
+      botId: first.id,
+      sessionId: main.sessionId,
+      title: 'Task One',
+      text: 'Original detailed prompt one.',
+    })
+    const h2 = await manager.handoff({
+      botId: first.id,
+      sessionId: main.sessionId,
+      title: 'Task Two',
+      text: 'Original detailed prompt two.',
+    })
+    const reqs = (await manager.list()).requests
+    for (const r of reqs) {
+      if (r.sessionId) {
+        await manager.onLocalSessionUpdate({
+          sessionId: r.sessionId,
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: Date.now(),
+        })
+      }
+    }
+
+    // Before restart, original prompt is in memory so originalPromptUnavailable is absent.
+    const beforeRestart = (await manager.list()).bots.find((b) => b.id === first.id)?.handoffs ?? []
+    expect(beforeRestart.every((h) => h.originalPromptUnavailable === undefined)).toBe(true)
+
+    // After restart, ended handoffs lose in-memory raw prompt and expose originalPromptUnavailable: true.
+    await manager.dispose()
+    await startManager()
+    const afterRestart = (await manager.list()).bots.find((b) => b.id === first.id)?.handoffs ?? []
+    const endedOne = afterRestart.find((h) => h.title === 'Task One')!
+    const endedTwo = afterRestart.find((h) => h.title === 'Task Two')!
+    expect(endedOne.originalPromptUnavailable).toBe(true)
+    expect(endedTwo.originalPromptUnavailable).toBe(true)
+
+    // Reassigning without a replacement prompt flags originalPromptUnavailable on the result.
+    const resFallback = await manager.reassign({
+      handoffId: endedOne.id,
+      target: { kind: 'bot', botId: second.id },
+    })
+    expect(resFallback.originalPromptUnavailable).toBe(true)
+
+    // Reassigning with a user-completed prompt uses it verbatim and clears the flag.
+    const resCompleted = await manager.reassign({
+      handoffId: endedTwo.id,
+      target: { kind: 'bot', botId: second.id },
+      prompt: 'Restored full instructions with exact constraints.',
+    })
+    expect(resCompleted.originalPromptUnavailable).toBeUndefined()
+    const replacementReq = (await manager.list()).requests.find(
+      (r) => r.source.kind === 'handoff' && r.source.handoffId === resCompleted.handoff?.id,
+    )
+    expect(replacementReq?.prompt).toContain('Restored full instructions with exact constraints.')
+    expect(h1.requestId).toBeTruthy()
+    expect(h2.requestId).toBeTruthy()
+  })
+
+  it('aggregates deliverable metadata for Bot turn-ended push notifications and consumes it once', async () => {
+    const personal = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const main = await manager.sendMain({ botId: personal.id, text: 'Draft the weekly report' })
+    const req = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Weekly Report',
+      prompt: 'Create weekly report document.',
+      source: { kind: 'main', sessionId: main.sessionId },
+    })
+    await manager.recordWorkArtifact(req.sessionId!, {
+      artifactId: 'art_weekly_01',
+      action: 'create',
+      version: 1,
+      title: 'Week 3 Engineering Report',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+
+    // Wait briefly for batched report flush if asynchronous, or inspect pending push meta directly.
+    await expect
+      .poll(() => manager.peekTurnEndedPushMeta(personal.id, main.sessionId))
+      .toMatchObject({
+        botId: personal.id,
+        botName: 'My Assistant',
+        requestId: req.id,
+        deliverableCount: 1,
+        primaryDeliverable: {
+          kind: 'artifact',
+          title: 'Week 3 Engineering Report',
+          artifactId: 'art_weekly_01',
+        },
+      })
+
+    const consumed = manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)
+    expect(consumed).toEqual({
+      botId: personal.id,
+      botName: 'My Assistant',
+      requestId: req.id,
+      deliverableCount: 1,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Week 3 Engineering Report',
+        artifactId: 'art_weekly_01',
+      },
+    })
+
+    // Next unrelated turn in the same chat must not re-send stale deliverable counts.
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toEqual({
+      botId: personal.id,
+      botName: 'My Assistant',
+    })
   })
 })

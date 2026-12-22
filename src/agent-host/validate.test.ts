@@ -5982,6 +5982,21 @@ describe('static model provider requests', () => {
       handoffId: 'ho-1',
       target: { kind: 'self' },
     })
+    expect(
+      reassign({
+        handoffId: 'ho-1',
+        target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+        prompt: '  Restored full user instructions.  ',
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+      prompt: 'Restored full user instructions.',
+    })
+    rejects(() =>
+      reassign({ handoffId: 'ho-1', target: { kind: 'self' }, prompt: 'x'.repeat(12_001) }),
+    )
+    rejects(() => reassign({ handoffId: 'ho-1', target: { kind: 'self' }, prompt: 123 }))
     rejects(() => reassign({ target: { kind: 'self' } }))
     rejects(() => reassign({ requestId: 'req-1', handoffId: 'ho-1', target: { kind: 'self' } }))
     rejects(() => reassign({ requestId: 'req-1', target: { kind: 'bot', botId: 'not-a-bot' } }))

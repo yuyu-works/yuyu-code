@@ -20,7 +20,11 @@ import { isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { pair, type PairProgress } from '@shared/remote/pair'
 import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
-import { BACKGROUND_PACE_MS, PROTOCOL_VERSION } from '@shared/remote/protocol'
+import {
+  BACKGROUND_PACE_MS,
+  PERSONAL_AGENT_V1_FEATURE,
+  PROTOCOL_VERSION,
+} from '@shared/remote/protocol'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
@@ -3251,5 +3255,15 @@ describe('device-list-watch negotiation and watch lifecycle', () => {
     expect(port.received.at(-1)?.method).toBe('devices.unwatchList')
     await t.server.stop('stopping')
     await expect.poll(() => port.closed).toBe(true)
+  })
+
+  it('advertises personal-agent-v1 in welcome.features without breaking older clients', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: [] })
+    const welcome = (await legacy.first) as { features?: string[] }
+    expect(welcome.features).toContain(PERSONAL_AGENT_V1_FEATURE)
+    expect(welcome.features).toContain('personal-agent-v1')
+    await legacy.close()
+    await t.server.stop('stopping')
   })
 })

@@ -2990,6 +2990,7 @@ export class AgentHost {
               worktree: params.worktree === true,
               ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),
+              ...(params.routingReason ? { routingReason: params.routingReason } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
               ...(params.fromFolderWork
@@ -3996,6 +3997,10 @@ export class AgentHost {
                   ? 'waiting'
                   : null
           if (bot && moment && !this.bots.notifies(bot.botId, moment)) return
+          const botPush =
+            bot && kind === 'turn-ended'
+              ? this.bots.consumeTurnEndedPushMeta(bot.botId, sessionId, isBotWork)
+              : null
           this.attend(
             {
               type: 'host:attention',
@@ -4006,6 +4011,7 @@ export class AgentHost {
               ...(meta?.bodyTemplate ? { bodyTemplate: meta.bodyTemplate } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
+              ...(botPush ? botPush : {}),
               title,
               body,
               ...(request?.allow
@@ -4398,12 +4404,26 @@ export class AgentHost {
           }
         }
       },
-      notify: ({ mainSessionId, title, body }) =>
+      notify: ({
+        botId,
+        botName,
+        mainSessionId,
+        title,
+        body,
+        requestId,
+        deliverableCount,
+        primaryDeliverable,
+      }) =>
         this.attend({
           type: 'host:attention',
           sessionId: mainSessionId,
           kind: 'turn-ended',
           soundScenario: 'bot',
+          botId,
+          ...(botName ? { botName } : {}),
+          ...(requestId ? { requestId } : {}),
+          ...(deliverableCount !== undefined ? { deliverableCount } : {}),
+          ...(primaryDeliverable ? { primaryDeliverable } : {}),
           title,
           body,
           front: this.front(mainSessionId),

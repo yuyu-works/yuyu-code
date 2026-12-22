@@ -19,7 +19,9 @@ import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
 import {
   BOT_FOLDER_ACCESS_LEVELS,
   BOT_GRANT_LEVELS,
+  BOT_ROUTING_REASON_CHARS,
   botProjectBasename,
+  cleanBotRoutingReason,
   isBotWorkVisibility,
   normalizeBotProjectPath,
   resolveOfflineBotProject,
@@ -427,6 +429,8 @@ export interface SessionToolsDeps {
     repositories?: string[]
     /** Optional visibility override (`bot_private` or `project`). */
     visibility?: BotWorkVisibility
+    /** Optional one-line routing reason shown on the Personal Agent receipt card. */
+    routingReason?: string
     sourceSessionId: string
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
@@ -765,6 +769,11 @@ const VISIBILITY: Schema = {
   type: 'string',
   enum: ['bot_private', 'project'],
   description: 'Bot work visibility',
+}
+const ROUTING_REASON: Schema = {
+  type: 'string',
+  maxLength: BOT_ROUTING_REASON_CHARS,
+  description: 'Bot work: one-line reason for this target (receipt card)',
 }
 // Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
 const REPLACES: Schema = {
@@ -1218,6 +1227,7 @@ export const SESSION_TOOLS: Tool[] = [
         retry_of: RETRY_OF,
         after: AFTER,
         visibility: VISIBILITY,
+        routing_reason: ROUTING_REASON,
       },
       ['prompt'],
     ),
@@ -1364,7 +1374,12 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
 
 // retry_of、after 与 visibility 只对 Bot 派发的工作生效，其他会话传了也会被拒绝；Claude Code 每次请求都发送
 // start_session 的完整 schema，所以已知不是 Bot 的会话不再声明这些参数，调用时照常校验。
-const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set(['retry_of', 'after', 'visibility'])
+const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set([
+  'retry_of',
+  'after',
+  'visibility',
+  'routing_reason',
+])
 const BOT_MAIN_ONLY_TOOLS: ReadonlySet<string> = new Set(['set_session_visibility'])
 
 const START_OUTSIDE_BOTS: Tool = (() => {
@@ -1746,6 +1761,15 @@ function visibilityArg(o: Args, required = false): BotWorkVisibility | undefined
     throw invalid('visibility must be "bot_private" or "project".')
   }
   return value
+}
+
+function routingReasonArg(o: Args): string | undefined {
+  const value = o.routing_reason
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    throw invalid('routing_reason must be a string.')
+  }
+  return cleanBotRoutingReason(value)
 }
 
 const MAX_BATCH_IDS = 50
@@ -2439,6 +2463,7 @@ export class SessionTools {
             'retry_of',
             'after',
             'visibility',
+            'routing_reason',
           ]),
         )
       case 'send_message':
@@ -4480,6 +4505,7 @@ export class SessionTools {
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
     const visibility = visibilityArg(o)
+    const routingReason = routingReasonArg(o)
     const replaces = replacesArg(o)
 
     const callerInfo = external ? null : this.deps.info(caller.sessionId)
@@ -4542,6 +4568,7 @@ export class SessionTools {
         explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
         ...(visibility ? { visibility } : {}),
+        ...(routingReason ? { routingReason } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
         ...(replaces ? { replaces } : {}),
@@ -4555,6 +4582,9 @@ export class SessionTools {
     }
     if (visibility) {
       throw new SessionToolError('invalid', 'visibility applies only to work a Bot starts.')
+    }
+    if (routingReason) {
+      throw new SessionToolError('invalid', 'routing_reason applies only to work a Bot starts.')
     }
     const effectiveWorktree = useWorktree || repositories !== undefined
 
@@ -4881,6 +4911,7 @@ export class SessionTools {
       explicitWorktreeFalse: boolean
       repositories?: string[]
       visibility?: BotWorkVisibility
+      routingReason?: string
       fromFolderWork?: true
       retryOf?: string
       after?: string
@@ -5102,6 +5133,7 @@ export class SessionTools {
       worktree: dispatchWorkspace ? false : params.worktree,
       ...(params.repositories ? { repositories: params.repositories } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
+      ...(params.routingReason ? { routingReason: params.routingReason } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),

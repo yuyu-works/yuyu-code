@@ -2917,6 +2917,12 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     }).find((tool) => tool.name === 'start_session')
     expect(startTool?.inputSchema.properties).toHaveProperty('visibility')
     expect(startTool?.inputSchema.properties).toHaveProperty('after')
+    expect(startTool?.inputSchema.properties).toHaveProperty('routing_reason')
+    const userStartTool = sessionToolsForRole({
+      origin: 'user',
+      isDerived: false,
+    }).find((tool) => tool.name === 'start_session')
+    expect(userStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
 
     const botRoutineWorkspace = {
       ...session('rt-ws', '/bots/b1/workspace'),

@@ -734,6 +734,51 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     }
   })
 
+  it('forwards optional routing reason from handoff_to_bot to deps.handoff', async () => {
+    const weekly = makeBotView({ id: 'bot-weekly1', handle: 'weekly', name: 'Weekly' })
+    const handoffSpy = vi.fn(async () => ({
+      botSessionId: 'work-weekly-1',
+      entryId: 'entry-1',
+      requestId: 'req-1',
+      status: 'running' as const,
+    }))
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [weekly], requests: [], channels: [] }),
+      get: async () => weekly,
+      findByHandle: (h) => (h === 'weekly' ? weekly : null),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-personal1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    }
+    const tools = new BotTools(deps)
+    const res = await tools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+        reason: '  Matches Weekly Bot   specialty.  ',
+      },
+    )
+    expect(res.isError).toBeUndefined()
+    expect(handoffSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: weekly.id,
+        routingReason: 'Matches Weekly Bot specialty.',
+      }),
+    )
+  })
+
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
     const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
     const handoffSpy = vi.fn()

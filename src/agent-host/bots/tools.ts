@@ -20,8 +20,10 @@ import {
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_ROUTING_REASON_CHARS,
   BOT_SSH_GRANT_LEVELS,
   botProjectBasename,
+  cleanBotRoutingReason,
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   botAvatarPreset,
@@ -673,6 +675,12 @@ export const BOT_TOOLS: Tool[] = [
           maxLength: 4_000,
           description: 'Concise context summary from this session.',
         },
+        reason: {
+          type: 'string',
+          maxLength: BOT_ROUTING_REASON_CHARS,
+          description:
+            'Optional one-line routing reason shown on the receipt card explaining why this Bot was chosen.',
+        },
       },
       required: ['bot', 'text'],
       additionalProperties: false,
@@ -987,6 +995,7 @@ export interface BotToolsDeps {
     text: string
     contextSummary?: string
     title?: string
+    routingReason?: string
   }): Promise<{
     botSessionId: string | null
     entryId: string
@@ -2681,12 +2690,17 @@ export class BotTools {
     if (o.title !== undefined && typeof o.title !== 'string') {
       throw new Refusal('title must be a string.')
     }
+    if (o.reason !== undefined && typeof o.reason !== 'string') {
+      throw new Refusal('reason must be a string.')
+    }
+    const routingReason = cleanBotRoutingReason(o.reason)
     const res = await this.deps.handoff({
       botId: target.id,
       sessionId: caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
+      ...(routingReason ? { routingReason } : {}),
     })
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`

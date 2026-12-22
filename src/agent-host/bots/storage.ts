@@ -32,6 +32,7 @@ import {
   authorizedHostsFromLegacy,
   botHandoffTitle,
   checkBotExtraFolderSafety,
+  cleanBotRoutingReason,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
   normalizeBotAvatar,
@@ -205,6 +206,18 @@ export interface BotHandoffRecord {
   requestId?: string
   /** Structured deliverables produced while fulfilling this handoff. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this Bot was selected. */
+  routingReason?: string
+  /** Target computer ID where the handed-off work runs (null = Home Host). */
+  targetHostId?: string | null
+  /** Display name of the target computer. */
+  targetHostName?: string
+  /** Target project path when known; empty when running in the Bot workspace. */
+  projectPath?: string
+  /** Target project or workspace display name. */
+  projectName?: string
+  /** True when the handed-off work runs in the Bot's own workspace rather than a project. */
+  workspace?: true
   /** Set when this handoff was replaced by reassigning the job elsewhere. */
   reassignedTo?: BotReassignRef
   /** Set when this handoff was created by reassigning an earlier job. */
@@ -1233,7 +1246,7 @@ function parseBotJson(raw: unknown): Bot | null {
   const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
-  const routing = normalizeBotRoutingProfile(o.routing)
+  const routing = normalizeBotRoutingProfile(o.routing, { private: collab.private })
   const mainSessionId =
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   const defaultChatId =
@@ -1263,7 +1276,7 @@ function parseBotJson(raw: unknown): Bot | null {
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
     // Kept only once it differs from defaults, so older bot.json files load unchanged.
-    ...(isDefaultBotRoutingProfile(routing) ? {} : { routing }),
+    ...(isDefaultBotRoutingProfile(routing, { private: collab.private }) ? {} : { routing }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
     // Kept only when non-default (`replica`), so absent defaults to `single_host`.
@@ -1333,6 +1346,7 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const deliverables = normalizeBotDeliverables(o.deliverables)
+  const routingReason = cleanBotRoutingReason(o.routingReason)
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
@@ -1437,6 +1451,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
     ...(delivery ? { delivery } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(routingReason ? { routingReason } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
   }
@@ -1550,6 +1565,19 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
   const deliverables = normalizeBotDeliverables(o.deliverables)
+  const routingReason = cleanBotRoutingReason(o.routingReason)
+  const targetHostId =
+    o.targetHostId === null || typeof o.targetHostId === 'string' ? o.targetHostId : undefined
+  const targetHostName =
+    typeof o.targetHostName === 'string' && o.targetHostName.trim().length > 0
+      ? o.targetHostName.trim()
+      : undefined
+  const projectPath = typeof o.projectPath === 'string' ? o.projectPath : undefined
+  const projectName =
+    typeof o.projectName === 'string' && o.projectName.trim().length > 0
+      ? o.projectName.trim()
+      : undefined
+  const workspace = o.workspace === true ? (true as const) : undefined
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
@@ -1570,6 +1598,12 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
       ? { requestId: o.requestId }
       : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(routingReason ? { routingReason } : {}),
+    ...(targetHostId !== undefined ? { targetHostId } : {}),
+    ...(targetHostName !== undefined ? { targetHostName } : {}),
+    ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(projectName !== undefined ? { projectName } : {}),
+    ...(workspace ? { workspace } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
     createdAt,
@@ -1614,6 +1648,19 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
   const deliverables = normalizeBotDeliverables(o.deliverables)
+  const routingReason = cleanBotRoutingReason(o.routingReason)
+  const targetHostId =
+    o.targetHostId === null || typeof o.targetHostId === 'string' ? o.targetHostId : undefined
+  const targetHostName =
+    typeof o.targetHostName === 'string' && o.targetHostName.trim().length > 0
+      ? o.targetHostName.trim()
+      : undefined
+  const projectPath = typeof o.projectPath === 'string' ? o.projectPath : undefined
+  const projectName =
+    typeof o.projectName === 'string' && o.projectName.trim().length > 0
+      ? o.projectName.trim()
+      : undefined
+  const workspace = o.workspace === true ? (true as const) : undefined
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
@@ -1626,6 +1673,12 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
     ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(routingReason ? { routingReason } : {}),
+    ...(targetHostId !== undefined ? { targetHostId } : {}),
+    ...(targetHostName !== undefined ? { targetHostName } : {}),
+    ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(projectName !== undefined ? { projectName } : {}),
+    ...(workspace ? { workspace } : {}),
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
     ...(reassignedTo ? { reassignedTo } : {}),

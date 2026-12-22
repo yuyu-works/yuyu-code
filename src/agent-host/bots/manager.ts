@@ -53,6 +53,7 @@ import {
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
   BOT_MAX_CHATS,
+  BOT_REASSIGN_PROMPT_CHARS,
   BOT_REASSIGN_RULE_NOTE_CHARS,
   DEFAULT_BOT_GLOBAL_SETTINGS,
   botChannelChat,
@@ -74,11 +75,13 @@ import {
   isBotOutsideChat,
   isBotRoutingMode,
   checkBotExtraFolderSafety,
+  cleanBotRoutingReason,
   cleanBotWebhookAuthHeader,
   cleanBotWebhookUrl,
   computeBotStatus,
   defaultBotAuthorizedHosts,
   deriveLegacyTargetsFromAuthorizedHosts,
+  effectiveBotAcceptAutoRoute,
   filterAuthorizedTargets,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
@@ -247,6 +250,7 @@ import {
   type RoutineRun,
 } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
+import type { PushPrimaryDeliverable } from '@shared/remote/push'
 import { RELAY_COMMAND } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type {
@@ -880,12 +884,20 @@ export interface BotSessionBridge {
   addHandoffEntry(
     sessionId: string,
     params: {
+      handoffId?: string
       botId: string
       botName: string
       botHandle: string
       botSessionId: string | null
       prompt: string
       title?: string
+      routingReason?: string
+      targetHostId?: string | null
+      targetHostName?: string
+      projectPath?: string
+      projectName?: string
+      workspace?: true
+      reassignedFrom?: BotReassignRef
       fromBot?: true
     },
   ): string | null
@@ -899,6 +911,12 @@ export interface BotSessionBridge {
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
       deliverables?: BotDeliverable[]
+      targetHostId?: string | null
+      targetHostName?: string
+      projectPath?: string
+      projectName?: string
+      workspace?: true | undefined
+      reassignedTo?: BotReassignRef
     },
   ): void | Promise<void>
 }
@@ -1005,7 +1023,16 @@ export interface BotManagerDeps {
   /** Turns off the Routines that name a deleted Bot; they stay until the user picks another. */
   disableRoutines?(botId: string): Promise<void>
   /** Shows a system notification about a Bot's work, opening its main conversation. */
-  notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
+  notify?(params: {
+    botId: string
+    botName?: string
+    mainSessionId: string
+    title: string
+    body: string
+    requestId?: string
+    deliverableCount?: number
+    primaryDeliverable?: PushPrimaryDeliverable
+  }): void
   webhooks?: BotWebhookDeps
 }
 
@@ -1031,6 +1058,8 @@ export interface DispatchParams {
   repositories?: string[]
   /** Placement/visibility override for this work session (`bot_private` or `project`). */
   visibility?: BotWorkVisibility
+  /** Optional one-line routing reason shown on the Personal Agent receipt card. */
+  routingReason?: string
   dedupKey?: string | null
   source?: BotRequestSource
   /** Runs in the Bot's own folder on its home computer instead of a granted target. */
@@ -1052,8 +1081,26 @@ export interface BotHandoffParams {
   text: string
   contextSummary?: string
   title?: string
+  routingReason?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
+}
+
+/** Aggregated Bot metadata attached to a `turn-ended` push notification. */
+export interface BotTurnEndedPushMeta {
+  botId: string
+  botName: string
+  requestId?: string
+  deliverableCount?: number
+  primaryDeliverable?: PushPrimaryDeliverable
+}
+
+/** Deterministic Stage A routing match resolved without an extra model turn. */
+export interface PersonalRouteMatch {
+  botId: string
+  handle: string
+  stage: 'explicit_handle' | 'unique_project_owner'
+  routingReason: string
 }
 
 export interface BotHandoffStarted {
@@ -1653,6 +1700,11 @@ export class BotManager {
   private readonly endedHandoffPrompts = new Map<string, string>()
   /** Per-source serialization locks preventing concurrent bots.reassign calls from double-running. */
   private readonly reassignLocks = new Map<string, Promise<void>>()
+  /** Delivered work/handoff deliverables queued for the next Bot chat `turn-ended` push notice. */
+  private readonly pendingPushDeliveries = new Map<
+    string,
+    { requestId?: string; deliverables: BotDeliverable[] }
+  >()
   /** FIFO main-conversation turn slots per Bot for attributing dispatches and replies. */
   private readonly mainTurnQueues = new WatchedMap<string, MainTurnSlot[]>(() =>
     this.saveRuntimeSoon(),
@@ -2285,6 +2337,7 @@ export class BotManager {
     this.inFlightWorkPermissions.clear()
     this.settledWorkPermissions.clear()
     this.remoteRequestSyncs.clear()
+    this.pendingPushDeliveries.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
     this.flushingReports.clear()
@@ -4214,8 +4267,12 @@ export class BotManager {
     needsYouCount += grantAsks.filter(
       (ask) => !this.openChatSessions(currentBot).includes(ask.sessionId),
     ).length
+    const viewRouting = isBotPrivate(currentBot)
+      ? normalizeBotRoutingProfile(currentBot.routing, { private: true })
+      : currentBot.routing
     return {
       ...currentBot,
+      ...(viewRouting ? { routing: viewRouting } : {}),
       channelReplies,
       grantAsks,
       ...legacyView(currentBot),
@@ -4253,6 +4310,12 @@ export class BotManager {
       ...(record.deliverables && record.deliverables.length > 0
         ? { deliverables: record.deliverables }
         : {}),
+      ...(record.routingReason ? { routingReason: record.routingReason } : {}),
+      ...(record.targetHostId !== undefined ? { targetHostId: record.targetHostId } : {}),
+      ...(record.targetHostName ? { targetHostName: record.targetHostName } : {}),
+      ...(record.projectPath !== undefined ? { projectPath: record.projectPath } : {}),
+      ...(record.projectName ? { projectName: record.projectName } : {}),
+      ...(record.workspace ? { workspace: true as const } : {}),
       createdAt: record.createdAt,
       endedAt: null,
       ...(record.reassignedTo ? { reassignedTo: record.reassignedTo } : {}),
@@ -4269,11 +4332,17 @@ export class BotManager {
     const live = [...this.handoffs.values()]
       .filter((record) => record.chain.includes(botId) || record.fromBotId === botId)
       .map((record) => this.handoffView(record))
-    const ended = this.handoffHistory.filter(
-      (item) =>
-        (item.chain.includes(botId) || item.fromBotId === botId) &&
-        (item.endedAt ?? item.createdAt) >= since,
-    )
+    const ended = this.handoffHistory
+      .filter(
+        (item) =>
+          (item.chain.includes(botId) || item.fromBotId === botId) &&
+          (item.endedAt ?? item.createdAt) >= since,
+      )
+      .map((item) =>
+        this.endedHandoffPrompts.has(item.id)
+          ? item
+          : { ...item, originalPromptUnavailable: true as const },
+      )
     return [...live, ...ended]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
       .slice(0, BOT_HANDOFF_VIEW_MAX)
@@ -4349,6 +4418,22 @@ export class BotManager {
   markAllBotContextsDirty(): void {
     if (!this.loaded) return
     for (const bot of this.bots.values()) {
+      for (const sessionId of this.openChatSessions(bot)) {
+        this.deps.sessions.markBotContextDirty?.(sessionId)
+      }
+    }
+  }
+
+  /** Marks open chats of the Personal Agent (and optional prior Personal Agent) dirty to refresh the routing catalog. */
+  private markPersonalBotContextsDirty(extraBotId?: string | null): void {
+    if (!this.loaded) return
+    const ids = new Set<string>()
+    const personalId = botPersonalBotId(this.deps.settings().bots)
+    if (personalId) ids.add(personalId)
+    if (extraBotId) ids.add(extraBotId)
+    for (const id of ids) {
+      const bot = this.bots.get(id)
+      if (!bot) continue
       for (const sessionId of this.openChatSessions(bot)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
@@ -4698,6 +4783,7 @@ export class BotManager {
       createdRole.snapshot = await this.storage.saveRole(bot.id, roleMarkdown)
     })
     this.bots.set(bot.id, bot)
+    this.markPersonalBotContextsDirty()
     if (createdRole.snapshot) this.roles.set(bot.id, createdRole.snapshot)
     await this.channels.syncAll()
     this.deps.log('info', `Bot created: ${bot.id} (@${bot.handle}, agent=${bot.agentId})`)
@@ -4828,15 +4914,37 @@ export class BotManager {
       if (isDefaultBotCollab(collab)) delete next.collab
       else next.collab = collab
     }
+    const wasPrivate = isBotPrivate(current)
+    const nextPrivate = isBotPrivate(next)
     if (changes.routing === null) {
       delete next.routing
     } else if (changes.routing !== undefined) {
-      const merged = normalizeBotRoutingProfile({
-        ...normalizeBotRoutingProfile(current.routing),
-        ...changes.routing,
-      })
-      if (isDefaultBotRoutingProfile(merged)) delete next.routing
+      const baseRouting = normalizeBotRoutingProfile(current.routing, { private: wasPrivate })
+      if (!wasPrivate && nextPrivate && changes.routing.acceptAutoRoute === undefined) {
+        baseRouting.acceptAutoRoute = false
+      }
+      const merged = normalizeBotRoutingProfile(
+        {
+          ...baseRouting,
+          ...changes.routing,
+        },
+        { private: nextPrivate },
+      )
+      if (isDefaultBotRoutingProfile(merged, { private: nextPrivate })) delete next.routing
       else next.routing = merged
+    } else if (wasPrivate !== nextPrivate) {
+      if (nextPrivate && current.routing) {
+        const adjusted = normalizeBotRoutingProfile(
+          { ...current.routing, acceptAutoRoute: false },
+          { private: true },
+        )
+        if (isDefaultBotRoutingProfile(adjusted, { private: true })) delete next.routing
+        else next.routing = adjusted
+      } else if (!nextPrivate && current.routing) {
+        const adjusted = normalizeBotRoutingProfile(current.routing, { private: false })
+        if (isDefaultBotRoutingProfile(adjusted, { private: false })) delete next.routing
+        else next.routing = adjusted
+      }
     }
     if (changes.showWorkInProjects !== undefined) {
       if (changes.showWorkInProjects === true) next.showWorkInProjects = true
@@ -4920,6 +5028,7 @@ export class BotManager {
         botHandle: next.handle,
       })
     }
+    this.markPersonalBotContextsDirty()
     if (next.paused && !current.paused) {
       // What came while it was paused before is old news once it is paused again.
       this.pausedCalls.delete(botId)
@@ -4999,6 +5108,7 @@ export class BotManager {
     if (params.routingMode !== undefined && !isBotRoutingMode(params.routingMode)) {
       throw invalidParams('routingMode must be "auto" or "confirm".')
     }
+    const previousPersonalId = botPersonalBotId(this.deps.settings().bots)
     const nextRoutingMode = params.routingMode ?? botRoutingMode(this.deps.settings().bots)
     const patch: Partial<BotGlobalSettings> = {
       personalBotId: params.botId,
@@ -5007,6 +5117,7 @@ export class BotManager {
     if (this.deps.updateBotGlobalSettings) {
       await this.deps.updateBotGlobalSettings(patch)
     }
+    this.markPersonalBotContextsDirty(previousPersonalId)
     const state: BotPersonalState = {
       personalBotId: params.botId,
       routingMode: nextRoutingMode,
@@ -5096,6 +5207,12 @@ export class BotManager {
     let fromBotId: string | null = null
     let previousKind: 'bot' | 'self' = 'self'
     let previousBotId: string | null = null
+    let originalPromptUnavailable = false
+    const explicitPrompt =
+      typeof params.prompt === 'string'
+        ? params.prompt.trim().slice(0, BOT_REASSIGN_PROMPT_CHARS)
+        : ''
+    const reassignReason = cleanBotRoutingReason(params.ruleNote) ?? 'Reassigned by user.'
 
     if (resolvedRequestId !== undefined) {
       const req = this.requests.get(resolvedRequestId)
@@ -5113,7 +5230,7 @@ export class BotManager {
       fromBotId = ownerBot.id
       sourceSessionId = this.chatSessionOfRequest(ownerBot, req) ?? ownerBot.mainSessionId
       title = req.title
-      prompt = req.prompt
+      prompt = explicitPrompt || req.prompt
       previousKind = 'self'
       previousBotId = ownerBot.id
     } else if (resolvedHandoffId !== undefined) {
@@ -5134,14 +5251,21 @@ export class BotManager {
       originBotId = fromBotId ?? botPersonalBotId(this.deps.settings().bots)
       sourceSessionId = live ? live.sourceSessionId : ended!.fromSessionId
       title = live ? live.title : ended!.title
-      if (live) {
+      if (explicitPrompt) {
+        prompt = explicitPrompt
+      } else if (live) {
         prompt = live.prompt
       } else {
         const storedPrompt = this.endedHandoffPrompts.get(ended!.id)
-        const linkedReq = [...this.requests.values()].find(
-          (item) => item.source.kind === 'handoff' && item.source.handoffId === ended!.id,
-        )
-        prompt = storedPrompt ?? linkedReq?.prompt ?? ended!.title
+        if (storedPrompt !== undefined) {
+          prompt = storedPrompt
+        } else {
+          originalPromptUnavailable = true
+          const linkedReq = [...this.requests.values()].find(
+            (item) => item.source.kind === 'handoff' && item.source.handoffId === ended!.id,
+          )
+          prompt = linkedReq?.prompt ?? ended!.title
+        }
       }
     }
 
@@ -5219,7 +5343,7 @@ export class BotManager {
 
       const started = await this.handoffToWork(
         targetBot,
-        { sessionId: sourceSessionId, text: prompt },
+        { sessionId: sourceSessionId, text: prompt, routingReason: reassignReason },
         {
           title: botHandoffTitle(title, prompt),
           callerLevel,
@@ -5268,6 +5392,7 @@ export class BotManager {
             ? { previousHandoffId: endedHandoff.id }
             : {}),
         ...(createdHandoff ? { handoff: this.handoffView(createdHandoff) } : {}),
+        ...(originalPromptUnavailable ? { originalPromptUnavailable: true as const } : {}),
         rememberedMemoryId,
       }
     }
@@ -5327,6 +5452,7 @@ export class BotManager {
       projectPath: useWorkspace ? '' : rawProject,
       title,
       prompt,
+      routingReason: reassignReason,
       ...(useWorkspace ? { workspace: true as const } : {}),
       source: {
         kind: 'main',
@@ -5342,6 +5468,7 @@ export class BotManager {
     }
     createdRequest.reassignedFrom = fromRef
     await this.persistRequests()
+    this.syncMainDispatchCard(selfBot, createdRequest)
     this.emitRequest(createdRequest)
 
     const finalTargetRef: BotReassignRef = {
@@ -5382,6 +5509,7 @@ export class BotManager {
           ? { previousHandoffId: endedHandoff.id }
           : {}),
       request: projectRequestForClient(createdRequest),
+      ...(originalPromptUnavailable ? { originalPromptUnavailable: true as const } : {}),
       rememberedMemoryId,
     }
   }
@@ -5434,7 +5562,11 @@ export class BotManager {
         req.updatedAt = now
       }
       await this.persistRequests()
-      for (const req of requestsToUpdate) this.emitRequest(req)
+      for (const req of requestsToUpdate) {
+        const owner = this.bots.get(req.botId)
+        if (owner) this.syncMainDispatchCard(owner, req)
+        this.emitRequest(req)
+      }
     }
     const targetHandoffId = liveHandoff?.id ?? endedHandoff?.id
     if (targetHandoffId) {
@@ -5516,6 +5648,7 @@ export class BotManager {
     for (const { bot, roleSnapshot } of restored) {
       if (this.bots.has(bot.id)) continue
       this.bots.set(bot.id, bot)
+      this.markPersonalBotContextsDirty()
       this.roles.set(bot.id, roleSnapshot)
       await this.emitBotChanged(bot)
     }
@@ -5747,20 +5880,31 @@ export class BotManager {
       } else {
         delete next.collab
       }
-      if (item.routing !== undefined) {
-        // Preserve machine-local defaultTarget when applying portable routing fields from sync.
-        const mergedRouting = normalizeBotRoutingProfile({
-          ...item.routing,
-          defaultTarget: current.routing?.defaultTarget ?? null,
-        })
-        if (isDefaultBotRoutingProfile(mergedRouting)) delete next.routing
-        else next.routing = mergedRouting
-      } else if (current.routing?.defaultTarget) {
-        next.routing = normalizeBotRoutingProfile({
-          defaultTarget: current.routing.defaultTarget,
-        })
+      const nextPrivate = isBotPrivate(next)
+      if (item.routing === undefined) {
+        // Legacy sync clients omit `routing`: preserve local routing settings untouched.
+        if (current.routing) next.routing = current.routing
+      } else if (item.routing === null) {
+        // Explicit reset from a newer sync client: clear portable fields while preserving local defaultTarget.
+        if (current.routing?.defaultTarget) {
+          next.routing = normalizeBotRoutingProfile(
+            { defaultTarget: current.routing.defaultTarget },
+            { private: nextPrivate },
+          )
+        } else {
+          delete next.routing
+        }
       } else {
-        delete next.routing
+        // Preserve machine-local defaultTarget when applying portable routing fields from sync.
+        const mergedRouting = normalizeBotRoutingProfile(
+          {
+            ...item.routing,
+            defaultTarget: current.routing?.defaultTarget ?? null,
+          },
+          { private: nextPrivate },
+        )
+        if (isDefaultBotRoutingProfile(mergedRouting, { private: nextPrivate })) delete next.routing
+        else next.routing = mergedRouting
       }
       if (item.showWorkInProjects === true) {
         next.showWorkInProjects = true
@@ -5840,6 +5984,7 @@ export class BotManager {
           this.scheduleDrainForBots([current.id])
         }
       }
+      this.markPersonalBotContextsDirty()
       await this.emitBotChanged(this.bots.get(current.id) ?? next)
       return {
         status: 'updated',
@@ -5852,9 +5997,13 @@ export class BotManager {
     if (collab) {
       collab.exceptions = collab.exceptions.filter((id) => id !== item.id)
     }
+    const createdPrivate = collab?.private === true
     const syncedRouting =
-      item.routing !== undefined
-        ? normalizeBotRoutingProfile({ ...item.routing, defaultTarget: null })
+      item.routing !== undefined && item.routing !== null
+        ? normalizeBotRoutingProfile(
+            { ...item.routing, defaultTarget: null },
+            { private: createdPrivate },
+          )
         : null
 
     // 新机创建 Bot 人设模板：零渠道绑定、零 Webhook、零跨机主机授权、未激活常驻连接
@@ -5875,7 +6024,7 @@ export class BotManager {
       ...(item.chatLevel && isBotGrantLevel(item.chatLevel) ? { chatLevel: item.chatLevel } : {}),
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
-      ...(syncedRouting && !isDefaultBotRoutingProfile(syncedRouting)
+      ...(syncedRouting && !isDefaultBotRoutingProfile(syncedRouting, { private: createdPrivate })
         ? { routing: syncedRouting }
         : {}),
       ...(item.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
@@ -5906,6 +6055,7 @@ export class BotManager {
     }
     this.bots.set(created.id, created)
     this.roles.set(created.id, syncedRole.snapshot)
+    this.markPersonalBotContextsDirty()
     await this.emitBotChanged(created)
     return { status: 'created' }
   }
@@ -6009,11 +6159,13 @@ export class BotManager {
       if (chat.sessionId) {
         this.siblingBriefs.delete(chat.sessionId)
         this.siblingOpeningTurns.delete(chat.sessionId)
+        this.pendingPushDeliveries.delete(chat.sessionId)
       }
     }
     if (bot.mainSessionId) {
       this.siblingBriefs.delete(bot.mainSessionId)
       this.siblingOpeningTurns.delete(bot.mainSessionId)
+      this.pendingPushDeliveries.delete(bot.mainSessionId)
     }
     this.unattendedRounds.delete(botId)
     this.unattendedLimitNoticed.delete(botId)
@@ -6042,6 +6194,7 @@ export class BotManager {
     }
     this.bots.delete(botId)
     this.roles.delete(botId)
+    this.markPersonalBotContextsDirty()
     if (bot.webhooks?.length) {
       this.deps.webhooks?.changed()
       for (const hook of bot.webhooks) this.forgetWebhookSecret(hook.id)
@@ -6319,6 +6472,7 @@ export class BotManager {
       )
     }
     this.bots.set(bot.id, bot)
+    this.markPersonalBotContextsDirty()
     if (movedRole.snapshot) this.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.requests.set(request.id, request)
     await this.persistRequests()
@@ -10613,11 +10767,220 @@ export class BotManager {
       })(),
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
       `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
+      !isBotOutsideChat(chat) && botPersonalBotId(this.deps.settings().bots) === bot.id
+        ? this.buildPersonalRoutingPreambleSection(bot)
+        : '',
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
       '</kettu-bot-context>',
     ]
       .filter(Boolean)
       .join('\n')
+  }
+
+  /** Returns specialist Bots eligible for automatic Personal Agent routing. */
+  private eligibleAutoRouteBots(personalBotId: string): Bot[] {
+    const out: Bot[] = []
+    for (const other of this.bots.values()) {
+      if (other.id === personalBotId || other.relocatedTo || other.paused) continue
+      const collab = normalizeBotCollab(other.collab)
+      if (collab.private) {
+        if (!collab.exceptions.includes(personalBotId)) continue
+      } else if (!collab.acceptHandoffs) {
+        continue
+      }
+      if (!effectiveBotAcceptAutoRoute(other)) continue
+      out.push(other)
+    }
+    return out.sort((a, b) => a.handle.localeCompare(b.handle))
+  }
+
+  /** Resolves human-readable computer and project labels for a target ref. */
+  private resolveTargetDisplay(
+    hostId: string | null,
+    projectPath: string,
+  ): { hostName: string; projectName: string; platform: Platform } {
+    const localHostName = this.deps.hostName().trim() || os.hostname()
+    if (hostId === null) {
+      const platform = this.deps.platform
+      const want = normalizeBotProjectPath(projectPath, platform)
+      const matched = this.deps
+        .projects()
+        .find((project) => normalizeBotProjectPath(project.path, platform) === want)
+      return {
+        hostName: localHostName,
+        projectName: matched?.name ?? botProjectBasename(projectPath, platform),
+        platform,
+      }
+    }
+    const cached = this.remoteTargetsCache.find((target) => target.hostId === hostId)
+    const platform = cached?.platform ?? 'linux'
+    const want = normalizeBotProjectPath(projectPath, platform)
+    const matched = cached?.projects.find(
+      (project) => normalizeBotProjectPath(project.path, platform) === want,
+    )
+    return {
+      hostName: cached?.name ?? hostId,
+      projectName: matched?.name ?? botProjectBasename(projectPath, platform),
+      platform,
+    }
+  }
+
+  /** Resolves the initial target computer/project shown on a handoff receipt card. */
+  private resolveHandoffTarget(bot: Bot): {
+    targetHostId: string | null
+    targetHostName: string
+    projectPath: string
+    projectName: string
+    workspace?: true
+  } {
+    const defaultTarget = bot.routing?.defaultTarget
+    if (defaultTarget && defaultTarget.projectPath.trim()) {
+      const display = this.resolveTargetDisplay(defaultTarget.hostId, defaultTarget.projectPath)
+      return {
+        targetHostId: defaultTarget.hostId,
+        targetHostName: display.hostName,
+        projectPath: defaultTarget.projectPath,
+        projectName: display.projectName,
+      }
+    }
+    return {
+      targetHostId: null,
+      targetHostName: this.deps.hostName().trim() || os.hostname(),
+      projectPath: '',
+      projectName: bot.name,
+      workspace: true,
+    }
+  }
+
+  /** Formats one specialist Bot catalog entry strictly within the 120-character budget. */
+  private formatRoutingCatalogEntry(other: Bot): string {
+    const parts: string[] = [`@${other.handle} (${other.name})`]
+    const specialties = other.routing?.specialties ?? []
+    if (specialties.length > 0) parts.push(`[${specialties.join(', ')}]`)
+    const defaultTarget = other.routing?.defaultTarget
+    if (defaultTarget && defaultTarget.projectPath.trim()) {
+      const display = this.resolveTargetDisplay(defaultTarget.hostId, defaultTarget.projectPath)
+      const place =
+        defaultTarget.hostId === null
+          ? display.projectName
+          : `${display.hostName}/${display.projectName}`
+      parts.push(`default=${place}`)
+    }
+    let line = parts.join(' ')
+    const desc = other.description.replace(/\s+/g, ' ').trim()
+    if (desc && line.length + 3 < 120) {
+      line = `${line} - ${desc}`
+    }
+    if (line.length > 120) {
+      line = `${line.slice(0, 119)}…`
+    }
+    return `- ${line}`
+  }
+
+  /** Builds the compact two-stage Personal Agent routing instructions and specialist Bot catalog. */
+  private buildPersonalRoutingPreambleSection(personalBot: Bot): string {
+    const routingMode = botRoutingMode(this.deps.settings().bots)
+    const eligible = this.eligibleAutoRouteBots(personalBot.id)
+    const catalogLines = eligible.map((other) => this.formatRoutingCatalogEntry(other))
+    return [
+      '',
+      '## Personal Agent routing',
+      `You are the user's Personal Agent (routingMode=${routingMode}).`,
+      'Follow two-stage routing for incoming work:',
+      '1. Stage A (deterministic): honor explicit @handle mentions directly, apply locked routing rules from your Bot memory, and prefer a specialist Bot that uniquely owns the mentioned project.',
+      '2. Stage B (classify with the catalog below): pick one of (a) handoff_to_bot for a specialist Bot domain (pass a concise one-line `reason` for the receipt card), (b) start_session for a clean independent work session (pass a concise one-line `routing_reason` for the receipt card; omit project for non-project tasks), (c) answer directly in chat for quick lookups, or (d) ask one brief clarifying sentence when multiple Bots overlap or the target project is unclear.',
+      routingMode === 'confirm'
+        ? 'Routing mode is confirm: state your proposed destination Bot or computer/project in one brief sentence and wait for user confirmation before calling handoff_to_bot or start_session.'
+        : 'Routing mode is auto: dispatch directly when confident and rely on the receipt card for one-click reassignment; only ask first when genuinely ambiguous or unauthorized.',
+      'Memory guardrail: never save single-customer raw text, quotes, or credentials into Personal Agent memory; store only reusable routing preferences and cross-project habits, and keep every task brief self-contained.',
+      '',
+      '### Specialist Bot routing catalog',
+      ...(catalogLines.length > 0 ? catalogLines : ['(none)']),
+      '',
+    ].join('\n')
+  }
+
+  /**
+   * Stage A deterministic Personal Agent matcher (0 extra model calls):
+   * 1. Explicit leading `@handle` addressed by the user (enforcing privacy & handoff gates);
+   * 2. Unique eligible auto-route specialist Bot authorized for the given computer/project.
+   */
+  async matchPersonalRoute(params: {
+    text: string
+    hostId?: string | null
+    projectPath?: string | null
+  }): Promise<PersonalRouteMatch | null> {
+    await this.load()
+    const personalId = botPersonalBotId(this.deps.settings().bots)
+    if (!personalId || !this.bots.has(personalId)) return null
+
+    const trimmed = params.text.trim()
+    const handleMatch = trimmed.match(/^@([a-z0-9][a-z0-9_-]{0,31})(?:\s|$)/i)
+    if (handleMatch) {
+      const targetHandle = handleMatch[1]!.toLowerCase()
+      const found = this.findByHandle(targetHandle)
+      if (found && found.id !== personalId && !found.relocatedTo && !found.paused) {
+        const collab = normalizeBotCollab(found.collab)
+        const allowed = collab.private
+          ? collab.exceptions.includes(personalId)
+          : collab.acceptHandoffs
+        if (allowed) {
+          return {
+            botId: found.id,
+            handle: found.handle,
+            stage: 'explicit_handle',
+            routingReason: `Explicitly addressed @${found.handle}.`,
+          }
+        }
+      }
+    }
+
+    const projectPath = typeof params.projectPath === 'string' ? params.projectPath.trim() : ''
+    if (projectPath) {
+      const hostId = params.hostId ?? null
+      const display = this.resolveTargetDisplay(hostId, projectPath)
+      const normalizedWant = normalizeBotProjectPath(projectPath, display.platform)
+      const eligible = this.eligibleAutoRouteBots(personalId)
+      const explicitOwners = eligible.filter((candidate) => {
+        const target = candidate.routing?.defaultTarget
+        if (
+          target &&
+          target.hostId === hostId &&
+          normalizeBotProjectPath(target.projectPath, display.platform) === normalizedWant
+        ) {
+          return true
+        }
+        return candidate.grants.some(
+          (grant) =>
+            grant.kind === 'project' &&
+            grant.hostId === hostId &&
+            normalizeBotProjectPath(grant.path, display.platform) === normalizedWant,
+        )
+      })
+      const owners =
+        explicitOwners.length > 0
+          ? explicitOwners
+          : eligible.filter(
+              (candidate) =>
+                grantLevelForTarget(
+                  candidate.grants,
+                  [],
+                  { source: 'project', hostId, path: projectPath },
+                  display.platform,
+                ) !== null,
+            )
+      if (owners.length === 1) {
+        const winner = owners[0]!
+        return {
+          botId: winner.id,
+          handle: winner.handle,
+          stage: 'unique_project_owner',
+          routingReason: `Only auto-route Bot authorized for ${display.projectName}.`,
+        }
+      }
+    }
+
+    return null
   }
 
   /** Sends a user message into the Bot's main conversation (lazily creating & priming it). */
@@ -10781,19 +11144,29 @@ export class BotManager {
     }
     // A chat this hand-off opens is named for the job, as its notices are.
     const botSessionId = await this.ensureMainSession(bot.id, title, { autoTitle: false })
+    const handoffId = makeId('ho')
+    const routingReason = cleanBotRoutingReason(params.routingReason)
+    const targetInfo = this.resolveHandoffTarget(bot)
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
+        handoffId,
         botId: bot.id,
         botName: bot.name,
         botHandle: bot.handle,
         botSessionId,
         prompt: params.text,
         title,
+        ...(routingReason ? { routingReason } : {}),
+        targetHostId: targetInfo.targetHostId,
+        targetHostName: targetInfo.targetHostName,
+        projectPath: targetInfo.projectPath,
+        projectName: targetInfo.projectName,
+        ...(targetInfo.workspace ? { workspace: true as const } : {}),
         ...(sourceMainBotId ? { fromBot: true as const } : {}),
       }) ?? makeId('req')
     const now = this.now()
     const record: BotHandoffRecord = {
-      id: makeId('ho'),
+      id: handoffId,
       botId: bot.id,
       sourceSessionId: params.sessionId,
       entryId,
@@ -10805,6 +11178,12 @@ export class BotManager {
       title,
       chain: [...trail.chain, bot.id],
       origin: trail.origin === 'routine' ? 'routine' : 'owner',
+      ...(routingReason ? { routingReason } : {}),
+      targetHostId: targetInfo.targetHostId,
+      targetHostName: targetInfo.targetHostName,
+      projectPath: targetInfo.projectPath,
+      projectName: targetInfo.projectName,
+      ...(targetInfo.workspace ? { workspace: true as const } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -10843,7 +11222,7 @@ export class BotManager {
    */
   private async handoffToWork(
     bot: Bot,
-    params: { sessionId: string; text: string; contextSummary?: string },
+    params: { sessionId: string; text: string; contextSummary?: string; routingReason?: string },
     job: {
       title: string
       callerLevel: BotGrantLevel
@@ -10854,19 +11233,30 @@ export class BotManager {
       reassignedFrom?: BotReassignRef
     },
   ): Promise<BotHandoffStarted & { handoffId?: string }> {
+    const handoffId = makeId('ho')
+    const routingReason = cleanBotRoutingReason(params.routingReason)
+    const targetInfo = this.resolveHandoffTarget(bot)
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
+        handoffId,
         botId: bot.id,
         botName: bot.name,
         botHandle: bot.handle,
         botSessionId: null,
         prompt: params.text,
         title: job.title,
+        ...(routingReason ? { routingReason } : {}),
+        targetHostId: targetInfo.targetHostId,
+        targetHostName: targetInfo.targetHostName,
+        projectPath: targetInfo.projectPath,
+        projectName: targetInfo.projectName,
+        ...(targetInfo.workspace ? { workspace: true as const } : {}),
+        ...(job.reassignedFrom ? { reassignedFrom: job.reassignedFrom } : {}),
         ...(job.fromChat ? { fromBot: true as const } : {}),
       }) ?? makeId('req')
     const now = this.now()
     const record: BotHandoffRecord = {
-      id: makeId('ho'),
+      id: handoffId,
       botId: bot.id,
       sourceSessionId: params.sessionId,
       entryId,
@@ -10878,6 +11268,12 @@ export class BotManager {
       title: job.title,
       chain: job.chain,
       origin: job.origin,
+      ...(routingReason ? { routingReason } : {}),
+      targetHostId: targetInfo.targetHostId,
+      targetHostName: targetInfo.targetHostName,
+      projectPath: targetInfo.projectPath,
+      projectName: targetInfo.projectName,
+      ...(targetInfo.workspace ? { workspace: true as const } : {}),
       ...(job.reassignedFrom ? { reassignedFrom: job.reassignedFrom } : {}),
       createdAt: now,
       updatedAt: now,
@@ -10897,6 +11293,7 @@ export class BotManager {
         projectPath: '',
         title: job.title,
         prompt: this.handoffPrompt(record, params),
+        ...(routingReason ? { routingReason } : {}),
         workspace: true,
         source: {
           kind: 'handoff',
@@ -11565,6 +11962,7 @@ export class BotManager {
       this.isRequestFromHandoff(parent) ||
       source?.kind === 'handoff'
     const trail = this.handoffTrailForRequest(activeSlot, parent)
+    const routingReason = cleanBotRoutingReason(params.routingReason)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -11597,6 +11995,7 @@ export class BotManager {
         ? { repositories: [...params.repositories] }
         : {}),
       ...(writesInPlace ? { inPlace: true as const } : {}),
+      ...(routingReason ? { routingReason } : {}),
       branch: null,
       sessionId: null,
       status: 'received',
@@ -11964,6 +12363,7 @@ export class BotManager {
           ...(served.origin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
         }
       : this.handoffTrailForRequest(activeSlot, undefined)
+    const routingReason = cleanBotRoutingReason(params.routingReason)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -11987,6 +12387,7 @@ export class BotManager {
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       ...(requestedRole ? { role: requestedRole } : {}),
+      ...(routingReason ? { routingReason } : {}),
       visibility: 'bot_private',
       worktree: false,
       branch: null,
@@ -17695,7 +18096,7 @@ export class BotManager {
     const sessionId = this.openChatOf(bot, chatSessionId) ? chatSessionId! : bot.mainSessionId
     if (!sessionId || !this.deps.notify || !this.notifies(bot.id, kind)) return
     try {
-      this.deps.notify({ botId: bot.id, mainSessionId: sessionId, title, body })
+      this.deps.notify({ botId: bot.id, botName: bot.name, mainSessionId: sessionId, title, body })
     } catch (error) {
       this.deps.log('warn', `Could not notify about Bot ${bot.id}: ${String(error)}`)
     }
@@ -19155,6 +19556,7 @@ export class BotManager {
     if (this.disposed) return
     const pushedOther = this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
+    this.notePendingPushDeliveriesFromRequests(bot.mainSessionId, items)
     await this.deps.sessions
       .sendMessage(bot.mainSessionId, [{ type: 'text', text: reportText }], {
         kettu: true,
@@ -19191,6 +19593,7 @@ export class BotManager {
       return
     }
     this.unattendedRounds.set(bot.id, rounds + 1)
+    this.notePendingPushDeliveriesFromRequests(chatSessionId, items)
     await this.deps.sessions
       .sendMessage(chatSessionId, [{ type: 'text', text: workReportText(items) }], {
         kettu: true,
@@ -19511,6 +19914,7 @@ export class BotManager {
       status: req.status,
       sessionId: req.sessionId,
       targetHostId: req.targetHostId,
+      targetHostName: req.targetHostName,
       projectPath: req.projectPath,
       projectName: req.projectName,
     }))
@@ -19590,7 +19994,9 @@ export class BotManager {
         }
       }
     }
-    if (!request && matchedHandoffs.length === 0) return
+    const directChatBotId =
+      !request && matchedHandoffs.length === 0 ? this.botIdOfChat(sessionId) : null
+    if (!request && matchedHandoffs.length === 0 && !directChatBotId) return
 
     const removeLocalArtifact = (list: readonly BotDeliverable[] | undefined): BotDeliverable[] =>
       (list ?? []).filter(
@@ -19614,6 +20020,22 @@ export class BotManager {
         hostId: null,
         projectPath: meta?.projectPath ?? request?.projectPath ?? '',
       }
+    }
+
+    if (directChatBotId) {
+      const prev = this.pendingPushDeliveries.get(sessionId)
+      const updated = nextArtifact
+        ? mergeBotDeliverables(prev?.deliverables, [nextArtifact])
+        : removeLocalArtifact(prev?.deliverables)
+      if (updated.length > 0 || prev?.requestId) {
+        this.pendingPushDeliveries.set(sessionId, {
+          ...(prev?.requestId ? { requestId: prev.requestId } : {}),
+          deliverables: updated,
+        })
+      } else {
+        this.pendingPushDeliveries.delete(sessionId)
+      }
+      return
     }
 
     if (request) {
@@ -19855,6 +20277,12 @@ export class BotManager {
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
       deliverables?: BotDeliverable[]
+      targetHostId?: string | null
+      targetHostName?: string
+      projectPath?: string
+      projectName?: string
+      workspace?: true | undefined
+      reassignedTo?: BotReassignRef
     },
   ): Promise<void> {
     try {
@@ -19869,14 +20297,50 @@ export class BotManager {
     }
   }
 
+  /** Syncs handoff target computer/project from concrete non-workspace child dispatches when available. */
+  private syncHandoffTargetLocation(handoff: BotHandoffRecord): {
+    targetHostId?: string | null
+    targetHostName?: string
+    projectPath?: string
+    projectName?: string
+    workspace?: true | undefined
+  } {
+    const projectReq = [...this.resolveHandoffRequests(handoff)]
+      .reverse()
+      .find((req) => !req.workspace && req.projectPath.length > 0)
+    if (projectReq) {
+      handoff.targetHostId = projectReq.targetHostId
+      handoff.targetHostName = projectReq.targetHostName
+      handoff.projectPath = projectReq.projectPath
+      handoff.projectName = projectReq.projectName
+      delete handoff.workspace
+      return {
+        targetHostId: projectReq.targetHostId,
+        targetHostName: projectReq.targetHostName,
+        projectPath: projectReq.projectPath,
+        projectName: projectReq.projectName,
+        workspace: undefined,
+      }
+    }
+    return {
+      ...(handoff.targetHostId !== undefined ? { targetHostId: handoff.targetHostId } : {}),
+      ...(handoff.targetHostName ? { targetHostName: handoff.targetHostName } : {}),
+      ...(handoff.projectPath !== undefined ? { projectPath: handoff.projectPath } : {}),
+      ...(handoff.projectName ? { projectName: handoff.projectName } : {}),
+      ...(handoff.workspace ? { workspace: true as const } : {}),
+    }
+  }
+
   private async syncHandoffEntry(handoff: BotHandoffRecord): Promise<void> {
     const dispatches = this.buildHandoffDispatches(handoff)
     const deliverables = this.collectHandoffDeliverables(handoff)
+    const targetPatch = this.syncHandoffTargetLocation(handoff)
     await this.applyHandoffEntryUpdate(handoff, {
       status: 'sent',
       summary: null,
       ...(dispatches.length > 0 ? { dispatches } : {}),
       deliverables,
+      ...targetPatch,
     })
   }
 
@@ -19891,6 +20355,7 @@ export class BotManager {
     this.handoffs.delete(handoff.id)
     this.removeHandoffFromMainQueue(handoff.botId, handoff.id)
     const dispatches = this.buildHandoffDispatches(handoff)
+    const targetPatch = this.syncHandoffTargetLocation(handoff)
     const bot = this.bots.get(handoff.botId)
     const handoffFiles = bot
       ? await this.storage
@@ -19923,6 +20388,8 @@ export class BotManager {
       endedAt,
       ...(dispatches.length > 0 ? { dispatches } : {}),
       deliverables,
+      ...targetPatch,
+      ...(handoff.reassignedTo ? { reassignedTo: handoff.reassignedTo } : {}),
     })
     if (report) await this.reportHandoff(handoff, status, summary, endedAt, handoffFiles)
     this.deps.sessions.refreshRelease?.(handoff.sourceSessionId)
@@ -20175,6 +20642,10 @@ export class BotManager {
       this.enqueueMainTurn(sourceMainBotId, handoff.sourceSessionId, { kind: 'other' })
       this.mainTurnArmed.add(sourceMainBotId)
     }
+    if (this.botIdOfChat(handoff.sourceSessionId)) {
+      const linkedRequestId = handoff.requestId ?? handoff.requestIds[handoff.requestIds.length - 1]
+      this.notePendingPushDeliveries(handoff.sourceSessionId, linkedRequestId, deliverables)
+    }
     try {
       const delivered = await deliver(handoff.sourceSessionId, text, from)
       if (delivered === false) {
@@ -20415,6 +20886,114 @@ export class BotManager {
       await this.persistHandoffs()
     }
   }
+
+  /** Records finished work deliverables waiting to be aggregated onto the chat's next `turn-ended` push. */
+  private notePendingPushDeliveries(
+    chatSessionId: string,
+    requestId: string | undefined,
+    deliverables: readonly BotDeliverable[],
+  ): void {
+    const prev = this.pendingPushDeliveries.get(chatSessionId)
+    const merged = mergeBotDeliverables(prev?.deliverables, deliverables)
+    const resolvedRequestId = requestId ?? prev?.requestId
+    if (!resolvedRequestId && merged.length === 0) return
+    this.pendingPushDeliveries.set(chatSessionId, {
+      ...(resolvedRequestId ? { requestId: resolvedRequestId } : {}),
+      deliverables: merged,
+    })
+  }
+
+  private notePendingPushDeliveriesFromRequests(
+    chatSessionId: string,
+    items: readonly BotRequest[],
+  ): void {
+    const deliverables: BotDeliverable[] = []
+    let latestRequestId: string | undefined
+    for (const item of items) {
+      if (item.status === 'delivered') latestRequestId = item.id
+      if (item.deliverables && item.deliverables.length > 0) {
+        deliverables.push(...item.deliverables)
+      }
+    }
+    if (!latestRequestId && items.length > 0) latestRequestId = items[items.length - 1]!.id
+    this.notePendingPushDeliveries(chatSessionId, latestRequestId, deliverables)
+  }
+
+  private buildTurnEndedPushMeta(
+    botId: string,
+    sessionId: string,
+    isBotWork: boolean,
+    consume: boolean,
+  ): BotTurnEndedPushMeta | null {
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    if (isBotWork) {
+      const req = this.workRequestOf(sessionId)
+      const deliverables = req?.deliverables ?? []
+      const primary = primaryPushDeliverableOf(deliverables)
+      return {
+        botId: bot.id,
+        botName: bot.name,
+        ...(req ? { requestId: req.id } : {}),
+        ...(deliverables.length > 0 ? { deliverableCount: deliverables.length } : {}),
+        ...(primary ? { primaryDeliverable: primary } : {}),
+      }
+    }
+    const batch = this.pendingPushDeliveries.get(sessionId)
+    if (consume && batch) this.pendingPushDeliveries.delete(sessionId)
+    const deliverables = batch?.deliverables ?? []
+    const primary = primaryPushDeliverableOf(deliverables)
+    return {
+      botId: bot.id,
+      botName: bot.name,
+      ...(batch?.requestId ? { requestId: batch.requestId } : {}),
+      ...(deliverables.length > 0 ? { deliverableCount: deliverables.length } : {}),
+      ...(primary ? { primaryDeliverable: primary } : {}),
+    }
+  }
+
+  /** Peeks aggregated Bot metadata queued for the next `turn-ended` push notification on `sessionId`. */
+  peekTurnEndedPushMeta(
+    botId: string,
+    sessionId: string,
+    isBotWork = false,
+  ): BotTurnEndedPushMeta | null {
+    return this.buildTurnEndedPushMeta(botId, sessionId, isBotWork, false)
+  }
+
+  /** Consumes aggregated Bot metadata for a `turn-ended` push notification so later turns stay clean. */
+  consumeTurnEndedPushMeta(
+    botId: string,
+    sessionId: string,
+    isBotWork = false,
+  ): BotTurnEndedPushMeta | null {
+    return this.buildTurnEndedPushMeta(botId, sessionId, isBotWork, true)
+  }
+}
+
+function primaryPushDeliverableOf(
+  deliverables: readonly BotDeliverable[],
+): PushPrimaryDeliverable | undefined {
+  const artifact = deliverables.find(
+    (item): item is Extract<BotDeliverable, { kind: 'artifact' }> => item.kind === 'artifact',
+  )
+  if (artifact) {
+    return {
+      kind: 'artifact',
+      title: artifact.title.slice(0, 120),
+      artifactId: artifact.artifactId,
+    }
+  }
+  const file = deliverables.find(
+    (item): item is Extract<BotDeliverable, { kind: 'file' }> => item.kind === 'file',
+  )
+  if (file) {
+    return {
+      kind: 'file',
+      title: file.name.slice(0, 120),
+    }
+  }
+  return undefined
 }
 
 interface TrackedWorkPermission {
@@ -20663,6 +21242,9 @@ function receiptJobOf(request: BotRequest): BotReceiptJob {
     ...(request.deliverables && request.deliverables.length > 0
       ? { deliverables: request.deliverables }
       : {}),
+    ...(request.routingReason ? { routingReason: request.routingReason } : {}),
+    ...(request.reassignedTo ? { reassignedTo: request.reassignedTo } : {}),
+    ...(request.reassignedFrom ? { reassignedFrom: request.reassignedFrom } : {}),
   }
 }
 
