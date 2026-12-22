@@ -409,9 +409,9 @@ fun RemoteDesktopScreen(
         val floatingKeys by remember(host.id, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
         }
-        // Beside the toolbar in landscape, above it in portrait.
-        val besideToolbar = if (layout.landscape) maxWidth.value - layout.toolbar.left else 0f
-        val aboveToolbar = if (layout.landscape) 0f else maxHeight.value - layout.toolbar.top
+        // What the toolbar takes from the right, or else from the bottom.
+        val besideToolbar = if (layout.sideways) maxWidth.value - layout.toolbar.left else 0f
+        val aboveToolbar = if (layout.sideways) 0f else maxHeight.value - layout.toolbar.top
 
         // The keyboard and the row above it push the picture up as far as the pointer needs.
         val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
@@ -552,7 +552,7 @@ fun RemoteDesktopScreen(
                         .align(Alignment.BottomCenter)
                         .absolutePadding(
                             right = besideToolbar.dp,
-                            bottom = max(imeBottom, if (layout.landscape) insetBottom else aboveToolbar).dp,
+                            bottom = max(imeBottom, if (layout.sideways) insetBottom else aboveToolbar).dp,
                         ),
                 )
             }
@@ -569,7 +569,7 @@ fun RemoteDesktopScreen(
             RemoteDesktopControlsPanel(
                 open = panelOpen,
                 layout = layout,
-                fromSide = layout.landscape || isTablet,
+                fromSide = layout.sideways || isTablet,
                 state = RemoteDesktopPanelState(
                     session = session,
                     controlRoute = RelayDisplay.formatHostDetailCurrentRoute(hostUi, region, app.regions.main),

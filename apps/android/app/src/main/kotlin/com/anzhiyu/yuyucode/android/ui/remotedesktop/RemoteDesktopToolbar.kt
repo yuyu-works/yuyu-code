@@ -57,9 +57,9 @@ private val ToolbarItems = listOf(
 private const val LABEL_MARGIN = 4f
 
 /**
- * The four buttons that stay on screen: a row below the picture in portrait, a column on the right
- * in landscape. The first three need control of the computer. Without it they are dimmed, and
- * tapping one still reports [onTap], so that the screen can say why nothing happens.
+ * The four buttons that stay on screen: a row below the picture, or a column at its right on a phone
+ * that lies on its side. The first three need control of the computer. Without it they are dimmed,
+ * and tapping one still reports [onTap], so that the screen can say why nothing happens.
  *
  * With the picture under it, as [onPicture] says, white icons could be on a white window, so a dark
  * strip goes in between.
@@ -81,7 +81,7 @@ internal fun RemoteDesktopToolbar(
             icon = item.icon,
             label = item.label(),
             // Side by side, a second line under one icon would move it out of line with the others.
-            oneLine = !layout.landscape,
+            oneLine = !layout.sideways,
             bounds = bounds,
             inset = layout.toolbarInset,
             usable = usable,

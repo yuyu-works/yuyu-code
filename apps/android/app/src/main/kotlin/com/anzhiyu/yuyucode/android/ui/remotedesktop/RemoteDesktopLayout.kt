@@ -27,6 +27,7 @@ internal object RemoteDesktopMetrics {
     const val TOOLBAR_HEIGHT = 64f
     const val TOOLBAR_WIDTH = 76f
     const val TOOLBAR_MIN_WIDTH = 64f
+    const val TOOLBAR_MIN_LENGTH = 320f
     const val TOOLBAR_MAX_LENGTH = 480f
 
     const val MOUSE_KEY = 52f
@@ -71,7 +72,8 @@ internal data class RemoteDesktopLayoutInput(
 
 /** Where everything that stays on screen goes, in dp from its top left corner. */
 internal data class RemoteDesktopLayout(
-    val landscape: Boolean,
+    /** The toolbar is at the right instead of the bottom, as on a phone that lies on its side. */
+    val sideways: Boolean,
     /** The whole picture, as it is while nobody has zoomed it. */
     val picture: Rect,
     val toolbar: Rect,
@@ -137,23 +139,34 @@ private val MouseControls = listOf(
 /** Half the distance between the left and the right mouse key. */
 private const val MOUSE_KEY_SPREAD = 48f
 private const val MIDDLE_FROM_EDGE = 88f
+private const val WHEEL_FROM_EDGE = 32f
+
+/** From the toolbar up to the center of the left and the right mouse key. */
+private const val MOUSE_KEYS_ABOVE = 60f
+
+/** Between the centers of the mouse keys beside the toolbar, and what they and the wheel take there. */
+private const val MOUSE_KEY_STEP = 72f
+private const val MOUSE_KEYS_WIDTH =
+    MIDDLE_FROM_EDGE + 2f * MOUSE_KEY_STEP + RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
 
 /**
  * Places the picture, the toolbar, the mouse keys and the panel. The controls use the black bars
  * beside the picture and float over it only where the bars are too small. The picture makes room for
- * the toolbar alone, by moving into the opposite bar and on a tablet also by getting smaller.
+ * the toolbar, by moving into the opposite bar and on a tablet also by getting smaller. For the mouse
+ * keys it moves on a tablet alone.
  */
 internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktopLayout {
-    val landscape = input.width > input.height
-    val toolbar = if (landscape) sideToolbar(input) else bottomToolbar(input)
-    val clear = if (landscape) {
+    val sideways = input.width > input.height && !input.tablet
+    val toolbar = if (sideways) sideToolbar(input) else bottomToolbar(input)
+    val clear = if (sideways) {
         Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
     } else {
         Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, toolbar.top)
     }
-    val picture = outOfTheWay(input, clear, landscape)
+    val beside = !sideways && fitBeside(input, toolbar)
+    val picture = outOfTheWay(input, clear, sideways, if (beside) toolbar.top else mouseKeysTop(toolbar))
     val targets = LinkedHashMap<RemoteDesktopControl, Rect>()
-    if (landscape) {
+    if (sideways) {
         // Turning the phone brings the rightmost item to the top.
         val cell = toolbar.height / ToolbarControls.size
         ToolbarControls.reversed().forEachIndexed { index, control ->
@@ -166,23 +179,28 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         }
     }
 
-    val mouseKeys = if (landscape) sideMouseKeys(input, toolbar) else bottomMouseKeys(input, toolbar, picture)
+    val mouseKeys = when {
+        sideways -> sideMouseKeys(input, toolbar)
+        beside -> mouseKeysBeside(input, toolbar)
+        else -> bottomMouseKeys(input, toolbar, picture)
+    }
     // A small split-screen window has no room for them. The gestures on the picture still work.
-    if (mouseKeys.values.all { clear.holds(it) } && !anyOverlap(mouseKeys.values.toList())) targets += mouseKeys
+    val screen = Rect(input.insetLeft, input.insetTop, input.width - input.insetRight, input.height)
+    if (mouseKeys.values.all { screen.holds(it) } && !anyOverlap(mouseKeys.values + toolbar)) targets += mouseKeys
 
     return RemoteDesktopLayout(
-        landscape = landscape,
+        sideways = sideways,
         picture = picture,
         toolbar = toolbar,
-        strip = if (landscape) {
+        strip = if (sideways) {
             Rect(toolbar.left, 0f, input.width, input.height)
         } else {
             Rect(0f, toolbar.top, input.width, input.height)
         },
         clear = clear,
         targets = targets,
-        toolbarInset = if (landscape) input.insetRight else 0f,
-        panel = panelBounds(input, toolbar, landscape),
+        toolbarInset = if (sideways) input.insetRight else 0f,
+        panel = panelBounds(input, toolbar, sideways),
     )
 }
 
@@ -198,7 +216,14 @@ internal fun drawnMouseKey(control: RemoteDesktopControl, target: Rect): Rect {
 
 private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
     val room = input.width - input.insetLeft - input.insetRight
-    val width = if (input.tablet) min(room, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH) else room
+    // On a small tablet it gives up some of its length to have the mouse keys beside it.
+    val withMouseKeys = room - 2f * MOUSE_KEYS_WIDTH
+    val width = when {
+        !input.tablet -> room
+        input.width > input.height && withMouseKeys >= RemoteDesktopMetrics.TOOLBAR_MIN_LENGTH ->
+            min(withMouseKeys, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH)
+        else -> min(room, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH)
+    }
     val left = input.insetLeft + (room - width) / 2f
     // Icon, gap and two lines of label.
     val height = max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
@@ -207,37 +232,67 @@ private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
 }
 
 private fun sideToolbar(input: RemoteDesktopLayoutInput): Rect {
-    val room = input.height - input.insetTop
-    val height = if (input.tablet) min(room, RemoteDesktopMetrics.TOOLBAR_MAX_LENGTH) else room
-    val top = input.insetTop + (room - height) / 2f
     // A narrow black bar narrows the strip first, before it goes over the picture.
     val right = input.width - input.insetRight
     val width = (right - input.picture.right)
         .coerceIn(RemoteDesktopMetrics.TOOLBAR_MIN_WIDTH, RemoteDesktopMetrics.TOOLBAR_WIDTH)
-    return Rect(right - width, top, input.width, top + height)
+    return Rect(right - width, input.insetTop, input.width, input.height)
 }
 
 /**
  * Moves the picture from under the toolbar, as far as the black bar on its other side allows. Where
  * that is not enough, a phone leaves it there, since it has no size to spare. A tablet makes it fit in
- * [clear], or a tap on the computer's Dock or taskbar would hit the toolbar.
+ * [clear], or a tap on the computer's Dock or taskbar would hit the toolbar. For the same reason it
+ * moves the picture up to [keysTop], as far as there is room.
  */
-private fun outOfTheWay(input: RemoteDesktopLayoutInput, clear: Rect, landscape: Boolean): Rect {
+private fun outOfTheWay(
+    input: RemoteDesktopLayoutInput,
+    clear: Rect,
+    sideways: Boolean,
+    keysTop: Float,
+): Rect {
     val picture = input.picture
-    val covered = if (landscape) picture.right - clear.right else picture.bottom - clear.bottom
-    val room = max(0f, if (landscape) picture.left else picture.top)
-    if (input.tablet && covered > room) {
+    val covered = if (sideways) picture.right - clear.right else picture.bottom - clear.bottom
+    val room = max(0f, if (sideways) picture.left else picture.top)
+    val step = covered.coerceIn(0f, room)
+    if (sideways) return picture.translate(-step, 0f)
+    if (!input.tablet) return picture.translate(0f, -step)
+    val whole = if (covered > room) {
         val size = picture.size * min(clear.width / picture.width, clear.height / picture.height)
-        return Rect(
+        Rect(
             Offset(
-                max(clear.left, min((input.width - size.width) / 2f, clear.right - size.width)),
-                max(clear.top, min((input.height - size.height) / 2f, clear.bottom - size.height)),
+                ((input.width - size.width) / 2f).coerceIn(clear.left, clear.right - size.width),
+                ((input.height - size.height) / 2f).coerceIn(clear.top, clear.bottom - size.height),
             ),
             size,
         )
+    } else {
+        picture.translate(0f, -step)
     }
-    val step = covered.coerceIn(0f, room)
-    return if (landscape) picture.translate(-step, 0f) else picture.translate(0f, -step)
+    return whole.translate(0f, -max(0f, min(whole.bottom - keysTop, whole.top - clear.top)))
+}
+
+/** Where the left and the right mouse key begin when they are above the toolbar. */
+private fun mouseKeysTop(toolbar: Rect): Float =
+    toolbar.top - MOUSE_KEYS_ABOVE - RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
+
+/** Only a tablet on its side is wide enough for the mouse keys at the right of the toolbar. */
+private fun fitBeside(input: RemoteDesktopLayoutInput, toolbar: Rect): Boolean =
+    input.width > input.height &&
+        input.width - input.insetRight - toolbar.right >= MOUSE_KEYS_WIDTH - ROUNDING
+
+/** In one row with the toolbar they leave the Dock or the taskbar free, which is right above it. */
+private fun mouseKeysBeside(input: RemoteDesktopLayoutInput, toolbar: Rect): Map<RemoteDesktopControl, Rect> {
+    val edge = input.width - input.insetRight
+    val middleX = edge - MIDDLE_FROM_EDGE
+    val keyY = toolbar.center.y
+    return mapOf(
+        RemoteDesktopControl.LEFT to mouseKey(middleX - 2f * MOUSE_KEY_STEP, keyY),
+        RemoteDesktopControl.RIGHT to mouseKey(middleX - MOUSE_KEY_STEP, keyY),
+        RemoteDesktopControl.MIDDLE to mouseKey(middleX, keyY),
+        RemoteDesktopControl.WHEEL to
+            wheel(edge - WHEEL_FROM_EDGE, toolbar.bottom - RemoteDesktopMetrics.WHEEL_HEIGHT / 2f),
+    )
 }
 
 private fun bottomMouseKeys(
@@ -246,21 +301,21 @@ private fun bottomMouseKeys(
     picture: Rect,
 ): Map<RemoteDesktopControl, Rect> {
     val middleX = input.width / 2f
-    val keyY = toolbar.top - 60f
+    val keyY = toolbar.top - MOUSE_KEYS_ABOVE
     val left = mouseKey(middleX - MOUSE_KEY_SPREAD, keyY)
     val right = mouseKey(middleX + MOUSE_KEY_SPREAD, keyY)
     val edge = input.width - input.insetRight
     val halfWheel = RemoteDesktopMetrics.WHEEL_HEIGHT / 2f
     val halfKey = RemoteDesktopMetrics.MOUSE_KEY_TARGET / 2f
     // The wheel and the middle key share a line below the picture, as far down as the rest allows.
-    var lowest = toolbar.top - 8f - halfWheel
+    var lowest = keyY
     if (edge - MIDDLE_FROM_EDGE - halfKey < right.right) lowest = min(lowest, right.top - halfKey)
     val lineY = min(picture.bottom + 12f + halfWheel, lowest)
     return mapOf(
         RemoteDesktopControl.LEFT to left,
         RemoteDesktopControl.RIGHT to right,
         RemoteDesktopControl.MIDDLE to mouseKey(edge - MIDDLE_FROM_EDGE, lineY),
-        RemoteDesktopControl.WHEEL to wheel(edge - 32f, lineY),
+        RemoteDesktopControl.WHEEL to wheel(edge - WHEEL_FROM_EDGE, lineY),
     )
 }
 
@@ -282,13 +337,13 @@ private fun sideMouseKeys(input: RemoteDesktopLayoutInput, toolbar: Rect): Map<R
     )
 }
 
-private fun panelBounds(input: RemoteDesktopLayoutInput, toolbar: Rect, landscape: Boolean): Rect {
-    if (!landscape && !input.tablet) {
+private fun panelBounds(input: RemoteDesktopLayoutInput, toolbar: Rect, sideways: Boolean): Rect {
+    if (!sideways && !input.tablet) {
         val height = input.height * RemoteDesktopMetrics.PANEL_MAX_HEIGHT_FRACTION
         return Rect(0f, max(0f, toolbar.top - height), input.width, toolbar.top)
     }
-    val right = if (landscape) toolbar.left else input.width
-    val bottom = if (landscape) input.height else toolbar.top
+    val right = if (sideways) toolbar.left else input.width
+    val bottom = if (sideways) input.height else toolbar.top
     val width = if (input.tablet) RemoteDesktopMetrics.PANEL_WIDTH_TABLET else RemoteDesktopMetrics.PANEL_WIDTH
     return Rect(max(0f, right - width), 0f, right, bottom)
 }

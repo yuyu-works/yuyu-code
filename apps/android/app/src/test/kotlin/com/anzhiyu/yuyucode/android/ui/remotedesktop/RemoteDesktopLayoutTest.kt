@@ -18,6 +18,8 @@ class RemoteDesktopLayoutTest {
     )
     private val pictures = listOf(1920 to 1080, 1728 to 1117, 1024 to 768, 3440 to 1440, 1080 to 1920, 1 to 1)
     private val fontScales = listOf(0.85f, 1f, 1.15f, RemoteDesktopMetrics.MAX_FONT_SCALE)
+    private val roundKeys =
+        listOf(RemoteDesktopControl.LEFT, RemoteDesktopControl.RIGHT, RemoteDesktopControl.MIDDLE)
 
     private fun input(
         width: Float,
@@ -175,27 +177,32 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
-    fun `the picture leaves the middle only for the toolbar and only as far as it has to`() {
+    fun `the picture leaves the middle only for the controls and only as far as it has to`() {
         for (input in everyInput()) {
             val layout = remoteDesktopLayout(input)
-            if (!input.picture.overlaps(layout.toolbar.deflate(0.01f))) {
+            // On a phone the mouse keys may float over it.
+            val end = when {
+                layout.sideways -> layout.toolbar.left
+                input.tablet -> minOf(layout.toolbar.top, layout.targets.getValue(RemoteDesktopControl.LEFT).top)
+                else -> layout.toolbar.top
+            }
+            fun reach(picture: Rect) = if (layout.sideways) picture.right else picture.bottom
+            if (reach(input.picture) <= end + 0.01f) {
                 assertEquals(input.picture, layout.picture) { "$input" }
                 continue
             }
-            val room = if (layout.landscape) layout.picture.left else layout.picture.top
-            val gap = if (layout.landscape) {
-                layout.toolbar.left - layout.picture.right
-            } else {
-                layout.toolbar.top - layout.picture.bottom
-            }
+            val room = if (layout.sideways) layout.picture.left else layout.picture.top
+            val gap = end - reach(layout.picture)
             assertTrue(room >= 0f && gap <= 0.01f) { "${layout.picture} on $input" }
-            assertTrue(gap >= -0.01f || room <= 0.01f) { "${layout.picture} is covered with room to spare on $input" }
+            val used = room <= 0.01f || input.tablet && room <= layout.clear.top + 0.01f
+            assertTrue(gap >= -0.01f || used) { "${layout.picture} is covered with room to spare on $input" }
         }
     }
 
     @Test
     fun `a tablet makes the picture smaller rather than leave it under the toolbar`() {
-        assertEquals(Rect(0f, 58f, 1216f, 742f), remoteDesktopLayout(input(1280f, 800f)).picture)
+        val sameShape = remoteDesktopLayout(input(1200f, 800f, picture = 1800 to 1200))
+        assertEquals(Rect(58.5f, 0f, 1141.5f, 722f), sameShape.picture)
         for (input in everyInput().filter { it.tablet }) {
             val layout = remoteDesktopLayout(input)
             val picture = layout.picture
@@ -250,6 +257,45 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
+    fun `on a tablet on its side the mouse keys are beside the toolbar and off the picture`() {
+        fun check(width: Float, height: Float, toolbar: Float) {
+            val layout = remoteDesktopLayout(input(width, height, picture = 1728 to 1117, bottom = 24f))
+            val top = height - 24f - 64f
+            assertEquals(Rect((width - toolbar) / 2f, top, (width + toolbar) / 2f, top + 64f), layout.toolbar)
+            for ((index, key) in roundKeys.map(layout.targets::getValue).withIndex()) {
+                assertEquals(width - 88f - 72f * (2 - index), key.center.x, 0.01f)
+                assertEquals(layout.toolbar.center.y, key.center.y, 0.01f)
+                assertFalse(key.deflate(0.01f).overlaps(layout.picture)) { "$key is on ${layout.picture}" }
+            }
+            val wheel = layout.targets.getValue(RemoteDesktopControl.WHEEL)
+            assertEquals(width - 32f, wheel.center.x, 0.01f)
+            assertEquals(layout.toolbar.bottom, wheel.bottom, 0.01f)
+        }
+        check(1280f, 800f, toolbar = 480f)
+        check(1024f, 768f, toolbar = 480f)
+        // A small one has a shorter toolbar instead of no room.
+        check(960f, 600f, toolbar = 432f)
+        // Upright there is room above the toolbar.
+        val upright = remoteDesktopLayout(input(800f, 1280f))
+        assertEquals(upright.toolbar.top - 60f, upright.targets.getValue(RemoteDesktopControl.LEFT).center.y, 0.01f)
+    }
+
+    @Test
+    fun `an unfolded phone moves the picture up from the mouse keys`() {
+        for ((width, height) in listOf(841f to 701f, 829f to 690f)) {
+            val input = input(width, height, bottom = 24f)
+            val layout = remoteDesktopLayout(input)
+            assertEquals(input.picture.width, layout.picture.width, 0.01f)
+            val row = layout.toolbar.top - 60f
+            for (control in roundKeys) {
+                val key = layout.targets.getValue(control)
+                assertEquals(row, key.center.y, 0.01f) { "$control on $width x $height" }
+                assertFalse(key.deflate(0.01f).overlaps(layout.picture)) { "$control is on ${layout.picture}" }
+            }
+        }
+    }
+
+    @Test
     fun `a window too small for the mouse keys keeps the toolbar`() {
         assertEquals(4, remoteDesktopLayout(input(200f, 320f)).targets.size)
     }
@@ -263,6 +309,8 @@ class RemoteDesktopLayoutTest {
         val tablet = remoteDesktopLayout(input(800f, 1280f))
         assertEquals(Rect(440f, 0f, 800f, tablet.toolbar.top), tablet.panel)
         assertEquals(480f, tablet.toolbar.width, 0.01f)
+        val turnedTablet = remoteDesktopLayout(input(1280f, 800f))
+        assertEquals(Rect(920f, 0f, 1280f, turnedTablet.toolbar.top), turnedTablet.panel)
     }
 
     @Test
