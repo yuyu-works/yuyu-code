@@ -1336,20 +1336,27 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
 });
 
 test('#399: older or unconfirmed hosts with a paused non-empty queue block immediate retries across all entry points while 0.2.5+ preserves the queue and empty queues stay unchanged', () => {
-  // Version gate checks: only confirmed v0.2.5+ stable (or > 0.2.5) guarantees paused queue preservation.
+  // Version gate checks: only confirmed stable v0.2.5+ releases (including +build metadata) guarantee paused queue preservation.
   assert.equal(MIN_HOST_VERSION_PAUSED_QUEUE_RETRY, '0.2.5');
-  for (const legacyVer of [undefined, '', '   ', 'dev', '0.0.0', '0.0.0-test', '0.1.85', '0.2.0', 'v0.2.0', '0.2.4', '0.2.5-beta.1']) {
+  for (const legacyVer of [
+    undefined, '', '   ', 'dev', '0.0.0', '0.0.0-test', '0.1.85',
+    '0.2.0', 'v0.2.0', '0.2.4', '0.2.5-beta.1', '0.2.6-rc.1', '0.3.0-alpha.1', '1.0.0-test',
+  ]) {
     assert.equal(hostPreservesPausedQueueOnRetry(legacyVer), false, `expected unsupported: ${String(legacyVer)}`);
   }
-  for (const modernVer of ['0.2.5', 'v0.2.5', '0.2.5+build.1', '0.2.6', '0.2.6-rc.1', '0.3.0', '1.0.0', '1.0.0-test']) {
+  for (const modernVer of ['0.2.5', 'v0.2.5', '0.2.5+build.1', '0.2.6', '0.3.0', '1.0.0', '1.0.0+20261222']) {
     assert.equal(hostPreservesPausedQueueOnRetry(modernVer), true, `expected supported: ${modernVer}`);
   }
   assert.equal(hasPausedQueuedMessages(true, 1), true);
   assert.equal(hasPausedQueuedMessages(true, 0), false);
   assert.equal(hasPausedQueuedMessages(false, 2), false);
   assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '0.2.0'), true);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '0.2.6-rc.1'), true);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '1.0.0-test'), true);
   assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '0.2.5'), false);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '0.2.5+build.1'), false);
   assert.equal(isRetryBlockedByLegacyPausedQueue(true, 0, '0.2.0'), false);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 0, '0.2.6-rc.1'), false);
 
   function runQuotaHostScenario({ hostVersion, queuePaused, queueItems, preservesPausedQueueOnRetry }) {
     const wire = makeWire();
@@ -1529,9 +1536,10 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
 
   const queuedMsg = [{ id: 'q-hold', content: [{ type: 'text', text: 'Do not deploy until I confirm' }] }];
 
-  // 1. Old (v0.2.0 / v0.2.4) and unconfirmed ('', undefined, '0.0.0', '0.2.5-beta.1') hosts with paused non-empty queue:
-  //    block ALL immediate retry entry points so the host cannot auto-drain queued messages.
-  for (const legacyVer of ['0.2.0', '0.2.4', '0.2.5-beta.1', '0.0.0', '', undefined]) {
+  // 1. Old (v0.2.0 / v0.2.4), prerelease ('0.2.5-beta.1', '0.2.6-rc.1', '1.0.0-test'), and unconfirmed
+  //    ('', undefined, '0.0.0') hosts with a paused non-empty queue: block ALL immediate retry entry points
+  //    (plain Retry, agent-switch Retry, backup Retry) so zero sessions.retry RPCs are sent.
+  for (const legacyVer of ['0.2.0', '0.2.4', '0.2.5-beta.1', '0.2.6-rc.1', '1.0.0-test', '0.0.0', '', undefined]) {
     const res = runQuotaHostScenario({
       hostVersion: legacyVer,
       queuePaused: true,
@@ -1548,41 +1556,45 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
     assert.equal(res.getThread().queuedMessages.length, 1);
   }
 
-  // 2. Current host (0.2.5+) with the exact same paused non-empty queue:
+  // 2. Confirmed stable hosts (0.2.5, 0.2.5+build.1, 0.2.6) with the exact same paused non-empty queue:
   //    all retry entry points work, retry runs exactly once, and the paused queue stays intact until Resume.
-  const modern = runQuotaHostScenario({
-    hostVersion: '0.2.5',
-    queuePaused: true,
-    queueItems: queuedMsg,
-    preservesPausedQueueOnRetry: true,
-  });
-  assert.equal(modern.limitSwitch?.kind, 'retry');
-  assert.equal(modern.noticeSwitch?.kind, 'retry');
-  assert.equal(modern.plainRetry.kind, 'retry');
-  assert.equal(modern.backupRetry?.kind, 'retry');
-  assert.deepEqual(modern.hostState.sentMethods, ['sessions.retry']);
-  assert.equal(modern.hostState.dispatchedTurns, 1);
-  assert.equal(modern.getThread().agentId, 'codex');
-  assert.equal(modern.getThread().queuePaused, true);
-  assert.equal(modern.getThread().queuedMessages.length, 1);
-  modern.dispatchResumeQueue();
-  assert.deepEqual(modern.hostState.sentMethods, ['sessions.retry', 'sessions.resumeQueue']);
-  assert.equal(modern.hostState.dispatchedTurns, 2);
-  assert.equal(modern.getThread().queuePaused, false);
-  assert.equal(modern.getThread().queuedMessages.length, 0);
+  for (const stableVer of ['0.2.5', '0.2.5+build.1', '0.2.6']) {
+    const modern = runQuotaHostScenario({
+      hostVersion: stableVer,
+      queuePaused: true,
+      queueItems: queuedMsg,
+      preservesPausedQueueOnRetry: true,
+    });
+    assert.equal(modern.limitSwitch?.kind, 'retry');
+    assert.equal(modern.noticeSwitch?.kind, 'retry');
+    assert.equal(modern.plainRetry.kind, 'retry');
+    assert.equal(modern.backupRetry?.kind, 'retry');
+    assert.deepEqual(modern.hostState.sentMethods, ['sessions.retry']);
+    assert.equal(modern.hostState.dispatchedTurns, 1);
+    assert.equal(modern.getThread().agentId, 'codex');
+    assert.equal(modern.getThread().queuePaused, true);
+    assert.equal(modern.getThread().queuedMessages.length, 1);
+    modern.dispatchResumeQueue();
+    assert.deepEqual(modern.hostState.sentMethods, ['sessions.retry', 'sessions.resumeQueue']);
+    assert.equal(modern.hostState.dispatchedTurns, 2);
+    assert.equal(modern.getThread().queuePaused, false);
+    assert.equal(modern.getThread().queuedMessages.length, 0);
+  }
 
-  // 3. Old host (v0.2.0) with EMPTY queue (even when queuePaused=true) or unpaused queue: behavior unchanged.
-  const legacyEmpty = runQuotaHostScenario({
-    hostVersion: '0.2.0',
-    queuePaused: true,
-    queueItems: [],
-    preservesPausedQueueOnRetry: false,
-  });
-  assert.equal(legacyEmpty.limitSwitch?.kind, 'retry');
-  assert.equal(legacyEmpty.noticeSwitch?.kind, 'retry');
-  assert.equal(legacyEmpty.plainRetry.kind, 'retry');
-  assert.equal(legacyEmpty.backupRetry?.kind, 'retry');
-  assert.equal(legacyEmpty.hostState.dispatchedTurns, 1);
+  // 3. Old or prerelease hosts (0.2.0, 0.2.6-rc.1) with EMPTY queue (even when queuePaused=true) or unpaused queue: behavior unchanged.
+  for (const emptyVer of ['0.2.0', '0.2.6-rc.1', '1.0.0-test']) {
+    const legacyEmpty = runQuotaHostScenario({
+      hostVersion: emptyVer,
+      queuePaused: true,
+      queueItems: [],
+      preservesPausedQueueOnRetry: false,
+    });
+    assert.equal(legacyEmpty.limitSwitch?.kind, 'retry');
+    assert.equal(legacyEmpty.noticeSwitch?.kind, 'retry');
+    assert.equal(legacyEmpty.plainRetry.kind, 'retry');
+    assert.equal(legacyEmpty.backupRetry?.kind, 'retry');
+    assert.equal(legacyEmpty.hostState.dispatchedTurns, 1);
+  }
 
   const legacyUnpaused = runQuotaHostScenario({
     hostVersion: '0.2.0',

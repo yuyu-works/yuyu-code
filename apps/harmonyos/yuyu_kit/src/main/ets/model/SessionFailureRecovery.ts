@@ -199,22 +199,23 @@ export interface ResolveSwitchAgentExecutionInput {
 export const MIN_HOST_VERSION_PAUSED_QUEUE_RETRY: string = '0.2.5';
 
 /**
- * Returns true only when the host version is confirmed to preserve paused queues on `sessions.retry`
- * (v0.2.5+, which introduced `resumeBackgroundQueue`). Older releases (e.g. v0.2.0-v0.2.4),
- * pre-0.2.5 prereleases, unversioned dev builds (0.0.0), or missing versions return false.
+ * Returns true only when the host version is a confirmed stable release guaranteed to preserve
+ * paused queues on `sessions.retry` (v0.2.5+, including `+build` metadata). Older releases
+ * (e.g. v0.2.0-v0.2.4), any prerelease build (e.g. `0.2.5-beta.1`, `0.2.6-rc.1`, `1.0.0-test`),
+ * unversioned dev builds (`0.0.0`), or missing versions return false.
  */
 export function hostPreservesPausedQueueOnRetry(hostVersion: string | undefined): boolean {
   const trimmed = (hostVersion ?? '').trim().replace(/^[vV]/, '');
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
   if (match === null) return false;
+  const prerelease = match[4];
+  if (prerelease !== undefined) return false;
   const major = Number(match[1]);
   const minor = Number(match[2]);
   const patch = Number(match[3]);
-  const prerelease = match[4];
   if (major > 0) return true;
   if (minor > 2) return true;
-  if (minor === 2 && patch > 5) return true;
-  return minor === 2 && patch === 5 && prerelease === undefined;
+  return minor === 2 && patch >= 5;
 }
 
 /** True when the thread has queued messages waiting in a paused queue. */
