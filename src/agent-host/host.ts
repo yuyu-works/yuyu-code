@@ -2383,17 +2383,10 @@ export class AgentHost {
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
     this.providerLibrary = new ProviderLibrary({
       userDataPath: options.userDataPath,
-<<<<<<< HEAD
-      saveSecretKey: (providerId, apiKey, removeProvider) =>
-        this.askProviderKey(providerId, removeProvider ? { removeProvider } : apiKey),
+      saveSecretKey: (providerId, apiKey, addresses, removeProvider) =>
+        this.askProviderKey(providerId, removeProvider ? { removeProvider } : apiKey, addresses),
       saveHeldQueries: (providerId, heldQueries) =>
         this.askProviderKey(providerId, { heldQueries }),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
-=======
-      saveSecretKey: (providerId, apiKey, addresses) =>
-        this.askProviderKey(providerId, apiKey, addresses),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       fetch: net,
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
@@ -2911,12 +2904,8 @@ export class AgentHost {
         this.syncBridgeEventsNeeded()
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
-<<<<<<< HEAD
       isOwnerDelegationSource: (sessionId) => this.sessions.isOwnerDelegationSource(sessionId),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
       turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -8146,12 +8135,7 @@ export class AgentHost {
     channelSecrets?: unknown,
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
-<<<<<<< HEAD
     providerQueries?: unknown,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-    providerKeyAddresses?: unknown,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     if (providerKeys !== undefined) {
@@ -8163,22 +8147,7 @@ export class AgentHost {
               ),
             )
           : {}
-<<<<<<< HEAD
       this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true, providerQueries)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
-=======
-      const addresses =
-        typeof providerKeyAddresses === 'object' && providerKeyAddresses !== null
-          ? Object.fromEntries(
-              Object.entries(providerKeyAddresses).filter(
-                (entry): entry is [string, string[]] =>
-                  Array.isArray(entry[1]) && entry[1].every((each) => typeof each === 'string'),
-              ),
-            )
-          : {}
-      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true, addresses)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     } else {
       this.providerLibrary.setSecretKeys({}, false, providerQueries)
     }
@@ -8925,21 +8894,11 @@ export class AgentHost {
     resolve(error)
   }
 
-<<<<<<< HEAD
   /** The desktop or daemon owns the provider key store. */
   private async askProviderKey(
     providerId: string,
     value: Extract<HostToMain, { type: 'host:provider-key' }>['value'],
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
-  private async askProviderKey(providerId: string, value: string | null): Promise<void> {
-=======
-  /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
-  private async askProviderKey(
-    providerId: string,
-    value: string | null,
     addresses?: readonly string[],
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   ): Promise<void> {
     const callId = this.nextProviderKeyCall++
     const error = await new Promise<string | null>((resolve) => {
@@ -11936,20 +11895,16 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
-<<<<<<< HEAD
+      'sessions.discoverImportable': (params) => sessions.discoverImportable(params),
+      'sessions.previewImportable': (params) => sessions.previewImportable(params),
+      'sessions.importBatch': (params) => sessions.importBatch(params),
+      'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
       'sessions.importLocal': (params, { device, portId }) => {
         if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
         return sessions.importLocal(params, portId, (done) =>
           this.hub.send([portId], { type: 'sessions.importProgress', id: params.id, done }),
         )
       },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-      'sessions.discoverImportable': (params) => sessions.discoverImportable(params),
-      'sessions.previewImportable': (params) => sessions.previewImportable(params),
-      'sessions.importBatch': (params) => sessions.importBatch(params),
-      'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
         return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
@@ -12483,22 +12438,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.pin(sessionId, pinned, scope)
       },
-<<<<<<< HEAD
-      'sessions.settle': ({ sessionId, settled }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.settle(sessionId, settled)
-      },
       'sessions.setTopLevel': ({ sessionId, topLevel }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.setTopLevel(sessionId, topLevel)
       },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'sessions.settle': ({ sessionId, settled }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.settle(sessionId, settled)
-      },
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       'sessions.archive': ({ sessionId, subSessions }) => {
         sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)
@@ -14091,7 +14034,6 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)
       },
-<<<<<<< HEAD
       'teamIsolation.checkSupport': (params, { device }) => {
         if (device) {
           throw new HostError(
@@ -14192,8 +14134,6 @@ export class AgentHost {
         }
         return this.teamIsolation.cleanupWorktree(runId, confirmed)
       },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
       'migration.detect': () => this.migration.detect(),
       'migration.cacheStatus': () => this.migration.cacheStatus(),
       'migration.clearCache': () => this.migration.clearCache(),
@@ -14201,7 +14141,6 @@ export class AgentHost {
       'migration.cancelScan': ({ scanId }) => this.migration.cancelScan(scanId),
       'migration.inspectOffline': (params) => this.migration.inspectOffline(params),
       'migration.apply': (params) => this.migration.apply(params),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 }

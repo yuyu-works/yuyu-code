@@ -33,13 +33,9 @@ import {
   type BotGrantLevel,
   type BotSessionRef,
 } from '@shared/bots'
-<<<<<<< HEAD
 import { noteStamp, stamped } from '@shared/file-stamp'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { isSessionImportTier, type SessionImportInfo } from '@shared/session-import'
 import { isHarnessId } from '@shared/agents'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import type { MessageTemplate } from '@shared/message-templates'
 import {
@@ -666,14 +662,10 @@ export interface SessionRecord {
    * session inherit the right ceiling even after an idle release or host restart.
    */
   permissionPolicy?: TaskPermissionPolicy
-<<<<<<< HEAD
   /** Scope-gated Bot work keeps the dispatch boundary even after closing or switching harness. */
   botWorkScope?: PermissionScope
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** The user picked the mode of an unranked session with a `permissionPolicy`, which yields to it. */
   modeChosen?: true
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
   stepAllowedPaths?: string[]
   /** The files before a paired computer's step began here, which its changes are found against. */

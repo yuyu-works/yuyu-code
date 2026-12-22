@@ -4,22 +4,28 @@ import type { HostParams } from './agent-host'
 const SHOWN_SESSIONS = 9
 export const SESSION_ID_CHARS = 256
 
+const isSessionId = (id: unknown): id is string =>
+  typeof id === 'string' && id.length > 0 && id.length <= SESSION_ID_CHARS
+
 /** Also validate before a background device's list is replaced with an empty one. */
 export function parseShownSessions(params: unknown): HostParams<'sessions.show'> | string {
   if (!params || typeof params !== 'object' || Array.isArray(params))
     return 'params must be an object'
-  const { sessionIds, focused } = params as Record<string, unknown>
+  const { sessionIds, focused, opened } = params as Record<string, unknown>
   if (!Array.isArray(sessionIds)) return 'sessionIds must be a list'
   if (sessionIds.length > SHOWN_SESSIONS) return `sessionIds holds more than ${SHOWN_SESSIONS}`
   if (focused !== undefined && typeof focused !== 'boolean') return 'focused must be a boolean'
-  const ids: string[] = []
-  for (const id of sessionIds) {
-    if (typeof id !== 'string' || !id.length || id.length > SESSION_ID_CHARS) {
-      return `sessionId must be a string of 1 to ${SESSION_ID_CHARS} characters`
-    }
-    ids.push(id)
+  if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
+    return `opened must be a list of at most ${SHOWN_SESSIONS}`
   }
-  return { sessionIds: ids, ...(focused !== undefined ? { focused } : {}) }
+  if (!sessionIds.every(isSessionId) || opened?.every(isSessionId) === false) {
+    return `sessionId must be a string of 1 to ${SESSION_ID_CHARS} characters`
+  }
+  return {
+    sessionIds: [...sessionIds],
+    ...(focused !== undefined ? { focused } : {}),
+    ...(opened !== undefined ? { opened: [...opened] } : {}),
+  }
 }
 
 /**

@@ -6,11 +6,8 @@ import {
 } from '@shared/agent-host'
 import { PROMPT_BYTES } from '@shared/attachments'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
-<<<<<<< HEAD
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { antigravityModelRequests, parseAgyTranscript } from './model-requests/antigravity'
 import { parseClaudeTranscript } from './model-requests/claude-transcript'
@@ -20,7 +17,6 @@ import { parseOpenCodeMessages } from './model-requests/opencode'
 import { parsePiTranscript } from './model-requests/pi'
 import type { RequestsTarget } from './model-requests/reader'
 import { tempFolder } from './testing/temp'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { createValidators, promptContent } from './validate'
 
 const posix = createValidators('darwin')
@@ -6550,21 +6546,6 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
   })
 
-<<<<<<< HEAD
-  it('validates sessions.settle parameters (#3439)', () => {
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: true })).toEqual({
-      sessionId: 's1',
-      settled: true,
-    })
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: false, extra: 1 })).toEqual({
-      sessionId: 's1',
-      settled: false,
-    })
-    rejects(() => posix['sessions.settle']({ sessionId: 's1' }))
-    rejects(() => posix['sessions.settle']({ sessionId: 's1', settled: 'yes' }))
-    rejects(() => posix['sessions.settle']({ sessionId: '', settled: true }))
-  })
-
   it('validates sessions.setTopLevel parameters (#735)', () => {
     expect(posix['sessions.setTopLevel']({ sessionId: 's1', topLevel: false, extra: 1 })).toEqual({
       sessionId: 's1',
@@ -6575,23 +6556,6 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.setTopLevel']({ sessionId: '', topLevel: true }))
   })
 
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  it('validates sessions.settle parameters (#3439)', () => {
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: true })).toEqual({
-      sessionId: 's1',
-      settled: true,
-    })
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: false, extra: 1 })).toEqual({
-      sessionId: 's1',
-      settled: false,
-    })
-    rejects(() => posix['sessions.settle']({ sessionId: 's1' }))
-    rejects(() => posix['sessions.settle']({ sessionId: 's1', settled: 'yes' }))
-    rejects(() => posix['sessions.settle']({ sessionId: '', settled: true }))
-  })
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   it('validates bots.deleteRequests requestIds array (#4936)', () => {
     expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
       requestIds: ['req-1', 'req-2'],
@@ -6766,6 +6730,14 @@ describe('static model provider requests', () => {
     })
     for (const bad of ['false', 0, null, {}]) {
       rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], focused: bad }))
+    }
+    // An empty list says that nothing was opened; without one, whatever comes into view was.
+    expect(posix['sessions.show']({ sessionIds: ['sess-1'], opened: [] })).toEqual({
+      sessionIds: ['sess-1'],
+      opened: [],
+    })
+    for (const opened of ['sess-1', [''], [1], Array(10).fill('sess-1')]) {
+      rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], opened }))
     }
   })
 
@@ -7374,7 +7346,6 @@ describe('static model provider requests', () => {
     rejects(() => test({ url: `http://example.com/${'a'.repeat(2049)}` }))
   })
 
-<<<<<<< HEAD
   it('validates plugin page requests', () => {
     const pluginId = 'p0123456789ab'
     const instance = 'pg_0123456789abcdef0123'
@@ -7761,8 +7732,8 @@ describe('static model provider requests', () => {
         changes: { routing: { unknownField: true } },
       }),
     )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  })
+
   it('validates Session Import 2.0 RPCs and upgraded sessions.import options', () => {
     const discover = posix['sessions.discoverImportable']
     expect(discover(undefined)).toEqual({})
@@ -7945,6 +7916,5 @@ describe('static model provider requests', () => {
       },
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   })
 })

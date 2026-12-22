@@ -180,12 +180,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.botChannelSecrets,
             message.providerKeys,
             message.providerKeysPlainText,
-<<<<<<< HEAD
             message.providerQueries,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-            message.providerKeyAddresses,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           ),
         )
         break

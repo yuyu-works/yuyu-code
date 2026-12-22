@@ -5,12 +5,8 @@ import type {
   ModelProvider,
   ProviderBalance,
   ProviderCreateInput,
-<<<<<<< HEAD
-  ProviderPreset,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   ProviderEndpoints,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  ProviderPreset,
   ProviderPresetsState,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,

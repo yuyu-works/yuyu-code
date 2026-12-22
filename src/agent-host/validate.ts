@@ -2,14 +2,9 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
-<<<<<<< HEAD
-import { parseShownSessions, SESSION_ID_CHARS } from '@shared/front-sessions'
-import { START_MODE_CHARS } from '@shared/agents'
-import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { START_MODE_CHARS } from '@shared/agents'
-=======
 import { isHarnessId, START_MODE_CHARS, type HarnessId } from '@shared/agents'
+import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
+import { parseShownSessions, SESSION_ID_CHARS } from '@shared/front-sessions'
 import {
   isMigrationSourceId,
   MIGRATION_MAX_BOTS,
@@ -29,7 +24,6 @@ import {
   type SessionImportBatchItem,
 } from '@shared/session-import'
 import { AGENT_NAME_CHARS } from '@shared/settings'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   isPinnedSessionSortMode,
   isSessionPinScope,
@@ -5709,44 +5703,9 @@ export function createValidators(
     'sessions.watch': session,
     'sessions.unwatch': session,
     'sessions.show': (params) => {
-<<<<<<< HEAD
       const shown = parseShownSessions(params)
       if (typeof shown === 'string') throw invalidParams(shown)
       return shown
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > SHOWN_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
-      }
-      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
-        throw invalidParams('focused must be a boolean')
-      }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-        ...(o.focused !== undefined ? { focused: o.focused } : {}),
-      }
-=======
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > SHOWN_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
-      }
-      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
-        throw invalidParams('focused must be a boolean')
-      }
-      const { opened } = o
-      if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
-        throw invalidParams(`opened must be a list of at most ${SHOWN_SESSIONS}`)
-      }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-        ...(o.focused !== undefined ? { focused: o.focused } : {}),
-        ...(opened !== undefined
-          ? { opened: opened.map((value) => sessionId({ sessionId: value })) }
-          : {}),
-      }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
@@ -6412,22 +6371,10 @@ export function createValidators(
         ...(scope === undefined ? {} : { scope }),
       }
     },
-<<<<<<< HEAD
-    'sessions.settle': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), settled: flag(o, 'settled') }
-    },
     'sessions.setTopLevel': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), topLevel: flag(o, 'topLevel') }
     },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    'sessions.settle': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), settled: flag(o, 'settled') }
-    },
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     'sessions.archive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
@@ -9119,7 +9066,6 @@ export function createValidators(
         ...(sameProtocol !== undefined ? { sameProtocol } : {}),
       }
     },
-<<<<<<< HEAD
     'teamIsolation.checkSupport': validateTeamCheckSupport,
     'teamIsolation.previewManifest': (params) => validateTeamPreviewManifest(params, platform),
     'teamIsolation.startRun': (params) => validateTeamStartRun(params, platform),
@@ -9131,8 +9077,6 @@ export function createValidators(
     'teamIsolation.revoke': validateTeamRevoke,
     'teamIsolation.inspectWorktree': validateTeamRunId,
     'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     'migration.detect': none,
     'migration.cacheStatus': none,
     'migration.clearCache': none,
@@ -9218,6 +9162,5 @@ export function createValidators(
         options,
       }
     },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 }

@@ -20,23 +20,14 @@ import {
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
-<<<<<<< HEAD
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import type { AgentId, HarnessId, SessionProviderView } from '@shared/thread'
-import { defaultProviderModel } from '@shared/yuyu/model-order'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import type { AgentId, HarnessId } from '@shared/thread'
-=======
 import {
-  defaultProviderModelId,
   freeProviderName,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
 } from '@shared/providers'
-import type { AgentId, HarnessId } from '@shared/thread'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import type { AgentId, HarnessId, SessionProviderView } from '@shared/thread'
+import { defaultProviderModel } from '@shared/yuyu/model-order'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import { AgentRequestError } from '../connection'
@@ -122,6 +113,11 @@ export interface PreparedSessionProviderLaunch {
   protocol: ProviderProtocol
   model: string
   converted: boolean
+}
+
+/** yuyu: One of the harness's own vendor's models first; none once the user unticked them all. */
+function startingModel(harnessId: HarnessId, provider: ModelProvider): string {
+  return providerModelsCleared(provider) ? '' : defaultProviderModel(harnessId, provider.models)
 }
 
 interface OpenCodeCachedEntry {
@@ -298,19 +294,9 @@ export class AgentProviderManager {
     }
     for (const binding of config.bindings) {
       const provider = getSync(binding.providerId)
-<<<<<<< HEAD
-      if (!provider) continue
-      const model = this.resolveBindingDefaultModel(harnessId, provider, binding)
-      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (!provider) continue
-      const model = this.resolveBindingDefaultModel(provider, binding)
-      const modelMeta = routeModelOf(provider, model)
-=======
       if (!provider || providerModelsCleared(provider)) continue
-      const model = this.resolveBindingDefaultModel(provider, binding)
+      const model = this.resolveBindingDefaultModel(harnessId, provider, binding)
       const modelMeta = routeModelOf(provider, model)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
       }
@@ -425,19 +411,7 @@ export class AgentProviderManager {
     provider: ModelProvider,
     binding: Pick<AgentProviderBinding, 'mainModel'>,
   ): string {
-<<<<<<< HEAD
-    return binding.mainModel?.trim() || defaultProviderModel(harnessId, provider.models)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    return (
-      binding.mainModel?.trim() ||
-      provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-      provider.models.find((m) => !m.missingUpstream)?.id ||
-      provider.models[0]?.id ||
-      ''
-    )
-=======
-    return binding.mainModel?.trim() || defaultProviderModelId(provider)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    return binding.mainModel?.trim() || startingModel(harnessId, provider)
   }
 
   private async pickFirstUsableDefault(
@@ -446,19 +420,9 @@ export class AgentProviderManager {
   ): Promise<AgentDefaultProviderChoice | null> {
     for (const binding of bindings) {
       const provider = await this.port.getProvider(binding.providerId).catch(() => null)
-<<<<<<< HEAD
-      if (!provider) continue
-      const model = this.resolveBindingDefaultModel(harnessId, provider, binding)
-      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (!provider) continue
-      const model = this.resolveBindingDefaultModel(provider, binding)
-      const modelMeta = routeModelOf(provider, model)
-=======
       if (!provider || providerModelsCleared(provider)) continue
-      const model = this.resolveBindingDefaultModel(provider, binding)
+      const model = this.resolveBindingDefaultModel(harnessId, provider, binding)
       const modelMeta = routeModelOf(provider, model)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
       }
@@ -1109,14 +1073,7 @@ export class AgentProviderManager {
       if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, prev)
       }
-<<<<<<< HEAD
-      const fallbackModel = defaultProviderModel(ctx.harnessId, provider.models)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const fallbackModel =
-        provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
-=======
-      const fallbackModel = defaultProviderModelId(provider)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      const fallbackModel = startingModel(ctx.harnessId, provider)
       const mainModel = sel.mainModel?.trim() || prev?.mainModel || fallbackModel
       if (sel.mainModel !== undefined && mainModel !== (prev?.mainModel ?? '')) {
         mainModelChangedIds.push(sel.providerId)
@@ -1233,13 +1190,7 @@ export class AgentProviderManager {
     let nextTerminal = existing?.terminal
     const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
 
-<<<<<<< HEAD
-    const fallbackModel = defaultProviderModel(ctx.harnessId, provider.models)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const fallbackModel = provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
-=======
-    const fallbackModel = defaultProviderModelId(provider)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    const fallbackModel = startingModel(ctx.harnessId, provider)
     const resolvedMainModel =
       input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
 

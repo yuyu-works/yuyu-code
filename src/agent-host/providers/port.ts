@@ -10,7 +10,6 @@ import type {
   ProviderPreset,
 } from '@shared/providers'
 import type { ProviderLibraryService } from './index'
-import { withoutSensitiveHeaders } from './library'
 
 export interface ImportProviderPayload {
   name: string
@@ -71,13 +70,6 @@ function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
   }
 }
 
-/** Leaves out headers that hold a key while they were entered for another address. */
-function usableView(provider: ModelProvider): ModelProvider {
-  return provider.key.unconfirmed
-    ? { ...provider, headers: withoutSensitiveHeaders(provider.headers) }
-    : provider
-}
-
 /** 将智能体侧服务商管理器连接到 Host 的 ProviderLibraryService。 */
 export function createHostProviderLibraryPort(
   library: ProviderLibraryService,
@@ -85,33 +77,13 @@ export function createHostProviderLibraryPort(
 ): ProviderLibraryPort {
   return {
     async listProviders() {
-<<<<<<< HEAD
       return library.listForHost()
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return library.list()
-=======
-      return library.list().map(usableView)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     },
     async getProvider(providerId) {
-<<<<<<< HEAD
       return library.getForHost(providerId)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return library.get(providerId)
-=======
-      const provider = library.get(providerId)
-      return provider && usableView(provider)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     },
     getProviderSync(providerId) {
-<<<<<<< HEAD
       return library.getForHost(providerId)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return library.get(providerId)
-=======
-      const provider = library.get(providerId)
-      return provider && usableView(provider)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     },
     async listPresets() {
       const state = await library.presets()

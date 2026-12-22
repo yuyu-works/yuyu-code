@@ -30,7 +30,6 @@ import {
   normalizeProtocolEndpointUrl,
   normalizeProviderEndpoints,
   parseBalanceJsonPath,
-  providerKeyAddress,
   providerKeyAddresses,
   providerModelsCleared,
   withProviderModels,
@@ -117,80 +116,6 @@ export const LOCAL_MODELS_FRESH_MS = 5_000
 export const REMOTE_MODELS_FRESH_MS = 60_000
 const AUTO_ENABLE_MAX_ADDED = 20
 const AUTO_ENABLE_CURATED_MAX_UPSTREAM = 30
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
-const SENSITIVE_HEADER_NAME_RE =
-  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
-/** 疑似密钥/令牌值特征（与主进程 provider.ts 保持一致）。 */
-const SECRET_HEADER_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /^Bearer\s+\S{8,}/i,
-  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
-  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
-  /^gh[pousr]_[A-Za-z0-9]{20,}/,
-  /^github_pat_[A-Za-z0-9_]{20,}/,
-  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
-  /^AIza[0-9A-Za-z_-]{20,}/,
-  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-]
-
-function isSensitiveHeader(name: string, value: string): boolean {
-  if (SENSITIVE_HEADER_NAME_RE.test(name.trim())) return true
-  const trimmed = value.trim()
-  return trimmed.length > 0 && SECRET_HEADER_VALUE_PATTERNS.some((re) => re.test(trimmed))
-}
-
-function sanitizeSyncEndpointUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl.trim())
-    parsed.username = ''
-    parsed.password = ''
-    return parsed.toString()
-  } catch {
-    return rawUrl.trim()
-  }
-}
-=======
-/** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
-const SENSITIVE_HEADER_NAME_RE =
-  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
-/** 疑似密钥/令牌值特征（与主进程 provider.ts 保持一致）。 */
-const SECRET_HEADER_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /^Bearer\s+\S{8,}/i,
-  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
-  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
-  /^gh[pousr]_[A-Za-z0-9]{20,}/,
-  /^github_pat_[A-Za-z0-9_]{20,}/,
-  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
-  /^AIza[0-9A-Za-z_-]{20,}/,
-  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-]
-
-function isSensitiveHeader(name: string, value: string): boolean {
-  if (SENSITIVE_HEADER_NAME_RE.test(name.trim())) return true
-  const trimmed = value.trim()
-  return trimmed.length > 0 && SECRET_HEADER_VALUE_PATTERNS.some((re) => re.test(trimmed))
-}
-
-export function withoutSensitiveHeaders(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(headers).filter(([name, value]) => !isSensitiveHeader(name, value)),
-  )
-}
-
-function sanitizeSyncEndpointUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl.trim())
-    parsed.username = ''
-    parsed.password = ''
-    return parsed.toString()
-  } catch {
-    return rawUrl.trim()
-  }
-}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 /** Persisted provider record; never contains API keys. */
 interface StoredProvider {
@@ -207,7 +132,6 @@ interface StoredProvider {
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>
-<<<<<<< HEAD
   /** yuyu: The key and headers here that were given for other addresses than these. */
   held?: HeldCredentials
   /** Only restore queries for a provider that saved them, even if its id is reused. */
@@ -215,11 +139,6 @@ interface StoredProvider {
   waitingForKey?: true
   /** yuyu: Where newer presets on other computers have the vendor. */
   vendorOrigins?: string[]
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-  /** The addresses the headers that hold a key were entered for; absent when they still apply. */
-  headerAddresses?: string[]
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
@@ -227,13 +146,9 @@ interface StoredProvider {
   budget: ProviderBudget | null
   status: ProviderStatus
   models: ProviderModel[]
-<<<<<<< HEAD
   /** Only a user's removal of a listed model counts as a change for sync. */
   removedModels?: string[]
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   modelsPicked?: boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   createdAt: number
   updatedAt: number
 }
@@ -253,19 +168,14 @@ interface StoredManifestCache {
 
 export interface ProviderLibraryDeps {
   userDataPath: string
-<<<<<<< HEAD
-  saveSecretKey(providerId: string, apiKey: string | null, removeProvider?: true): Promise<void>
-  saveHeldQueries?(providerId: string, queries: HeldProviderQueries): Promise<void>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  saveSecretKey(providerId: string, apiKey: string | null): Promise<void>
-=======
   /** Keeps a key with the addresses it was entered for, or clears it with null. */
   saveSecretKey(
     providerId: string,
     apiKey: string | null,
     addresses?: readonly string[],
+    removeProvider?: true,
   ): Promise<void>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  saveHeldQueries?(providerId: string, queries: HeldProviderQueries): Promise<void>
   fetch?: Fetch
   userAgent?: string
   manifestUrl?: string
@@ -474,7 +384,15 @@ function sameEndpoints(a: ProviderEndpoints, b: ProviderEndpoints): boolean {
   return true
 }
 
-<<<<<<< HEAD
+export function unconfirmedKeyError(name: string): HostError {
+  return new HostError('unavailable', t('modelProviders.keyUnconfirmed', { name }))
+}
+
+/** yuyu: Where the stored key was given for, as its store keeps it. */
+function givenFor({ held, endpoints }: StoredProvider): readonly string[] {
+  return held?.keyOrigins ?? providerKeyAddresses(endpoints)
+}
+
 function sensitiveHeaders(headers: Record<string, string>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(headers).filter(
@@ -484,41 +402,6 @@ function sensitiveHeaders(headers: Record<string, string>): Record<string, strin
 }
 
 function sameStringMap(a: Record<string, string>, b: Record<string, string>): boolean {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-function sameHeaders(a: Record<string, string>, b: Record<string, string>): boolean {
-=======
-function hasSensitiveHeaders(headers: Record<string, string>): boolean {
-  return Object.entries(headers).some(([name, value]) => isSensitiveHeader(name, value))
-}
-
-function originOf(address: string): string | null {
-  const match = /^([a-z][a-z0-9+.-]*:\/\/[^/]+)/i.exec(address)
-  return match ? match[1]! : null
-}
-
-/** Notes what the headers that hold a key were entered for, once the addresses change. */
-function keptHeaderAddresses(
-  current: Pick<StoredProvider, 'endpoints' | 'headers' | 'headerAddresses'>,
-  next: ProviderEndpoints,
-): Pick<StoredProvider, 'headerAddresses'> {
-  if (current.headerAddresses || !hasSensitiveHeaders(current.headers)) return {}
-  return sameEndpoints(current.endpoints, next)
-    ? {}
-    : { headerAddresses: providerKeyAddresses(current.endpoints) }
-}
-
-/** Whether every header that holds a key is new, so all were entered for the addresses given with them. */
-function headersReentered(current: Record<string, string>, next: Record<string, string>): boolean {
-  const kept = Object.entries(next).filter(([name, value]) => isSensitiveHeader(name, value))
-  return kept.length > 0 && kept.every(([name, value]) => current[name] !== value)
-}
-
-export function unconfirmedKeyError(name: string): HostError {
-  return new HostError('unavailable', t('modelProviders.keyUnconfirmed', { name }))
-}
-
-function sameHeaders(a: Record<string, string>, b: Record<string, string>): boolean {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const keysA = Object.keys(a)
   const keysB = Object.keys(b)
   if (keysA.length !== keysB.length) return false
@@ -593,14 +476,10 @@ export function mergeUpstreamModels(
     isLocalPreset?: boolean
     presetId: string | null
     complete?: boolean
-<<<<<<< HEAD
     /** What the preset gives, for a provider that follows it. */
     presetModels?: readonly ProviderPresetModel[]
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     /** The user unticked every model, so new ones arrive unticked too. */
     cleared?: boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   },
 ): { changed: boolean; models: ProviderModel[] } {
   const presetById = new Map(options.presetModels?.map((model) => [model.id, model]))
@@ -711,10 +590,6 @@ export class ProviderLibrary implements ProviderLibraryService {
   // Keep inactive URL credentials out of providers.json and sync snapshots.
   private readonly heldQueries = new Map<string, HeldProviderQueries>()
   private readonly secretKeys = new Map<string, string>()
-  /** The addresses each key was entered for. A key is not used with any other. */
-  private readonly keyAddresses = new Map<string, readonly string[]>()
-  /** The addresses found on disk, which keys saved without any were in use with. */
-  private readonly loadedAddresses = new Map<string, readonly string[]>()
   private nextConfigGeneration = 0
   private readonly configGeneration = new Map<string, number>()
   private readonly modelsCheckedAt = new Map<string, number>()
@@ -853,59 +728,8 @@ export class ProviderLibrary implements ProviderLibraryService {
   private async loadProvidersFile(): Promise<void> {
     let raw: string
     try {
-<<<<<<< HEAD
       raw = await readFile(this.providersFile, 'utf8')
     } catch (error) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const raw = await readFile(this.providersFile, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
-      if (
-        !isRecord(parsed) ||
-        parsed.version !== STORE_VERSION ||
-        !Array.isArray(parsed.providers)
-      ) {
-        return
-      }
-      this.entries.clear()
-      this.configGeneration.clear()
-      this.modelsCheckedAt.clear()
-      this.inFlightModelRefresh.clear()
-      this.pendingRemovalNotify.clear()
-      for (const item of parsed.providers) {
-        const sanitized = this.sanitizeStored(item)
-        if (sanitized && !this.entries.has(sanitized.id)) {
-          this.entries.set(sanitized.id, sanitized)
-          this.bumpConfigGeneration(sanitized.id)
-        }
-      }
-    } catch {
-=======
-      const raw = await readFile(this.providersFile, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
-      if (
-        !isRecord(parsed) ||
-        parsed.version !== STORE_VERSION ||
-        !Array.isArray(parsed.providers)
-      ) {
-        return
-      }
-      this.entries.clear()
-      this.configGeneration.clear()
-      this.modelsCheckedAt.clear()
-      this.inFlightModelRefresh.clear()
-      this.pendingRemovalNotify.clear()
-      this.loadedAddresses.clear()
-      for (const item of parsed.providers) {
-        const sanitized = this.sanitizeStored(item)
-        if (sanitized && !this.entries.has(sanitized.id)) {
-          this.entries.set(sanitized.id, sanitized)
-          this.loadedAddresses.set(sanitized.id, providerKeyAddresses(sanitized.endpoints))
-          this.bumpConfigGeneration(sanitized.id)
-        }
-      }
-      this.adoptEarlierKeys()
-    } catch {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       // First start without providers.json starts empty.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
       this.fileProblem = 'unreadable'
@@ -1051,17 +875,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       endpoints,
       authKind,
       headers,
-<<<<<<< HEAD
       ...(held ? { held } : {}),
       ...(raw.hasHeldQueries === true ? { hasHeldQueries: true } : {}),
       ...(raw.waitingForKey === true ? { waitingForKey: true } : {}),
       ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-      ...(Array.isArray(raw.headerAddresses)
-        ? { headerAddresses: raw.headerAddresses.filter((each) => typeof each === 'string') }
-        : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
@@ -1080,7 +897,6 @@ export class ProviderLibrary implements ProviderLibraryService {
   setSecretKeys(
     keys: Readonly<Record<string, string>>,
     plainText = false,
-<<<<<<< HEAD
     providerQueries?: unknown,
   ): void {
     this.heldQueries.clear()
@@ -1091,12 +907,6 @@ export class ProviderLibrary implements ProviderLibraryService {
         maskProviderSecretsInLogs({ endpoints: queries })
       }
     }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  setSecretKeys(keys: Readonly<Record<string, string>>, plainText = false): void {
-=======
-    addresses: Readonly<Record<string, readonly string[]>> = {},
-  ): void {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const nextPlainText = Boolean(plainText)
     const nextKeys = new Map<string, string>()
     for (const [id, secret] of Object.entries(keys)) {
@@ -1111,15 +921,6 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     for (const [id, newSecret] of nextKeys) {
       if (this.secretKeys.get(id) !== newSecret) changedKeyIds.add(id)
-    }
-
-    const heldBefore = this.heldIds()
-    for (const id of [...this.keyAddresses.keys()]) {
-      if (nextKeys.get(id) !== this.secretKeys.get(id)) this.keyAddresses.delete(id)
-    }
-    for (const id of nextKeys.keys()) {
-      const entered = Object.hasOwn(addresses, id) ? addresses[id] : undefined
-      if (entered) this.keyAddresses.set(id, [...entered])
     }
 
     const wasHydrated = this.secretKeysHydrated
@@ -1143,12 +944,6 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     this.keysPlainText = nextPlainText
     this.secretKeysHydrated = true
-    this.adoptEarlierKeys()
-    const heldAfter = this.heldIds()
-    const heldChanged = [...new Set([...heldBefore, ...heldAfter])].filter(
-      (id) => heldBefore.has(id) !== heldAfter.has(id),
-    )
-    for (const id of heldChanged) this.invalidateConnectionCache(id)
 
     let balanceCleared = false
     for (const id of changedKeyIds) {
@@ -1168,66 +963,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (balanceCleared) {
       void this.persist().catch(() => {})
     }
-    if (changed || heldChanged.length > 0) this.notify()
-  }
-
-  /**
-   * Keys saved before addresses were kept with them belong to the addresses this device had them
-   * in use with, which is what is on disk before a preset update or a sync changes it.
-   */
-  private adoptEarlierKeys(): void {
-    for (const [id, secret] of this.secretKeys) {
-      const loaded = this.loadedAddresses.get(id)
-      if (!loaded || this.keyAddresses.has(id)) continue
-      this.keyAddresses.set(id, loaded)
-      this.deps.saveSecretKey(id, secret, loaded).catch((error: unknown) => {
-        this.log('warn', `Could not keep the address of a key: ${(error as Error).message}`)
-      })
-    }
-  }
-
-  /**
-   * Whether what was entered for `entered` may go to `urls`. A preset's own address at a host the
-   * key was entered for counts as the same, so an update of its path does not ask again.
-   */
-  private coversUrls(
-    stored: Pick<StoredProvider, 'presetId'>,
-    entered: readonly string[],
-    urls: readonly string[],
-  ): boolean {
-    let presetAddresses: Set<string> | null = null
-    let origins: Set<string> | null = null
-    return urls.map(providerKeyAddress).every((address) => {
-      if (entered.includes(address)) return true
-      if (!presetAddresses) {
-        const preset = stored.presetId ? this.findPreset(stored.presetId) : null
-        const own = preset ? [preset, ...(preset.routes ?? [])] : []
-        presetAddresses = new Set(own.flatMap((each) => providerKeyAddresses(each.endpoints)))
-      }
-      origins ??= new Set(entered.map(originOf).filter((origin) => origin !== null))
-      const origin = originOf(address)
-      return presetAddresses.has(address) && origin !== null && origins.has(origin)
-    })
-  }
-
-  /** Whether the provider's key, or a header that holds one, was entered for another address. */
-  private isHeld(stored: StoredProvider): boolean {
-    const urls = providerKeyAddresses(stored.endpoints)
-    return (
-      (this.secretKeys.has(stored.id) &&
-        !this.coversUrls(stored, this.keyAddresses.get(stored.id) ?? [], urls)) ||
-      (stored.headerAddresses !== undefined &&
-        hasSensitiveHeaders(stored.headers) &&
-        !this.coversUrls(stored, stored.headerAddresses, urls))
-    )
-  }
-
-  private heldIds(): Set<string> {
-    return new Set([...this.entries.values()].filter((e) => this.isHeld(e)).map((e) => e.id))
-  }
-
-  private assertNotHeld(stored: StoredProvider): void {
-    if (this.isHeld(stored)) throw unconfirmedKeyError(stored.name)
+    if (changed) this.notify()
   }
 
   private activeManifest(): { manifest: ProviderPresetManifest; source: 'bundled' | 'cached' } {
@@ -1254,6 +990,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     const headersHeld = stored.held?.headers?.some((set) =>
       Object.keys(set.values).some((name) => !activeHeaders.has(name.toLowerCase())),
     )
+    const keyHeld = secret === null && (this.secretKeys.has(stored.id) || stored.waitingForKey)
+    // yuyu: upstream's name for it. Agents refuse to start then, so only where they need the key.
+    const unconfirmed =
+      keyHeld && this.secretKeys.has(stored.id) && !isLocal && stored.authKind !== 'none'
     return {
       id: stored.id,
       name: providerNameMask(stored, {
@@ -1274,15 +1014,9 @@ export class ProviderLibrary implements ProviderLibraryService {
         set: secret !== null,
         last4: maskKeyLast4(secret),
         ...(secret !== null && this.keysPlainText ? { plainText: true } : {}),
-<<<<<<< HEAD
-        ...(secret === null && (this.secretKeys.has(stored.id) || stored.waitingForKey)
-          ? { held: true }
-          : {}),
+        ...(keyHeld ? { held: true } : {}),
+        ...(unconfirmed ? { unconfirmed: true } : {}),
         ...(headersHeld ? { headersHeld: true } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-        ...(this.isHeld(stored) ? { unconfirmed: true } : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       },
       credentialOrigins: allowedOrigins(
         keyOrigins ?? keyOriginsOf(stored.endpoints),
@@ -1295,14 +1029,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: cloneQuotaSpec(stored.quotaSpec),
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
-<<<<<<< HEAD
       models: orderProviderModels(structuredClone(stored.models)),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      models: structuredClone(stored.models),
-=======
-      models: structuredClone(stored.models),
       ...(stored.modelsPicked ? { modelsPicked: true } : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
@@ -1344,7 +1072,6 @@ export class ProviderLibrary implements ProviderLibraryService {
   /** The key to use with the provider's addresses, or null while it was entered for others. */
   getSecretKey(providerId: string): string | null {
     const entry = this.entries.get(providerId)
-<<<<<<< HEAD
     return entry ? this.usableKey(entry) : (this.secretKeys.get(providerId) ?? null)
   }
 
@@ -1354,12 +1081,6 @@ export class ProviderLibrary implements ProviderLibraryService {
     const preset = presetId ? this.findPreset(presetId) : null
     if (held?.keyOrigins && !mayGoTo(held.keyOrigins, endpoints, preset, vendorOrigins)) return null
     return this.secretKeys.get(id) ?? null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    return this.secretKeys.get(providerId) ?? null
-=======
-    if (entry && this.isHeld(entry)) return null
-    return this.secretKeys.get(providerId) ?? null
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   getModelPrice(providerId: string, modelId: string): ModelPrice | null {
@@ -1473,7 +1194,6 @@ export class ProviderLibrary implements ProviderLibraryService {
                 endpoints: { ...yuyuPreset.endpoints },
                 ...(route ? { routeId: route.id } : {}),
                 endpointsModified: false,
-                ...keptHeaderAddresses(stored, yuyuPreset.endpoints),
               }
             : {}),
           ...(needsBalance ? { balanceSpec: cloneBalanceSpec(yuyuPreset.balance) } : {}),
@@ -1516,7 +1236,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.entries.set(id, {
         ...stored,
         endpoints: merged.endpoints,
-        ...keptHeaderAddresses(stored, merged.endpoints),
         routeId: merged.routeId,
         ...(hasLegacyYuyuEndpoints(stored.endpoints) ? { endpointsModified: false } : {}),
         presetEndpoints: !ownEndpoints,
@@ -1571,7 +1290,6 @@ export class ProviderLibrary implements ProviderLibraryService {
     const isLocal = isLocalEndpoints(normalizedEndpoints)
     const now = this.now()
     const apiKey = input.apiKey?.trim() || null
-<<<<<<< HEAD
     const headers = resolveHeaders({ ...preset?.headers, ...input.headers }, {})
     // IDs travel with every reference to this provider, even where no name is displayed.
     const name = providerNameMask({ ...input, apiKey, headers })(input.name)
@@ -1580,10 +1298,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       preset?.id ?? input.presetId,
       name === input.name ? name : 'provider',
     )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     const addresses = providerKeyAddresses(normalizedEndpoints)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
     if (apiKey) {
       addLogSecret(apiKey)
@@ -1594,7 +1309,6 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.creatingIds.delete(id)
       }
       this.secretKeys.set(id, apiKey)
-      this.keyAddresses.set(id, addresses)
     }
 
     const models: ProviderModel[] = input.models
@@ -1661,7 +1375,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.configGeneration.delete(id)
       if (apiKey) {
         this.secretKeys.delete(id)
-        this.keyAddresses.delete(id)
         await this.deps.saveSecretKey(id, null).catch(() => {})
       }
       throw error
@@ -1742,18 +1455,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       const nextBalanceSpec = isLocal ? null : ownBalanceSpec(balanceSpec, nextEndpoints, preset)
       const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
 
-<<<<<<< HEAD
       const updated: StoredProvider = {
-        ...cloneProvider(current),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const nextEntry: StoredProvider = {
-        ...cloneProvider(current),
-=======
-      const nextEntry: StoredProvider = {
         ...(patch.models !== undefined
           ? withProviderModels(cloneProvider(current), structuredClone([...patch.models]))
           : cloneProvider(current)),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
         routeId: nextRouteId,
@@ -1767,29 +1472,14 @@ export class ProviderLibrary implements ProviderLibraryService {
         endpoints: nextEndpoints,
         authKind: nextAuthKind,
         headers: { ...nextHeaders },
-<<<<<<< HEAD
         held,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-        ...(headersReentered(current.headers, nextHeaders)
-          ? { headerAddresses: undefined }
-          : keptHeaderAddresses(current, nextEndpoints)),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
         ...(patch.budget !== undefined
           ? { budget: patch.budget ? { ...patch.budget } : null }
           : {}),
-<<<<<<< HEAD
         ...(patch.models !== undefined
-          ? {
-              models: structuredClone([...patch.models]),
-              removedModels: removedByUser(current, patch.models),
-            }
+          ? { removedModels: removedByUser(current, patch.models) }
           : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        ...(patch.models !== undefined ? { models: structuredClone([...patch.models]) } : {}),
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         kind:
           isLocal && current.kind !== 'plugin'
             ? 'local'
@@ -1830,7 +1520,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const origins = keyOriginsOf(current.endpoints)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     const prevSecret = this.secretKeys.get(providerId)
-    const prevAddresses = this.keyAddresses.get(providerId) ?? []
+    const prevAddresses = givenFor(current)
     const prevBalance = current.balance ? structuredClone(current.balance) : null
     const prevUpdatedAt = current.updatedAt
     // The addresses it was entered for, even when a sync changes them while it is being saved.
@@ -1865,7 +1555,6 @@ export class ProviderLibrary implements ProviderLibraryService {
         await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
         const currentSecret = this.secretKeys.get(providerId)
         this.secretKeys.set(providerId, trimmed)
-        this.keyAddresses.set(providerId, addresses)
         if (prevSecret && prevSecret !== trimmed) this.releaseLogSecret(prevSecret)
         if (currentSecret && currentSecret !== trimmed && currentSecret !== prevSecret) {
           this.releaseLogSecret(currentSecret)
@@ -1882,7 +1571,6 @@ export class ProviderLibrary implements ProviderLibraryService {
         if (prevSecret !== undefined) {
           addLogSecret(prevSecret)
           this.secretKeys.set(providerId, prevSecret)
-          this.keyAddresses.set(providerId, prevAddresses)
         } else {
           this.secretKeys.delete(providerId)
         }
@@ -1903,37 +1591,29 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   /**
-   * Uses the saved key, and the headers that hold one, with `endpoints` from now on. They have to
-   * be the provider's own still: the user confirmed what they were shown.
+   * Uses the saved key with `endpoints` from now on too. They have to be the provider's own still:
+   * the user confirmed what they were shown. yuyu: headers that hold a key are entered again.
    */
   async confirmKey(providerId: string, endpoints: ProviderEndpoints): Promise<ModelProvider> {
-    const current = this.entries.get(providerId)
-    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    if (!sameEndpoints(current.endpoints, endpoints)) {
-      throw new HostError('invalid_params', t('modelProviders.addressChanged'))
-    }
-    const confirmed = providerKeyAddresses(current.endpoints)
-    const secret = this.secretKeys.get(providerId)
-    if (secret !== undefined) {
-      const addresses = [
-        ...new Set([...(this.keyAddresses.get(providerId) ?? []), ...confirmed]),
-      ].sort()
-      await this.deps.saveSecretKey(providerId, secret, addresses)
-      if (this.secretKeys.get(providerId) === secret) this.keyAddresses.set(providerId, addresses)
-    }
     const updated = await this.runSerializedWrite(async () => {
-      const latest = this.entries.get(providerId)
-      if (!latest) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-      if (latest.headerAddresses === undefined) return latest
-      const nextEntry: StoredProvider = {
-        ...cloneProvider(latest),
-        headerAddresses: [...new Set([...latest.headerAddresses, ...confirmed])].sort(),
+      const current = this.entries.get(providerId)
+      if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+      if (!sameEndpoints(current.endpoints, endpoints)) {
+        throw new HostError('invalid_params', t('modelProviders.addressChanged'))
       }
+      const secret = this.secretKeys.get(providerId)
+      if (secret === undefined || !current.held?.keyOrigins) return current
+      const origins = [...current.held.keyOrigins, ...keyOriginsOf(current.endpoints)]
+      const nextEntry: StoredProvider = {
+        ...cloneProvider(current),
+        held: { ...current.held, keyOrigins: [...new Set(origins)].sort() },
+      }
+      await this.deps.saveSecretKey(providerId, secret, givenFor(nextEntry))
       await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
       this.entries.set(providerId, nextEntry)
+      this.invalidateConnectionCache(providerId)
       return nextEntry
     })
-    this.invalidateConnectionCache(providerId)
     this.notify()
     return this.toPublicView(updated)
   }
@@ -1943,7 +1623,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
     const prevSecret = this.secretKeys.get(providerId)
-    const prevAddresses = this.keyAddresses.get(providerId) ?? []
+    const prevAddresses = givenFor(current)
     const prevBalance = current.balance ? structuredClone(current.balance) : null
     const prevUpdatedAt = current.updatedAt
     await this.deps.saveSecretKey(providerId, null)
@@ -1969,7 +1649,6 @@ export class ProviderLibrary implements ProviderLibraryService {
         await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
         const currentSecret = this.secretKeys.get(providerId)
         this.secretKeys.delete(providerId)
-        this.keyAddresses.delete(providerId)
         if (prevSecret) this.releaseLogSecret(prevSecret)
         if (currentSecret && currentSecret !== prevSecret) this.releaseLogSecret(currentSecret)
         this.entries.set(providerId, nextEntry)
@@ -1983,7 +1662,6 @@ export class ProviderLibrary implements ProviderLibraryService {
           await this.deps.saveSecretKey(providerId, prevSecret, prevAddresses).catch(() => {})
           addLogSecret(prevSecret)
           this.secretKeys.set(providerId, prevSecret)
-          this.keyAddresses.set(providerId, prevAddresses)
         }
         const latest = this.entries.get(providerId)
         if (latest === current) {
@@ -2036,11 +1714,9 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     // Always clear any stored secret even if metadata was already missing.
     this.heldQueries.delete(providerId)
-    await this.deps.saveSecretKey(providerId, null, true)
+    await this.deps.saveSecretKey(providerId, null, undefined, true)
     const prevSecret = this.secretKeys.get(providerId)
     this.secretKeys.delete(providerId)
-    this.keyAddresses.delete(providerId)
-    this.loadedAddresses.delete(providerId)
     if (prevSecret) this.releaseLogSecret(prevSecret)
 
     if (this.pendingRemovalNotify.delete(providerId)) {
@@ -2051,7 +1727,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   /**
    * 应用来自云同步的脱敏模型服务商结构（无 API Key）：
    * - 若本机已存在同 ID 服务商：仅更新脱敏结构，完整保留本机已有 API Key 与本机敏感 Header，绝不清空或覆盖；
-   *   地址变更后，用户确认或重新输入前不使用它们；
+   *   地址换到别的主机后，重新填写前不使用它们；
    * - 若本机不存在：写入脱敏后的服务商结构（无 API Key，自动呈现待补凭据状态）。
    */
   async syncUpsertStructure(
@@ -2069,127 +1745,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
 
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const endpoints: ProviderEndpoints = {}
-    for (const protocol of PROVIDER_PROTOCOLS) {
-      const raw = item.endpoints?.[protocol]
-      if (typeof raw === 'string' && raw.trim().length > 0) {
-        endpoints[protocol] = normalizeProtocolEndpointUrl(sanitizeSyncEndpointUrl(raw), protocol)
-      }
-    }
-    if (Object.keys(endpoints).length === 0) {
-      return {
-        status: 'skipped',
-        warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
-      }
-    }
-
-    const remoteSafeHeaders: Record<string, string> = {}
-    for (const [k, v] of Object.entries(item.headers ?? {})) {
-      if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
-      remoteSafeHeaders[k] = v
-    }
-
-    const isLocal = isLocalEndpoints(endpoints)
-    const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
-      ? item.authKind
-      : isLocal
-        ? 'none'
-        : 'bearer'
-    const presetId =
-      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
-    const icon =
-      typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
-    const models: ProviderModel[] = Array.isArray(item.models)
-      ? item.models
-          .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
-          .map((m) => ({
-            id: m.id,
-            ...(m.name !== undefined ? { name: m.name } : {}),
-            contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
-            ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
-            ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
-            ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
-            ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
-            price: m.price ? structuredClone(m.price) : null,
-            enabled: Boolean(m.enabled),
-            ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
-            source:
-              m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
-                ? m.source
-                : 'custom',
-          }))
-      : []
-
-=======
-    const endpoints: ProviderEndpoints = {}
-    for (const protocol of PROVIDER_PROTOCOLS) {
-      const raw = item.endpoints?.[protocol]
-      if (typeof raw === 'string' && raw.trim().length > 0) {
-        endpoints[protocol] = normalizeProtocolEndpointUrl(sanitizeSyncEndpointUrl(raw), protocol)
-      }
-    }
-    if (Object.keys(endpoints).length === 0) {
-      return {
-        status: 'skipped',
-        warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
-      }
-    }
-
-    const remoteSafeHeaders: Record<string, string> = {}
-    for (const [k, v] of Object.entries(item.headers ?? {})) {
-      if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
-      remoteSafeHeaders[k] = v
-    }
-
-    const isLocal = isLocalEndpoints(endpoints)
-    const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
-      ? item.authKind
-      : isLocal
-        ? 'none'
-        : 'bearer'
-    const presetId =
-      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
-    const preset = presetId ? this.findPreset(presetId) : null
-    // Computers on 0.1.94 and earlier leave the mark out, so an address no preset has is the user's.
-    const endpointsModified =
-      typeof item.endpointsModified === 'boolean'
-        ? item.endpointsModified
-        : presetId !== null &&
-          !isLocal &&
-          !hasLegacyYuyuEndpoints(endpoints) &&
-          !(preset && this.isPresetStandardEndpoints(preset, endpoints))
-    const routeId =
-      typeof item.routeId === 'string' && PROVIDER_ID_RE.test(item.routeId)
-        ? item.routeId
-        : preset
-          ? (inferPresetRoute(preset, endpoints)?.id ?? null)
-          : null
-    const icon =
-      typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
-    const models: ProviderModel[] = Array.isArray(item.models)
-      ? item.models
-          .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
-          .map((m) => ({
-            id: m.id,
-            ...(m.name !== undefined ? { name: m.name } : {}),
-            contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
-            ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
-            ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
-            ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
-            ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
-            price: m.price ? structuredClone(m.price) : null,
-            enabled: Boolean(m.enabled),
-            ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
-            source:
-              m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
-                ? m.source
-                : 'custom',
-          }))
-      : []
-
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const result = await this.runSerializedWrite<{
       status: 'created' | 'updated' | 'skipped'
       warning?: string
@@ -2298,16 +1853,22 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
 
       const now = this.now()
-      // yuyu: the cloud does not say whose addresses these are, so new ones are compared. The same
-      // ones keep what is known here, such as that the user removed one of the preset's.
+      const sentRoute =
+        typeof item.routeId === 'string' && PROVIDER_ID_RE.test(item.routeId) ? item.routeId : null
+      // yuyu: versions before 0.2.8 do not say whose addresses these are, so new ones are compared.
+      // The same ones keep what is known here, such as that the user removed one of the preset's.
       const origin =
         current && current.presetId === presetId && sameEndpoints(current.endpoints, endpoints)
-          ? {}
+          ? {
+              ...(item.endpointsModified === true ? { endpointsModified: true } : {}),
+              ...(sentRoute ? { routeId: sentRoute } : {}),
+            }
           : {
-              endpointsModified: false,
+              endpointsModified: item.endpointsModified === true,
               presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
               // The route picked before would bring its addresses back at the next start.
-              routeId: preset ? (inferPresetRoute(preset, endpoints)?.id ?? null) : null,
+              routeId:
+                sentRoute ?? (preset ? (inferPresetRoute(preset, endpoints)?.id ?? null) : null),
             }
       if (current) {
         const nextKind: ProviderKind =
@@ -2331,31 +1892,18 @@ export class ProviderLibrary implements ProviderLibraryService {
           icon,
           kind: nextKind,
           presetId,
-<<<<<<< HEAD
           ...origin,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-          routeId,
-          endpointsModified,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           followPresetUpdates: Boolean(item.followPresetUpdates),
           endpoints,
           authKind,
-<<<<<<< HEAD
           headers,
           held,
           vendorOrigins,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          headers: mergedHeaders,
-=======
-          headers: mergedHeaders,
-          ...keptHeaderAddresses(current, endpoints),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           currency: typeof item.currency === 'string' ? item.currency : null,
           budget: item.budget ? { ...item.budget } : null,
           models,
-<<<<<<< HEAD
           removedModels: undefined,
+          ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
           balanceSpec: isLocal
             ? null
             : ownBalanceSpec(
@@ -2366,12 +1914,6 @@ export class ProviderLibrary implements ProviderLibraryService {
                 endpoints,
                 preset,
               ),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          balanceSpec: isLocal ? null : current.balanceSpec,
-=======
-          ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
-          balanceSpec: isLocal ? null : current.balanceSpec,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           balance: isLocal || connectionConfigChanged ? null : current.balance,
           updatedAt: now,
         }
@@ -2409,13 +1951,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         icon,
         kind,
         presetId,
-<<<<<<< HEAD
         ...origin,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-        ...(routeId ? { routeId } : {}),
-        ...(endpointsModified ? { endpointsModified: true } : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         followPresetUpdates: Boolean(item.followPresetUpdates),
         endpoints,
         authKind,
@@ -2445,7 +1981,6 @@ export class ProviderLibrary implements ProviderLibraryService {
     return result
   }
 
-<<<<<<< HEAD
   /** Sync has a key but no evidence it belongs here. Only its waiting status reaches the host. */
   async syncHoldKey(providerId: string, waiting: boolean): Promise<void> {
     const entry = this.entries.get(providerId)
@@ -2465,8 +2000,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.entries.set(providerId, { ...entry, held: keyGiven(entry) })
     this.invalidateConnectionCache(providerId)
     await this.persist()
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+    this.notify()
+  }
+
   /**
    * Gives a provider another id and moves its key there. The old id must not keep the key, which
    * would go to the address of whichever provider takes that id next, so a key that cannot be
@@ -2483,21 +2019,28 @@ export class ProviderLibrary implements ProviderLibraryService {
         throw new HostError('unavailable', 'The provider keys are not loaded yet.')
       }
       const secret = this.secretKeys.get(fromId)
-      const addresses = this.keyAddresses.get(fromId) ?? []
+      const queries = this.heldQueries.get(fromId)
+      const keepsSecrets = secret !== undefined || queries !== undefined
+      const saveAs = async (id: string): Promise<void> => {
+        if (secret !== undefined) await this.deps.saveSecretKey(id, secret, givenFor(current))
+        // yuyu: the credentials of its addresses move with it.
+        if (queries) await this.deps.saveHeldQueries?.(id, queries)
+      }
+      const drop = (id: string) => this.deps.saveSecretKey(id, null, undefined, true)
       const before = [...this.entries.values()].map(cloneProvider)
       const moved: StoredProvider = { ...cloneProvider(current), id: toId, updatedAt: this.now() }
       try {
-        if (secret !== undefined) await this.deps.saveSecretKey(toId, secret, addresses)
+        await saveAs(toId)
         await this.writeEntriesSnapshot(
           before.map((entry) => (entry.id === fromId ? moved : entry)),
         )
-        if (secret !== undefined) await this.deps.saveSecretKey(fromId, null)
+        if (keepsSecrets) await drop(fromId)
       } catch (error) {
         await this.writeEntriesSnapshot(before).catch(() => {})
-        if (secret !== undefined) {
+        if (keepsSecrets) {
           // The old key first: the provider is back under its old id.
-          await this.deps.saveSecretKey(fromId, secret, addresses).catch(() => {})
-          await this.deps.saveSecretKey(toId, null).catch(() => {})
+          await saveAs(fromId).catch(() => {})
+          await drop(toId).catch(() => {})
         }
         throw error
       }
@@ -2508,18 +2051,14 @@ export class ProviderLibrary implements ProviderLibraryService {
         else this.entries.set(entry.id, entry)
       }
       this.secretKeys.delete(fromId)
-      this.keyAddresses.delete(fromId)
-      this.loadedAddresses.delete(fromId)
-      if (secret !== undefined) {
-        this.secretKeys.set(toId, secret)
-        this.keyAddresses.set(toId, addresses)
-      }
+      if (secret !== undefined) this.secretKeys.set(toId, secret)
+      this.heldQueries.delete(fromId)
+      if (queries) this.heldQueries.set(toId, queries)
       this.modelsCheckedAt.delete(fromId)
       this.inFlightModelRefresh.delete(fromId)
       this.configGeneration.delete(fromId)
       this.bumpConfigGeneration(toId)
     })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     this.notify()
   }
 
@@ -2587,19 +2126,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       input.balanceSpec !== undefined &&
       !sameBalanceSpec(balanceSpec, existing.balanceSpec),
     )
-
-    if (existing) {
-      const urls = input.baseUrl ? [input.baseUrl] : providerKeyAddresses(endpoints)
-      const usesKey = input.apiKey === undefined && storedApiKey !== null
-      const usesHeaders = input.headers === undefined && hasSensitiveHeaders(existing.headers)
-      const headerAddresses = existing.headerAddresses ?? providerKeyAddresses(existing.endpoints)
-      if (
-        (usesKey && !this.coversUrls(existing, this.keyAddresses.get(existing.id) ?? [], urls)) ||
-        (usesHeaders && !this.coversUrls(existing, headerAddresses, urls))
-      ) {
-        throw unconfirmedKeyError(existing.name)
-      }
-    }
 
     if (apiKey) addLogSecret(apiKey)
     const result = await testProviderConnection({
@@ -2790,12 +2316,8 @@ export class ProviderLibrary implements ProviderLibraryService {
             isLocalPreset: preset?.category === 'local',
             presetId: current.presetId,
             complete: result.modelsComplete !== false,
-<<<<<<< HEAD
             ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
             cleared: providerModelsCleared(current),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           })
           if (merged.changed) {
             current.models = merged.models
@@ -2815,13 +2337,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     const view = this.toHostView(current)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     if (view.isLocal || !view.balanceSpec) return null
-<<<<<<< HEAD
     if (!mayReadBalance(view.balanceSpec, view.endpoints, preset, current.vendorOrigins))
       return null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-    this.assertNotHeld(current)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)
@@ -2868,7 +2385,6 @@ export class ProviderLibrary implements ProviderLibraryService {
   async syncModels(providerId: string): Promise<ProviderSyncModelsResult> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    this.assertNotHeld(current)
     const generation = this.getConfigGeneration(providerId)
     const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
@@ -2976,12 +2492,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       const nextEntry: StoredProvider = {
         ...cloneProvider(current),
         models: nextModels,
-<<<<<<< HEAD
         removedModels: removedByUser(current, nextModels),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
         ...(lastTickedRemoved ? { modelsPicked: true } : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         updatedAt: this.now(),
       }
       await this.writeEntriesSnapshot(this.withEntry(input.providerId, nextEntry))
@@ -3076,7 +2588,6 @@ export class ProviderLibrary implements ProviderLibraryService {
   ): Promise<boolean> {
     const snapshot = this.entries.get(providerId)
     if (!snapshot || this.getConfigGeneration(providerId) !== generation) return false
-    if (this.isHeld(snapshot)) return false
     const endpointsSnapshot = { ...snapshot.endpoints }
     const isLocal = isLocalEndpoints(endpointsSnapshot)
     const apiKey = this.getSecretKey(providerId)
@@ -3109,12 +2620,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         isLocalPreset: preset?.category === 'local',
         presetId: current.presetId,
         complete: probe.modelsComplete !== false,
-<<<<<<< HEAD
         ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
         cleared: providerModelsCleared(current),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       })
       const statusChanged =
         current.status.state !== 'connected' ||

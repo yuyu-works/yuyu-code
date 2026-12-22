@@ -978,7 +978,6 @@ describe('the host files', () => {
     })
   })
 
-<<<<<<< HEAD
   it('keeps the parent a session left for the top level, and drops a malformed one (#735)', () => {
     const moved: SessionRecord = { ...session, parentId: null, formerParentId: 'p1' }
     expect(parseSessionsFile({ sessions: [moved] })).toEqual({ version: 1, sessions: [moved] })
@@ -988,55 +987,6 @@ describe('the host files', () => {
     })
   })
 
-  it('persists valid settledAt timestamps and drops invalid or archived settledAt values (#3439)', () => {
-    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: 1234 }] })).toEqual({
-      version: 1,
-      sessions: [{ ...session, settledAt: 1234 }],
-    })
-    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: -1 }] })).toEqual({
-      version: 1,
-      sessions: [session],
-    })
-    expect(
-      parseSessionsFile({ sessions: [{ ...session, settledAt: 'not-a-time' as never }] }),
-    ).toEqual({
-      version: 1,
-      sessions: [session],
-    })
-    expect(
-      parseSessionsFile({ sessions: [{ ...session, archivedAt: 50, settledAt: 100 }] }),
-    ).toEqual({
-      version: 1,
-      sessions: [{ ...session, archivedAt: 50 }],
-    })
-  })
-
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  it('persists valid settledAt timestamps and drops invalid or archived settledAt values (#3439)', () => {
-    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: 1234 }] })).toEqual({
-      version: 1,
-      sessions: [{ ...session, settledAt: 1234 }],
-    })
-    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: -1 }] })).toEqual({
-      version: 1,
-      sessions: [session],
-    })
-    expect(
-      parseSessionsFile({ sessions: [{ ...session, settledAt: 'not-a-time' as never }] }),
-    ).toEqual({
-      version: 1,
-      sessions: [session],
-    })
-    expect(
-      parseSessionsFile({ sessions: [{ ...session, archivedAt: 50, settledAt: 100 }] }),
-    ).toEqual({
-      version: 1,
-      sessions: [{ ...session, archivedAt: 50 }],
-    })
-  })
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   it('heals persisted workflow step sessions whose origin drifted to user (#6237)', () => {
     const taskRef = {
       taskId: 't-step3',
