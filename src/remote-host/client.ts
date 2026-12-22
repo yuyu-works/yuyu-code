@@ -1280,6 +1280,8 @@ class HostLink {
 
   /** Takes a pairing's welcomed session in place of the one it had, if any. */
   adopt(session: HostSession, wslKeepalive?: WslKeepalive | null): void {
+    // yuyu: pairing tried the daemon's sign-in, so a reconnect must not try it again unasked.
+    if (session.skipDaemonBackfill) this.lastDaemonAttempt = session.daemonEpoch
     this.cancel()
     this.drop()
     this.wslPause = null
