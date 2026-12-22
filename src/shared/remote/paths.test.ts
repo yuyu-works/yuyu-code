@@ -9,6 +9,7 @@ import {
   MAX_JITTER_PENALTY_MS,
   MIN_MOVE_GAIN,
   NO_RELAY_MARGIN,
+  PathPings,
   PathTimes,
   RECENT_DROP_COOLDOWN_MS,
   REPEATED_FAILURE_COOLDOWN_MS,
@@ -238,9 +239,9 @@ describe('a handshake that may have been held up', () => {
     expect(near.doubt(other, current)).toBe(false)
     expect(near.rtt(other.key)).toBe(450)
 
-    // One slow answer, which makes that one look worse than it is, changes nothing.
+    // Once that one gets slow, something is.
     near.sample(current.key, 450)
-    expect(near.doubt(other, current)).toBe(false)
+    expect(near.doubt(other, current)).toBe(true)
 
     // Its penalty for a failure is larger than what it could win.
     const failed = timed({ [other.key]: [450] })
@@ -251,17 +252,105 @@ describe('a handshake that may have been held up', () => {
   })
 })
 
+describe('the pings that time the path a session is on', () => {
+  const here: PathRef = { key: 'relay here', relay: true }
+
+  /** The pings on a path 40 ms away: how many went, and since when any two in a row were slow. */
+  function pinging() {
+    const times = new PathTimes()
+    for (let i = 0; i < 3; i++) times.sample(here.key, 40)
+    const slow: number[] = []
+    let sent = 0
+    const pings = new PathPings(
+      times,
+      here.key,
+      () => sent++,
+      (since) => slow.push(since),
+    )
+    const answeredIn = (ms: number): void => {
+      vi.advanceTimersByTime(ms)
+      pings.pong()
+    }
+    return { times, pings, slow, sent: () => sent, answeredIn }
+  }
+
+  it('sends another at once after a slow one, and the faster of the two counts', () => {
+    const { times, pings, slow, sent, answeredIn } = pinging()
+    const score = times.score(here)
+    pings.ping()
+    answeredIn(500)
+    expect(sent()).toBe(2)
+    expect(times.score(here)).toBe(score)
+
+    answeredIn(40)
+    expect(times.score(here)).toBe(score)
+    expect(slow).toEqual([])
+
+    // Nothing of that is left when the next one goes, which is slow for as long as it takes.
+    vi.advanceTimersByTime(400)
+    pings.ping()
+    answeredIn(90)
+    expect(sent()).toBe(4)
+  })
+
+  it('finds the path slow when both are, by the faster', () => {
+    const { times, pings, slow, sent, answeredIn } = pinging()
+    const since = Date.now()
+    pings.ping()
+    answeredIn(500)
+    // One of the keepalive's goes meanwhile, whose answer comes after the one awaited.
+    vi.advanceTimersByTime(300)
+    pings.ping()
+    answeredIn(100)
+    expect(slow).toEqual([since])
+    expect(times.jitterPenalty(here.key)).toBe(jitterPenalty([40, 40, 40, 400]))
+    answeredIn(500)
+    expect(sent()).toBe(3)
+
+    // The next slow one is checked by another of its own.
+    pings.ping()
+    answeredIn(500)
+    expect(sent()).toBe(5)
+    expect(slow).toHaveLength(1)
+  })
+
+  it('waits for the second no longer than the first took', () => {
+    const { times, pings, slow, sent, answeredIn } = pinging()
+    pings.ping()
+    answeredIn(500)
+    vi.advanceTimersByTime(499)
+    expect(slow).toEqual([])
+    // The time the computer sleeps meanwhile is not the ping's.
+    vi.setSystemTime(Date.now() + 3_600_000)
+    vi.advanceTimersByTime(1)
+    expect(slow).toHaveLength(1)
+    expect(times.jitterPenalty(here.key)).toBe(jitterPenalty([40, 40, 40, 500]))
+
+    answeredIn(500)
+    expect(sent()).toBe(2)
+  })
+
+  it('finds nothing once the session left the path', () => {
+    const { pings, slow, answeredIn } = pinging()
+    pings.ping()
+    answeredIn(500)
+    pings.stop()
+    vi.advanceTimersByTime(1_000)
+    expect(slow).toEqual([])
+  })
+})
+
 describe('when a device compares its paths', () => {
-  it('compares once per gap however many pings in a row come back slow', () => {
+  it('compares once per gap however often pings come back slow', () => {
     const { compares, runs } = timer()
-    compares.slow()
+    compares.slow(Date.now())
     vi.advanceTimersByTime(0)
     expect(runs()).toBe(1)
 
     // An idle connection pings about every 10 s; each of these is slow.
     for (let ping = 0; ping < 11; ping++) {
       vi.advanceTimersByTime(10_000)
-      compares.slow()
+      compares.slow(Date.now())
     }
     expect(runs()).toBe(1)
 
@@ -272,29 +361,40 @@ describe('when a device compares its paths', () => {
     expect(runs()).toBe(2)
   })
 
-  it('compares at once for a slow ping long after the last comparison', () => {
+  it('compares at once for slow pings long after the last comparison', () => {
     const { compares, runs } = timer()
     compares.started()
     vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS)
-    compares.slow()
+    compares.slow(Date.now())
+    vi.advanceTimersByTime(0)
+    expect(runs()).toBe(1)
+  })
+
+  it('compares again at once for slow pings that a comparison was begun during', () => {
+    const { compares, runs } = timer()
+    // Coming to the front pings and compares, which may be over before the pings are.
+    const since = Date.now()
+    compares.started()
+    vi.advanceTimersByTime(1_000)
+    compares.slow(since)
     vi.advanceTimersByTime(0)
     expect(runs()).toBe(1)
   })
 
   it('compares at once for a network change or coming to the front, inside the gap', () => {
     const { compares, runs } = timer()
-    compares.slow()
+    compares.slow(Date.now())
     vi.advanceTimersByTime(0)
     vi.advanceTimersByTime(10_000)
-    compares.slow()
+    compares.slow(Date.now())
 
     compares.soon(0)
     vi.advanceTimersByTime(0)
     expect(runs()).toBe(2)
-    // That comparison took the slow ping's place, and the gap starts again from it.
+    // That comparison took the slow pings' place, and the gap starts again from it.
     vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS / 2)
     expect(runs()).toBe(2)
-    compares.slow()
+    compares.slow(Date.now())
     vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS / 2 - 1)
     expect(runs()).toBe(2)
     vi.advanceTimersByTime(1)
@@ -305,8 +405,9 @@ describe('when a device compares its paths', () => {
     const { compares, runs } = timer()
     // A draining region compares at once without the timer, and says so.
     compares.started()
-    compares.slow()
-    vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS - 1)
+    vi.advanceTimersByTime(1)
+    compares.slow(Date.now())
+    vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS - 2)
     expect(runs()).toBe(0)
     vi.advanceTimersByTime(1)
     expect(runs()).toBe(1)

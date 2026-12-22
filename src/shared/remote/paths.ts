@@ -46,12 +46,15 @@ export const MOVE_RATIO = 0.7
 /** Minimum composite score improvement required before moving between healthy paths. */
 export const MIN_MOVE_GAIN = 25
 
-/** A ping on the current path over this many times its median makes the device compare again. */
+/**
+ * Two pings in a row on the current path over this many times its median make the device compare
+ * again.
+ */
 export const SLOW_RATIO = 2
 
 /**
- * The least time from one comparison to the next that a slow ping asks for: about twelve idle
- * pings, so the next comparison goes by a median of fresh samples.
+ * The least time from one comparison to the next that slow pings ask for: about twelve idle pings,
+ * so the next comparison goes by a median of fresh samples.
  */
 export const SLOW_COMPARE_GAP_MS = 2 * 60_000
 
@@ -105,17 +108,21 @@ export class PathTimes {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** A round trip measured on `key`; true when it is over SLOW_RATIO times the median before it. */
-  sample(key: string, ms: number): boolean {
-    if (!Number.isFinite(ms) || ms < 0) return false
-    const before = this.rtt(key)
+  /** A round trip measured on `key`. */
+  sample(key: string, ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) return
     const kept = this.samples.get(key) ?? []
     // The faster counts of one set aside and the one after it.
     kept.push(Math.min(ms, this.doubted.get(key) ?? ms))
     this.doubted.delete(key)
     if (kept.length > PATH_SAMPLES) kept.shift()
     this.samples.set(key, kept)
-    return before !== null && ms > before * SLOW_RATIO
+  }
+
+  /** Whether a round trip of `ms` is far slower than the path has been. */
+  isSlow(key: string, ms: number): boolean {
+    const rtt = this.rtt(key)
+    return rtt !== null && ms > rtt * SLOW_RATIO
   }
 
   /** The path failed or timed out. */
@@ -195,8 +202,7 @@ export class PathTimes {
     const from = this.score(current)
     if (!kept || kept.length === 0 || from === null) return false
     const hoped = this.scoreBefore(path) ?? this.scoreAt(path, 0)
-    // Nor is one slow answer on the current path a reason to try the other again.
-    if (!clearlyBetter(hoped, Math.min(from, this.scoreBefore(current) ?? from))) return false
+    if (!clearlyBetter(hoped, from)) return false
     this.doubted.set(path.key, kept.pop()!)
     return true
   }
@@ -249,9 +255,59 @@ export class PathTimes {
 }
 
 /**
+ * The pings that time the path a session is on. A slow one may only have been held up, so another
+ * goes at once and the faster of the two counts, which is the first once the second has taken as
+ * long.
+ */
+export class PathPings {
+  /** When the ping went whose answer is awaited. */
+  private sentAt: number | null = null
+  /** The slow ping that one checks. */
+  private first: { sentAt: number; ms: number } | null = null
+  private timer: ReturnType<typeof setTimeout> | undefined
+
+  constructor(
+    private readonly times: PathTimes,
+    private readonly key: string,
+    private readonly send: () => void,
+    /** Two in a row were slow, the first of which went at `since`. */
+    private readonly slow: (since: number) => void,
+  ) {}
+
+  /** Sends a ping, whose answer comes after that to any still awaited. */
+  ping(): void {
+    this.sentAt ??= Date.now()
+    this.send()
+  }
+
+  /** An answer came, or a second ping has gone without one for as long as the first took. */
+  pong(): void {
+    const { sentAt, first } = this
+    if (sentAt === null) return
+    this.stop()
+    const ms = Date.now() - sentAt
+    const slow = this.times.isSlow(this.key, ms)
+    if (slow && !first) {
+      this.first = { sentAt, ms }
+      this.timer = setTimeout(() => this.pong(), ms)
+      return this.ping()
+    }
+    this.times.sample(this.key, first ? Math.min(ms, first.ms) : ms)
+    if (slow && first) this.slow(first.sentAt)
+  }
+
+  /** Times nothing more until the next ping. */
+  stop(): void {
+    clearTimeout(this.timer)
+    this.sentAt = null
+    this.first = null
+  }
+}
+
+/**
  * When a device compares its paths: once at the soonest time asked, however often it is asked
- * meanwhile. Each comparison opens a handshake on every other path, so where round trips jitter a
- * slow ping waits until SLOW_COMPARE_GAP_MS after the last comparison; nothing else is held back.
+ * meanwhile. Each comparison opens a handshake on every other path, so where round trips jitter
+ * slow pings wait until SLOW_COMPARE_GAP_MS after the last comparison; nothing else is held back.
  * `compare` gets true to try only the paths the last comparison left in doubt.
  */
 export class CompareTimer {
@@ -282,10 +338,11 @@ export class CompareTimer {
     }, delay)
   }
 
-  /** A ping came back far slower than before. */
-  slow(): void {
-    const last = this.last
-    this.soon(last === null ? 0 : Math.max(0, last + SLOW_COMPARE_GAP_MS - Date.now()))
+  /** Pings from `since` on were slow, which a comparison begun meanwhile may not have known. */
+  slow(since: number): void {
+    const { last } = this
+    const wait = last === null || last >= since ? 0 : last + SLOW_COMPARE_GAP_MS - Date.now()
+    this.soon(Math.max(0, wait))
   }
 
   /** A comparison opens its handshakes now, whatever asked for it. */

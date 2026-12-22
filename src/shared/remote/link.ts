@@ -38,6 +38,7 @@ import {
 } from './p2p'
 import {
   CompareTimer,
+  PathPings,
   PathTimes,
   PROBE_TIMEOUT_MS,
   rankPaths,
@@ -205,8 +206,8 @@ interface Session {
   closing: ClosingReason | null
   /** From version 3, notices a host that stopped answering on an open connection. */
   keepalive: Keepalive | null
-  /** When the last ping went, until its pong times the route. */
-  pingedAt: number | null
+  /** Its pings, which time the route. */
+  pings: PathPings | null
 }
 
 /** A connection kept aside of the session, and how it reaches the host. */
@@ -635,6 +636,7 @@ export class HostLink {
     }
     this.closePendingAttempts()
     this.session?.keepalive?.stop()
+    this.session?.pings?.stop()
     this.session?.channel.close()
     if (this.session) {
       this.session = null
@@ -917,18 +919,23 @@ export class HostLink {
       welcome,
       closing: null,
       keepalive: null,
-      pingedAt: null,
+      pings: null,
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
       const timings =
         this.options.keepalive ?? (route.relay ? DEVICE_RELAY_KEEPALIVE : DEVICE_KEEPALIVE)
+      const ping = (): void => {
+        void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
+      }
+      const pings = new PathPings(this.times, route.key, ping, (since) => {
+        // Far slower than before: another route may do better now.
+        if (this.session === session && !this.stopped) this.compares.slow(since)
+      })
+      session.pings = pings
       session.keepalive = new Keepalive({
         ...timings,
-        ping: () => {
-          session.pingedAt = Date.now()
-          void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
-        },
-        beat: () => void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {}),
+        ping: () => pings.ping(),
+        beat: ping,
         earlyCompare: () => {
           if (this.session === session && !this.stopped) void this.compareEarly(session)
         },
@@ -989,6 +996,7 @@ export class HostLink {
 
   private ended(session: Session): void {
     session.keepalive?.stop()
+    session.pings?.stop()
     if (this.session !== session) return
     this.session = null
     this.options.onRoute?.(null)
@@ -1272,6 +1280,7 @@ export class HostLink {
     }
     this.taking = true
     from.keepalive?.stop()
+    from.pings?.stop()
     this.session = null
     this.acks.pause()
     this.aside = new AsideConnection(
@@ -1438,13 +1447,7 @@ export class HostLink {
       session.keepalive.heard()
       const own = keepaliveMessage(value)
       if (own === 'ping') void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
-      if (own === 'pong' && session.pingedAt !== null) {
-        // A ping far slower than before: another route may do better now.
-        if (this.times.sample(session.route.key, Date.now() - session.pingedAt) && !this.stopped) {
-          this.compares.slow()
-        }
-        session.pingedAt = null
-      }
+      if (own === 'pong') session.pings?.pong()
       if (own) return
     }
     const message = value as Record<string, unknown>
