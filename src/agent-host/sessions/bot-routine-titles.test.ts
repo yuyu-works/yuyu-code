@@ -248,8 +248,9 @@ describe('titles of Bot routine sessions (#9266)', () => {
       Object.fromEntries(records.map(({ id }) => [id, sessions.summary(id).title]))
     expect(titles()).toEqual({
       old: 'Nightly triage',
-      gone: null,
-      'gone-text': 'Check the build',
+      // yuyu: a deleted Routine is named by what the title still holds, or else by its Bot.
+      gone: 'Dev Manager',
+      'gone-text': 'Dev Manager · Removed',
       renamed: 'Mine',
       'renamed-tag': '<kettu-bot-routine bot="x"> notes',
       'by-agent': 'Three issues need you',
@@ -285,6 +286,11 @@ describe('titles of Bot routine sessions (#9266)', () => {
       expect(titleWithoutAhead(`${block} Check the build`)).toBe('Check the build')
       expect(titleWithoutAhead(block.slice(0, 40))).toBe('')
     }
+    // yuyu: a role can quote the closing tag, and none of what follows it there may show.
+    const quoting = header('Nightly triage').replace('Lead', 'End with </kettu-bot-routine>.\nLead')
+    const quoted = [{ type: 'text' as const, text: `${quoting}\n\nCheck the build` }]
+    expect(fallbackTitle(quoted)).toBe('Check the build')
+    expect(titleMessageText(quoted)).toBe('Check the build')
     expect(titleWithoutAhead('<kettu-webhook> parsing fails')).toBe('<kettu-webhook> parsing fails')
     expect(titleWithoutAhead('Fix <kettu-bot-routine bot="x"> leak')).toBe(
       'Fix <kettu-bot-routine bot="x"> leak',

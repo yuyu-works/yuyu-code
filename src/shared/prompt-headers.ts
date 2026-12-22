@@ -2,6 +2,8 @@
 // words: a Bot's Routine run, channel or webhook work, and a Bot's work rules. They are for the
 // agent, so no title may show them.
 
+import { botPromptText } from './bot-prompts' // yuyu: ours
+
 // All but the work rules always carry attributes, whose values may hold any character. A tag
 // without them is a person's own text.
 const HEADER_BLOCK =
@@ -16,7 +18,8 @@ const BOT_ROUTINE_TAG = /^\s*<kettu-bot-routine bot="/
 export function stripPromptHeaders(text: string): string {
   let rest = text
   while (HEADER_TAG.test(rest)) {
-    const next = rest.replace(HEADER_BLOCK, '')
+    // yuyu: a Bot's role can quote the closing tag, so a whole block ends at the host's last line.
+    const next = botPromptText(rest) ?? rest.replace(HEADER_BLOCK, '')
     if (next === rest) break
     rest = next
   }

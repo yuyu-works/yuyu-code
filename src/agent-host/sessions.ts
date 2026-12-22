@@ -22018,7 +22018,8 @@ export class SessionManager {
       }
     }
     const now = this.now()
-    const givenTitle = params.title?.trim().replace(/\s+/g, ' ') || null
+    const givenTitle =
+      (params.title ?? botRoutineTitle(params.prompt))?.trim().replace(/\s+/g, ' ') || null
     const projectOwner =
       params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const resolvedProvider = this.resolveInitialProvider(
