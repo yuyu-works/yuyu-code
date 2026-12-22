@@ -28,6 +28,9 @@ struct BotAvatarPickerSheet: View {
   let onPicked: (BotAvatar) -> Void
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var previewPokeToken = 0
   @State private var mode: Mode
   @State private var preset: BotAvatarPreset
   @State private var palette: BotAvatarPalette
@@ -94,6 +97,32 @@ struct BotAvatarPickerSheet: View {
     }
   }
 
+  private var canPokePreview: Bool {
+    guard mode == .animal else { return false }
+    return BotAvatarMotionPolicy(
+      size: 84,
+      surface: .hero,
+      interactive: true,
+      reduceMotion: reduceMotion,
+      isVisible: true,
+      isAppActive: scenePhase == .active
+    ).allowsInteraction
+  }
+
+  private var previewAccessibilityLabel: String {
+    switch mode {
+    case .animal:
+      return "\(preset.displayLabel(in: shown.drawnSet)), \(palette.displayLabel)"
+    case .monogram:
+      let letters = monogramText.trimmingCharacters(in: .whitespacesAndNewlines)
+      return "\(letters.isEmpty ? "B" : letters), \(palette.displayLabel)"
+    case .photo:
+      return botName.isEmpty
+        ? String(localized: "Photo", bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+        : botName
+    }
+  }
+
   var body: some View {
     NavigationStack {
       ScrollView {
@@ -104,7 +133,19 @@ struct BotAvatarPickerSheet: View {
             host: host,
             botId: botId,
             fallbackName: botName,
-            ground: Palette.app
+            ground: Palette.app,
+            surface: .hero,
+            interactive: true,
+            pokeTrigger: previewPokeToken,
+            accessibilityHidden: false
+          )
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(Text(verbatim: previewAccessibilityLabel))
+          .accessibilityAddTraits(.isImage)
+          .modifier(
+            BotPokeAccessibilityActionModifier(enabled: canPokePreview) {
+              previewPokeToken &+= 1
+            }
           )
           .padding(.top, 8)
 
