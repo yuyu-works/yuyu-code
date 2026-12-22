@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { PublishPlan } from '@shared/agent-host'
 import type { MarketPublishAsk } from '@shared/thread'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -119,4 +119,22 @@ describe.each(['en', 'zh-CN'] as const)('The publish page mounts (%s)', (locale)
       })
     }
   })
+})
+
+it('leaves out the name an older host suggests, which may come from an email address', async () => {
+  seedStores()
+  const id = openPublishReview({
+    folder: FOLDER,
+    label: '~/skills/pr-description',
+    draftId: null,
+    plan: { ...plan(null), ask: { ...ask(null), publisher: { suggested: 'ada-1987' } } },
+  })
+  try {
+    render(<PublishReviewPage id={id} back={() => {}} />)
+    await settle()
+    expect(document.body.textContent).toContain('PR description')
+    expect(document.body.textContent).not.toContain('ada-1987')
+  } finally {
+    endPublishFlow(id)
+  }
 })

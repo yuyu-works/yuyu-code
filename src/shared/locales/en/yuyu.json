@@ -673,8 +673,7 @@
       "notePolicyPaused": "Paused",
       "managedComputerDesc": "Managed by your company · {{server}} only",
       "managedComputerFallback": "Managed by your company · Company server only",
-      "managedAddServerDesc": "This computer can only use {{server}}",
-      "managedAddHostDesc": "Your company doesn’t allow adding computers here"
+      "managedAddServerDesc": "This computer can only use {{server}}"
     },
     "account": {
       "companyAccount": "Company account",

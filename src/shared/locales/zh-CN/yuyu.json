@@ -669,8 +669,7 @@
       "notePolicyPaused": "暂停",
       "managedComputerDesc": "公司管理的电脑，只能用{{server}}",
       "managedComputerFallback": "公司管理的电脑，只能用公司服务器",
-      "managedAddServerDesc": "这台电脑只能用{{server}}",
-      "managedAddHostDesc": "公司管理的电脑不能添加别的电脑"
+      "managedAddServerDesc": "这台电脑只能用{{server}}"
     },
     "account": {
       "companyAccount": "公司账号",

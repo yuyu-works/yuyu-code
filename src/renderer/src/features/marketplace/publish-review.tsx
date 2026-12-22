@@ -355,7 +355,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const [visibility, setVisibility] = useState<PublishVisibility>(
     offeredVisibility(flow.edits?.visibility ?? stored?.visibility ?? first?.visibility),
   )
-  const [handle, setHandle] = useState(flow.edits?.handle ?? first?.publisher?.suggested ?? '')
+  // yuyu: the host's suggestion is left out, since an older host takes it from the email address.
+  const [handle, setHandle] = useState(flow.edits?.handle ?? '')
   const [mode, setMode] = useState<PublishMode>('edit')
   const [language, setLanguage] = useState<string | null>(null)
   const [editing, setEditing] = useState<Editing>(null)
@@ -436,7 +437,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     if (!ask) return
     if (!edited.current.notes) setNotes(ask.notes ?? '')
     if (!edited.current.visibility) setVisibility(offeredVisibility(ask.visibility))
-    setHandle((kept) => kept || ask.publisher?.suggested || derivedHandle)
+    setHandle((kept) => kept || derivedHandle)
   }
 
   // Each check answers only while it is the latest; Check again starts another.

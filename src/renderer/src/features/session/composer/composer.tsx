@@ -3301,7 +3301,7 @@ function ComposerInner({
         activeRunning={activeRunning}
         starting={starting}
         holdsMessage={holdsMessage}
-        hasPendingSwitch={pending !== null}
+        hasPendingSwitch={pending !== null || handover !== null}
         mustSwitch={mustSwitch}
         activeDelegate={activeDelegate !== null}
         config={session.config}
@@ -3317,6 +3317,7 @@ function ComposerInner({
       starting,
       holdsMessage,
       pending,
+      handover,
       mustSwitch,
       activeDelegate,
       session.config,

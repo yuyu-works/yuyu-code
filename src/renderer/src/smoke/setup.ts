@@ -41,6 +41,8 @@ const kettu = new Proxy(
     relayPage: undefined,
     clientVersion: undefined,
     webLock: undefined,
+    // yuyu: read before any view mounts, to name this Mac's own permissions.
+    macVersion: undefined,
   } as Record<PropertyKey, unknown>,
   {
     get(known, key) {
