@@ -122,6 +122,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.KeyedEach
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -1853,7 +1854,7 @@ private fun HomeBotsStrip(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    bots.forEachIndexed { idx, item ->
+                    KeyedEach(bots, keyOf = { it.key }) { idx, item ->
                         val bot = item.bot
                         val hostState = item.hostState
                         val offline = hostState.effectiveLinkVisual() == HostLinkVisual.Offline

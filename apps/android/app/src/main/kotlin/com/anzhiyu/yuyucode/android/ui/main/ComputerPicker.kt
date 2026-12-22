@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.KeyedEach
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -690,8 +691,8 @@ internal fun ComputerPickerSheet(
                             }
 
                             val canReorderHosts = orderedHosts.size > 1
-                            orderedHosts.forEachIndexed { index, host ->
-                                val st = hostStates[host.id] ?: return@forEachIndexed
+                            KeyedEach(orderedHosts, keyOf = { it.id }) { index, host ->
+                                val st = hostStates[host.id] ?: return@KeyedEach
                                 val c = countsByHost[host.id] ?: HostHomeCounts(0, 0)
                                 val visual = st.effectiveLinkVisual(nowMs)
                                 val isDragging = draggedHostId == host.id
