@@ -267,14 +267,9 @@ export class Account {
   private checkSequence = 0
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
-<<<<<<< HEAD
   private daemonInvalidations = 0
-  private signingOut = false
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** Sign-ins ended here; a request sent before the last one gets no token of a later sign-in. */
   private endedSignIns = 0
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   private stopped = false
   /** Last client metadata confirmed by PATCH for the active sign-in generation. */
   private syncedClientMetadata: ClientMetadataTarget | null = null
@@ -375,7 +370,7 @@ export class Account {
   }
 
   marketAccount(): MarketAccount | null {
-    if (!this.stored || this.signingIn || this.signingOut || !this.options.cloud()) return null
+    if (!this.stored || this.signingIn || !this.options.cloud()) return null
     const { name, email } = this.stored.profile
     return { name, email, publishing: this.marketPublishing }
   }
@@ -491,8 +486,7 @@ export class Account {
    * when it shows. A sign-in the service ended signs out here and says why.
    */
   async check(): Promise<AccountStatus> {
-    if (!this.stored || this.signingIn || this.signingOut || !this.options.cloud())
-      return this.status()
+    if (!this.stored || this.signingIn || !this.options.cloud()) return this.status()
     const generation = this.generation
     const check = ++this.checkSequence
     let forceAvatar = false
@@ -507,22 +501,10 @@ export class Account {
         if (this.options.deviceName) void this.syncClientName()
       }
     } catch (error) {
-<<<<<<< HEAD
       if (generation !== this.generation || check !== this.checkSequence) return this.status()
       this.lastCheckFailed = true
       this.clearMarketPublishing()
-      await this.failed(error)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (generation === this.generation) {
-        this.lastCheckFailed = true
-      }
-      await this.failed(error)
-=======
-      if (generation === this.generation) {
-        this.lastCheckFailed = true
-      }
       await this.failed(error, generation)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
     this.loadAvatar(forceAvatar)
     return this.status()
@@ -680,97 +662,31 @@ export class Account {
   }
 
   /**
-<<<<<<< HEAD
-   * Signs out at the service, then forgets the sign-in here, even when the service is away; with
-   * Kettu's services off, here alone. A service that failed or could not be reached is asked once
-   * more, only after the sign-in is gone here, so quitting meanwhile cannot leave it behind.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-   * Signs out at the service, then forgets the sign-in here, even when the service is away; with
-   * Kettu's services off, here alone.
-=======
    * Forgets the sign-in here at once, then ends it at the service, even when that is away or slow;
    * with Kettu's services off, here alone. Whatever a request of the sign-in still brings back,
-   * such as a refusal because of the revocation, finds it gone and changes nothing.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+   * such as a refusal because of the revocation, finds it gone and changes nothing. A service that
+   * failed or could not be reached is asked once more.
    */
   async signOut(): Promise<AccountStatus> {
     if (this.signingIn || this.startingSignIn) {
       this.cancelSignIn()
       return this.status()
     }
-<<<<<<< HEAD
-    this.signingOut = true
-    this.clearMarketPublishing()
-    this.daemonInvalidations++
-    this.options.daemonLoginChanged?.()
-    let unrevoked: string | null
-    try {
-      unrevoked = await this.finishSignOut()
-    } finally {
-      this.signingOut = false
-      this.options.daemonLoginChanged?.()
-    }
-    if (unrevoked) await this.revokeAgain(unrevoked)
-    return this.status()
-  }
-
-  /** Resolves with the refresh token when the service should be asked once more to revoke it. */
-  private async finishSignOut(): Promise<string | null> {
-    // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh or
-    // reload so the token revoked is the newest.
-    this.refreshBackoffAbort?.abort()
-    this.clearPendingPersistTimer()
-    await this.reloadPending?.catch(() => undefined)
-    await this.refreshing?.catch(() => undefined)
-    await this.flushingPendingPersist?.catch(() => undefined)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh or
-    // reload so the token revoked is the newest.
-    this.refreshBackoffAbort?.abort()
-    this.clearPendingPersistTimer()
-    await this.reloadPending?.catch(() => undefined)
-    await this.refreshing?.catch(() => undefined)
-    await this.flushingPendingPersist?.catch(() => undefined)
-=======
     // Signed out so far, but a reload may be about to bring in a sign-in.
     if (!this.stored) await this.reloadPending?.catch(() => undefined)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const stored = this.stored
-<<<<<<< HEAD
-    if (!stored) return null
-    const generation = this.generation
-    let unrevoked: string | null = null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!stored) return this.status()
-    const generation = this.generation
-=======
     if (!stored) return this.status()
     const unsaved =
       this.pendingPersist?.generation === this.generation ? this.pendingPersist.refreshToken : null
     const refreshing = this.refreshing
     const forgotten = this.forget(null)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    this.options.daemonLoginChanged?.()
+    let unrevoked: string | null = null
     if (this.options.cloud()) {
       let refreshToken: string | null = null
       try {
-<<<<<<< HEAD
-        refreshToken =
-          this.pendingPersist && this.pendingPersist.generation === generation
-            ? this.pendingPersist.refreshToken
-            : await openToken(stored, this.options.cipher)
+        refreshToken = unsaved ?? (await openToken(stored, this.options.cipher))
         await this.options.api.revoke(this.client, refreshToken)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        const refreshToken =
-          this.pendingPersist && this.pendingPersist.generation === generation
-            ? this.pendingPersist.refreshToken
-            : await openToken(stored, this.options.cipher)
-        await this.options.api.revoke(this.client, refreshToken)
-=======
-        await this.options.api.revoke(
-          this.client,
-          unsaved ?? (await openToken(stored, this.options.cipher)),
-        )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       } catch (error) {
         const unavailable =
           error instanceof AccountNetworkError ||
@@ -779,9 +695,12 @@ export class Account {
         this.warnNotRevoked(error, unavailable ? '; asking once more' : '')
       }
     }
-<<<<<<< HEAD
-    if (this.stored === stored && this.generation === generation) await this.forget(null)
-    return unrevoked
+    // A refresh still out revokes the token it brings back, which needs the services on: callers
+    // that turn them off next wait for this.
+    await refreshing?.catch(() => undefined)
+    await forgotten
+    if (unrevoked) await this.revokeAgain(unrevoked)
+    return this.status()
   }
 
   private async revokeAgain(refreshToken: string): Promise<void> {
@@ -802,16 +721,6 @@ export class Account {
     this.options.log.warn(
       `Signed out here, but could not sign out at the account service: ${(error as Error).message}${next}`,
     )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (this.stored === stored && this.generation === generation) await this.forget(null)
-    return this.status()
-=======
-    // A refresh still out revokes the token it brings back, which needs the services on: callers
-    // that turn them off next wait for this.
-    await refreshing?.catch(() => undefined)
-    await forgotten
-    return this.status()
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /**
@@ -936,7 +845,6 @@ export class Account {
       this.stored &&
       !this.stopped &&
       !this.signingIn &&
-      !this.signingOut &&
       this.options.cloud()
       ? this.generation + this.daemonInvalidations
       : null
@@ -952,6 +860,8 @@ export class Account {
     const login = this.daemonLogin
     const accountId = this.stored?.profile.id
     if (login === null || !accountId) return { ok: false, reason: 'signed_out' }
+    const generation = this.generation
+    const ended = this.endedSignIns
     const signedIn = () =>
       login === this.daemonLogin &&
       this.stored?.profile.id === accountId &&
@@ -968,7 +878,7 @@ export class Account {
       options,
       now: this.now,
       signedIn,
-      token: (refused) => this.serviceToken(refused),
+      token: (refused) => this.serviceToken(refused, generation, ended),
       ready: async () => {
         const disk = await peekAccount(file)
         return (
@@ -1364,16 +1274,10 @@ export class Account {
   async submitReport(upload: ReportUpload): Promise<ReportUploadResult> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
-<<<<<<< HEAD
     const submit = (token: string): Promise<string> => {
       if (generation !== this.generation) throw new SignedOut()
       return this.options.api.submitReport(token, upload)
     }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const submit = (token: string): Promise<string> => this.options.api.submitReport(token, upload)
-=======
-    const submit = (token: string): Promise<string> => this.options.api.submitReport(token, upload)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     try {
       const token = await this.accessToken(null)
       try {
@@ -1384,25 +1288,14 @@ export class Account {
         return { ok: true, id: await submit(await this.accessToken(token)) }
       }
     } catch (error) {
-<<<<<<< HEAD
       if (error instanceof SignedOut || generation !== this.generation) {
         return { ok: false, reason: 'signed_out' }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
-      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) {
-        await this.failed(error)
-      } else {
-        this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
-=======
-      if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
+      }
       if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) {
         await this.failed(error, generation)
       } else {
         this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
-      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) await this.failed(error)
-      else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       return submitFailure(error)
     }
   }

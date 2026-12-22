@@ -3435,9 +3435,12 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
 
     revoke.reject(new TypeError('fetch failed'))
     expect((await signingOut).state).toBe('signed-out')
-    expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain('could not sign out at the account service')
-    expect(warnings[0]).not.toContain('refresh-1')
+    // It is asked once more, which fails too.
+    expect(warnings).toHaveLength(2)
+    for (const warning of warnings) {
+      expect(warning).toContain('could not sign out at the account service')
+      expect(warning).not.toContain('refresh-1')
+    }
   })
 
   it.each([
