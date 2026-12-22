@@ -3,6 +3,28 @@ import os
 
 /// Something shared to Kettu from another app, waiting for the app to put it in a draft.
 public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
+  /// Delivery lifecycle state for locally persisted Bot `send_now` shares.
+  public enum DeliveryStatus: String, Codable, Hashable, Sendable {
+    case queued
+    case sending
+    case failed
+
+    public init(from decoder: any Decoder) throws {
+      let raw = try decoder.singleValueContainer().decode(String.self)
+      self = DeliveryStatus(rawValue: raw) ?? .queued
+    }
+  }
+
+  /// Outcome of classifying a Bot share delivery error to prevent duplicate resends or conflict loops.
+  public enum DeliveryErrorOutcome: Equatable, Sendable {
+    /// Safe to retry automatically when the computer reconnects (RPC was not dispatched).
+    case retryWhenOnline
+    /// Stop automatic retries and persist `.failed` with manual retry/cancel controls.
+    case markFailed(uncertainDelivery: Bool)
+    /// Permanently drop the share and discard its copied files.
+    case dropPermanent
+  }
+
   /// Whether the main app sends the shared content immediately or leaves it in the composer draft.
   public enum Action: String, Codable, Hashable, Sendable {
     case sendNow = "send_now"
@@ -54,12 +76,28 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   public var action: Action?
   /// True when queued locally while the destination computer was offline.
   public var queuedOffline: Bool?
+  /// Current delivery lifecycle state for `.sendNow` Bot shares; nil defaults to `.queued`.
+  public var deliveryStatus: DeliveryStatus?
+  /// Human-readable error shown when `deliveryStatus == .failed`.
+  public var lastError: String?
 
   /// Effective delivery action, defaulting to `.draft` for legacy shares.
   public var effectiveAction: Action { action ?? .draft }
 
   /// True when waiting for an offline computer to reconnect before sending.
   public var isQueuedOffline: Bool { queuedOffline == true }
+
+  /// Effective delivery lifecycle state, defaulting to `.queued` for legacy shares.
+  public var effectiveDeliveryStatus: DeliveryStatus { deliveryStatus ?? .queued }
+
+  /// True only when this share is safe to send automatically on reconnect or foreground return.
+  public var isAutoRetryable: Bool { effectiveDeliveryStatus == .queued }
+
+  /// True when delivery stopped with an error or uncertain outcome requiring user review.
+  public var isFailed: Bool { effectiveDeliveryStatus == .failed }
+
+  /// True while a delivery attempt is actively in flight.
+  public var isSending: Bool { effectiveDeliveryStatus == .sending }
 
   public init(
     id: UUID = UUID(),
@@ -68,7 +106,9 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     text: String,
     files: [File],
     action: Action? = nil,
-    queuedOffline: Bool? = nil
+    queuedOffline: Bool? = nil,
+    deliveryStatus: DeliveryStatus? = nil,
+    lastError: String? = nil
   ) {
     self.id = id
     self.sharedAt = sharedAt
@@ -77,6 +117,36 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     self.files = files
     self.action = action
     self.queuedOffline = queuedOffline
+    self.deliveryStatus = deliveryStatus
+    self.lastError = lastError
+  }
+
+  /// Classifies a Bot share delivery error. Once `bots.sendMain` / `bots.sendChat` has been
+  /// dispatched (`sendDispatched == true`), ambiguous transport errors (timeouts, disconnects)
+  /// must NOT auto-resend because the RPC has no client idempotency key yet. `conflict` errors
+  /// (such as a paused Bot) also stop auto-retrying immediately to avoid infinite upload loops.
+  public static func classifyDeliveryError(
+    _ error: any Error,
+    sendDispatched: Bool
+  ) -> DeliveryErrorOutcome {
+    if let hostError = error as? HostRequestError {
+      let permanentCodes: Set<String> = [
+        "not_found", "invalid_params", "permission_denied", "forbidden", "unsupported", "method_not_found",
+      ]
+      if permanentCodes.contains(hostError.code) {
+        return .dropPermanent
+      }
+      if hostError.code == "conflict" {
+        return .markFailed(uncertainDelivery: false)
+      }
+    }
+    if let cocoa = error as? CocoaError, cocoa.code == .fileReadNoSuchFile {
+      return .dropPermanent
+    }
+    if sendDispatched {
+      return .markFailed(uncertainDelivery: true)
+    }
+    return .retryWhenOnline
   }
 
   /// The note, then each shared text and link once, a blank line between them.
@@ -180,6 +250,29 @@ public struct PendingShareStore: Sendable {
     let recordURL = base.appending(path: Self.record)
     let data = try JSONEncoder().encode(share)
     try data.write(to: recordURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+  }
+
+  /// Converts any share persisted in `.sending` state that is NOT actively in flight (e.g. left
+  /// behind after the app was killed mid-send) into `.failed` so relaunch/reconnect never
+  /// silently duplicates an already-dispatched Bot handoff.
+  @discardableResult
+  public func recoverInterruptedSending(
+    inFlightIds: Set<UUID>,
+    uncertainMessage: String,
+    now: Date = .now
+  ) -> [PendingShare] {
+    let items = pending(now: now)
+    return items.map { share in
+      guard share.effectiveDeliveryStatus == .sending, !inFlightIds.contains(share.id) else {
+        return share
+      }
+      var recovered = share
+      recovered.queuedOffline = true
+      recovered.deliveryStatus = .failed
+      recovered.lastError = uncertainMessage
+      try? update(recovered)
+      return recovered
+    }
   }
 
   /// Removes a share and its files, as when its host is gone.

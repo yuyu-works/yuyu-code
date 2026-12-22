@@ -42,6 +42,7 @@ struct PersonalAgentBadgePill: View {
 struct OfflineBotSharesBanner: View {
   let shares: [PendingShare]
   let host: HostModel?
+  var canSendNow: Bool? = nil
   let onRetry: () -> Void
   let onCancel: (UUID) -> Void
 
@@ -50,49 +51,70 @@ struct OfflineBotSharesBanner: View {
       let hostIds = Set(shares.map(\.destination.hostId))
       let hostName = host?.displayName ?? YuyuBrand.shownName
       let count = shares.count
+      let failedShares = shares.filter(\.isFailed)
+      let anyFailed = !failedShares.isEmpty
+      let allSending = shares.allSatisfy(\.isSending)
+      let retryEnabled = (canSendNow ?? (host?.state.isConnected == true)) && !allSending
       let headline: String =
-        if hostIds.count > 1 {
+        if anyFailed {
+          String(localized: "Couldn’t hand off queued item", table: "Yuyu")
+        } else if allSending {
+          String(localized: "Sending queued item…", table: "Yuyu")
+        } else if hostIds.count > 1 {
           String(localized: "\(count) items waiting for computers", table: "Yuyu")
         } else if count == 1 {
           String(localized: "1 item waiting for \(hostName)", table: "Yuyu")
         } else {
           String(localized: "\(count) items waiting for \(hostName)", table: "Yuyu")
         }
+      let primaryDetail: String? =
+        failedShares.first?.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        ?? shares.first?.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 
       VStack(alignment: .leading, spacing: 8) {
         HStack(alignment: .top, spacing: 9) {
-          Image(icon: .clock)
-            .font(Typography.icon(15, .medium))
-            .foregroundStyle(Palette.warning)
-            .padding(.top, 1)
-            .accessibilityHidden(true)
+          if allSending {
+            ProgressView()
+              .controlSize(.small)
+              .padding(.top, 1)
+          } else {
+            Image(icon: anyFailed ? .alertCircle : .clock)
+              .font(Typography.icon(15, .medium))
+              .foregroundStyle(anyFailed ? Palette.danger : Palette.warning)
+              .padding(.top, 1)
+              .accessibilityHidden(true)
+          }
 
           VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: headline)
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
-            if let preview = shares.first?.text.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
-              Text(verbatim: preview)
+            if let primaryDetail {
+              Text(verbatim: primaryDetail)
                 .font(Typography.scaled(12.5, relativeTo: .caption))
-                .foregroundStyle(Palette.ink2)
-                .lineLimit(1)
+                .foregroundStyle(anyFailed ? Palette.danger : Palette.ink2)
+                .lineLimit(2)
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         HStack(spacing: 8) {
-          if host?.state.isConnected == true {
+          if retryEnabled {
             Button {
               onRetry()
             } label: {
-              Text("Send now", tableName: "Yuyu")
+              if anyFailed {
+                Text("Try again", tableName: "Yuyu")
+              } else {
+                Text("Send now", tableName: "Yuyu")
+              }
             }
             .buttonStyle(.primary(.small))
           }
-          if let first = shares.first {
+          if let cancellable = shares.first(where: { !$0.isSending }) {
             Button(role: .destructive) {
-              onCancel(first.id)
+              onCancel(cancellable.id)
             } label: {
               Text("Cancel")
             }
@@ -103,10 +125,13 @@ struct OfflineBotSharesBanner: View {
       }
       .padding(.horizontal, 13)
       .padding(.vertical, 10)
-      .background(Palette.warningTint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .background(
+        anyFailed ? Palette.dangerTint : Palette.warningTint,
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      )
       .overlay {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .strokeBorder(Palette.warning.opacity(0.35), lineWidth: 0.7)
+          .strokeBorder((anyFailed ? Palette.danger : Palette.warning).opacity(0.35), lineWidth: 0.7)
       }
     }
   }

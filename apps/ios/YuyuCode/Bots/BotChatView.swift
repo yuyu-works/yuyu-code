@@ -776,7 +776,7 @@ struct BotChatView: View {
         OfflineBotSharesBanner(
           shares: queued,
           host: host,
-          onRetry: { app.flushOfflineBotShares(for: host.id) },
+          onRetry: { app.flushOfflineBotShares(for: host.id, includeFailed: true) },
           onCancel: { app.cancelOfflineBotShare($0) }
         )
         .padding(.horizontal, 14)

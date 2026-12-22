@@ -805,4 +805,53 @@ struct PersonalAgentTests {
       #expect(call.params.objectValue?["sessionId"] == nil)
     }
   }
+
+  @Test func offlineShareClassifiesAmbiguousPostDispatchErrorsConflictAndCrashRecoveryAsFailed() throws {
+    let timeoutErr = URLError(.timedOut)
+    let disconnectErr = URLError(.networkConnectionLost)
+    let conflictErr = HostRequestError(code: "conflict", message: "Bot is paused.")
+    let notFoundErr = HostRequestError(code: "not_found", message: "Bot not found.")
+
+    // Before sendBotMain/sendBotChat is dispatched, transport errors can retry when online.
+    #expect(PendingShare.classifyDeliveryError(timeoutErr, sendDispatched: false) == .retryWhenOnline)
+    #expect(PendingShare.classifyDeliveryError(disconnectErr, sendDispatched: false) == .retryWhenOnline)
+    // Conflict (e.g. paused Bot) must stop auto-retrying immediately even before dispatch.
+    #expect(PendingShare.classifyDeliveryError(conflictErr, sendDispatched: false) == .markFailed(uncertainDelivery: false))
+    #expect(PendingShare.classifyDeliveryError(conflictErr, sendDispatched: true) == .markFailed(uncertainDelivery: false))
+    // Permanent errors drop the item.
+    #expect(PendingShare.classifyDeliveryError(notFoundErr, sendDispatched: false) == .dropPermanent)
+    #expect(PendingShare.classifyDeliveryError(notFoundErr, sendDispatched: true) == .dropPermanent)
+    // After sendBotMain/sendBotChat is dispatched, timeout or disconnect must NOT auto-resend.
+    #expect(PendingShare.classifyDeliveryError(timeoutErr, sendDispatched: true) == .markFailed(uncertainDelivery: true))
+    #expect(PendingShare.classifyDeliveryError(disconnectErr, sendDispatched: true) == .markFailed(uncertainDelivery: true))
+
+    // Crash recovery: persisted `.sending` share without an active in-flight ID turns into `.failed`.
+    let tempDir = FileManager.default.temporaryDirectory
+      .appending(path: "YuyuShareRecovery-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let store = PendingShareStore(folder: tempDir)
+
+    let share = PendingShare(
+      destination: .bot(hostId: "h1", botId: "bot-me", botName: "Yuyu"),
+      text: "Send weekly update",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      deliveryStatus: .sending
+    )
+    try store.add(share, copying: [])
+
+    let uncertain = "May have already been sent. Check the conversation before retrying."
+    let recovered = store.recoverInterruptedSending(inFlightIds: [], uncertainMessage: uncertain)
+    #expect(recovered.count == 1)
+    #expect(recovered.first?.effectiveDeliveryStatus == .failed)
+    #expect(recovered.first?.isAutoRetryable == false)
+    #expect(recovered.first?.lastError == uncertain)
+
+    // Persisted state on disk is now `.failed` so relaunch/reconnect never auto-resends.
+    let reloaded = store.pending()
+    #expect(reloaded.count == 1)
+    #expect(reloaded.first?.effectiveDeliveryStatus == .failed)
+    #expect(reloaded.first?.lastError == uncertain)
+  }
 }

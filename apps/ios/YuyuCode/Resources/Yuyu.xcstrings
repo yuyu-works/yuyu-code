@@ -898,6 +898,22 @@
         }
       }
     },
+    "Couldn’t hand off queued item" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t hand off queued item"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待发事项交付失败"
+          }
+        }
+      }
+    },
     "Couldn’t load this file" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1869,6 +1885,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设为公开"
+          }
+        }
+      }
+    },
+    "May have already been sent. Check the conversation before retrying." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "May have already been sent. Check the conversation before retrying."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可能已经发出，请先确认对话后再决定是否重试。"
           }
         }
       }
@@ -3161,6 +3193,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "通过“%@”传输窗口画面？"
+          }
+        }
+      }
+    },
+    "Sending queued item…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sending queued item…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在发出待发事项…"
           }
         }
       }

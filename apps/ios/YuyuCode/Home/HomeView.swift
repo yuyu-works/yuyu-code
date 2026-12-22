@@ -121,12 +121,16 @@ struct HomeView: View {
         }
         if !queuedOfflineShares.isEmpty {
           let firstHost = app.host(queuedOfflineShares[0].destination.hostId)
+          let anyTargetOnline = queuedOfflineShares.contains { share in
+            app.host(share.destination.hostId)?.state.isConnected == true
+          }
           OfflineBotSharesBanner(
             shares: queuedOfflineShares,
             host: firstHost,
+            canSendNow: anyTargetOnline,
             onRetry: {
               for hostId in Set(queuedOfflineShares.map(\.destination.hostId)) {
-                app.flushOfflineBotShares(for: hostId)
+                app.flushOfflineBotShares(for: hostId, includeFailed: true)
               }
             },
             onCancel: { app.cancelOfflineBotShare($0) }
