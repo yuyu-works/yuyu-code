@@ -56,7 +56,6 @@ const KNOWN_GAPS = new Map(Object.entries({
     'browser.goBack', 'browser.goForward', 'browser.resize', 'browser.screenshot', 'browser.revokeAccess',
     'sync.resolveGateItems',
   ],
-  675: ['computer.stop', 'computer.handBack'],
 }).flatMap(([issue, methods]) => methods.map((method) => [method, `#${issue}`])));
 
 const problems = requests.flatMap(({ file, line, method, shapes }) => {

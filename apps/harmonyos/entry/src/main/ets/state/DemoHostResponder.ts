@@ -254,6 +254,8 @@ export class DemoHostResponder {
         return this.hostLoad();
       case 'host.load.unwatch':
         return { ok: true };
+      case 'updates.runningWork':
+        return { sessions: [], terminals: [] };
       case 'updates.status':
         return {
           state: 'upToDate',
