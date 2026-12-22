@@ -533,9 +533,7 @@ export function SyncRelayPushRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) =>
-    s.actionErrorFor === 'relay-push' ? s.actionError : null,
-  )
+  const actionError = useSyncActionError('relay-push')
   const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
   if (!state) return null
 
