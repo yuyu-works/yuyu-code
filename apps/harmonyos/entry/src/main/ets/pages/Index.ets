@@ -18,6 +18,7 @@ import {
   resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
   ShareIntake,
+  TEAM_INSTANCES,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -46,6 +47,9 @@ import type {
   ThemeMode,
 } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
+import { InstanceGatePage } from './InstanceGatePage';
+import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
 import {
   BOTTOM_INSET_KEY,
   DEMO_LAUNCH_KEY,
@@ -324,6 +328,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 @Component
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
+  @StorageLink(INSTANCE_STATE_KEY) @Watch('onInstanceStateChanged') instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
   @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
@@ -380,6 +385,10 @@ struct Index {
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
+  @State private certOverlayOpen: boolean = false;
+  @State private certOverlayOrigin: string = '';
+  @State private certOverlayAutoProbe: boolean = false;
+  @State private certOverlayReverify: boolean = false;
   // Folds to one glass circle while scrolling down; unfolds at the top or when tapped.
   @State dockExpanded: boolean = true;
   private routeSeq: number = 1;
@@ -720,9 +729,23 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (TEAM_INSTANCES && this.certOverlayOpen) {
+      if (handleActiveCertVerifyBackPress()) {
+        return true;
+      }
+      const alert = this.instanceState.certAlert;
+      if (alert !== null) {
+        this.dismissedCertAlertAtMs = alert.detectedAtMs;
+      }
+      this.certOverlayOpen = false;
+      return true;
+    }
     if (this.shareView.open) {
       this.shareIntake.close('cancelled');
       return true;
+    }
+    if (this.isGated()) {
+      return false;
     }
     if (this.teamUnsupportedTarget !== null) {
       this.teamUnsupportedTarget = null;
@@ -774,7 +797,12 @@ struct Index {
       return true;
     }
     if (top?.kind === 'settings' && this.settingsSubPage !== 'none') {
-      if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
+      if (this.settingsSubPage === 'certVerify') {
+        if (handleActiveCertVerifyBackPress()) {
+          return true;
+        }
+        this.settingsSubPage = 'server';
+      } else if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
         this.settingsSubPage = 'appearance';
       } else {
         this.settingsSubPage = 'none';
@@ -822,6 +850,19 @@ struct Index {
   private openSettings(subPage: YouSubPage = 'none'): void {
     this.settingsSubPage = subPage;
     this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
+  }
+
+  /** No server may be used until the user, or IT, did something about it. */
+  private isGated(): boolean {
+    return TEAM_INSTANCES && this.instanceState.gate.length > 0;
+  }
+
+  /** Looks for a new version. From a company server this goes back to the official service first. */
+  private openUpdates(): void {
+    instanceStore.prepareUpdateCheck();
+    this.store.finishOnboarding();
+    this.openSettings('about');
+    void appUpdateStore.checkForUpdates(true, true);
   }
 
   private openHosts(): void {
@@ -1462,6 +1503,44 @@ struct Index {
       }, lang);
     };
     this.store.loadAppearance();
+    this.store.onServerChosen = (): void => {
+      instanceStore.markServerChosen();
+    };
+    this.store.isOfficialRelayAllowedByPolicy = (): boolean => {
+      return instanceStore.activePolicy().allowOfficialRelay;
+    };
+    // Computers belong to the user's own service. From a company server, show the way back to it.
+    this.store.onAddComputerRefused = (): boolean => {
+      if (this.isGated()) {
+        return true;
+      }
+      if (!instanceStore.activePolicy().isPrivateInstance) {
+        return false;
+      }
+      this.computerPickerOpen = true;
+      return true;
+    };
+    instanceStore.onInstanceSwitched = (): void => {
+      // The next server may have no computers, which must not bring the first run back.
+      if (!this.store.showsOnboarding) {
+        this.store.finishOnboarding();
+      }
+      // Clear stale host/session/bot routes belonging to the previous server instance.
+      const keepSettings = this.topRoute()?.kind === 'settings';
+      this.navStack = keepSettings ? this.navStack.filter((r: NavRoute): boolean => r.kind === 'settings') : [];
+      this.activeBotId = '';
+      this.activeBotHostId = '';
+      this.workbenchOpen = false;
+      this.workbenchTarget = null;
+      this.hostsRemoteAccessHostId = '';
+      this.store.handleInstanceSwitched(deviceCache() ?? null);
+      this.consumePairingLink();
+      this.consumeSystemShare();
+    };
+    if (instanceStore.activePolicy().isPrivateInstance) {
+      this.store.finishOnboarding();
+    }
+    this.onInstanceStateChanged();
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
     this.syncHostForeground();
@@ -1477,7 +1556,8 @@ struct Index {
     this.consumeNotificationAction();
     this.consumeSystemShare();
     this.store.syncNotificationsNow();
-    if (this.demoLaunchJson.length === 0) {
+    if (this.demoLaunchJson.length === 0 &&
+      (!TEAM_INSTANCES || (!this.store.showsOnboarding && instanceStore.activePolicy().allowPublicUpdateCheck))) {
       void appUpdateStore.checkForUpdates(false, false);
     }
     setTimeout(() => {
@@ -1493,6 +1573,10 @@ struct Index {
     this.store.onHostConnected = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
+    this.store.onServerChosen = null;
+    this.store.isOfficialRelayAllowedByPolicy = null;
+    this.store.onAddComputerRefused = null;
+    instanceStore.onInstanceSwitched = null;
     this.store.closeConnections();
   }
 
@@ -1529,6 +1613,32 @@ struct Index {
   }
 
   private lastDemoSeq: number = 0;
+  private dismissedCertAlertAtMs: number = 0;
+
+  private openCertVerifyOverlay(origin: string, autoProbe: boolean, isReverify: boolean): void {
+    this.certOverlayOrigin = origin;
+    this.certOverlayAutoProbe = autoProbe;
+    this.certOverlayReverify = isReverify;
+    this.certOverlayOpen = true;
+  }
+
+  onInstanceStateChanged(): void {
+    if (!TEAM_INSTANCES) {
+      return;
+    }
+    if (this.isGated()) {
+      // Whatever server comes next, the first run is not what this device was in.
+      this.store.finishOnboarding();
+    }
+    const alert = this.instanceState.certAlert;
+    if (alert === null) {
+      this.dismissedCertAlertAtMs = 0;
+      return;
+    }
+    if (!this.certOverlayOpen && alert.detectedAtMs !== this.dismissedCertAlertAtMs) {
+      this.openCertVerifyOverlay(alert.origin, true, true);
+    }
+  }
 
   applyDemoLaunch(): void {
     if (this.demoLaunchJson.length === 0) return;
@@ -1698,6 +1808,8 @@ struct Index {
 
   consumePairingLink(): void {
     if (this.security.locked) return;
+    // A link opened while in a company server waits until the user is back in the official service.
+    if (this.isGated() || instanceStore.activePolicy().isPrivateInstance) return;
     if (this.pendingPairingLink.length > 0) {
       const link = this.pendingPairingLink;
       this.pendingPairingLink = '';
@@ -1742,7 +1854,8 @@ struct Index {
   }
 
   consumeSystemShare(): void {
-    if (this.security.locked || this.pendingSystemShare.length === 0) return;
+    // With no server open there is no computer to send it to; it waits for one.
+    if (this.security.locked || this.isGated() || this.pendingSystemShare.length === 0) return;
     const raw = this.pendingSystemShare;
     this.pendingSystemShare = '';
     let arrival: ShareArrival | null = null;
@@ -2135,6 +2248,7 @@ struct Index {
         },
         onOpenSignIn: (): void => this.openSettings('none'),
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+        onOpenServerSettings: (): void => this.openSettings('server'),
       });
     } else if (route.kind === 'marketplace_plugin') {
       MarketplacePluginPage({
@@ -2647,6 +2761,8 @@ struct Index {
         onOpenHosts: (): void => this.openHosts(),
         onOpenHost: (hId: string): void => this.openHostView(hId),
         onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenHome: (): void => this.selectSectionFromSidebar(0),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenBots: (): void => this.openBotsList(),
         onOpenWorkflows: (): void => this.openWorkflowLibrary(),
         onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
@@ -2840,7 +2956,16 @@ struct Index {
     // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
     Stack({ alignContent: Alignment.Center }) {
       Stack({ alignContent: Alignment.Bottom }) {
-        if (this.store.showsOnboarding) {
+        if (this.isGated()) {
+          InstanceGatePage({
+            store: this.store,
+            isDark: this.isDark(),
+            strings: this.strings(),
+            topInset: this.topInset,
+            bottomInset: this.bottomInset,
+            onOpenServer: (origin: string): void => this.openCertVerifyOverlay(origin, origin.length > 0, false),
+          });
+        } else if (this.store.showsOnboarding) {
           WelcomeView({
             store: this.store,
             palette: this.protectedPalette(),
@@ -2849,6 +2974,7 @@ struct Index {
             topInset: this.topInset,
             bottomInset: this.bottomInset,
             initialStep: this.demoOnboardingStep,
+            onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
           });
         } else if (!this.shellReady) {
           Column()
@@ -2977,6 +3103,9 @@ struct Index {
             onOpenHost: (hId: string): void => this.openHostView(hId),
             onAddComputer: (): void => this.store.openPairingSheet(),
             onManageComputers: (): void => this.openHosts(),
+            onOpenServerSwitcher: (): void => this.openSettings('server'),
+            onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
+            onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
           });
         }
 
@@ -3088,7 +3217,7 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding(this.store.showsOnboarding || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
+      .padding(this.store.showsOnboarding || this.isGated() || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
         if (typeof newArea.width === 'number' && newArea.width > 0) {
@@ -3130,6 +3259,46 @@ struct Index {
         lang: this.strings().language,
         textSizeIndex: this.store.textSizeIndex,
       });
+
+      if (TEAM_INSTANCES && this.certOverlayOpen) {
+        Column() {
+          InstanceCertVerifyPage({
+            store: this.store,
+            isDark: this.isDark(),
+            strings: this.strings(),
+            initialOrigin: this.certOverlayOrigin,
+            autoProbe: this.certOverlayAutoProbe,
+            isReverify: this.certOverlayReverify,
+            applyTopInset: true,
+            onBack: (): void => {
+              const alert = this.instanceState.certAlert;
+              if (alert !== null) {
+                this.dismissedCertAlertAtMs = alert.detectedAtMs;
+              }
+              this.certOverlayOpen = false;
+            },
+            onOpenUpdates: (): void => {
+              this.certOverlayOpen = false;
+              this.openUpdates();
+            },
+            onFinished: (end: InstanceFlowEnd): void => {
+              this.dismissedCertAlertAtMs = 0;
+              this.certOverlayOpen = false;
+              // Otherwise the first run goes on at the step it was left at.
+              if (end === 'server') {
+                this.store.finishOnboarding();
+              }
+            },
+          });
+        }
+        .width('100%')
+        .height('100%')
+        .transition(
+          this.store.reduceMotion
+            ? TransitionEffect.IDENTITY
+            : TransitionEffect.move(TransitionEdge.END).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
+        );
+      }
 
       if (this.security.locked) {
         AppLockOverlay({
@@ -3202,6 +3371,8 @@ struct Index {
         onOpenHosts: (): void => { this.openHosts(); },
         onOpenHost: (hId: string): void => { this.openHostView(hId); },
         onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenHome: (): void => this.selectSectionFromSidebar(0),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenBots: (): void => { this.openBotsList(); },
         onOpenWorkflows: (): void => { this.openWorkflowLibrary(); },
         onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
@@ -3479,6 +3650,8 @@ struct Index {
             void this.handleHomeBotAction(hostId, botId, action);
           },
           onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
+          onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
+          onOpenUpdates: (): void => this.openUpdates(),
           onDockScroll: (_delta: number, _atTop: boolean): void => {},
           onScrollStateChange: (scrolled: boolean): void => {
             this.tabScrolled = scrolled;
@@ -3885,6 +4058,8 @@ struct Index {
                   void this.handleHomeBotAction(hostId, botId, action);
                 },
                 onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
+                onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
+                onOpenUpdates: (): void => this.openUpdates(),
                 onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
                 onScrollStateChange: (scrolled: boolean): void => {
                   if (this.currentTab === 0) this.tabScrolled = scrolled;

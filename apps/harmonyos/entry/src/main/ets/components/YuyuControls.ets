@@ -68,9 +68,13 @@ export struct YuyuButton {
       bottom: this.compact ? 6 : 10,
     })
     .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.bg())
+    .backgroundColor(this.buttonStyle === 'subtle' ? this.palette.card : this.bg())
     .borderRadius(this.compact ? 8 : 12)
-    .border(this.buttonStyle === 'danger' ? { width: 0.5, color: this.palette.dangerBorder } : { width: 0 })
+    .border(
+      this.buttonStyle === 'danger'
+        ? { width: 0.5, color: this.palette.dangerBorder }
+        : (this.buttonStyle === 'subtle' ? { width: 0.5, color: this.palette.line } : { width: 0 }),
+    )
     .opacity(this.enabledState ? 1 : 0.45)
     .enabled(this.enabledState)
     .onClick(() => {

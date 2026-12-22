@@ -24,6 +24,7 @@ import type {
   TaskViewSummary,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
@@ -1153,10 +1154,14 @@ export function copyResumeCommandToClipboard(
   }
 }
 
-/** Opens a pull request URL in the system browser. */
-export function openPullRequestLink(hostContext: common.UIAbilityContext | undefined, url: string): void {
-  if (hostContext === undefined || url.length === 0) return;
-  void hostContext.openLink(url, { appLinkingOnly: false }).catch((): void => {});
+/** Opens a pull request URL in the system browser if allowed by the active instance policy. */
+export function openPullRequestLink(
+  hostContext: common.UIAbilityContext | undefined,
+  url: string,
+  language?: string,
+): void {
+  if (url.length === 0) return;
+  openGuardedExternalLink(hostContext, url, language, { appLinkingOnly: false });
 }
 
 /** Returns primary pull request URL and number for a session, if any. */

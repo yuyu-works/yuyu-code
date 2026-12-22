@@ -26,6 +26,7 @@ import {
   sessionNeedsAnswer,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import type {
   GitChangedFile,
@@ -1177,8 +1178,8 @@ export struct PullRequestPreviewSheet {
 
   private openExternal(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (context !== undefined && this.prUrl.length > 0) {
-      void context.openLink(this.prUrl).catch((): void => {});
+    if (this.prUrl.length > 0) {
+      openGuardedExternalLink(context, this.prUrl, this.strings.language);
     }
   }
 
