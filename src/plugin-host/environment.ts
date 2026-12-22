@@ -423,7 +423,9 @@ export class PluginEnvironment {
       ) =>
         ctx
           .newFunction(name, (...args) => {
-            const text = self.current ? run(self.current, ...args) : undefined
+            const current = self.current
+            if (name === 'call' && current?.overdue()) return ctx.undefined
+            const text = current ? run(current, ...args) : undefined
             return typeof text === 'string' ? ctx.newString(text) : ctx.undefined
           })
           .consume((handle) => ctx.setProp(nativeObj, name, handle))
@@ -562,6 +564,7 @@ export class PluginEnvironment {
   }
 
   private overdue(): boolean {
+    if (this.overCallLimit) return true
     if (performance.now() <= this.deadline) return false
     this.interrupted = true
     return true
@@ -640,15 +643,21 @@ export class PluginEnvironment {
       if (vm.sameValue(error, vm.null)) {
         text = OUT_OF_MEMORY
       } else {
-        const dumped: unknown = vm.dump(error)
-        if (dumped === null) {
-          dumpFailed = true
-          text = 'null'
-        } else if (typeof dumped === 'object') {
-          const { name, message } = dumped as { name?: unknown; message?: unknown }
-          text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
+        const type = vm.typeof(error)
+        if (type === 'object' || type === 'function') {
+          const name = vm.getProp(error, 'name')
+          const message = vm.getProp(error, 'message')
+          try {
+            const nameText = vm.typeof(name) === 'string' ? vm.getString(name) : 'Error'
+            const messageText = vm.typeof(message) === 'string' ? vm.getString(message) : ''
+            const max = 2 * PLUGIN_LOG_LINE_CHARS
+            text = `${nameText.slice(0, max)}: ${messageText.slice(0, max)}`
+          } finally {
+            name.dispose()
+            message.dispose()
+          }
         } else {
-          if (dumped === '' && vm.typeof(error) === 'object') dumpFailed = true
+          const dumped: unknown = vm.dump(error)
           text = String(dumped)
         }
       }

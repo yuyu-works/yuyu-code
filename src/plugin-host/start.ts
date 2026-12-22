@@ -54,10 +54,24 @@ function servePort(
   const answer = (requestId: number, run: () => unknown): void => {
     Promise.resolve()
       .then(run)
-      .then(
-        (result) => port.send({ type: 'answer', requestId, result: result ?? null }),
-        (error: unknown) => port.send({ type: 'answer', requestId, error: asError(error) }),
-      )
+      .then((result) => {
+        try {
+          port.send({ type: 'answer', requestId, result: result ?? null })
+        } catch (error) {
+          try {
+            port.send({ type: 'answer', requestId, error: asError(error) })
+          } catch {
+            // The port is already unusable, so there is nowhere to report the send failure.
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        try {
+          port.send({ type: 'answer', requestId, error: asError(error) })
+        } catch {
+          // The port is already unusable, so there is nowhere to report the send failure.
+        }
+      })
   }
   const invalid = (what: string): never => {
     throw new PluginRequestError({ code: 'invalid', message: what })
@@ -219,7 +233,13 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
           reject(new PluginCallError('timeout', `"${name}" did not answer`))
         }, timeoutMs)
         forwarded.set(callId, { resolve, reject, timer })
-        to.send({ type: 'function-call', callId, pluginId, name, args })
+        try {
+          to.send({ type: 'function-call', callId, pluginId, name, args })
+        } catch (error) {
+          forwarded.delete(callId)
+          clearTimeout(timer)
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
       })
     },
     readScript: options.readScript,

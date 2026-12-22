@@ -9,7 +9,7 @@ import {
 } from '@shared/plugin-host'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
-import { PluginEnvironment, type EnvironmentLimits } from './environment'
+import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import {
   cryptoHmacSha256,
   cryptoSha256,
@@ -353,6 +353,19 @@ describe('limits', () => {
     expect(await manager.call('other', 'ping', [1], 'call')).toEqual({ pong: 1 })
   })
 
+  it('stops a script before it copies another oversized host function name', async () => {
+    const { manager, wake } = setup({}, { callMs: 500, memoryBytes: 64 * 1024 * 1024 })
+    await wake(
+      'repeat',
+      `const name = 'x'.repeat(8 * 1024 * 1024)
+       exports.run = () => { for (;;) kettu.call(name).catch(() => {}) }`,
+    )
+    const started = performance.now()
+    expect(await code(manager.call('repeat', 'run', [], 'call'))).toBe('crashed')
+    expect(performance.now() - started).toBeLessThan(200)
+    expect(state(manager, 'repeat')).toMatchObject({ reason: 'calls' })
+  })
+
   it('charges unanswered arguments across reloads and releases them on either answer', async () => {
     const held = Promise.withResolvers<number>()
     const { manager, wake, forwarded } = setup({ hold: () => held.promise }, { pendingChars: 6 })
@@ -665,6 +678,34 @@ describe('limits', () => {
     for (const { text } of logs) expect(text.length).toBeLessThan(PLUGIN_LOG_LINE_CHARS + 100)
   })
 
+  it('keeps redaction context past one log line for thrown names and messages', async () => {
+    const options = {
+      engine,
+      callHost: () => null,
+      log: () => {},
+      onCrash: () => {},
+    }
+    const url = 'https://user:secret-password@example.test'
+    const boundary = PLUGIN_LOG_LINE_CHARS - 20
+    const longName = `${'N'.repeat(boundary - url.length - 1)} ${url}`
+    const longMessage = `${'M'.repeat(boundary - 'Error: '.length - url.length - 1)} ${url}`
+    const nameError = await PluginEnvironment.create(
+      options,
+      `throw { name: ${JSON.stringify(longName)}, message: 'name tail', toJSON() { return null } }`,
+    ).catch((error: unknown) => error)
+    const messageError = await PluginEnvironment.create(
+      options,
+      `throw { name: 'TypeError', message: ${JSON.stringify(longMessage)} }`,
+    ).catch((error: unknown) => error)
+
+    expect(nameError).toBeInstanceOf(PluginScriptError)
+    expect((nameError as PluginScriptError).logContext).toContain(url)
+    expect((nameError as PluginScriptError).message).not.toContain('secret-')
+    expect(messageError).toBeInstanceOf(PluginScriptError)
+    expect((messageError as PluginScriptError).logContext).toContain(url)
+    expect((messageError as PluginScriptError).message).not.toContain('secret-')
+  })
+
   it('counts failed loads once and disables only that plugin', async () => {
     const { manager, wake } = setup()
     expect(await code(wake('bad-load-empty', `throw { toJSON() { return '' } }`))).toBe('failed')
@@ -727,7 +768,7 @@ describe('limits', () => {
         expect(
           logs.some(
             (entry) =>
-              entry.pluginId === 'normal' && entry.level === 'error' && entry.text === 'null',
+              entry.pluginId === 'normal' && entry.level === 'error' && entry.text === 'Error: ',
           ),
         ).toBe(true)
         expect(

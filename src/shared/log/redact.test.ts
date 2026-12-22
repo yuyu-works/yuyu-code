@@ -113,6 +113,13 @@ describe('createRedactor', () => {
     expect(quickly(text)).toBe(text)
   })
 
+  it('masks long repeated secret-like prefixes within a bounded time', () => {
+    const text = 'pwd-'.repeat(4 * 1024)
+    const start = performance.now()
+    expect(redact(text)).toBe(text)
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
   it('masks a header value cut off inside a string to the end, and is quick', () => {
     const value = '\\"'.repeat(64 * 1024)
     expect(quickly(`{"authorization":["${value}`)).toBe(`{"authorization":"${REDACTED}"`)
