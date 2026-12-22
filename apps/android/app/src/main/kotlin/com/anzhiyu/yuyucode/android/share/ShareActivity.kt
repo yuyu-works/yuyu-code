@@ -90,6 +90,7 @@ import com.anzhiyu.yuyucode.android.theme.SystemBarsFollowTheme
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -264,9 +265,14 @@ internal data class ShareBotTarget(
     val hostOnline: Boolean,
     val bot: BotView,
     val isPersonalAgent: Boolean,
+    val hostConnecting: Boolean = false,
 ) {
     val stableKey: String get() = "$hostId/${bot.id}"
 }
+
+/** Still being reached, as in the first seconds after a cold start, so not known to be offline. */
+private val HostUiState.isConnecting: Boolean
+    get() = effectiveLinkVisual().let { it == HostLinkVisual.Connecting || it == HostLinkVisual.Reconnecting }
 
 /**
  * Collects selectable Personal Agent and persistent Bot targets from hosts advertising
@@ -287,6 +293,7 @@ internal fun resolveShareBotTargets(
                 hostOnline = online,
                 bot = bot,
                 isPersonalAgent = personalId != null && bot.id == personalId,
+                hostConnecting = !online && st.isConnecting,
             )
         }
     }
@@ -451,7 +458,9 @@ private fun ShareSheetScreen(
         key(host.id) { host to host.state.collectAsState().value }
     }
     val onlineHostStates = hostStates.filter { (host, _) -> host.isOnline }
-    val offlineHostNames = hostStates.filter { (host, _) -> !host.isOnline }.map { (_, state) -> state.name }
+    val offlineHostNames = hostStates
+        .filter { (host, state) -> !host.isOnline && !state.isConnecting }
+        .map { (_, state) -> state.name }
 
     val personalSegmentVisible = remember(hostStates) {
         shouldShowPersonalAgentShareSegment(hostStates.map { it.second })
@@ -755,7 +764,7 @@ private fun ShareSheetScreen(
                                         size = 22.dp,
                                         botId = target.bot.id,
                                         host = hostByIdMap[target.hostId],
-                                        offline = !target.hostOnline,
+                                        offline = !target.hostOnline && !target.hostConnecting,
                                         showStatusDot = false,
                                     )
                                     Text(
@@ -921,8 +930,10 @@ private fun ShareSheetScreen(
                 )
             }
 
-            // Offline banner in Personal Agent mode (still lets user hand over -> local outbox)
+            // Connection line in Personal Agent mode. Handing over works either way: it waits in the local outbox.
             if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && selectedBot != null && !selectedBot.hostOnline) {
+                val connecting = selectedBot.hostConnecting
+                val lineColor = if (connecting) colors.ink3 else colors.warning
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -930,20 +941,24 @@ private fun ShareSheetScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Clock, size = 15.dp, tint = colors.warning)
+                    if (connecting) {
+                        DotMatrix(size = 13.dp, color = lineColor, animated = true)
+                    } else {
+                        YuyuIconView(icon = YuyuIcon.Clock, size = 15.dp, tint = lineColor)
+                    }
                     Text(
-                        text = if (onlineHostStates.isEmpty()) {
-                            YuyuStrings.t(
+                        text = when {
+                            connecting -> YuyuStrings.tf("Connecting to %@…", selectedBot.hostName)
+                            onlineHostStates.isEmpty() -> YuyuStrings.t(
                                 "Computers are offline. It will send next time you open Yuyu Code when a computer is online.",
                             )
-                        } else {
-                            YuyuStrings.tf(
+                            else -> YuyuStrings.tf(
                                 "%@ is offline. It will send next time you open Yuyu Code when it is online.",
                                 selectedBot.hostName,
                             )
                         },
                         style = YuyuType.facts,
-                        color = colors.warning,
+                        color = lineColor,
                     )
                 }
             }
@@ -975,10 +990,12 @@ private fun ShareSheetScreen(
                 if (onlineHostStates.isEmpty()) {
                     YuyuCard {
                         Text(
-                            text = if (appState.hosts.isEmpty()) {
-                                YuyuStrings.t("Open Kettu and add a computer first, then share to one of its sessions.")
-                            } else {
-                                YuyuStrings.t("No computers are online right now. Come back when one is connected.")
+                            text = when {
+                                appState.hosts.isEmpty() ->
+                                    YuyuStrings.t("Open Kettu and add a computer first, then share to one of its sessions.")
+                                hostStates.any { (_, state) -> state.isConnecting } ->
+                                    YuyuStrings.t("Connecting to your computer…")
+                                else -> YuyuStrings.t("No computers are online right now. Come back when one is connected.")
                             },
                             style = YuyuType.facts,
                             color = colors.ink3,

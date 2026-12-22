@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.BotView
 
 class ShareActivityPersonalAgentTest {
@@ -69,6 +70,35 @@ class ShareActivityPersonalAgentTest {
                 selectedSession = null,
                 selectedHostId = null,
                 hasPayload = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `a computer still being reached is not called offline and takes work already`() {
+        val host = HostUiState(
+            id = "h-office",
+            name = "Office Mac",
+            bots = listOf(BotView(id = "bot-me", name = "My Assistant")),
+            supportsPersonalAgent = true,
+            personalBotId = "bot-me",
+        )
+        fun target(link: HostLinkVisual) =
+            resolveShareBotTargets(listOf(host.copy(linkVisual = link) to (link == HostLinkVisual.Online))).single()
+
+        assertTrue(target(HostLinkVisual.Connecting).hostConnecting)
+        assertTrue(target(HostLinkVisual.Reconnecting).hostConnecting)
+        assertFalse(target(HostLinkVisual.Offline).hostConnecting)
+        assertFalse(target(HostLinkVisual.Failed).hostConnecting)
+        assertFalse(target(HostLinkVisual.Online).hostConnecting)
+        assertTrue(
+            canSubmitShareSegment(
+                copies = SharedCopies(),
+                segment = ShareTargetSegment.PERSONAL_AGENT,
+                selectedBot = target(HostLinkVisual.Connecting),
+                selectedSession = null,
+                selectedHostId = null,
+                hasPayload = true,
             ),
         )
     }
