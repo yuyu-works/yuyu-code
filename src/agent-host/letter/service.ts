@@ -173,6 +173,12 @@ export class LetterService {
     return this.tell()
   }
 
+  /** Whether a provider has credit to spend, by the record: asks nobody. */
+  async hasCredit(providerId: string): Promise<boolean> {
+    await this.load()
+    return Object.hasOwn(this.view().credits, providerId)
+  }
+
   /** The user's providers, with what their present key was told. */
   private known(): { provider: LetterProvider; answer: Answer | null }[] {
     if (!this.deps.welcome()) return []

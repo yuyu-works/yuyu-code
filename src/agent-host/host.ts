@@ -2368,7 +2368,12 @@ export class AgentHost {
       welcome: () => sponsoredPresetsShown(this.settings),
       listed: () => this.providerLibrary.listedLetter(),
       fetch: net,
-      changed: (state) => this.hub.broadcast({ type: 'letter.changed', state }),
+      changed: (state) => {
+        for (const providerId of Object.keys(state.credits)) {
+          this.agentProviders.creditCame(providerId)
+        }
+        this.hub.broadcast({ type: 'letter.changed', state })
+      },
       log: (level, message) => writeLog(level, 'letter', message),
     })
     this.agentOptions = new AgentOptionsStore({
@@ -3580,6 +3585,7 @@ export class AgentHost {
       ),
       harnessHomes: path.join(options.userDataPath, 'harness-homes'),
       markRequests, // yuyu: ours
+      hasCredit: (providerId) => this.letter.hasCredit(providerId), // yuyu: ours
       backups: new SealedConfigBackups({
         folder: path.join(options.userDataPath, 'provider-terminal-backups'),
         ledger: providerTerminalBackupsFile(options.userDataPath, log),

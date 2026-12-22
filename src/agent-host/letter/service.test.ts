@@ -531,6 +531,22 @@ describe('what is kept', () => {
     expect(await settled(again)).toMatchObject({ read: true, hidden: false })
   })
 
+  it('knows right after a restart who has credit to spend, and asks nobody', async () => {
+    answer = () => reply(CLAIMED)
+    const before = start()
+    await settled(before)
+    await before.stop()
+    asked = []
+    expect(await start().hasCredit('fish')).toBe(true)
+    expect(await start().hasCredit('other')).toBe(false)
+    welcome = false
+    expect(await start().hasCredit('fish')).toBe(false)
+    welcome = true
+    now = NOW + 48 * HOUR
+    expect(await start().hasCredit('fish')).toBe(false)
+    expect(asked).toEqual([])
+  })
+
   it('keeps no key on the disk, and asks again when its file is damaged', async () => {
     const service = start()
     await settled(service)

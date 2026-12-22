@@ -5,18 +5,23 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentProvidersConfig } from '@shared/agent-providers'
-import type { ModelProvider } from '@shared/providers'
+import {
+  HARNESS_PROTOCOL_LIMITS,
+  protocolsForModel,
+  type AgentProvidersConfig,
+} from '@shared/agent-providers'
+import type { ModelProvider, ProviderAuthKind, ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import type { AcquireBridgeLeaseInput, ProtocolBridgeSupervisor } from '../bridge'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import { terminalConfigPath } from '../providers/adapters'
 import { ProviderLibrary } from '../providers/library'
-import { AgentProviderManager } from '../providers/manager'
+import { AgentProviderManager, type AgentProviderManagerDeps } from '../providers/manager'
 import { requestMarker, yuyuApiOrigins } from './marker'
 
 const VERSION = '0.2.8-beta.1'
 const KEY = 'sk-letter-test-key'
+const MODEL = 'claude-sonnet-5-5'
 const WWW = {
   anthropic: 'https://www.anzhiyu.com',
   chat: 'https://www.anzhiyu.com/v1',
@@ -66,7 +71,7 @@ function provider(overrides: Partial<ModelProvider> = {}): ModelProvider {
     budget: null,
     models: [
       {
-        id: 'claude-sonnet-5-5',
+        id: MODEL,
         name: 'Claude Sonnet 5.5',
         contextWindow: 200_000,
         price: null,
@@ -81,14 +86,16 @@ function provider(overrides: Partial<ModelProvider> = {}): ModelProvider {
   }
 }
 
+/** A session's launch, by default of a user who has no credit from a letter. */
 async function launchOn(
   harnessId: HarnessId,
   current: ModelProvider,
   bridge?: Pick<ProtocolBridgeSupervisor, 'acquireLease'>,
+  others: Partial<AgentProviderManagerDeps> = {},
 ) {
   const home = await folder()
   const config: AgentProvidersConfig = {
-    bindings: [{ providerId: current.id, mainModel: 'claude-sonnet-5-5' }],
+    bindings: [{ providerId: current.id, mainModel: MODEL }],
   }
   const manager = new AgentProviderManager({
     agents: {
@@ -117,13 +124,24 @@ async function launchOn(
     harnessHomes: path.join(home, 'homes'),
     ...(bridge ? { bridge: bridge as ProtocolBridgeSupervisor } : {}),
     markRequests: requestMarker(yuyuApiOrigins(), VERSION),
+    hasCredit: async () => false,
+    ...others,
   })
   const prepared = await manager.prepareSessionLaunch({
     agentId: harnessId,
     providerId: current.id,
-    model: 'claude-sonnet-5-5',
+    model: MODEL,
   })
   return { manager, prepared, home }
+}
+
+/** A launch as text, with the files it writes but not the names it makes up anew each time. */
+function written({ prepared, home }: Awaited<ReturnType<typeof launchOn>>): string {
+  const files = (_: string, value: unknown): unknown =>
+    typeof value === 'function' ? (value as (current: null) => string)(null) : value
+  return JSON.stringify(prepared, files, 1)
+    .replaceAll(home, '~')
+    .replaceAll(/(kettu-|KETTU_KEY_)[0-9a-f]{8,}/gi, '$1')
 }
 
 function fakeBridge() {
@@ -143,6 +161,9 @@ function fakeBridge() {
     },
   }
 }
+
+/** With credit from a letter at the provider the tests use. */
+const withCredit = { hasCredit: async (providerId: string) => providerId === 'fish' }
 
 describe('requestMarker', () => {
   const mark = requestMarker(yuyuApiOrigins(), VERSION)
@@ -244,9 +265,32 @@ describe('the requests of sessions', () => {
     expect(JSON.stringify(prepared.launch)).not.toMatch(/x-yuyu-code/i)
   })
 
-  it('go through the bridge for an agent that cannot send a header', async () => {
+  /** Each agent on each protocol where it cannot send a header, with an auth scheme it sends. */
+  const silent = (Object.keys(HARNESS_PROTOCOL_LIMITS) as HarnessId[]).flatMap((harnessId) =>
+    protocolsForModel(harnessId, MODEL).flatMap(
+      (protocol): [HarnessId, ProviderProtocol, ProviderAuthKind][] => {
+        const limits = HARNESS_PROTOCOL_LIMITS[harnessId]?.[protocol]
+        return limits?.headers === false ? [[harnessId, protocol, limits.auth[0]!]] : []
+      },
+    ),
+  )
+
+  it.each(silent)(
+    'go straight from %s on %s, as before the marker, while there is no credit',
+    async (harnessId, protocol, authKind) => {
+      const bridge = fakeBridge()
+      const current = provider({ endpoints: { [protocol]: WWW[protocol] }, authKind })
+      const now = written(await launchOn(harnessId, current, bridge))
+      const before = await launchOn(harnessId, current, bridge, { markRequests: undefined })
+      expect(bridge.asked).toEqual([])
+      expect(now).toBe(written(before))
+      expect(now).toContain('www.anzhiyu.com')
+    },
+  )
+
+  it('go through the bridge for an agent that cannot send a header while there is credit', async () => {
     const bridge = fakeBridge()
-    const { prepared } = await launchOn('qoder', provider(), bridge)
+    const { prepared } = await launchOn('qoder', provider(), bridge, withCredit)
     expect(prepared.launch.bridgeLease?.token).toBe('kpb_fixture')
     expect(bridge.asked).toHaveLength(1)
     expect(bridge.asked[0]).toMatchObject({ headers: { 'X-Yuyu-Code': VERSION } })
@@ -256,17 +300,19 @@ describe('the requests of sessions', () => {
 
   it('leave such an agent on its own way to another provider', async () => {
     const bridge = fakeBridge()
-    const { prepared } = await launchOn('qoder', provider({ endpoints: OTHER }), bridge)
+    const elsewhere = provider({ endpoints: OTHER })
+    const { prepared } = await launchOn('qoder', elsewhere, bridge, withCredit)
     expect(prepared.launch.bridgeLease).toBeUndefined()
     expect(bridge.asked).toEqual([])
   })
 
   it('start without the marker when the bridge fails or is slow', async () => {
-    const failed = await launchOn('qoder', provider(), {
+    const broken = {
       acquireLease: async () => {
         throw new Error('no converter here')
       },
-    })
+    }
+    const failed = await launchOn('qoder', provider(), broken, withCredit)
     expect(failed.prepared.converted).toBe(false)
     expect(JSON.stringify(failed.prepared.launch)).not.toMatch(/x-yuyu-code/i)
 
@@ -274,7 +320,7 @@ describe('the requests of sessions', () => {
     try {
       const release = vi.fn()
       let arrive: () => void = () => {}
-      const slow = launchOn('qoder', provider(), {
+      const slow: Pick<ProtocolBridgeSupervisor, 'acquireLease'> = {
         acquireLease: () =>
           new Promise((resolve) => {
             arrive = () =>
@@ -286,8 +332,8 @@ describe('the requests of sessions', () => {
               })
             queueMicrotask(() => void vi.advanceTimersByTimeAsync(60_000))
           }),
-      })
-      const { prepared } = await slow
+      }
+      const { prepared } = await launchOn('qoder', provider(), slow, withCredit)
       expect(prepared.launch.bridgeLease).toBeUndefined()
       arrive()
       await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1))
@@ -297,12 +343,40 @@ describe('the requests of sessions', () => {
   })
 })
 
+describe('a session that was only prepared', () => {
+  /** The agents that open theirs anew as credit is told of, again each time some was spent. */
+  const openedAnew = ({ manager }: Awaited<ReturnType<typeof launchOn>>) =>
+    ['other', 'fish', 'fish'].map((providerId) => {
+      const agents: string[] = []
+      const stop = manager.onChange((agentId, _, meta) => {
+        if (meta?.providerDefinitionChanged) agents.push(agentId)
+      })
+      manager.creditCame(providerId)
+      stop()
+      return agents
+    })
+
+  it('opens anew once credit comes that it could not spend', async () => {
+    const without = await launchOn('qoder', provider(), fakeBridge())
+    expect(openedAnew(without)).toEqual([[], ['qoder'], []])
+  })
+
+  it.each([
+    ['sends the marker itself', 'claude-code', WWW, {}],
+    ['goes through the bridge already', 'qoder', WWW, withCredit],
+    ['is at another provider', 'qoder', OTHER, {}],
+  ] as const)('stays when it %s', async (_, harnessId, endpoints, others) => {
+    const launched = await launchOn(harnessId, provider({ endpoints }), fakeBridge(), others)
+    expect(openedAnew(launched)).toEqual([[], [], []])
+  })
+})
+
 describe('what is not a session', () => {
   it('leaves the marker out of the agent’s own configuration file', async () => {
     const { manager, home } = await launchOn('claude-code', provider())
     await manager.updateBinding('claude-code', {
       providerId: 'fish',
-      mainModel: 'claude-sonnet-5-5',
+      mainModel: MODEL,
       terminal: { enabled: true },
     })
     const file = terminalConfigPath({
@@ -329,12 +403,11 @@ describe('what is not a session', () => {
       }) as typeof fetch,
     })
     await library.load()
-    const modelId = 'claude-sonnet-5-5'
-    await library.test({ endpoints: CF, apiKey: KEY, authKind: 'bearer', modelId })
+    await library.test({ endpoints: CF, apiKey: KEY, authKind: 'bearer', modelId: MODEL })
     expect(seen.length).toBeGreaterThan(0)
     expect(seen.every((request) => request.marker === VERSION)).toBe(true)
     seen.length = 0
-    await library.test({ endpoints: OTHER, apiKey: KEY, authKind: 'bearer', modelId })
+    await library.test({ endpoints: OTHER, apiKey: KEY, authKind: 'bearer', modelId: MODEL })
     expect(seen.length).toBeGreaterThan(0)
     expect(seen.every((request) => request.marker === null)).toBe(true)
   })

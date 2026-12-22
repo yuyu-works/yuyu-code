@@ -88,6 +88,8 @@ export interface AgentProviderManagerDeps {
   harnessHomes?: string
   /** yuyu: Adds the header that tells YUYU.API a request comes from Yuyu Code. */
   markRequests?: RequestMarker
+  /** yuyu: Whether a provider holds credit from a letter, which takes that header to spend. */
+  hasCredit?: (providerId: string) => Promise<boolean>
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (
     agentId: AgentId,
@@ -178,6 +180,8 @@ export class AgentProviderManager {
   private readonly configMutations = new Map<AgentId, Promise<void>>()
   /** Unsubscribe handles for active lease origin-change subscriptions owned by this manager. */
   private readonly activeBridgeUnsubs = new Set<() => void>()
+  /** yuyu: By provider, the agents that went to it without the marker for want of credit. */
+  private readonly unmarkedAgents = new Map<string, Set<AgentId>>()
 
   constructor(private readonly deps: AgentProviderManagerDeps) {
     this.port = deps.port
@@ -1519,6 +1523,28 @@ export class AgentProviderManager {
     return headers === provider.headers ? provider : { ...provider, headers }
   }
 
+  /** yuyu: Whether an agent that cannot send the marker itself has credit to spend with it. */
+  private async needsMarker(providerId: string, agentId: AgentId): Promise<boolean> {
+    if (await this.deps.hasCredit?.(providerId)) return true
+    const agents = this.unmarkedAgents.get(providerId) ?? new Set()
+    this.unmarkedAgents.set(providerId, agents.add(agentId))
+    return false
+  }
+
+  /**
+   * yuyu: A provider holds credit. New session's first message goes to a session prepared ahead,
+   * so those prepared without the marker are opened anew; sessions the user has open are not.
+   */
+  creditCame(providerId: string): void {
+    const agents = this.unmarkedAgents.get(providerId) ?? []
+    this.unmarkedAgents.delete(providerId)
+    for (const agentId of agents) {
+      for (const listener of this.changeListeners) {
+        listener(agentId, this.getConfig(agentId), { providerDefinitionChanged: true })
+      }
+    }
+  }
+
   /**
    * Builds per-session launch configuration for a selected model provider:
    * - Direct connection (unchanged) when the agent and provider share a protocol;
@@ -1576,12 +1602,14 @@ export class AgentProviderManager {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
 
-    // yuyu: an agent that cannot send the marker itself goes through the bridge to send it, or
-    // without it when the bridge is not at hand.
+    // yuyu: an agent that cannot send the marker itself goes through the bridge to send it while
+    // there is credit to spend, or without it when the bridge is not at hand.
     const marked = this.marked(provider, endpoint)
     const sendsMarked = route.kind === 'direct' && sendsHeaders(harnessId, protocol, marked.headers)
     const markerLease =
-      route.kind === 'direct' && !sendsMarked
+      route.kind === 'direct' &&
+      !sendsMarked &&
+      (await this.needsMarker(provider.id, params.agentId))
         ? await leaseForMarker(this.deps.bridge, {
             agentId: params.agentId,
             upstreamUrl: endpoint,
