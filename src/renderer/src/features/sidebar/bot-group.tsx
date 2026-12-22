@@ -677,7 +677,9 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
           <Glyph icon={SparklesIcon} size={15} />
         </span>
         <span className="kpa-setup-row__main">
-          <span className="kpa-setup-row__title">{t('personalAgent.setup.rowTitle')}</span>
+          <span className="kpa-setup-row__title">
+            {t('personalAgent.settings.personalSection')}
+          </span>
           <span className="kpa-setup-row__desc">{t('personalAgent.setup.rowDesc')}</span>
         </span>
         <span className="kpa-setup-row__acts">

@@ -19,6 +19,30 @@
   white-space: nowrap;
 }
 
+/* The badge takes room the name needs: the assistant's row leaves out its time once anything
+   else sits at the end, and its computer's name gives way before its own. */
+.kettu-bot-row__head:has(.kpa-tag)
+  .kettu-bot-row__top-end:has(.kettu-host-pill, .kettu-row-end:not([data-empty]))
+  .kettu-bot-row__time {
+  display: none;
+}
+
+.kettu-bot-row__head:has(.kpa-tag) .kettu-bot-row__top-end:has(.kettu-host-pill) {
+  flex-shrink: 999;
+  min-width: 22px;
+}
+
+.kettu-bot-row__head:has(.kpa-tag)
+  .kettu-bot-row__top-end:has(.kettu-host-pill):has(.kettu-row-end:not([data-empty])) {
+  min-width: 42px;
+}
+
+.kettu-bot-row__head:has(.kpa-tag) .kettu-host-pill {
+  flex: 0 1 auto;
+  min-width: 22px;
+  overflow: hidden;
+}
+
 .kpa-tag--topbar {
   height: 18px;
   padding: 0 6px;
@@ -71,13 +95,10 @@
 }
 
 .kpa-setup-row__title {
-  overflow: hidden;
   font-size: var(--text-small);
   font-weight: var(--weight-semibold);
   line-height: 17px;
   color: var(--text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .kpa-setup-row__desc {
