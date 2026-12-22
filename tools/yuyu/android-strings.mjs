@@ -530,8 +530,8 @@ function brandTable(source) {
       '暂时打不开这个产物，部分电脑还没有回应。',
     ],
     [
-      "Can't import this provider yet. %@ is still connecting.",
-      '暂时不能导入这个供应商，还在连接 %@。',
+      "Can't import this provider yet. %@ hasn't answered.",
+      '暂时不能导入这个供应商，%@ 还没有回应。',
     ],
     // Missing catalog keys referenced by Android UI.
     ['Directory', '目录'],

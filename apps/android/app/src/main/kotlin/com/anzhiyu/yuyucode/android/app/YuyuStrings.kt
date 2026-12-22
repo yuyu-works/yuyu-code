@@ -3467,7 +3467,7 @@ object YuyuStrings {
         m["Can’t connect"] = "无法连接"
         m["Can’t connect to %@"] = "连不上 %@"
         m["Can't connect while signed in to another account"] = "登录着另一个账号，连不上"
-        m["Can't import this provider yet. %@ is still connecting."] = "暂时不能导入这个供应商，还在连接 %@。"
+        m["Can't import this provider yet. %@ hasn't answered."] = "暂时不能导入这个供应商，%@ 还没有回应。"
         m["Can't install %@ here"] = "这里装不了 %@"
         m["Can't install %@ here: %@"] = "这里装不了 %1\$@：%2\$@"
         m["Can't listen for devices"] = "无法为设备监听"

@@ -1218,6 +1218,18 @@ class HostModel(
             HostLinkVisual.Online, HostLinkVisual.Failed, HostLinkVisual.Offline -> false
         }
 
+    /** Whether this computer is known to take no connection now, rather than only not reached so far. */
+    val isOffline: Boolean
+        get() = _state.value.let { state ->
+            when (state.effectiveLinkVisual(nowMs())) {
+                HostLinkVisual.Offline -> true
+                // It may have answered, only to turn this device away.
+                HostLinkVisual.Failed ->
+                    state.closingReason != null || state.failureReason == ConnectionFailure.HANDSHAKE_REFUSED
+                HostLinkVisual.Online, HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> false
+            }
+        }
+
     /**
      * Whether this computer may have sessions [state] does not list yet: it is still connecting, or its
      * session list has not been read since it connected. A session missing until then is not known to be

@@ -20,6 +20,9 @@ internal interface YuyuLinkHostHandle {
 
     /** Whether this host is still connecting, which is not the same as offline, see [HostModel.isConnecting]. */
     val isConnecting: Boolean
+
+    /** Whether this host is known to be offline. One not reached so far is not, see [HostModel.isOffline]. */
+    val isOffline: Boolean
     val sessionIds: Set<String>
 
     /** Whether this host may have sessions [sessionIds] does not list yet, see [HostModel.sessionsPending]. */
@@ -37,6 +40,7 @@ internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHa
     override val name: String get() = host.state.value.name
     override val isOnline: Boolean get() = host.isOnline
     override val isConnecting: Boolean get() = host.isConnecting
+    override val isOffline: Boolean get() = host.isOffline
     override val sessionIds: Set<String>
         get() = host.state.value.sessions.mapTo(HashSet()) { it.id }
     override val sessionsPending: Boolean get() = host.sessionsPending
@@ -198,11 +202,11 @@ private fun resolveProviderImportLink(
         else -> hosts.firstOrNull { it.isOnline } ?: preferred ?: hosts.first()
     }
     if (!target.isOnline) {
-        val connecting = preferred?.takeIf { it.isConnecting } ?: hosts.firstOrNull { it.isConnecting }
-        if (connecting != null) {
+        val unanswered = preferred?.takeIf { !it.isOffline } ?: hosts.firstOrNull { !it.isOffline }
+        if (unanswered != null) {
             return YuyuLinkResolution.Notice(
-                messageKey = "Can't import this provider yet. %@ is still connecting.",
-                arg = connecting.name,
+                messageKey = "Can't import this provider yet. %@ hasn't answered.",
+                arg = unanswered.name,
                 canRetry = true,
             )
         }
@@ -254,10 +258,10 @@ private suspend fun resolveArtifactLink(
                 noticeArg = if (showSwitchNotice) found.name else null,
             )
         }
-        val unanswered = paired.filter { it.isConnecting || it.isOnline && answered[it.id] != true }
+        val unanswered = paired.filter { !it.isOffline && answered[it.id] != true }
         val worthMs = when {
             // Some may have connected while others were asked.
-            unanswered.any { it.isConnecting || it.id !in answered } -> CONNECTING_HOST_WAIT_MS
+            unanswered.any { it.isConnecting || it.isOnline && it.id !in answered } -> CONNECTING_HOST_WAIT_MS
             online.isEmpty() && preferredHostId == null -> FIRST_HOST_WAIT_MS
             else -> 0L
         }
@@ -376,7 +380,7 @@ private fun resolveSessionLink(
         )
     }
 
-    val pending = hosts.filter { it.sessionsPending }
+    val pending = hosts.filter { it.sessionsPending || !it.isOnline && !it.isOffline }
     if (pending.size == 1) {
         return YuyuLinkResolution.Notice(
             messageKey = "Can't open this session yet. %@ hasn't sent its list.",

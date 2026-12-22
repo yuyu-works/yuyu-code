@@ -37,6 +37,9 @@ class YuyuLinkResolverTest {
         var asked = 0
             private set
 
+        private var isGivenUp = false
+        override val isOffline: Boolean get() = !isOnline && !isConnecting && !isGivenUp
+
         override fun readSessions() {
             reads += 1
         }
@@ -53,10 +56,17 @@ class YuyuLinkResolverTest {
             isConnecting = true
         }
 
-        fun giveUp() {
+        /** A relay says that it is not there. */
+        fun goOffline() {
             isOnline = false
             isConnecting = false
             sessionsPending = false
+        }
+
+        /** It could not be reached, and nothing says why. */
+        fun giveUp() {
+            goOffline()
+            isGivenUp = true
         }
 
         /** Its session list reaches the phone. */
@@ -514,7 +524,7 @@ class YuyuLinkResolverTest {
         val studio = connecting("studio", "Studio")
         launch {
             delay(4_000L)
-            studio.giveUp()
+            studio.goOffline()
         }
         assertEquals(offline, words(open(artLink, studio)))
         assertEquals(4_000L, currentTime)
@@ -532,10 +542,33 @@ class YuyuLinkResolverTest {
     }
 
     @Test
+    fun `a computer that could not be reached is not said to be offline`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop")
+        val studio = connecting("studio", "Studio")
+        val notYet = "Can't open this artifact yet. %@ hasn't answered." to "Studio"
+        launch {
+            delay(4_000L)
+            studio.giveUp()
+        }
+        assertEquals(notYet, words(open(artLink, studio)))
+        assertEquals(4_000L, currentTime)
+
+        // A link that comes after that says the same.
+        assertEquals(notYet, words(open(artLink, studio)))
+        assertEquals(notYet, words(open(artLink, laptop, studio)))
+        assertEquals(notYet, words(open(artLink, laptop, studio, on = "studio")))
+        assertEquals(
+            "Can't open this session yet. %@ hasn't sent its list." to "Studio",
+            words(open("kettu://session/sess_new", laptop, studio)),
+        )
+        assertEquals("Can't import this provider yet. %@ hasn't answered." to "Studio", words(open(providerLink, studio)))
+    }
+
+    @Test
     fun `a provider link waits for a computer that is still connecting`() = runTest {
         val studio = connecting("studio", "Studio")
         val none = open(providerLink, studio)
-        assertEquals("Can't import this provider yet. %@ is still connecting." to "Studio", words(none))
+        assertEquals("Can't import this provider yet. %@ hasn't answered." to "Studio", words(none))
         assertTrue((none as YuyuLinkResolution.Notice).canRetry)
 
         launch {

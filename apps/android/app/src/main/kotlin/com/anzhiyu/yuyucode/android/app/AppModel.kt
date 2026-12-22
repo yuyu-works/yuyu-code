@@ -2796,7 +2796,11 @@ class AppModel(val context: Context) {
                     val msg = resolution.arg?.let { YuyuStrings.tf(resolution.messageKey, it) }
                         ?: YuyuStrings.t(resolution.messageKey)
                     if (resolution.canRetry) {
-                        showToast(msg, YuyuStrings.t("Try again")) { handleYuyuDeepLink(rawUri, preferredHostId) }
+                        showToast(msg, YuyuStrings.t("Try again")) {
+                            // By itself the app waits longer each time before it dials a computer again.
+                            hostModels.values.filter { !it.isOnline && !it.isConnecting }.forEach { it.remote?.retry() }
+                            handleYuyuDeepLink(rawUri, preferredHostId)
+                        }
                     } else {
                         showToast(msg)
                     }
