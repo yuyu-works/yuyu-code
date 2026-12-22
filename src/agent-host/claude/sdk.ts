@@ -320,9 +320,20 @@ export interface AssistantMessage {
   session_id: string
 }
 
+/** Who wrote a user message that is not the user's own. */
+export interface MessageOrigin {
+  /** `peer` is another agent; `coordinator` the main agent, writing to a subagent. */
+  kind: string
+  /** The task id of the subagent that wrote it. */
+  senderTaskId?: string
+  /** What it wrote, without the words Claude Code puts around it. */
+  body?: string
+}
+
 export interface UserMessage {
   type: 'user'
   message: { role: 'user'; content: string | ContentBlock[] }
+  origin?: MessageOrigin
   parent_tool_use_id: string | null
   agent_id?: string
   tool_use_result?: unknown
@@ -341,6 +352,8 @@ export interface ResultMessage {
   errors?: string[]
   stop_reason: string | null
   terminal_reason?: string
+  user_message_uuid?: string
+  user_message_uuids?: string[]
   total_cost_usd: number
   usage: ApiUsage
   modelUsage: Record<string, ModelUsage>
@@ -530,6 +543,7 @@ export interface StoredMessage {
   session_id: string
   message: unknown
   parent_tool_use_id: string | null
+  origin?: MessageOrigin
 }
 
 export interface ResolvedSettings {

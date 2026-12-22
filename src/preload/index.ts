@@ -248,6 +248,7 @@ const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
 const onPowerChanged = subscribe('power:changed')
+const onKeyringChanged = subscribe('keyring:changed')
 
 function systemLocale(): Locale {
   const prefix = '--kettu-system-locale='
@@ -322,12 +323,15 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
 
 const api: YuyuApi = {
   platform: process.platform,
+  ...(process.platform === 'darwin' && { macVersion: process.getSystemVersion() }),
   client: 'desktop',
   hostPlatform: () => process.platform,
   systemLocale: systemLocale(),
   app: {
     getInfo: () => invoke('app:get-info'),
     defaultBrowser: () => invoke('app:default-browser'),
+    dockIconStatus: () => invoke('app:dock-icon-status'),
+    bundleIconStatus: () => invoke('app:bundle-icon-status'),
     captureRect: (rect) => invoke('app:capture-rect', rect),
     respondQuit: (id, answer) => invoke('app:respond-quit', id, answer),
     onConfirmQuit: (listener) => {
@@ -528,6 +532,13 @@ const api: YuyuApi = {
     changeSsh: (id, address) => invoke('hosts:change-ssh', id, address),
     reconnect: (id) => invoke('hosts:reconnect', id),
     uninstall: (id, data) => invoke('hosts:uninstall', id, data),
+    wslDistros: () => invoke('hosts:wsl-distros'),
+    addWsl: (distro, startup) => invoke('hosts:add-wsl', distro, startup ?? 'on_launch'),
+    updateWsl: (id) => invoke('hosts:update-wsl', id),
+    wakeWsl: (id) => invoke('hosts:wake-wsl', id),
+    disconnectWsl: (id) => invoke('hosts:disconnect-wsl', id),
+    setWslStartup: (id, startup) => invoke('hosts:set-wsl-startup', id, startup),
+    uninstallWsl: (id, data) => invoke('hosts:uninstall-wsl', id, data),
     onChanged: onHostsChanged,
     onPairing: onHostPairing,
     request: (hostId, method, params) => otherHosts.request(hostId, method, params),
@@ -566,10 +577,11 @@ const api: YuyuApi = {
     refresh: () => invoke('sharing:refresh'),
     connect: (token, accountId) => invoke('sharing:connect', token, accountId),
     remove: () => invoke('sharing:remove'),
-    publish: (id, version, target, access) =>
-      invoke('sharing:publish', id, version, target, access),
+    publish: (id, version, target, access, code) =>
+      invoke('sharing:publish', id, version, target, access, code ?? null),
     update: (id, version) => invoke('sharing:update', id, version),
-    setAccess: (id, access) => invoke('sharing:set-access', id, access),
+    setAccess: (id, access, code) => invoke('sharing:set-access', id, access, code ?? null),
+    setCode: (id, code) => invoke('sharing:set-code', id, code),
     newCode: (id) => invoke('sharing:new-code', id),
     openLink: (id) => invoke('sharing:open-link', id),
     visitors: (id) => invoke('sharing:visitors', id),
@@ -619,7 +631,7 @@ const api: YuyuApi = {
     onGlobalStatusChanged: onGlobalShortcutStatusChanged,
   },
   themes: {
-    get: () => invoke('themes:get'),
+    get: (options) => (options?.force ? invoke('themes:refresh') : invoke('themes:get')),
     install: () => invoke('themes:install'),
     installFolder: () => invoke('themes:install-folder'),
     replace: (token) => invoke('themes:replace', token),
@@ -643,6 +655,10 @@ const api: YuyuApi = {
   power: {
     get: () => invoke('power:get'),
     onChanged: onPowerChanged,
+  },
+  keyring: {
+    locked: () => invoke('keyring:locked'),
+    onChanged: onKeyringChanged,
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
@@ -696,8 +712,8 @@ const api: YuyuApi = {
   },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
-    showItem: (path) => invoke('shell:show-item', path),
-    openFile: (path) => invoke('shell:open-file', path),
+    showItem: (path, withinRoot) => invoke('shell:show-item', path, withinRoot),
+    openFile: (path, withinRoot) => invoke('shell:open-file', path, withinRoot),
   },
   editors: {
     list: () => invoke('editors:list'),
@@ -724,6 +740,7 @@ const api: YuyuApi = {
   pluginProfiles: {
     read: (id) => invoke('plugin-profiles:read', id),
     save: (id, version, change) => invoke('plugin-profiles:save', id, version, change),
+    checkAddress: (address) => invoke('plugin-profiles:check-address', address),
     onManage: (listener) =>
       subscribe('plugin-profiles:manage')((event) => {
         const opened = listener(event)
@@ -789,6 +806,10 @@ const api: YuyuApi = {
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),
+    answerDialog: (id, dialogId, accept, promptText = null) =>
+      invoke('browser:answer-dialog', id, dialogId, accept, promptText),
+    acceptCertError: (id, certErrorId) => invoke('browser:accept-cert-error', id, certErrorId),
+    revokeCertException: (id, origin) => invoke('browser:revoke-cert-exception', id, origin),
     allowedSites: () => invoke('browser:allowed-sites'),
     removeAllowedSite: (projectPath, origin) =>
       invoke('browser:remove-allowed-site', projectPath, origin),

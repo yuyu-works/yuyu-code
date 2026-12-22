@@ -15,6 +15,7 @@ import {
   buildArtifactCsp,
   buildArtifactFrameUrl,
   isCanvasArtifactContent,
+  isHostOfflineErrorCode,
   isSheetArtifactContent,
   isTextArtifactMime,
   normalizeArtifactMimeType,
@@ -30,9 +31,11 @@ import type {
   ArtifactConsentAsk,
   ArtifactExportFormat,
   ArtifactSummary,
+  BotDeliverableArtifact,
   PublishedArtifact,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import {
   parseArtifactConsentAsk,
   parseArtifactConsentSettledEvent,
@@ -67,7 +70,11 @@ import {
 } from '../components/ArtifactSheets';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
+import { BotJobSheet } from '../components/PersonalAgentSheets';
+import type { SendBackContent } from '../components/PersonalAgentSheets';
 import { TurnDots } from '../components/TurnDots';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
+import { personalAgentCopy, revisionPrompt, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 const NO_PEERS_SCRIPT: string =
   "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
@@ -104,10 +111,12 @@ export struct ArtifactViewerPage {
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop initialSheet: string = '';
+  @Prop associatedBotId: string = '';
   @Prop @Watch('onArtifactTargetChanged') initialPlace: string = '';
   @Prop openLatest: boolean = false;
   @State private loading: boolean = true;
   @State private errorText: string = '';
+  @State private sourceOffline: boolean = false;
   @State private headVersion: number = 1;
   @State private shownVersion: number = 1;
   @State private content: ArtifactContent | null = null;
@@ -125,6 +134,7 @@ export struct ArtifactViewerPage {
   @State private commentsOpen: boolean = false;
   @State private versionsOpen: boolean = false;
   @State private shareOpen: boolean = false;
+  @State private sendBackOpen: boolean = false;
   @State private consentQueue: ArtifactConsentAsk[] = [];
   @State private consentBusy: boolean = false;
   @State private exporting: boolean = false;
@@ -142,8 +152,10 @@ export struct ArtifactViewerPage {
   private watchedHostId: string = '';
   private watchedArtifactId: string = '';
   private watchedPlace: string = '';
+  private watchingArtifact: boolean = false;
   onClose: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
@@ -161,14 +173,19 @@ export struct ArtifactViewerPage {
       else if (this.initialSheet === 'versions') this.versionsOpen = true;
       else if (this.initialSheet === 'comments') this.commentsOpen = true;
     }
-    void this.store.watchArtifact(this.art.hostId, this.art.id);
+    if (!this.isRemoteProxiedDeliverable()) {
+      this.watchingArtifact = true;
+      void this.store.watchArtifact(this.art.hostId, this.art.id);
+    }
     this.unsubEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
       if (hId !== this.art.hostId) return;
       this.handleHostEvent(ev);
     });
     void this.loadContent();
-    void this.refreshCommentCount();
-    void this.refreshPublished();
+    if (!this.isRemoteProxiedDeliverable()) {
+      void this.refreshCommentCount();
+      void this.refreshPublished();
+    }
   }
 
   onArtifactTargetChanged(): void {
@@ -181,7 +198,10 @@ export struct ArtifactViewerPage {
     const prevArtId = this.watchedArtifactId;
     const switchedArtifact = prevHostId !== this.art.hostId || prevArtId !== this.art.id;
     if (switchedArtifact && prevHostId.length > 0 && prevArtId.length > 0) {
-      void this.store.unwatchArtifact(prevHostId, prevArtId);
+      if (this.watchingArtifact) {
+        this.watchingArtifact = false;
+        void this.store.unwatchArtifact(prevHostId, prevArtId);
+      }
       if (this.framePath.length > 0) {
         const oldFrame = this.framePath;
         this.framePath = '';
@@ -201,12 +221,15 @@ export struct ArtifactViewerPage {
     this.publishedEntry = cachedPublishedArtifact(this.store, this.art.hostId, this.art.id);
     this.openCommentsCount = 0;
     this.consentQueue = [];
-    if (switchedArtifact) {
+    if (switchedArtifact && !this.isRemoteProxiedDeliverable()) {
+      this.watchingArtifact = true;
       void this.store.watchArtifact(this.art.hostId, this.art.id);
     }
     void this.loadContent();
-    void this.refreshCommentCount();
-    void this.refreshPublished();
+    if (!this.isRemoteProxiedDeliverable()) {
+      void this.refreshCommentCount();
+      void this.refreshPublished();
+    }
   }
 
   aboutToDisappear(): void {
@@ -217,7 +240,10 @@ export struct ArtifactViewerPage {
     }
     const unwatchHost = this.watchedHostId.length > 0 ? this.watchedHostId : this.art.hostId;
     const unwatchId = this.watchedArtifactId.length > 0 ? this.watchedArtifactId : this.art.id;
-    void this.store.unwatchArtifact(unwatchHost, unwatchId);
+    if (this.watchingArtifact) {
+      this.watchingArtifact = false;
+      void this.store.unwatchArtifact(unwatchHost, unwatchId);
+    }
     if (this.framePath.length > 0) {
       const p = this.framePath;
       this.framePath = '';
@@ -231,6 +257,85 @@ export struct ArtifactViewerPage {
 
   private zh(): boolean {
     return this.language === 'zh-CN';
+  }
+
+  private paCopy(): YuyuPersonalAgentCopy {
+    return personalAgentCopy(this.language);
+  }
+
+  private revisionTargetBotId(): string {
+    if (this.associatedBotId.length > 0 &&
+      this.store.botById(this.art.hostId, this.associatedBotId) !== undefined) {
+      return this.associatedBotId;
+    }
+    const personalId = this.store.personalBotIdForHost(this.art.hostId);
+    if (personalId !== null && this.store.botById(this.art.hostId, personalId) !== undefined) {
+      return personalId;
+    }
+    return '';
+  }
+
+  private isRemoteProxiedDeliverable(): boolean {
+    return this.art.deliverableSourceHostId !== undefined &&
+      this.art.deliverableSourceHostId !== null &&
+      this.art.deliverableSourceHostId.length > 0 &&
+      this.art.deliverableSourceHostId !== this.art.hostId;
+  }
+
+  private sourceHostLabel(): string {
+    // The Bot's own computer stands between when it is the one that is away.
+    const source = this.isRemoteProxiedDeliverable() && this.store.isHostConnected(this.art.hostId)
+      ? this.art.deliverableSourceHostId! : this.art.hostId;
+    return this.store.hostById(source)?.name ?? this.art.hostName;
+  }
+
+  private knownArtifactKindLabel(): string {
+    const c = this.paCopy();
+    if (this.art.kind === 'sheet') return c.resultFileKindSheet;
+    if (this.art.kind === 'document') return c.resultFileKindDoc;
+    if (this.art.kind === 'slides') return c.resultFileKindSlides;
+    if (this.art.kind === 'canvas') return c.resultFileKindCanvas;
+    return c.resultFileKindPage;
+  }
+
+  private showPersonalAgentActionBar(): boolean {
+    return !this.loading &&
+      !this.sourceOffline &&
+      this.errorText.length === 0 &&
+      !this.inTrash &&
+      this.store.hostSupportsPersonalAgent(this.art.hostId);
+  }
+
+  private sendBackContent(): SendBackContent {
+    const shown: BotDeliverableArtifact = {
+      kind: 'artifact',
+      artifactId: this.art.id,
+      version: this.shownVersion,
+      title: this.displayTitle(),
+      artifactType: this.resolvedKind(),
+      hostId: this.art.deliverableSourceHostId ?? null,
+      projectPath: this.art.project,
+    };
+    return {
+      hostId: this.art.hostId,
+      botId: this.revisionTargetBotId(),
+      title: '',
+      summary: '',
+      deliverables: [shown],
+      parentSessionId: this.art.deliverableSessionId ?? '',
+    };
+  }
+
+  @Builder
+  private SendBackSheetBuilder() {
+    BotJobSheet({
+      store: this.store,
+      request: { kind: 'send_back', content: this.sendBackContent() },
+      palette: this.palette,
+      lang: this.language,
+      isDark: this.isDark,
+      onClose: (): void => { this.sendBackOpen = false; },
+    });
   }
 
   private loadRuntimeSource(): void {
@@ -369,6 +474,7 @@ export struct ArtifactViewerPage {
     const gen = ++this.loadGen;
     this.loading = true;
     this.errorText = '';
+    this.sourceOffline = false;
     try {
       const requestVersion = (!this.initialLoadDone && (this.openLatest || this.shownVersion <= 0))
         ? 0
@@ -384,6 +490,8 @@ export struct ArtifactViewerPage {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const loaded = await this.store.readArtifact(targetArt);
       if (gen !== this.loadGen) return;
@@ -418,6 +526,8 @@ export struct ArtifactViewerPage {
               sessionId: this.art.sessionId,
               writing: this.art.writing,
               updatedAt: this.art.updatedAt,
+              deliverableSourceHostId: this.art.deliverableSourceHostId,
+              deliverableSessionId: this.art.deliverableSessionId,
             };
             const bytes = await this.store.readArtifactFile(pageArt, this.pagePath);
             if (gen !== this.loadGen) return;
@@ -440,7 +550,20 @@ export struct ArtifactViewerPage {
       }
     } catch (err) {
       if (gen === this.loadGen) {
-        this.errorText = err instanceof Error ? err.message : String(err);
+        const handedBack = this.art.deliverableSourceHostId !== undefined;
+        if ((err instanceof HostCallError && isHostOfflineErrorCode(err.code)) ||
+          (handedBack && !this.store.isHostConnected(this.art.hostId))) {
+          this.sourceOffline = true;
+          this.errorText = '';
+        } else {
+          this.sourceOffline = false;
+          this.errorText = err instanceof Error ? err.message : String(err);
+          if (handedBack) {
+            this.errorText = botActionErrorWords(
+              err instanceof Error ? err : new Error(''), '', this.paCopy().resultFileOpenFailed, this.language,
+              this.store.hostById(this.art.hostId)?.name);
+          }
+        }
       }
     } finally {
       if (gen === this.loadGen) this.loading = false;
@@ -576,6 +699,8 @@ export struct ArtifactViewerPage {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
     void this.store.readArtifactFile(targetArt, file.path).then((data: Uint8Array): void => {
       response.setResponseData(toExactArrayBuffer(data));
@@ -605,6 +730,8 @@ export struct ArtifactViewerPage {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       await exportArtifactToDevice(this.store, ctx, targetArt, this.shownVersion, format, this.language);
     } catch (err) {
@@ -671,30 +798,36 @@ export struct ArtifactViewerPage {
         action: (): void => { void copyPublishedArtifactLink(this.store, this.art, this.language, pub); },
       });
     }
-    if (this.store.isHostCloudEnabled(this.art.hostId)) {
+    const remoteProxy = this.isRemoteProxiedDeliverable();
+    const exportsPdf = this.store.hostSupportsPersonalAgent(this.art.hostId);
+    if (!remoteProxy && this.store.isHostCloudEnabled(this.art.hostId)) {
       items.push({ value: copy.shareEllipsis, action: (): void => { this.shareOpen = true; } });
     }
     items.push({ value: copy.versionHistory, action: (): void => { this.versionsOpen = true; } });
     if (kind === 'document') {
       items.push({ value: copy.exportWord, action: (): void => { void this.handleExport('docx'); } });
       items.push({ value: copy.exportMarkdown, action: (): void => { void this.handleExport('md'); } });
+      if (exportsPdf) items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'slides') {
       items.push({ value: copy.exportPowerPoint, action: (): void => { void this.handleExport('pptx'); } });
+      if (exportsPdf) items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'sheet') {
       items.push({ value: copy.exportExcel, action: (): void => { void this.handleExport('xlsx'); } });
       items.push({ value: copy.exportCsv, action: (): void => { void this.handleExport('csv'); } });
       items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
-    } else {
+    } else if (!remoteProxy) {
       items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     }
-    items.push({
-      value: copy.rename,
-      action: (): void => {
-        this.renameInput = this.displayTitle();
-        this.renaming = true;
-      },
-    });
-    if (this.hasOwnerSession()) {
+    if (!remoteProxy) {
+      items.push({
+        value: copy.rename,
+        action: (): void => {
+          this.renameInput = this.displayTitle();
+          this.renaming = true;
+        },
+      });
+    }
+    if (!remoteProxy && this.hasOwnerSession()) {
       items.push({
         value: copy.openItsSession,
         action: (): void => {
@@ -710,20 +843,22 @@ export struct ArtifactViewerPage {
         void this.loadContent();
       },
     });
-    items.push({
-      value: copy.moveToTrash,
-      action: (): void => {
-        const title = this.displayTitle();
-        void this.store.changeArtifact(this.art, 'delete').then((): void => {
-          this.store.showToast(
-            artifactMovedToTrashMessage(title, this.language),
-            copy.undo,
-            (): void => { void this.store.changeArtifact(this.art, 'undelete'); },
-          );
-          this.onClose();
-        });
-      },
-    });
+    if (!remoteProxy) {
+      items.push({
+        value: copy.moveToTrash,
+        action: (): void => {
+          const title = this.displayTitle();
+          void this.store.changeArtifact(this.art, 'delete').then((): void => {
+            this.store.showToast(
+              artifactMovedToTrashMessage(title, this.language),
+              copy.undo,
+              (): void => { void this.store.changeArtifact(this.art, 'undelete'); },
+            );
+            this.onClose();
+          });
+        },
+      });
+    }
     return items;
   }
 
@@ -854,7 +989,7 @@ export struct ArtifactViewerPage {
           .layoutWeight(1)
           .onClick((): void => { this.versionsOpen = true; });
 
-          if (!this.inTrash) {
+          if (!this.inTrash && !this.isRemoteProxiedDeliverable()) {
             Stack({ alignContent: Alignment.TopEnd }) {
               Row() { YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.ink }); }
                 .width(36).height(36).borderRadius(18)
@@ -978,6 +1113,68 @@ export struct ArtifactViewerPage {
         if (this.loading) {
           Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22, reduceMotion: this.store.reduceMotion }); }
             .width('100%').height('100%').justifyContent(FlexAlign.Center);
+        } else if (this.sourceOffline) {
+          Column({ space: 14 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'wifi-off', iconSize: 28, tint: this.palette.warning });
+            }
+            .width(56)
+            .height(56)
+            .borderRadius(28)
+            .backgroundColor(this.palette.warningTint);
+
+            Text(this.paCopy().artifactOfflineTitle)
+              .fontSize(scaledFont(17, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .textAlign(TextAlign.Center);
+
+            Column({ space: 6 }) {
+              Text(this.displayTitle())
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(`${this.knownArtifactKindLabel()} · v${this.shownVersion}`)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              if (this.sourceHostLabel().length > 0) {
+                Text(`${this.paCopy().artifactOfflineSourceLabel}${this.zh() ? '：' : ': '}${this.sourceHostLabel()}`)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+              }
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: 320 })
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line })
+            .alignItems(HorizontalAlign.Start);
+
+            Text(this.paCopy().artifactOfflineBody)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .textAlign(TextAlign.Center)
+              .constraintSize({ maxWidth: 320 });
+
+            Button(this.paCopy().artifactOfflineRetry, { type: ButtonType.Normal })
+              .height(40)
+              .padding({ left: 22, right: 22 })
+              .borderRadius(20)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk)
+              .backgroundColor(this.palette.primaryBg)
+              .accessibilityText(this.paCopy().artifactOfflineRetry)
+              .onClick((): void => { void this.loadContent(); });
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .padding(24);
         } else if (this.errorText.length > 0 || this.content === null) {
           Column({ space: 10 }) {
             Text(this.errorText || (this.zh() ? '无法打开此产物' : 'Could not open this artifact'))
@@ -995,6 +1192,7 @@ export struct ArtifactViewerPage {
             showSource: this.showDocumentSource,
             initialPlace: this.initialPlace,
             onOpenArtifactLink: this.onOpenArtifactLink,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else if (this.resolvedKind() === 'slides') {
           ArtifactSlidesViewer({
@@ -1004,6 +1202,7 @@ export struct ArtifactViewerPage {
             palette: this.palette,
             language: this.language,
             initialPlace: this.initialPlace,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else if (this.resolvedKind() === 'sheet') {
           ArtifactSheetViewer({
@@ -1014,6 +1213,7 @@ export struct ArtifactViewerPage {
             language: this.language,
             isDark: this.isDark,
             initialPlace: this.initialPlace,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else if (this.resolvedKind() === 'canvas') {
           ArtifactCanvasViewer({
@@ -1025,6 +1225,7 @@ export struct ArtifactViewerPage {
             language: this.language,
             isDark: this.isDark,
             initialPlace: this.initialPlace,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else {
           Web({ src: `${this.homeUrl}?r=${this.reloadTick}`, controller: this.controller, incognitoMode: true })
@@ -1048,12 +1249,67 @@ export struct ArtifactViewerPage {
             })
             .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse => this.interceptPageRequest(event.request.getRequestUrl().split('?')[0]))
             .onPageEnd((event: OnPageEndEvent): void => {
-              if (event.url.split('?')[0] === this.homeUrl) this.attachRuntimePort();
+              if (event.url.split('?')[0] === this.homeUrl && !this.isRemoteProxiedDeliverable()) {
+                this.attachRuntimePort();
+              }
             });
         }
 
-        // Bottom floating Liquid Glass Published / Share pill for page & document artifacts
-        if (!this.loading && this.errorText.length === 0 && !this.inTrash &&
+        // With a personal assistant these take the pill's place, and publishing stays in the menu.
+        if (this.showPersonalAgentActionBar()) {
+          Row({ space: 8 }) {
+            if (this.revisionTargetBotId().length > 0 && this.onAskAssistantToRevise !== undefined) {
+              Row({ space: 5 }) {
+                YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.ink });
+                Text(this.paCopy().resultAskToRevise)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1);
+              }
+              .height(38)
+              .padding({ left: 13, right: 13 })
+              .borderRadius(19)
+              .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+                policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                inactiveColor: this.palette.card,
+              })
+              .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+              .clip(true)
+              .accessibilityText(this.paCopy().resultAskToRevise)
+              .onClick((): void => {
+                const targetBotId = this.revisionTargetBotId();
+                if (targetBotId.length > 0 && this.onAskAssistantToRevise !== undefined) {
+                  this.onAskAssistantToRevise(
+                    this.art.hostId,
+                    targetBotId,
+                    revisionPrompt(this.displayTitle(), this.language),
+                  );
+                }
+              });
+            }
+
+            Row({ space: 6 }) {
+              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.control });
+              Text(this.paCopy().artifactForwardOrExport)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .maxLines(1);
+            }
+            .height(38)
+            .padding({ left: 15, right: 15 })
+            .borderRadius(19)
+            .backgroundColor(this.palette.controlTint)
+            .border({ width: 0.8, color: this.palette.control })
+            .clip(true)
+            .accessibilityText(this.paCopy().artifactForwardOrExport)
+            .onClick((): void => { this.sendBackOpen = true; });
+          }
+          .margin({ bottom: 14, left: 12, right: 12 })
+          .justifyContent(FlexAlign.Center);
+        } else if (!this.loading && this.errorText.length === 0 && !this.inTrash &&
           this.store.isHostCloudEnabled(this.art.hostId) &&
           (this.resolvedKind() === 'page' || this.resolvedKind() === 'document')) {
           Row({ space: 6 }) {
@@ -1091,6 +1347,12 @@ export struct ArtifactViewerPage {
       Column().width(0).height(0).bindSheet($$this.commentsOpen, this.CommentsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.versionsOpen, this.VersionsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.shareOpen, this.ShareSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.sendBackOpen, this.SendBackSheetBuilder, {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        dragBar: true,
+        showClose: false,
+        backgroundColor: this.palette.desk,
+      });
     }
     .width('100%')
     .height('100%');

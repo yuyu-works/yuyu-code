@@ -138,6 +138,10 @@ final class SessionModel {
   /// A message to scroll to once the thread is on screen, as a search hit opens it: its entry and
   /// its position in the thread.
   var revealOnOpen: (entryId: String, pos: Int)?
+  /// Entry ID briefly highlighted after jumping from a completion notification or routing receipt.
+  private(set) var highlightedEntryId: String?
+  @ObservationIgnored private var pendingDeliverableReveal: DeliverableReveal?
+  @ObservationIgnored private var highlightClearTask: Task<Void, Never>?
   /// The model menu is asked to open on its agents, as a notice's Switch agent does.
   var choosingAgent = false
   /// A report the agent drafted, open in Report a problem to change before it goes.
@@ -512,6 +516,63 @@ final class SessionModel {
       let sessionId = id
       Task { [weak host] in
         await host?.ensureSshLeasesLoaded(for: sessionId)
+      }
+    }
+    resolveDeliverableRevealIfReady()
+  }
+
+  /// A finished job whose result is to be shown once the thread and the host's requests have it.
+  private struct DeliverableReveal {
+    var requestId: String?
+    var handoffId: String?
+    /// The receipt was shown meanwhile, as when the thread kept on the phone ends before the result.
+    var showedReceipt = false
+    let until = Date.now.addingTimeInterval(20)
+  }
+
+  /// Scrolls to the result card of a finished Bot job and highlights it for a moment, or its
+  /// receipt until the result is there.
+  func revealDeliverable(requestId: String?, handoffId: String? = nil) {
+    let requestId = requestId?.isEmpty == false ? requestId : nil
+    let handoffId = handoffId?.isEmpty == false ? handoffId : nil
+    guard requestId != nil || handoffId != nil else { return }
+    pendingDeliverableReveal = DeliverableReveal(requestId: requestId, handoffId: handoffId)
+    resolveDeliverableRevealIfReady()
+  }
+
+  /// Also called when the host's requests change: a notification names the request, and only the
+  /// requests say which hand-off's result that is.
+  func resolveDeliverableRevealIfReady() {
+    guard let pending = pendingDeliverableReveal else { return }
+    guard pending.until > .now else {
+      pendingDeliverableReveal = nil
+      return
+    }
+    let entries = turns.entries
+    if let result = PersonalAgentHelpers.resultEntryId(
+      forRequestId: pending.requestId, handoffId: pending.handoffId, requests: host.botRequests, in: entries)
+    {
+      pendingDeliverableReveal = nil
+      reveal(entryId: result)
+    } else if !pending.showedReceipt,
+      let receipt = PersonalAgentHelpers.deliverableEntryId(
+        forRequestId: pending.requestId, handoffId: pending.handoffId, requests: host.botRequests, in: entries)
+    {
+      pendingDeliverableReveal?.showedReceipt = true
+      reveal(entryId: receipt)
+    }
+  }
+
+  private func reveal(entryId: String) {
+    let pos = turns.rows.firstIndex { $0.id == entryId } ?? max(0, turns.rows.count - 1)
+    revealOnOpen = (entryId: entryId, pos: pos)
+    highlightedEntryId = entryId
+    highlightClearTask?.cancel()
+    highlightClearTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2.2))
+      guard !Task.isCancelled else { return }
+      if self?.highlightedEntryId == entryId {
+        self?.highlightedEntryId = nil
       }
     }
   }
@@ -911,6 +972,7 @@ final class SessionModel {
       }
     }
     do {
+      let summaryVersion = host.summaryVersion(for: id)
       guard let snapshot = try await read(self) else {
         guard !Task.isCancelled, readGeneration == generation else { return false }
         needsRead = true
@@ -946,6 +1008,7 @@ final class SessionModel {
       optimisticQueueReorder.clear()
       self.thread = thread
       threadChanged(.whole)
+      host.reconcileSessionSummary(from: thread.session, expectedVersion: summaryVersion)
       threadGeneration += 1
       invalidateSessionMedia(immediate: true)
       older = snapshot.older
@@ -2233,12 +2296,29 @@ final class SessionModel {
 
   private(set) var retrying = false
 
+  /// Runs the failed turn again, on the agent picked to take over next if there is one, as the
+  /// desktop's Retry does.
   func retry() {
     guard !retrying else { return }
     retrying = true
+    let next = picked
     run {
       defer { self.retrying = false }
-      try await self.host.client.retry(self.id)
+      guard let next else { return try await self.host.client.retry(self.id) }
+      try await self.host.client.retry(
+        self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize, provider: next.provider)
+    }
+  }
+
+  /// Hands the failed or limit-stopped turn to another agent, which runs it again at once.
+  func retry(switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false) {
+    guard !retrying, let agent = host.agents.first(where: { $0.id == agentId }),
+      let provider = botWorkProvider(for: agent, official: official)
+    else { return }
+    retrying = true
+    run {
+      defer { self.retrying = false }
+      try await self.host.client.retry(self.id, switchingTo: agentId, options: options, provider: provider)
     }
   }
 
@@ -2265,24 +2345,30 @@ final class SessionModel {
       selected = ConfigOption.modelOption(model, value: id)
     }
     let now = Date.now.timeIntervalSince1970 * 1000
-    let exhausted = host.planLimits(of: agent).holding(selected).contains {
-      $0.isReached(now: now) || ($0.state == .reached && $0.resetsAt == nil)
-    }
+    let exhausted = host.planLimits(of: agent).holding(selected).contains { $0.isReached(now: now) }
     return exhausted ? nil : backup
   }
 
+  /// The account the plan-limit card offers to run the stopped turn on. Not offered on a host whose
+  /// retry would also send the messages held in a paused queue.
+  var limitBackup: LimitBackupAccount? {
+    guard let session, summary?.lastTurn?.reason == .limit || thread?.endsOnRetryableFailure == true,
+      !session.queuePaused || session.queue.isEmpty || host.info.keepsPausedQueueOnRetry
+    else { return nil }
+    return LimitBackupAccount.best(
+      for: session.agentId, config: config, summaryModel: summary?.model,
+      among: host.agents.map { agent in
+        LimitBackupAccount.Candidate(
+          agent: agent, options: host.agentOptions.first { $0.agentId == agent.id },
+          limits: host.planLimits(of: agent), officialDisabled: host.isOfficialDisabled(for: agent.id))
+      },
+      now: Date.now.timeIntervalSince1970 * 1000)
+  }
+
   func retryBotWork(_ failure: ThreadState.BotWorkFailure, with agentId: String, backup: BotWorkBackup? = nil) {
-    guard !retrying, botWorkFailure == failure,
-      let agent = host.agents.first(where: { $0.id == agentId }),
-      let provider = botWorkProvider(for: agent, official: backup != nil)
-    else { return }
+    guard botWorkFailure == failure else { return }
     if let backup, backup != botWorkBackup || backup.agentId != agentId { return }
-    retrying = true
-    run {
-      defer { self.retrying = false }
-      try await self.host.client.retry(
-        self.id, switchingTo: agentId, options: backup?.options ?? [:], provider: provider)
-    }
+    retry(switchingTo: agentId, options: backup?.options ?? [:], official: backup != nil)
   }
 
   /// Picks up a turn the agent's exit cut short: "Continue" through the queue, as the desktop's

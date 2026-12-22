@@ -4,9 +4,14 @@ import {
   REMOVED_PLUGIN_METHODS,
   THOUGHT_TRANSLATE_MAX_CHARS,
 } from '@shared/agent-host'
+import { PROMPT_BYTES } from '@shared/attachments'
+import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { createValidators, promptContent } from './validate'
 
 const posix = createValidators('darwin')
+const posixV1 = createValidators('darwin', { personalAgentV1: true })
 const windows = createValidators('win32')
 
 function rejects(run: () => unknown): void {
@@ -864,6 +869,12 @@ describe('createValidators', () => {
     rejects(() => update({ name: '' }))
     rejects(() => update({ name: 'Two\nlines' }))
     rejects(() => update({ description: 'x'.repeat(121) }))
+    // A changed line has to fit the one-line limit, counted in characters.
+    expect(update({ description: '\u{1F600}'.repeat(50) })).toMatchObject({
+      change: { description: '\u{1F600}'.repeat(50) },
+    })
+    rejects(() => update({ description: 'x'.repeat(51) }))
+    rejects(() => update({ description: '\u{1F600}'.repeat(51) }))
     rejects(() => update({ about: 'x'.repeat(4001) }))
   })
 
@@ -885,6 +896,26 @@ describe('createValidators', () => {
       notes: 'Fixes',
       handle: 'me',
     })
+    const text = { name: 'Changelog writer', description: 'Writes your changelog.', about: 'More.' }
+    expect(publish({ listing: { ...text, other: 1 } })).toEqual({
+      path: '/home/me/skill',
+      listing: text,
+    })
+    expect(publish({ listing: { about: '' } })).toEqual({
+      path: '/home/me/skill',
+      listing: { about: '' },
+    })
+    // The one line is held to the shorter limit, counted in characters.
+    expect(publish({ listing: { description: '\u{1F600}'.repeat(50) } })).toMatchObject({
+      listing: { description: '\u{1F600}'.repeat(50) },
+    })
+    rejects(() => publish({ listing: { description: 'x'.repeat(51) } }))
+    rejects(() => publish({ listing: { description: '\u{1F600}'.repeat(51) } }))
+    rejects(() => publish({ listing: { description: '  ' } }))
+    rejects(() => publish({ listing: { name: 'Two\nlines' } }))
+    rejects(() => publish({ listing: { name: 'x'.repeat(81) } }))
+    rejects(() => publish({ listing: { about: 'x'.repeat(4001) } }))
+    rejects(() => publish({ listing: 'name' }))
     rejects(() => publish({ visibility: 'unlisted' }))
     rejects(() => publish({ notes: 'x'.repeat(4001) }))
     rejects(() => publish({ handle: 'Not A Handle' }))
@@ -1599,6 +1630,13 @@ describe('createValidators', () => {
       projectPath: '/p',
       path: 'dist',
     })
+    expect(listFolder({ projectPath: '/p', path: 'dist', sessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'dist',
+      sessionId: 'bot-s1',
+    })
+    rejects(() => listFolder({ projectPath: '/p', path: 'dist', sessionId: '' }))
+    rejects(() => listFolder({ projectPath: '/p', path: 'dist', sessionId: 42 }))
     rejects(() => listFolder({ projectPath: '/p' }))
     rejects(() => listFolder({ projectPath: '/p', path: '' }))
     rejects(() => listFolder({ projectPath: '/p', path: '/etc' }))
@@ -1611,6 +1649,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       path: 'docs/报告.md',
     })
+    expect(stat({ projectPath: '/p', path: 'docs/报告.md', sessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'docs/报告.md',
+      sessionId: 'bot-s1',
+    })
+    rejects(() => stat({ projectPath: '/p', path: 'docs/报告.md', sessionId: '' }))
     rejects(() => stat({ projectPath: '/p' }))
     rejects(() => stat({ projectPath: '/p', path: '' }))
     rejects(() => stat({ projectPath: '/p', path: '/etc/passwd' }))
@@ -1629,6 +1673,13 @@ describe('createValidators', () => {
       projectPath: '/p',
       path: 'src/a.ts',
     })
+    expect(read({ projectPath: '/p', path: 'src/a.ts', sessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'src/a.ts',
+      sessionId: 'bot-s1',
+    })
+    rejects(() => read({ projectPath: '/p', path: 'src/a.ts', sessionId: '' }))
+    rejects(() => read({ projectPath: '/p', path: 'src/a.ts', sessionId: 99 }))
     expect(read({ projectPath: '/p', path: 'logo.svg', asText: true })).toEqual({
       projectPath: '/p',
       path: 'logo.svg',
@@ -1685,6 +1736,13 @@ describe('createValidators', () => {
       path: '/a.png',
       sessionId: 's',
     })
+    expect(authorize({ projectPath: '/p', path: 'deck.pptx', grantSessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'deck.pptx',
+      grantSessionId: 'bot-s1',
+    })
+    rejects(() => authorize({ projectPath: '/p', path: 'deck.pptx', grantSessionId: '' }))
+    rejects(() => authorize({ projectPath: '/p', path: 'deck.pptx', grantSessionId: 5 }))
     rejects(() => authorize({ projectPath: '/p', path: 'a.png', sessionId: 3 }))
     rejects(() => authorize({ projectPath: '/p', path: 'a.png', sessionId: '' }))
     rejects(() => authorize({ projectPath: '/p', path: 'a\0b.png' }))
@@ -1793,6 +1851,17 @@ describe('createValidators', () => {
     rejects(() => rename({ projectPath: '/p', from: 'a', to: '/b' }))
     rejects(() => rename({ projectPath: '/p', from: 'a\0', to: 'b' }))
     rejects(() => rename({ projectPath: '/p', from: 'a' }))
+
+    const move = posix['files.move']
+    expect(move({ projectPath: '/p', paths: ['a', 'b/c'], folder: '' })).toEqual({
+      projectPath: '/p',
+      paths: ['a', 'b/c'],
+      folder: '',
+    })
+    rejects(() => move({ projectPath: '/p', paths: [], folder: '' }))
+    rejects(() => move({ projectPath: '/p', paths: ['/a'], folder: '' }))
+    rejects(() => move({ projectPath: '/p', paths: ['a'], folder: '/tmp' }))
+    rejects(() => move({ projectPath: '/p', paths: 'a', folder: '' }))
 
     const copy = posix['files.copy']
     expect(copy({ projectPath: '/p', paths: ['a', 'b/c'], folder: '' })).toEqual({
@@ -1933,6 +2002,34 @@ describe('routine requests', () => {
       changes: { inheritBotAgent: false },
     })
     rejects(() => posix['routines.update']({ routineId, changes: { inheritBotAgent: 1 } }))
+
+    expect(posix['routines.create'](draft)).not.toHaveProperty('reportPolicy')
+    expect(posix['routines.create']({ ...draft, reportPolicy: 'always' })).toMatchObject({
+      reportPolicy: 'always',
+    })
+    expect(posix['routines.create']({ ...draft, reportPolicy: 'on_error' })).toMatchObject({
+      reportPolicy: 'on_error',
+    })
+    expect(posix['routines.create']({ ...draft, reportPolicy: 'never' })).toMatchObject({
+      reportPolicy: 'never',
+    })
+    rejects(() => posix['routines.create']({ ...draft, reportPolicy: 'silent' }))
+    rejects(() => posix['routines.create']({ ...draft, reportPolicy: null }))
+    rejects(() => posix['routines.create']({ ...draft, reportPolicy: false }))
+    expect(posix['routines.update']({ routineId, changes: { reportPolicy: 'on_error' } })).toEqual({
+      routineId,
+      changes: { reportPolicy: 'on_error' },
+    })
+    expect(posix['routines.update']({ routineId, changes: { reportPolicy: 'never' } })).toEqual({
+      routineId,
+      changes: { reportPolicy: 'never' },
+    })
+    expect(posix['routines.update']({ routineId, changes: { reportPolicy: 'always' } })).toEqual({
+      routineId,
+      changes: { reportPolicy: 'always' },
+    })
+    rejects(() => posix['routines.update']({ routineId, changes: { reportPolicy: 'invalid' } }))
+    rejects(() => posix['routines.update']({ routineId, changes: { reportPolicy: null } }))
   })
 
   it('validates optional schedule.timeZone on routine create and update (#5979)', () => {
@@ -2438,6 +2535,70 @@ describe('comment and direct edit requests', () => {
     rejects(() => posix['artifacts.editElement']({ ...edit, style: null, text: 5 }))
     rejects(() => posix['artifacts.editElement']({ ...edit, offset: -1, style: null, text: 'x' }))
     rejects(() => posix['artifacts.markSent']({ id, threadIds: ['nope'], sessionId: 's' }))
+    const t1 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const t2 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    expect(
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 123 }, { n: 2 }] }],
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 123 }, { n: 2 }] }],
+    })
+    expect(
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [] }],
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      sentComments: [{ threadId: t1, comments: [] }],
+    })
+    // Rejects unknown threadIds, duplicates, or malformed indices in sentComments.
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t2, comments: [] }],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [
+          { threadId: t1, comments: [] },
+          { threadId: t1, comments: [] },
+        ],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: -1 }] }],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 1.5 }] }],
+      }),
+    )
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {
@@ -2539,6 +2700,7 @@ describe('surface control requests', () => {
       },
     )
     expect(posix['browser.tabs']({ sessionId: 's' })).toEqual({ sessionId: 's' })
+    expect(posix['browser.bind']({ sessionId: 's' })).toEqual({ sessionId: 's' })
     expect(
       posix['browser.reportTabs']({
         sessionId: 's',
@@ -2580,6 +2742,8 @@ describe('surface control requests', () => {
       posix['genui.promote']({ sessionId: 's', entryId: 'e:1', state: { nested: { bad: 1 } } }),
     )
     rejects(() => posix['browser.tabs']({}))
+    rejects(() => posix['browser.bind']({}))
+    rejects(() => posix['browser.bind']({ sessionId: '' }))
     rejects(() => posix['browser.reportTabs']({ sessionId: 's', tabs: 'nope' }))
     rejects(() =>
       posix['browser.reportTabs']({
@@ -3122,11 +3286,47 @@ describe('memory requests', () => {
       defaultBackend: 'builtin',
       layerOverrides: { global: pluginBackend, project: null },
     })
+    expect(
+      posix['memory.setProviders']({
+        defaultBackend: pluginBackend,
+        layerOverrides: { global: 'builtin' },
+        patch: { defaultBackend: pluginBackend },
+      }),
+    ).toEqual({
+      defaultBackend: pluginBackend,
+      layerOverrides: { global: 'builtin' },
+      patch: { defaultBackend: pluginBackend },
+    })
+    expect(
+      posix['memory.setProviders']({
+        patch: { layerOverrides: { global: pluginBackend, project: null, bot: undefined } },
+      }),
+    ).toEqual({
+      patch: { layerOverrides: { global: pluginBackend, project: null } },
+    })
     rejects(() => posix['memory.setProviders']({ defaultBackend: 'unknown-backend' }))
     rejects(() =>
       posix['memory.setProviders']({
         defaultBackend: 'builtin',
         layerOverrides: { workspace: 'builtin' },
+      }),
+    )
+    rejects(() => posix['memory.setProviders']({ patch: {} }))
+    rejects(() => posix['memory.setProviders']({ patch: { layerOverrides: {} } }))
+    rejects(() =>
+      posix['memory.setProviders']({ patch: { layerOverrides: { global: undefined } } }),
+    )
+    rejects(() => posix['memory.setProviders']({ patch: null }))
+    rejects(() => posix['memory.setProviders']({ patch: { defaultBackend: 'unknown-backend' } }))
+    rejects(() =>
+      posix['memory.setProviders']({
+        patch: { layerOverrides: { workspace: 'builtin' } },
+      }),
+    )
+    rejects(() =>
+      posix['memory.setProviders']({
+        layerOverrides: { global: 'builtin' },
+        patch: { layerOverrides: { global: 'builtin' } },
       }),
     )
 
@@ -3214,6 +3414,29 @@ describe('worktree requests', () => {
       rejects(() => create({ base: 'main', branch }))
     }
     rejects(() => create('main'))
+  })
+
+  it('accepts worktree: { path } for an existing worktree and rejects invalid or mixed forms', () => {
+    const createPosix = (worktree: unknown) =>
+      posix['sessions.create']({ agentId: 'codex', projectPath: '/repo', worktree })
+    expect(createPosix({ path: '/repo-worktrees/wt-1' })).toMatchObject({
+      worktree: { path: '/repo-worktrees/wt-1' },
+    })
+    expect(
+      windows['sessions.create']({
+        agentId: 'codex',
+        projectPath: 'C:\\repo',
+        worktree: { path: 'C:\\repo-worktrees\\wt-1' },
+      }),
+    ).toMatchObject({
+      worktree: { path: 'C:\\repo-worktrees\\wt-1' },
+    })
+    rejects(() => createPosix({ path: 'relative/wt' }))
+    rejects(() => createPosix({ path: '' }))
+    rejects(() => createPosix({ path: '/wt\0bad' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', base: 'main' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', branch: 'kettu/a' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', repositories: ['/repo/a'] }))
   })
 
   it('forks into a new or the same worktree only', () => {
@@ -3376,6 +3599,14 @@ describe('worktree requests', () => {
       sessionId: 's',
       content,
     })
+    expect(posix['sessions.queue']({ sessionId: 's', content, requestId: 'op-1' })).toEqual({
+      sessionId: 's',
+      content,
+      requestId: 'op-1',
+    })
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '' }))
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '   ' }))
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: 42 }))
     for (const bad of [
       { count: 0, text: 'x' },
       { count: 1.5, text: 'x' },
@@ -3406,8 +3637,32 @@ describe('worktree requests', () => {
       sessionId: 's',
       itemId: 'item-1',
     })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: true }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+      holdForEdit: true,
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: false }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
     rejects(() =>
       posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: 'yes' }),
+    )
+    rejects(() =>
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: 'yes' }),
+    )
+    rejects(() =>
+      posix['sessions.unqueue']({
+        sessionId: 's',
+        itemId: 'item-1',
+        holdForUndo: true,
+        holdForEdit: true,
+      }),
     )
     expect(posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
       sessionId: 's',
@@ -4102,6 +4357,89 @@ describe('worktree requests', () => {
       text: 'Use dark theme tokens too',
       attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
     })
+    // #7074: optionalStepInputAttachments must preserve valid attachmentId and reject unsafe ids.
+    expect(
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [
+          {
+            kind: 'file',
+            name: ' brief.txt ',
+            mimeType: 'text/plain',
+            attachmentId: '550e8400-e29b-41d4-a716-446655440000',
+          },
+        ],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'brief',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'brief.txt',
+          mimeType: 'text/plain',
+          attachmentId: '550e8400-e29b-41d4-a716-446655440000',
+        },
+      ],
+    })
+    expect(
+      posix['tasks.retriggerStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'build',
+        attachments: [
+          {
+            kind: 'file',
+            name: 'brief.txt',
+            mimeType: 'text/plain',
+            attachmentId: 'att_7074-ok',
+          },
+        ],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'build',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'brief.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'att_7074-ok',
+        },
+      ],
+    })
+    for (const badId of [
+      '',
+      '   ',
+      '../secret',
+      'nested/id',
+      'win\\id',
+      'id\0null',
+      'has space',
+      'a'.repeat(129),
+    ]) {
+      rejects(() =>
+        posix['tasks.retriggerStep']({
+          taskId: 't-0123456789ab',
+          stepId: 'build',
+          attachments: [{ kind: 'file', name: 'brief.txt', attachmentId: badId }],
+        }),
+      )
+    }
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'file', name: 'brief\0.txt', path: '/repo/brief.txt' }],
+      }),
+    )
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'file', name: 'brief.txt', path: '/repo/brief\0.txt' }],
+      }),
+    )
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',
@@ -4799,6 +5137,26 @@ describe('worktree requests', () => {
         pr: { ...validPr, crossRepository: 'yes' },
       }),
     )
+    expect(
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, checks: { ...validPr.checks, unknown: true } },
+        enabled: true,
+      }).pr.checks.unknown,
+    ).toBe(true)
+    expect(
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, checks: { ...validPr.checks, unknown: false } },
+        enabled: true,
+      }).pr.checks.unknown,
+    ).toBeUndefined()
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, checks: { ...validPr.checks, unknown: 'yes' } },
+      }),
+    )
     rejects(() =>
       posix['autofix.toggle']({
         projectPath: '/p',
@@ -4905,6 +5263,75 @@ describe('worktree requests', () => {
     rejects(() =>
       posix['bots.sendMain']({
         botId: 'bot-aabbcc112233',
+        text: '',
+        content: [],
+      }),
+    )
+  })
+
+  it('validates bots.handoff with text, attachment-only content, and empty-message rejection (#7716)', () => {
+    const imageRef = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-img-1' } },
+    }
+    const textRef = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-text-1' } },
+    }
+    expect(
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: '',
+        content: [imageRef],
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      sessionId: 'sess-1',
+      text: '',
+      content: [
+        {
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: { id: 'att-img-1' } },
+        },
+      ],
+    })
+    expect(
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: 'Inspect screenshot and pasted log',
+        content: [{ type: 'text', text: 'Inspect screenshot and pasted log' }, imageRef, textRef],
+        contextSummary: 'Debug session',
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      sessionId: 'sess-1',
+      text: 'Inspect screenshot and pasted log',
+      contextSummary: 'Debug session',
+    })
+    expect(
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: 'Plain text handoff',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      sessionId: 'sess-1',
+      text: 'Plain text handoff',
+    })
+    rejects(() =>
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: '   ',
+      }),
+    )
+    rejects(() =>
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
         text: '',
         content: [],
       }),
@@ -5027,6 +5454,52 @@ describe('worktree requests', () => {
         permissionMode: 'invalid',
       }),
     )
+
+    // sessions.create validates and normalizes optional allowedPaths (#8064)
+    expect(
+      posix['sessions.create']({
+        agentId: 'opencode',
+        projectPath: '/repo',
+        allowedPaths: ['./docs/guide.md', 'docs\\sub\\', 'docs/guide.md', 'README.md'],
+      }),
+    ).toMatchObject({
+      allowedPaths: ['docs/guide.md', 'docs/sub/', 'README.md'],
+    })
+    const emptyAllowed = posix['sessions.create']({
+      agentId: 'opencode',
+      projectPath: '/repo',
+      allowedPaths: [],
+    })
+    expect('allowedPaths' in emptyAllowed).toBe(false)
+    for (const bad of [
+      'docs/guide.md',
+      123,
+      {},
+      [''],
+      ['   '],
+      [42],
+      ['.'],
+      ['./'],
+      ['../secret.ts'],
+      ['docs/../secret.ts'],
+      ['/etc/passwd'],
+      ['\\server\\share\\a.ts'],
+      ['C:\\repo\\a.ts'],
+      ['C:a.ts'],
+      ['~/docs/a.md'],
+      ['docs/a\0b.md'],
+      ['docs/a\nb.md'],
+      ['a'.repeat(261)],
+      Array.from({ length: 21 }, (_, i) => `docs/file-${i}.md`),
+    ]) {
+      rejects(() =>
+        posix['sessions.create']({
+          agentId: 'opencode',
+          projectPath: '/repo',
+          allowedPaths: bad,
+        }),
+      )
+    }
   })
 
   it('validates bots.checkFolder, authorizedHosts extraFolders, and sessions.create registerProject (#3472)', () => {
@@ -5531,6 +6004,34 @@ describe('static model provider requests', () => {
     )
   })
 
+  it.each([
+    ['bots.sendMain', {}],
+    ['bots.sendChat', { chatId: 'chat-1' }],
+    ['bots.handoff', { sessionId: 's1' }],
+  ] as const)('takes a long message to a Bot whole through %s', (method, target) => {
+    const long = `${'A shared article. '.repeat(300)}The end.`
+    const attachment = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-img-1' } },
+    }
+    const read = (params: object): { text: string; content?: unknown[] } =>
+      posix[method]({ botId: 'bot-aabbcc112233', ...target, ...params } as never) as never
+    // A phone's first message or share, whole in `text` alone.
+    const alone = read({ text: long })
+    expect(alone.content).toEqual([{ type: 'text', text: long }])
+    expect(alone.text).toBe(long.slice(0, 4_096))
+    // The same with a file: `content` has it whole, and is what the Bot reads.
+    const shared = read({ text: long, content: [attachment, { type: 'text', text: long }] })
+    expect(shared.content).toHaveLength(2)
+    expect(shared.content?.[1]).toEqual({ type: 'text', text: long })
+    expect(shared.text).toBe(long.slice(0, 4_096))
+    // What fits stays as it was sent, and the size of a whole message is still bounded.
+    expect(read({ text: 'Hello' })).toEqual({ botId: 'bot-aabbcc112233', ...target, text: 'Hello' })
+    rejects(() => read({ text: 'x'.repeat(PROMPT_BYTES + 1) }))
+    rejects(() => read({ text: ' '.repeat(5_000) }))
+    rejects(() => read({ text: 5 }))
+  })
+
   it('validates optional start options on bots.sendMain with parity to bots.sendChat (#4807)', () => {
     expect(
       posix['bots.sendMain']({
@@ -5562,6 +6063,117 @@ describe('static model provider requests', () => {
     )
   })
 
+  it('validates bots.listCommands params with optional agentId and model (#7486)', () => {
+    expect(posix['bots.listCommands']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.listCommands']({
+        botId: 'bot-aabbcc112233',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      agentId: 'codex',
+      model: 'gpt-5.4',
+    })
+    expect(
+      posix['bots.listCommands']({
+        botId: 'bot-aabbcc112233',
+        agentId: 'claude-code',
+        model: null,
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      agentId: 'claude-code',
+      model: null,
+    })
+    rejects(() => posix['bots.listCommands']({ botId: '' }))
+    rejects(() => posix['bots.listCommands']({ botId: 'bot-aabbcc112233', agentId: 'bad agent!' }))
+    rejects(() => posix['bots.listCommands']({ botId: 'bot-aabbcc112233', model: 123 }))
+  })
+
+  it('validates bots.prepareChat, bots.discardPrepared, and optional preparedId on send (#7744)', () => {
+    expect(posix['bots.prepareChat']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.prepareChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        start: {
+          agentId: 'antigravity',
+          model: 'gemini-4-carbon',
+          effort: 'high',
+          mode: 'auto',
+        },
+        replace: true,
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      chatId: 'chat-1',
+      start: {
+        agentId: 'antigravity',
+        model: 'gemini-4-carbon',
+        effort: 'high',
+        mode: 'auto',
+      },
+      replace: true,
+    })
+    rejects(() => posix['bots.prepareChat']({ botId: '' }))
+    rejects(() => posix['bots.prepareChat']({ botId: 'bot-aabbcc112233', replace: 'yes' }))
+    rejects(() => posix['bots.prepareChat']({ botId: 'bot-aabbcc112233', start: { mode: 42 } }))
+
+    expect(posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233', preparedId: 'prep-1' }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      preparedId: 'prep-1',
+    })
+    rejects(() => posix['bots.discardPrepared']({ botId: '' }))
+    rejects(() => posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233', preparedId: '' }))
+
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        preparedId: 'prep-main-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      text: 'Hello',
+      preparedId: 'prep-main-1',
+    })
+    expect(
+      posix['bots.sendChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        text: 'Hello',
+        preparedId: 'prep-chat-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      chatId: 'chat-1',
+      text: 'Hello',
+      preparedId: 'prep-chat-1',
+    })
+    rejects(() =>
+      posix['bots.sendMain']({ botId: 'bot-aabbcc112233', text: 'Hello', preparedId: '' }),
+    )
+    rejects(() =>
+      posix['bots.sendChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        text: 'Hello',
+        preparedId: 123,
+      }),
+    )
+  })
+
   it('validates optional scope on sessions.pin while staying backward-compatible', () => {
     expect(posix['sessions.pin']({ sessionId: 's1', pinned: true })).toEqual({
       sessionId: 's1',
@@ -5583,6 +6195,30 @@ describe('static model provider requests', () => {
     })
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'invalid' }))
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
+  })
+
+  it('validates sessions.settle parameters (#3439)', () => {
+    expect(posix['sessions.settle']({ sessionId: 's1', settled: true })).toEqual({
+      sessionId: 's1',
+      settled: true,
+    })
+    expect(posix['sessions.settle']({ sessionId: 's1', settled: false, extra: 1 })).toEqual({
+      sessionId: 's1',
+      settled: false,
+    })
+    rejects(() => posix['sessions.settle']({ sessionId: 's1' }))
+    rejects(() => posix['sessions.settle']({ sessionId: 's1', settled: 'yes' }))
+    rejects(() => posix['sessions.settle']({ sessionId: '', settled: true }))
+  })
+
+  it('validates sessions.setTopLevel parameters (#735)', () => {
+    expect(posix['sessions.setTopLevel']({ sessionId: 's1', topLevel: false, extra: 1 })).toEqual({
+      sessionId: 's1',
+      topLevel: false,
+    })
+    rejects(() => posix['sessions.setTopLevel']({ sessionId: 's1' }))
+    rejects(() => posix['sessions.setTopLevel']({ sessionId: 's1', topLevel: 'yes' }))
+    rejects(() => posix['sessions.setTopLevel']({ sessionId: '', topLevel: true }))
   })
 
   it('validates bots.deleteRequests requestIds array (#4936)', () => {
@@ -5865,6 +6501,22 @@ describe('static model provider requests', () => {
     rejects(() => save({ slug: 'ok', title: 'Bad', body: '   ' }))
     rejects(() => save({ slug: 'ok', previousSlug: '../x', title: 'Bad', body: 'Hi' }))
 
+    // #7133: align title/description/suggestion max lengths with single source of truth (code points)
+    expect(save({ slug: 'ok', title: 'a'.repeat(100), body: 'Hi' }).title).toBe('a'.repeat(100))
+    expect(save({ slug: 'ok', title: `${'a'.repeat(99)}😀`, body: 'Hi' }).title).toBe(
+      `${'a'.repeat(99)}😀`,
+    )
+    expect(
+      save({ slug: 'ok', previousSlug: 'ok', title: 'In-place', body: 'Hi' }).previousSlug,
+    ).toBe('ok')
+    rejects(() => save({ slug: 'ok', title: 'a'.repeat(101), body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'a'.repeat(120), body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: `${'a'.repeat(100)}😀`, body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'Ok', description: 'd'.repeat(501), body: 'Hi' }))
+    rejects(() =>
+      save({ slug: 'ok', title: 'Ok', suggests: { model: 'm'.repeat(201) }, body: 'Hi' }),
+    )
+
     const del = posix['roles.delete']
     expect(del({ slug: 'code-reviewer' })).toEqual({ slug: 'code-reviewer' })
     rejects(() => del({ slug: '../evil' }))
@@ -5893,32 +6545,626 @@ describe('static model provider requests', () => {
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
   })
 
-  it('validates optional hostId and sessionId on read-only artifact proxy RPCs', () => {
+  it('validates ssh.revokeLease and rejects empty or ambiguous payloads', () => {
+    const revoke = posix['ssh.revokeLease']
+    expect(revoke(buildSshRevokeLeaseParams())).toEqual({ all: true })
+    expect(revoke({ all: true, extra: 'ignored' })).toEqual({ all: true })
+    expect(revoke(buildSshRevokeLeaseParams({ id: 'lease-1' }))).toEqual({ leaseId: 'lease-1' })
+    expect(revoke({ leaseId: 'lease-1', all: false })).toEqual({ leaseId: 'lease-1', all: false })
+
+    rejects(() => revoke({}))
+    rejects(() => revoke({ all: false }))
+    rejects(() => revoke({ leaseId: '' }))
+    rejects(() => revoke({ leaseId: '   ' }))
+    rejects(() => revoke({ leaseId: 123 }))
+    rejects(() => revoke({ leaseId: 'x'.repeat(1_025) }))
+    rejects(() => revoke({ all: 'true' }))
+    rejects(() => revoke({ all: 1 }))
+    rejects(() => revoke({ all: null }))
+    rejects(() => revoke({ all: true, leaseId: 'lease-1' }))
+    rejects(() => revoke(undefined))
+    rejects(() => revoke(null))
+  })
+
+  it('validates git.discardChanges for legacy paths and typed change entries (#7530)', () => {
+    const discard = posix['git.discardChanges']
+    expect(discard({ projectPath: '/repo', paths: ['a'] })).toEqual({
+      projectPath: '/repo',
+      paths: ['a'],
+    })
+    expect(
+      discard({
+        projectPath: '/repo',
+        entries: [{ path: 'a', status: 'deleted' }],
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      entries: [{ path: 'a', status: 'deleted' }],
+    })
+    expect(
+      discard({
+        projectPath: '/repo',
+        entries: [
+          { path: 'a', status: 'deleted' },
+          { path: 'a', status: 'untracked' },
+        ],
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      entries: [
+        { path: 'a', status: 'deleted' },
+        { path: 'a', status: 'untracked' },
+      ],
+    })
+    expect(
+      discard({
+        projectPath: '/repo',
+        paths: ['a'],
+        entries: [{ path: 'a', status: 'deleted' }],
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      paths: ['a'],
+      entries: [{ path: 'a', status: 'deleted' }],
+    })
+
+    rejects(() => discard({ projectPath: '/repo' }))
+    rejects(() => discard({ projectPath: '/repo', entries: [] }))
+    rejects(() => discard({ projectPath: '/repo', entries: [{ path: 'a', status: 'bogus' }] }))
+    rejects(() => discard({ projectPath: '/repo', entries: [{ path: '../a', status: 'deleted' }] }))
+    rejects(() =>
+      discard({
+        projectPath: '/repo',
+        entries: [
+          { path: 'a', status: 'deleted' },
+          { path: 'a', status: 'deleted' },
+        ],
+      }),
+    )
+    rejects(() =>
+      discard({
+        projectPath: '/repo',
+        paths: ['b'],
+        entries: [{ path: 'a', status: 'deleted' }],
+      }),
+    )
+  })
+
+  it('validates sessions.toolSwitchAgent parameters and botUserSession invariants (#7573)', () => {
+    const sw = posix['sessions.toolSwitchAgent']
+    expect(
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        options: { model: 'gpt-5', fast_mode: true },
+        mode: 'workspace-write',
+        maxRank: 2,
+        summarize: true,
+        text: 'Continue task',
+        from: { sessionId: 'parent-1', title: 'Parent', report: false },
+        extra: 1,
+      }),
+    ).toEqual({
+      sessionId: 'sess-1',
+      agentId: 'codex',
+      options: { model: 'gpt-5', fast_mode: true },
+      mode: 'workspace-write',
+      maxRank: 2,
+      summarize: true,
+      text: 'Continue task',
+      from: { sessionId: 'parent-1', title: 'Parent', report: false },
+    })
+
+    expect(
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        botUserSession: true,
+        from: {
+          sessionId: 'bot-main',
+          title: 'Bot',
+          bot: { id: 'bot-1', name: 'Helper', level: 'write' },
+        },
+      }),
+    ).toMatchObject({
+      sessionId: 'sess-1',
+      agentId: 'claude-code',
+      botUserSession: true,
+    })
+
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'unknown-agent' }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', maxRank: 5 }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', maxRank: 0 }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', summarize: 'yes' }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', botUserSession: true }))
+    rejects(() =>
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        botUserSession: true,
+        from: { sessionId: 'user-1', title: 'User' },
+      }),
+    )
+  })
+
+  it('validates sessions.create authorizedRoots and rejects empty, relative, scratch, or traversal paths (#8109)', () => {
+    const create = posix['sessions.create']
+    expect(
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/packages/core',
+        authorizedRoots: ['/srv/app', '/srv/app', '/srv/shared'],
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      projectPath: '/srv/app/packages/core',
+      authorizedRoots: ['/srv/app', '/srv/shared'],
+    })
+
+    // Empty array, non-array, scratch projectPath, relative root, NUL, and `..` traversal fail closed.
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: [],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: '/srv/app',
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: null,
+        authorizedRoots: ['/srv/app'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: ['relative/app'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: ['/srv/app/\0bad'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: ['/srv/app/../outside'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/escape/../outside',
+        authorizedRoots: ['/srv/app'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: Array.from({ length: 33 }, (_, i) => `/srv/root-${i}`),
+      }),
+    )
+  })
+
+  it('preserves trailing Unicode and ASCII whitespace in fs.* paths while rejecting blank or non-absolute paths (#7218)', () => {
+    const fullwidthPosix = '/tmp/demo.txt\u3000'
+    const nbspPosix = '/tmp/demo.txt\u00a0'
+    const asciiSpacePosix = '/tmp/demo.txt '
+    const fullwidthWin = 'C:\\temp\\demo.txt\u3000'
+    const nbspWin = 'C:\\temp\\demo.txt\u00a0'
+
+    expect(posix['fs.listDir']({ path: '/tmp/dir\u3000' })).toEqual({ path: '/tmp/dir\u3000' })
+    expect(posix['fs.stat']({ path: fullwidthPosix })).toEqual({ path: fullwidthPosix })
+    expect(posix['fs.read']({ path: fullwidthPosix })).toEqual({ path: fullwidthPosix })
+    expect(posix['fs.write']({ path: nbspPosix, text: 'ok', version: null })).toEqual({
+      path: nbspPosix,
+      text: 'ok',
+      version: null,
+    })
+    expect(posix['fs.mkdir']({ path: '/tmp/dir\u00a0' })).toEqual({ path: '/tmp/dir\u00a0' })
+    expect(posix['fs.rename']({ from: fullwidthPosix, to: '/tmp/fresh.txt' })).toEqual({
+      from: fullwidthPosix,
+      to: '/tmp/fresh.txt',
+    })
+    expect(posix['fs.rename']({ from: asciiSpacePosix, to: '/tmp/fresh.txt' })).toEqual({
+      from: asciiSpacePosix,
+      to: '/tmp/fresh.txt',
+    })
+    expect(posix['fs.delete']({ paths: [fullwidthPosix, nbspPosix] })).toEqual({
+      paths: [fullwidthPosix, nbspPosix],
+    })
+    expect(posix['fs.read']({ path: '~/demo.txt\u3000' })).toEqual({ path: '~/demo.txt\u3000' })
+
+    expect(windows['fs.rename']({ from: fullwidthWin, to: 'C:\\temp\\fresh.txt' })).toEqual({
+      from: fullwidthWin,
+      to: 'C:\\temp\\fresh.txt',
+    })
+    expect(windows['fs.delete']({ paths: [fullwidthWin, nbspWin] })).toEqual({
+      paths: [fullwidthWin, nbspWin],
+    })
+
+    // Empty, whitespace-only, leading-space non-absolute, and NUL paths are still rejected.
+    rejects(() => posix['fs.read']({ path: '' }))
+    rejects(() => posix['fs.read']({ path: '   ' }))
+    rejects(() => posix['fs.read']({ path: '\u3000' }))
+    rejects(() => posix['fs.read']({ path: ' /tmp/demo.txt' }))
+    rejects(() => posix['fs.delete']({ paths: ['\u3000'] }))
+    rejects(() => windows['fs.rename']({ from: ' C:\\temp\\demo.txt', to: 'C:\\temp\\a.txt' }))
+    rejects(() => posix['fs.stat']({ path: '/tmp/bad\0path' }))
+  })
+
+  it('validates avatarPacks.readAvatar and cross-host bots.applyPackAvatar bundles (#8209)', () => {
+    const safeSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>',
+    ).toString('base64')
+    const spriteSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>',
+    ).toString('base64')
+
+    expect(
+      posix['avatarPacks.readAvatar']({ packId: 'micah', avatarId: 'bot_1', extra: 1 }),
+    ).toEqual({
+      packId: 'micah',
+      avatarId: 'bot_1',
+    })
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: '../etc', avatarId: 'a' }))
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: 'Micah', avatarId: 'a' }))
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: 'micah', avatarId: '../a' }))
+
+    expect(
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'indigo',
+        extra: true,
+      }),
+    ).toEqual({
+      botId: 'bot-abc123',
+      packId: 'micah',
+      avatarId: 'hero',
+      palette: 'indigo',
+    })
+
+    const rig = {
+      v: 1 as const,
+      box: [0, 0, 128, 128] as [number, number, number, number],
+      body: {
+        o: [64, 64] as [number, number],
+        shapes: [{ k: 'sprite' as const, asset: 'assets/body.svg', x: 0, y: 0, w: 128, h: 128 }],
+      },
+    }
+    expect(
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          extraField: 'drop',
+          files: {
+            idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64, junk: 1 },
+          },
+          rig,
+          rigAssetFiles: {
+            'assets/body.svg': { mime: 'image/svg+xml', dataBase64: spriteSvgB64 },
+          },
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-abc123',
+      packId: 'micah',
+      avatarId: 'hero',
+      bundle: {
+        mode: 'fullBleed',
+        files: {
+          idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64 },
+        },
+        rig,
+        rigAssetFiles: {
+          'assets/body.svg': { mime: 'image/svg+xml', dataBase64: spriteSvgB64 },
+        },
+      },
+    })
+
+    rejects(() =>
+      posix['bots.applyPackAvatar']({ botId: 'bot-abc123', packId: '../micah', avatarId: 'hero' }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'ultraviolet',
+      }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          files: {
+            idle: {
+              mime: 'image/svg+xml',
+              dataBase64: Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64'),
+            },
+          },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          files: { idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64 } },
+          rig,
+        },
+      }),
+    )
+  })
+
+  it('validates proxy.status and proxy.test parameters strictly', () => {
+    const status = posix['proxy.status']
+    const test = posix['proxy.test']
+    expect(status(undefined)).toBeUndefined()
+    expect(test(undefined)).toEqual({})
+    expect(test({})).toEqual({})
+    expect(test({ url: 'http://127.0.0.1:7890' })).toEqual({ url: 'http://127.0.0.1:7890' })
+    expect(test({ agentId: 'codex', url: 'socks5://127.0.0.1:10808' })).toEqual({
+      agentId: 'codex',
+      url: 'socks5://127.0.0.1:10808',
+    })
+    rejects(() => test({ agentId: 'unknown-agent' }))
+    rejects(() => test({ url: 123 }))
+    rejects(() => test({ url: 'http://127.0.0.1:7890\nHost: evil' }))
+    rejects(() => test({ url: 'http://127.0.0.1:7890\0' }))
+    rejects(() => test({ url: `http://example.com/${'a'.repeat(2049)}` }))
+  })
+
+  it('validates plugin page requests', () => {
+    const pluginId = 'p0123456789ab'
+    const instance = 'pg_0123456789abcdef0123'
+    expect(
+      posix['plugins.pageData']({
+        pluginId,
+        pageId: 'studio',
+        widthClass: 'wide',
+        params: { itemRef: 'art-1' },
+      }),
+    ).toEqual({
+      pluginId,
+      pageId: 'studio',
+      widthClass: 'wide',
+      params: { itemRef: 'art-1' },
+    })
+    rejects(() =>
+      posix['plugins.pageData']({ pluginId: 'bad', pageId: 'studio', widthClass: 'wide' }),
+    )
+    rejects(() => posix['plugins.pageData']({ pluginId, pageId: '../x', widthClass: 'wide' }))
+    rejects(() => posix['plugins.pageData']({ pluginId, pageId: 'studio', widthClass: 'huge' }))
+    rejects(() =>
+      posix['plugins.pageData']({
+        pluginId,
+        pageId: 'studio',
+        widthClass: 'wide',
+        params: { itemRef: 'https://evil.test/x' },
+      }),
+    )
+
+    expect(
+      posix['plugins.pageAction']({
+        pluginId,
+        instance,
+        revision: 2,
+        action: 'generate',
+        values: { prompt: 'cat' },
+        actionId: 'act_0123456789abcdef',
+      }),
+    ).toEqual({
+      pluginId,
+      instance,
+      revision: 2,
+      action: 'generate',
+      values: { prompt: 'cat' },
+      actionId: 'act_0123456789abcdef',
+    })
+    rejects(() =>
+      posix['plugins.pageAction']({
+        pluginId,
+        instance,
+        revision: 1,
+        action: 'go',
+        actionId: 'bad id!',
+      }),
+    )
+    rejects(() =>
+      posix['plugins.pageAction']({ pluginId, instance: 'bad', revision: 1, action: 'go' }),
+    )
+    rejects(() => posix['plugins.pageAction']({ pluginId, instance, revision: 0, action: 'go' }))
+    expect(posix['plugins.pageClose']({ pluginId, instance })).toEqual({ pluginId, instance })
+    expect(posix['plugins.pageMedia']({ pluginId, instance, ref: 'pm_0123456789abcdef' })).toEqual({
+      pluginId,
+      instance,
+      ref: 'pm_0123456789abcdef',
+    })
+    rejects(() =>
+      posix['plugins.pageMedia']({ pluginId, instance, ref: 'https://example.com/a.png' }),
+    )
+
+    const job = 'job_0123456789abcdef'
+    expect(posix['plugins.pendingJobConsents'](undefined)).toBeUndefined()
+    rejects(() => posix['plugins.pendingJobConsents']({ extra: 1 }))
+    expect(
+      posix['plugins.answerJobConsent']({
+        job,
+        token: 'tok_0123456789abcdef',
+        allow: true,
+        revealConfirmed: true,
+        extra: 1,
+      }),
+    ).toEqual({
+      job,
+      token: 'tok_0123456789abcdef',
+      allow: true,
+      revealConfirmed: true,
+    })
+    rejects(() =>
+      posix['plugins.answerJobConsent']({ job: 'bad', token: 'tok_12345678', allow: true }),
+    )
+    rejects(() => posix['plugins.answerJobConsent']({ job, token: 'short', allow: true }))
+    rejects(() => posix['plugins.answerJobConsent']({ job, token: 'tok_12345678', allow: 'yes' }))
+    rejects(() =>
+      posix['plugins.answerJobConsent']({
+        job,
+        token: 'tok_12345678',
+        allow: true,
+        revealConfirmed: 'yes',
+      }),
+    )
+    expect(posix['plugins.jobGet']({ pluginId, job, extra: 1 })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobGet']({ pluginId, job: 'bad' }))
+    rejects(() => posix['plugins.jobGet']({ job }))
+    expect(posix['plugins.jobCancel']({ pluginId, job })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobCancel']({ pluginId, job: '' }))
+    expect(posix['plugins.jobRetryDownload']({ pluginId, job, index: 2 })).toEqual({
+      pluginId,
+      job,
+      index: 2,
+    })
+    expect(posix['plugins.jobRetryDownload']({ pluginId, job })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: -1 }))
+    rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 4 }))
+    rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 1.5 }))
+    expect(posix['plugins.jobImage']({ pluginId, job, index: 3, extra: 1 })).toEqual({
+      pluginId,
+      job,
+      index: 3,
+    })
+    rejects(() => posix['plugins.jobImage']({ pluginId, job }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: 4 }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: '0' }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job: '../x', index: 0 }))
+    expect(posix['plugins.jobCheckStatus']({ pluginId, job })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobCheckStatus']({ pluginId, job: '../x' }))
+  })
+
+  it('uniformly refuses personal-agent-v1 methods and parameters by default when disabled', () => {
+    expect(PERSONAL_AGENT_V1).toBe(false)
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const expectDisabled = (run: () => unknown): void => {
+      let caught: unknown
+      try {
+        run()
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({
+        code: 'unsupported',
+        message: PERSONAL_AGENT_V1_DISABLED_MESSAGE,
+      })
+      expect((caught as { data?: unknown }).data).toBeUndefined()
+    }
+
+    expectDisabled(() => posix['bots.setPersonal']({ botId: 'bot-aabbcc112233' }))
+    expectDisabled(() => posix['bots.setPersonal']({ bad: true }))
+    expectDisabled(() =>
+      posix['bots.reassign']({
+        requestId: 'req-1',
+        target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+      }),
+    )
+    expectDisabled(() => posix['bots.reassign']({ bad: true }))
+    expectDisabled(() =>
+      posix['bots.create']({
+        name: 'Triage',
+        handle: 'triage',
+        agentId: 'claude-code',
+        routing: { specialties: ['bugs'] },
+      }),
+    )
+    expectDisabled(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: null },
+      }),
+    )
+    expectDisabled(() => posix['artifacts.read']({ id, hostId: 'host-mac' }))
+    expectDisabled(() => posix['artifacts.read']({ id, hostId: null }))
+    expectDisabled(() => posix['artifacts.read']({ id, sessionId: 'sess-1' }))
+    expectDisabled(() =>
+      posix['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
+    )
+    expectDisabled(() => posix['artifacts.versions']({ id, hostId: 'host-mac' }))
+    expectDisabled(() =>
+      posix['artifacts.export']({ id, version: 1, format: 'md', sessionId: 'sess-1' }),
+    )
+
+    // Legacy Bot & artifact calls without personal-agent-v1 parameters remain accepted.
+    expect(
+      posix['bots.create']({ name: 'Legacy', handle: 'legacy', agentId: 'claude-code' }),
+    ).toMatchObject({ name: 'Legacy', handle: 'legacy', agentId: 'claude-code' })
+    expect(
+      posix['bots.update']({ botId: 'bot-aabbcc112233', changes: { name: 'Legacy 2' } }),
+    ).toEqual({ botId: 'bot-aabbcc112233', changes: { name: 'Legacy 2' } })
+    expect(posix['artifacts.read']({ id })).toEqual({ id })
+    expect(posix['artifacts.file']({ id, version: 1, path: 'index.html' })).toEqual({
+      id,
+      version: 1,
+      path: 'index.html',
+    })
+    expect(posix['artifacts.versions']({ id })).toEqual({ id })
+    expect(posix['artifacts.export']({ id, version: 1, format: 'md' })).toEqual({
+      id,
+      version: 1,
+      format: 'md',
+    })
+  })
+
+  it('validates optional hostId and sessionId on read-only artifact proxy RPCs when enabled', () => {
     const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
     expect(
-      posix['artifacts.read']({ id, version: 2, hostId: 'host-mac', sessionId: 'sess-1' }),
+      posixV1['artifacts.read']({ id, version: 2, hostId: 'host-mac', sessionId: 'sess-1' }),
     ).toEqual({
       id,
       version: 2,
       hostId: 'host-mac',
       sessionId: 'sess-1',
     })
-    expect(posix['artifacts.read']({ id, hostId: null })).toEqual({ id, hostId: null })
+    expect(posixV1['artifacts.read']({ id, hostId: null })).toEqual({ id, hostId: null })
     expect(
-      posix['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
+      posixV1['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
     ).toEqual({
       id,
       version: 1,
       path: 'index.html',
       hostId: 'host-mac',
     })
-    expect(posix['artifacts.versions']({ id, hostId: 'host-mac', sessionId: 'sess-1' })).toEqual({
+    expect(posixV1['artifacts.versions']({ id, hostId: 'host-mac', sessionId: 'sess-1' })).toEqual({
       id,
       hostId: 'host-mac',
       sessionId: 'sess-1',
     })
     expect(
-      posix['artifacts.export']({
+      posixV1['artifacts.export']({
         id,
         version: 1,
         format: 'md',
@@ -5932,15 +7178,29 @@ describe('static model provider requests', () => {
       hostId: 'host-mac',
       sessionId: 'sess-1',
     })
-    rejects(() => posix['artifacts.read']({ id, hostId: '' }))
-    rejects(() => posix['artifacts.read']({ id, hostId: 'bad\0host' }))
-    rejects(() => posix['artifacts.read']({ id, sessionId: '' }))
-    rejects(() => posix['artifacts.read']({ id, sessionId: 'bad\0sess' }))
-    rejects(() => posix['artifacts.versions']({ id, hostId: 123 }))
+    rejects(() => posixV1['artifacts.read']({ id, hostId: '' }))
+    rejects(() => posixV1['artifacts.read']({ id, hostId: 'bad\0host' }))
+    rejects(() => posixV1['artifacts.read']({ id, sessionId: '' }))
+    rejects(() => posixV1['artifacts.read']({ id, sessionId: 'bad\0sess' }))
+    rejects(() => posixV1['artifacts.versions']({ id, hostId: 123 }))
   })
 
-  it('validates bots.setPersonal, bots.reassign, and Bot.routing patches', () => {
-    const setPersonal = posix['bots.setPersonal']
+  it('takes an order of Bot IDs, each once', () => {
+    const setOrder = posix['bots.setOrder']
+    const [a, b] = ['bot-aabbcc112233', 'bot-ddeeff445566']
+    expect(setOrder({ order: [b, a, b] })).toEqual({ order: [b, a] })
+    expect(setOrder({ order: [a], ifUnset: true })).toEqual({ order: [a], ifUnset: true })
+    rejects(() => setOrder({}))
+    rejects(() => setOrder({ order: [] }))
+    rejects(() => setOrder({ order: a }))
+    rejects(() => setOrder({ order: [a, 7] }))
+    rejects(() => setOrder({ order: [a, `kettu-host:${'0'.repeat(32)}:${b}`] }))
+    rejects(() => setOrder({ order: [a], ifUnset: 'yes' }))
+    rejects(() => setOrder({ order: Array.from({ length: 501 }, () => a) }))
+  })
+
+  it('validates bots.setPersonal, bots.reassign, and Bot.routing patches when enabled', () => {
+    const setPersonal = posixV1['bots.setPersonal']
     expect(setPersonal({ botId: 'bot-aabbcc112233' })).toEqual({ botId: 'bot-aabbcc112233' })
     expect(setPersonal({ botId: 'bot-aabbcc112233', routingMode: 'confirm' })).toEqual({
       botId: 'bot-aabbcc112233',
@@ -5955,7 +7215,7 @@ describe('static model provider requests', () => {
     rejects(() => setPersonal({ botId: null, routingMode: 'ask' }))
     rejects(() => setPersonal({ botId: null, extra: true }))
 
-    const reassign = posix['bots.reassign']
+    const reassign = posixV1['bots.reassign']
     expect(
       reassign({
         requestId: 'req-1',
@@ -5982,6 +7242,21 @@ describe('static model provider requests', () => {
       handoffId: 'ho-1',
       target: { kind: 'self' },
     })
+    expect(
+      reassign({
+        handoffId: 'ho-1',
+        target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+        prompt: '  Restored full user instructions.  ',
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+      prompt: 'Restored full user instructions.',
+    })
+    rejects(() =>
+      reassign({ handoffId: 'ho-1', target: { kind: 'self' }, prompt: 'x'.repeat(12_001) }),
+    )
+    rejects(() => reassign({ handoffId: 'ho-1', target: { kind: 'self' }, prompt: 123 }))
     rejects(() => reassign({ target: { kind: 'self' } }))
     rejects(() => reassign({ requestId: 'req-1', handoffId: 'ho-1', target: { kind: 'self' } }))
     rejects(() => reassign({ requestId: 'req-1', target: { kind: 'bot', botId: 'not-a-bot' } }))
@@ -5995,7 +7270,7 @@ describe('static model provider requests', () => {
     rejects(() => reassign({ requestId: 'req-1', target: { kind: 'self' }, unknown: 1 }))
 
     expect(
-      posix['bots.create']({
+      posixV1['bots.create']({
         name: 'Triage',
         handle: 'triage',
         agentId: 'claude-code',
@@ -6015,7 +7290,7 @@ describe('static model provider requests', () => {
       },
     })
     expect(
-      posix['bots.update']({
+      posixV1['bots.update']({
         botId: 'bot-aabbcc112233',
         changes: { routing: null },
       }),
@@ -6024,13 +7299,13 @@ describe('static model provider requests', () => {
       changes: { routing: null },
     })
     rejects(() =>
-      posix['bots.update']({
+      posixV1['bots.update']({
         botId: 'bot-aabbcc112233',
         changes: { routing: { acceptAutoRoute: 'yes' } },
       }),
     )
     rejects(() =>
-      posix['bots.update']({
+      posixV1['bots.update']({
         botId: 'bot-aabbcc112233',
         changes: {
           routing: { specialties: Array.from({ length: 9 }, (_, i) => `s${i}`) },
@@ -6038,7 +7313,7 @@ describe('static model provider requests', () => {
       }),
     )
     rejects(() =>
-      posix['bots.update']({
+      posixV1['bots.update']({
         botId: 'bot-aabbcc112233',
         changes: {
           routing: { defaultTarget: { hostId: null, projectPath: '/bad\0path' } },
@@ -6046,7 +7321,7 @@ describe('static model provider requests', () => {
       }),
     )
     rejects(() =>
-      posix['bots.update']({
+      posixV1['bots.update']({
         botId: 'bot-aabbcc112233',
         changes: { routing: { unknownField: true } },
       }),

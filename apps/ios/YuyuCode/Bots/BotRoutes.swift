@@ -11,6 +11,8 @@ struct BotChatRoute: Hashable, Codable {
   var chatId: String
   /// 若从只读工作会话点击「Tell <Bot>」跳转，携带预填引用文本。
   var draftQuote: String? = nil
+  /// Optional work request ID to scroll to and briefly highlight once the thread loads.
+  var revealRequestId: String? = nil
 }
 
 /// 指向某只 Bot 的三段式工作面板（Tasks / Memory / Space）。

@@ -323,6 +323,7 @@ struct TabletSidebar: View {
     .background(Color.clear)
     .contentMargins(.bottom, 16, for: .scrollContent)
     .environment(\.defaultMinListRowHeight, 1)
+    .fadesInAfterSwitch()
   }
 
   private var sectionRows: some View {

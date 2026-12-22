@@ -5,13 +5,19 @@ import YuyuKit
 
 /// The pages under You, each a route so You, Search and a gallery reach them the same way.
 enum YouPage: Hashable {
-  case account, name, notifications, lock, input, voice, appearance, appIcon, storage, connection, help, whatsNew,
-    about,
-    acknowledgements
+  case account, servers, name, notifications, lock, input, voice, appearance, appIcon, storage, connection, help,
+    whatsNew, about, acknowledgements
+  /// What keeps the company server in use from being used.
+  case serverState
+  /// A saved company server's certificate, by the server's id.
+  case serverCertificate(String)
 
   @MainActor @ViewBuilder var view: some View {
     switch self {
     case .account: AccountView()
+    case .servers: ServerListView()
+    case .serverState: ServerStateView()
+    case .serverCertificate(let id): ServerCertificateView(id: id)
     case .name: DeviceNameSettingView()
     case .notifications: YouNotificationsView()
     case .lock: LockView()
@@ -63,15 +69,37 @@ struct YouView: View {
       Section {
         if let account {
           routeRow(.you(.account), chevron: false) {
-            YouAccountCard(account: account)
+            if app.activeInstance.isPrivate {
+              CompanyAccountCard(instance: app.activeInstance, account: account)
+            } else {
+              YouAccountCard(account: account)
+            }
           }
           .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
         } else {
           Button(action: signIn) {
-            SignInCard()
+            if app.activeInstance.isPrivate {
+              CompanySignInCard(trouble: app.companyTrouble ?? .signedOut)
+            } else {
+              SignInCard()
+            }
           }
           .disabled(app.account.isSigningIn)
           .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
+        }
+        if app.teamInstancesEnabled {
+          routeRow(.you(.servers)) {
+            LabeledContent {
+              Text(verbatim: app.activeInstance.displayTitle)
+                .lineLimit(1)
+            } label: {
+              Label {
+                Text("Server", tableName: "Yuyu")
+              } icon: {
+                Image(icon: app.activeInstance.isPrivate ? .serverStack : .cloud)
+              }
+            }
+          }
         }
         if app.star.shown(app) {
           StarCard().padding(.top, 14).formBareRow().transition(.opacity)
@@ -106,14 +134,29 @@ struct YouView: View {
           }
         }
         if let host = marketHost {
-          routeRow(.marketplace(hostId: host.id, tab: .all)) {
-            LabeledContent {
-              if marketplaceUpdates > 0 {
-                Pill(Text("^[\(marketplaceUpdates) update](inflect: true)"), tone: .blue)
+          if app.instancePolicy.allowsPublicMarketplace {
+            routeRow(.marketplace(hostId: host.id, tab: .all)) {
+              LabeledContent {
+                if marketplaceUpdates > 0 {
+                  Pill(Text("^[\(marketplaceUpdates) update](inflect: true)"), tone: .blue)
+                }
+              } label: {
+                Label("Marketplace", image: .marketplace)
               }
-            } label: {
-              Label("Marketplace", image: .marketplace)
             }
+          } else {
+            VStack(alignment: .leading, spacing: 3) {
+              Label("Marketplace", image: .marketplace)
+                .foregroundStyle(Palette.ink3)
+              Text(
+                "Company servers stay off the internet, so the marketplace isn’t available. Ask IT for plugins or skills.",
+                tableName: "Yuyu"
+              )
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
           }
           routeRow(.routines(hostId: nil)) {
             LabeledContent {
@@ -152,7 +195,11 @@ struct YouView: View {
         }
         routeRow(.you(.notifications)) {
           LabeledContent {
-            NotificationsModel.shared.authorization.isAllowed ? Text("On") : Text("Off")
+            if !app.instancePolicy.allowsVendorPush {
+              Text("In-app only", tableName: "Yuyu")
+            } else {
+              NotificationsModel.shared.authorization.isAllowed ? Text("On") : Text("Off")
+            }
           } label: {
             Label("Notifications", image: .bell)
           }
@@ -229,8 +276,12 @@ struct YouView: View {
       Section {
         routeRow(.you(.connection)) {
           LabeledContent {
-            relayValue(for: relayUse)
-              .lineLimit(1)
+            if !app.instancePolicy.allowsOfficialRelay {
+              Text("Off", tableName: "Yuyu")
+            } else {
+              relayValue(for: relayUse)
+                .lineLimit(1)
+            }
           } label: {
             Label("Relay", image: .relay)
           }
@@ -238,7 +289,11 @@ struct YouView: View {
       } header: {
         Text("Connection")
       } footer: {
-        if account == nil {
+        if !app.instancePolicy.allowsOfficialRelay {
+          FormFootnoteMark {
+            Text(verbatim: yuyuText("Official relays aren’t used on \(app.activeInstance.displayTitle)."))
+          }
+        } else if account == nil {
           FormFootnoteMark {
             if relayUse.hasOwnRelay {
               Text(
@@ -274,9 +329,16 @@ struct YouView: View {
 
       if account != nil {
         Section {
-          DestructiveRow(title: Text("Sign out")) { confirmingSignOut = true }
+          if app.activeInstance.isPrivate {
+            DestructiveRow(title: Text("Sign out of company account", tableName: "Yuyu")) {
+              Task { await app.account.signOut() }
+            }
             .fontWeight(.medium)
-            .signOutConfirmation(isPresented: $confirmingSignOut) { Task { await app.account.signOut() } }
+          } else {
+            DestructiveRow(title: Text("Sign out")) { confirmingSignOut = true }
+              .fontWeight(.medium)
+              .signOutConfirmation(isPresented: $confirmingSignOut) { Task { await app.account.signOut() } }
+          }
         }
       }
     }
@@ -294,7 +356,9 @@ struct YouView: View {
       "Couldn't sign in", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }),
       presenting: failure
     ) { failure in
-      if failure == .deviceLimit { Link("Manage devices on kettu.sh", destination: app.account.devicesURL) }
+      if failure == .deviceLimit && app.instancePolicy.allowsPublicLinks {
+        Link("Manage devices on kettu.sh", destination: app.account.devicesURL)
+      }
       Button("OK", role: .cancel) {}
     } message: { failure in
       Text(failure.notice)
@@ -435,10 +499,25 @@ struct YouView: View {
       app.leaveSample?(.signIn)
       return
     }
+    if app.activeInstance.isPrivate { return signInToCompany() }
     Task {
       if case .signedOut(_, let failed?) = await app.account.signIn(using: webAuthenticationSession) {
         failure = failed
       }
+    }
+  }
+
+  /// Signs in where that is all it takes. Whatever else keeps the server from it has a page of its own, as does a
+  /// sign-in that did not finish.
+  private func signInToCompany() {
+    let page = AppRoute.you(.serverState)
+    let open = { if let onOpenRoute { onOpenRoute(page) } else { app.open(page) } }
+    switch app.companyTrouble {
+    case nil, .signedOut, .expired:
+      Task {
+        if case .signedOut(_, .some) = await app.signInToCompany(using: webAuthenticationSession) { open() }
+      }
+    default: open()
     }
   }
 }
@@ -557,6 +636,68 @@ struct AccountLimitBar: View {
 
   private var color: Color {
     fraction >= 1 ? Palette.limitBad : fraction >= 0.9 ? Palette.limitWarn : Palette.limitOk
+  }
+}
+
+/// Signed-in card at the top of You when active server is a company server.
+private struct CompanyAccountCard: View {
+  let instance: ServerInstance
+  let account: SignedInAccount
+
+  var body: some View {
+    HStack(spacing: 12) {
+      AccountAvatar(name: account.profile.name, url: nil, size: 52)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          Text(verbatim: account.profile.name ?? yuyuText("Company account"))
+            .font(Typography.scaled(18, .semibold, relativeTo: .headline))
+            .lineLimit(1)
+          if account.isInstanceAdmin {
+            Pill(Text("Server admin", tableName: "Yuyu"), tone: .blue).fixedSize()
+          }
+        }
+        Text(verbatim: yuyuText("Company account on \(instance.displayTitle)"))
+          .font(Typography.scaled(14, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+      }
+      Spacer(minLength: 4)
+      Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// The card at the top of You while a company server is in use without a sign-in: what keeps it from one, or that a
+/// tap signs in.
+private struct CompanySignInCard: View {
+  let trouble: CompanyTrouble
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let words = app.words(for: trouble)
+    HStack(spacing: 12) {
+      Tile(icon: trouble == .signedOut ? .serverStack : words.icon, tone: words.tone, size: .large)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: words.title)
+          .font(Typography.scaled(18, .semibold, relativeTo: .headline))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        // The rest of it is a tap away, on a page of its own.
+        if trouble == .signedOut, let text = words.text {
+          Text(verbatim: text)
+            .font(Typography.scaled(14, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
+            .lineSpacing(1.5)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .multilineTextAlignment(.leading)
+      Spacer(minLength: 4)
+      Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
+    }
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
   }
 }
 

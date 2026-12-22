@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -424,10 +425,10 @@ class RelayStabilityAndKeepaliveTest {
                 assertEquals(listOf("hk-1", "main", "sh-1"), service.ranked(hostId)?.map { it.id })
 
                 val changeCount = AtomicInteger(0)
-                val watcher = launch(Dispatchers.Default) {
+                // Changes are not replayed, so this listens before the first one.
+                val watcher = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                     service.changes().collect { changeCount.incrementAndGet() }
                 }
-                delay(20L)
 
                 // Manual selection puts hk-1 first when healthy, but a single drop puts hk-1 into
                 // 90s cooldown behind healthy main and sh-1 and clears preferredOrigin().
@@ -732,10 +733,7 @@ class RelayStabilityAndKeepaliveTest {
                         assertEquals(hkOrigin, (channel2.reachState.value as HostReach.Relay).origin)
 
                         servedList.set(list11)
-                        service.failed()
-                        withTimeout(5_000L) {
-                            while (service.snapshot().serial != 11) delay(10L)
-                        }
+                        service.refreshUntil { service.snapshot().serial == 11 }
                         assertEquals(200, service.regionPenalty(hkOrigin))
 
                         channel2.comparePaths()
@@ -995,6 +993,7 @@ class RelayStabilityAndKeepaliveTest {
             val known = KnownHost(name = "TrafficCancelMac", publicKey = hostKey.publicKey, relay = hostRelay)
 
             val connections = AtomicInteger(0)
+            val pings = AtomicInteger(0)
             val pingSeen = CompletableDeferred<Unit>()
             val delayReplies = AtomicBoolean(true)
 
@@ -1038,7 +1037,8 @@ class RelayStabilityAndKeepaliveTest {
                                     val m = ch.open(hostEnd.receive()) as? NoiseChannel.Message.Json ?: continue
                                     when (m.value.str("type")) {
                                         "ping" -> {
-                                            pingSeen.complete(Unit)
+                                            // The first ping only checks the handshake.
+                                            if (pings.incrementAndGet() == 2) pingSeen.complete(Unit)
                                             // Answer pong at +180ms (past 50ms early compare, before 500ms hard drop).
                                             hostScope.launch {
                                                 delay(180L)

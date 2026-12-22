@@ -3,14 +3,23 @@ import { createRequire } from 'node:module'
 import type { Server } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentToPluginHost, MainToPluginHost, PluginHostToMain } from '@shared/plugin-host'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  PLUGIN_HOST_PING_INTERVAL_MS,
+  PLUGIN_HOST_PING_TIMEOUT_MS,
+  type AgentToPluginHost,
+  type MainToPluginHost,
+  type PluginHostToMain,
+} from '@shared/plugin-host'
 import { connectPort, listenPorts, privateSocketPath, type SocketPath } from '@shared/socket-port'
 import { PluginHostClient } from '../agent-host/plugin-runtime/client'
 import { startPluginHost } from '../plugin-host/start'
 import { PluginHost } from './plugin-host'
 
 const PLUGIN_ID = 'p0123456789ab'
+const WASM = createRequire(import.meta.url).resolve('@jitl/quickjs-wasmfile-release-sync/wasm')
 
 const dirs: string[] = []
 const sockets: SocketPath[] = []
@@ -19,6 +28,7 @@ const hosts: PluginHost[] = []
 const clients: PluginHostClient[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const client of clients.splice(0)) client.stop()
   await Promise.all(hosts.splice(0).map((host) => host.stop()))
   await Promise.all(
@@ -39,6 +49,23 @@ async function tempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
   dirs.push(dir)
   return dir
+}
+
+/** Bundles the plugin host as the daemon's build does; returns the program. */
+async function bundledHost(outDir: string): Promise<string> {
+  await build({
+    configFile: false,
+    logLevel: 'error',
+    resolve: { alias: { '@shared': fileURLToPath(new URL('../shared', import.meta.url)) } },
+    ssr: { noExternal: true },
+    build: {
+      ssr: fileURLToPath(new URL('../plugin-host/node-main.ts', import.meta.url)),
+      outDir,
+      minify: false,
+      rolldownOptions: { output: { format: 'cjs', entryFileNames: 'plugin-host.cjs' } },
+    },
+  })
+  return path.join(outDir, 'plugin-host.cjs')
 }
 
 describe('daemon plugin host', () => {
@@ -108,11 +135,8 @@ describe('daemon plugin host', () => {
     const dir = await tempDir('yuyu-daemon-quickjs-')
     const bundleDir = path.join(dir, 'bundle with spaces')
     await mkdir(bundleDir, { recursive: true })
-    const sourceWasm = createRequire(import.meta.url).resolve(
-      '@jitl/quickjs-wasmfile-release-sync/wasm',
-    )
     const wasmPath = path.join(bundleDir, 'quickjs.wasm')
-    await copyFile(sourceWasm, wasmPath)
+    await copyFile(WASM, wasmPath)
 
     const scriptPath = path.join(bundleDir, 'main.js')
     await writeFile(
@@ -161,4 +185,66 @@ describe('daemon plugin host', () => {
 
     client.stop()
   })
+
+  it('disables the plugins its process hangs in and goes on with the others', async () => {
+    const dir = await tempDir('yuyu-daemon-hang-')
+    const modulePath = await bundledHost(dir)
+    const client: PluginHostClient = new PluginHostClient({
+      want: (run) => host.setWanted(run),
+      functions: {},
+      log: () => {},
+    })
+    const host: PluginHost = new PluginHost({
+      modulePath,
+      wasmPath: WASM,
+      env: process.env,
+      ready: (socketPath, hungIn) =>
+        void connectPort<AgentToPluginHost>(socketPath).then((port) => client.attach(port, hungIn)),
+    })
+    clients.push(client)
+    hosts.push(host)
+    const add = async (id: string, source: string): Promise<void> => {
+      const scriptPath = path.join(dir, `${id}.js`)
+      await writeFile(scriptPath, source)
+      client.register({ id, scriptPath, activation: ['event:test'] })
+    }
+    // The engine looks at the time once in many turns of a loop, and each of these takes long.
+    const hangs = `const text = 'a'.repeat(1e6), missing = 'a'.repeat(1e3) + 'b'
+      exports.run = () => { console.log('running'); for (;;) text.indexOf(missing) }`
+    await add('one', hangs)
+    await add('two', hangs)
+    await add('works', 'exports.run = (n) => n + 1')
+
+    // Only this side's time is made up: it jumps ahead once a script hangs, past an unanswered
+    // ping, and goes at its usual pace while something is waited for.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const wake = (id: string): Promise<void> =>
+      vi.waitFor(() => client.activate(id, 'event:test'), 20_000)
+    // More times than the host may crash by itself.
+    for (const id of ['one', 'two', 'one', 'two', 'one', 'two']) {
+      await wake(id)
+      const failed = expect(client.call(id, 'run', [])).rejects.toMatchObject({
+        code: 'unavailable',
+      })
+      await vi.waitFor(() => expect(client.logs(id).at(-1)?.text).toBe('running'), 20_000)
+      vi.advanceTimersByTime(PLUGIN_HOST_PING_INTERVAL_MS + PLUGIN_HOST_PING_TIMEOUT_MS)
+      await failed
+      await wake('works')
+      expect(await client.call('works', 'run', [1])).toBe(2)
+    }
+
+    const disabled = { state: 'disabled', reason: 'hang' }
+    expect(client.status()).toEqual([
+      expect.objectContaining({ id: 'one', ...disabled }),
+      expect.objectContaining({ id: 'two', ...disabled }),
+      expect.objectContaining({ id: 'works', state: 'active' }),
+    ])
+    for (const id of ['one', 'two']) {
+      expect(client.logs(id).at(-1)).toMatchObject({
+        level: 'error',
+        source: 'host',
+        text: 'It kept the plugin host from answering; disabled after 3 crashes in an hour',
+      })
+    }
+  }, 60_000)
 })

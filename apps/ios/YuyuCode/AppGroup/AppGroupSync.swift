@@ -58,7 +58,11 @@ extension AppModel {
   private func keepShareChoices(_ file: AppGroupFile<ShareChoices>) async {
     var written = await Self.readFile(file)
     while !Task.isCancelled {
-      let choices = ShareChoices(hosts: shareLists, previous: written)
+      let choices = ShareChoices(
+        hosts: shareLists,
+        previous: written,
+        accountId: account.signedInId.value
+      )
       if choices != written {
         do {
           try await Self.writeFile(choices, to: file)
@@ -67,7 +71,16 @@ extension AppModel {
           Logger.appGroup.error("Could not write the share choices: \(error.localizedDescription)")
         }
       }
-      await nextChange { _ = shareLists }
+      await nextChange {
+        _ = shareLists
+        _ = account.status
+        for host in hosts {
+          _ = host.bots
+          _ = host.personalBotId
+          _ = host.features
+          _ = host.state
+        }
+      }
       // 适当拉长合并间隔，避免活跃输出期间高频序列化与落盘抢占前台。
       try? await Task.sleep(for: .seconds(3))
     }
@@ -344,7 +357,11 @@ extension AppModel {
 
   private var shareLists:
     [(
-      info: HostInfo, lists: (projects: [Project], sessions: [ShareChoices.Session], agents: [ShareChoices.Agent])?,
+      info: HostInfo,
+      lists: (
+        projects: [Project], sessions: [ShareChoices.Session], agents: [ShareChoices.Agent],
+        bots: [ShareChoices.Bot]?
+      )?,
       offline: Bool
     )]
   {
@@ -354,7 +371,29 @@ extension AppModel {
       let sessions = host.visibleSessions.map {
         ShareChoices.Session(hostId: host.id, summary: $0, projectName: host.projectName($0.projectPath))
       }
-      return (host.info, (host.projects, sessions, ShareChoices.Agent.offered(host.agents)), offline)
+      // Only publish or clear Bots once live host features are observed; offline cold-launch hosts
+      // have cached lists without live `features`, so pass `nil` to retain previously synced Bots.
+      let shareBots: [ShareChoices.Bot]?
+      if host.state.isConnected {
+        if host.supportsPersonalAgent {
+          let personalIds: Set<String> = host.personalBotId.map { [$0] } ?? []
+          let ordered = PersonalAgentHelpers.orderedFirst(host.bots, id: \.id, personalIds: personalIds)
+          shareBots = ordered.map { bot in
+            ShareChoices.Bot(
+              hostId: host.id,
+              hostName: host.displayName,
+              bot: bot,
+              isPersonal: host.isPersonalBot(bot.id),
+              offline: false
+            )
+          }
+        } else {
+          shareBots = []
+        }
+      } else {
+        shareBots = nil
+      }
+      return (host.info, (host.projects, sessions, ShareChoices.Agent.offered(host.agents), shareBots), offline)
     }
   }
 }
@@ -389,7 +428,7 @@ extension SessionsSnapshot.Row {
           // Never expose inline Allow on widgets for destructive or file-delete requests.
           if !requireFaceIDToAllow, let perm = tool.permission,
             tool.effectivePermissionRisk != .destructive, tool.toolKind != .delete,
-            Self.fitsInlineApproval(tool)
+            tool.fitsInlineApproval
           {
             if let allow = perm.options.first(where: { $0.kind == .allowOnce })
               ?? perm.options.first(where: { $0.kind.allows })
@@ -428,19 +467,6 @@ extension SessionsSnapshot.Row {
       self.init(
         hostId: item.host.id, itemId: need.sessionId, title: item.title, waits: true, since: item.askedAt,
         hostName: hostName, platform: platform)
-    }
-  }
-
-  /// 判断权限请求是否适合在桌面小组件里直接展示「允许一次」：单行短命令或文件编辑/删除/移动。
-  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
-    switch tool.toolKind {
-    case .execute:
-      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
     }
   }
 
@@ -496,9 +522,9 @@ extension SessionsSnapshot.Row {
 }
 
 extension OpenRequest {
-  /// What a request asks in one plain line, for a widget: a permission's command or file as the
-  /// dock words it; nil for the rest, which the widget says only waits.
-  fileprivate func widgetLine(folder: String?) -> String? {
+  /// What a request asks in one plain line, for a widget and the lock screen: a permission's command
+  /// or file as the dock words it; nil for the rest, which they say only waits.
+  func widgetLine(folder: String?) -> String? {
     guard case .permission(let tool) = self else { return nil }
     let subject = PermissionSubject.of(tool, folder: folder)
     if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.displayTitle }

@@ -6,7 +6,9 @@ import {
   ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopControlDecoder,
   encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
-import { RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import {
+  DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
+} from '../main/ets/state/RemoteDesktopViewer.ts';
 import { rdApprovalRetryText, rdApprovalTimeoutText } from '../main/ets/yuyu/YuyuDesktopText.ts';
 
 const ready = { supported: true, installed: true, enabled: true, permissionsReady: true };
@@ -20,8 +22,8 @@ const frame = (seq, displayIndex = 0, kind = 'jpeg') => ({
   cursorIncluded: false, hardwareEncoded: false, payload: kind === 'config' ? avcConfig : Uint8Array.of(seq),
 });
 
-function fixture(t, route = 'direct', version = '1.1.1') {
-  const f = { calls: [], states: [], cursors: [], packets: [], disposed: 0, depth: 0, now: 1000 };
+function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopChoices()) {
+  const f = { calls: [], states: [], cursors: [], packets: [], disposed: 0, depth: 0, now: 1000, choices };
   f.viewer = new RemoteDesktopViewer({
     update(state) { f.state = state; f.states.push(state); },
     cursor(...args) { f.cursors.push(args); },
@@ -51,7 +53,7 @@ function fixture(t, route = 'direct', version = '1.1.1') {
     options: { host: { id: hostId } },
     dispose() { f.disposed++; },
   };
-  f.start = (retry = false) => f.viewer.start(f.binding, 'auto', false, retry);
+  f.start = (retry = false) => f.viewer.start(f.binding, f.choices, retry);
   f.emit = (name, data = {}) => f.viewer.event({ type: 'remoteDesktop.' + name, viewerId, ...data });
   f.frame = (seq, screen = 0) => f.emit('frame', { ...frame(seq, screen), data: Uint8Array.of(seq) });
   f.sent = name => f.calls.filter(call => call.name === name).map(call => call.params);
@@ -71,7 +73,7 @@ test('setup stops at the first missing prerequisite before opening or dialing', 
     assert.equal(f.disposed, 1);
   }
   const f = fixture(t);
-  await f.viewer.start(undefined, 'auto', false, false);
+  await f.viewer.start(undefined, f.choices, false);
   assert.equal(f.state.issue, 'offline');
   assert.deepEqual(f.calls, []);
 });
@@ -162,6 +164,20 @@ test('legacy input requires live control and ignores stale takeover replies afte
   assert.equal(f.sent('releaseAll').length, 1);
 });
 
+test('the name of the controlling device goes away when that device leaves', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  const status = activeController => f.emit('status', { status: { ...ready, activeController } });
+  status(null);
+  assert.equal(f.state.control, true);
+  f.emit('modeChanged', { mode: 'view', activeController: { viewerId: 'other', deviceName: 'Tablet' } });
+  assert.equal(f.state.owner, 'Tablet');
+  status(null);
+  assert.deepEqual([f.state.owner, f.state.control], ['', false]);
+});
+
 test('older plugins receive key ups in reverse order before display selection and stale frames stay hidden', async t => {
   const f = fixture(t, 'direct', '1.1.0');
   await f.start();
@@ -227,7 +243,8 @@ test('a missing first frame times out and a retry uses a fresh binding and JPEG 
   t.mock.timers.tick(15001);
   assert.equal(f.state.issue, 'timeout');
   const next = fixture(t);
-  await next.viewer.start(next.binding, 'smooth', true, true);
+  Object.assign(next.choices, { quality: 'smooth', jpeg: true });
+  await next.start(true);
   next.frame(1);
   next.presented();
   assert.equal(next.state.phase, 'live');
@@ -270,7 +287,10 @@ async function binary(t) {
     return {
       async openStream(target, config) {
         const channel = target.channel;
-        if (channel === 'rd/control') f.id = config.meta.viewerId;
+        if (channel === 'rd/control') {
+          f.meta = config.meta;
+          f.id = config.meta.viewerId;
+        }
         assert.equal(config.meta.viewerId, f.id);
         return {
           onData(callback) { streams.set(channel, callback); },
@@ -298,6 +318,14 @@ async function binary(t) {
   f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
   return f;
 }
+
+test('the host sends the keys the phone shows, without swapping Ctrl and Command', async t => {
+  const legacy = fixture(t);
+  await legacy.start();
+  assert.equal(legacy.sent('open')[0].mapPrimaryModifier, false);
+  const lane = await binary(t);
+  assert.equal(lane.meta.mapPrimaryModifier, false);
+});
 
 test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -555,11 +583,11 @@ test('a late status reply cannot restart an abandoned connection or open a secon
   f.answers.status = () => gate.promise;
   const checking = f.start();
   t.mock.timers.tick(12001);
-  assert.equal(f.state.issue, 'timeout');
+  assert.deepEqual([f.state.issue, f.state.answered], ['timeout', false]);
   gate.resolve(ready);
   await checking;
   const next = fixture(t);
-  await f.viewer.start(next.binding, 'auto', false, true);
+  await f.viewer.start(next.binding, next.choices, true);
   assert.deepEqual(f.calls.map(c => c.name), ['status']);
   assert.equal(f.disposed, 1);
   assert.equal(next.disposed, 1);
@@ -676,4 +704,137 @@ test('approval timeout copy stays outside upstream string tables and covers both
     'utf8',
   );
   assert.doesNotMatch(yuyuTable, /\brdApprovalTimeout\b|\brdApprovalRetry\b/);
+});
+
+test('only a failed connection counts as a lost desktop', async t => {
+  const dropped = await binary(t);
+  dropped.ready();
+  dropped.video(1);
+  dropped.presented();
+  dropped.end();
+  await setImmediate();
+  assert.deepEqual([dropped.state.issue, dropped.state.lost, dropped.state.answered], ['disconnected', true, true]);
+  const ended = fixture(t);
+  await ended.start();
+  ended.emit('closed');
+  assert.deepEqual([ended.state.issue, ended.state.lost], ['disconnected', false]);
+});
+
+test('a reopened desktop keeps the chosen quality, display and view lock', async t => {
+  const first = fixture(t);
+  await first.start();
+  first.frame(1);
+  first.presented();
+  first.viewer.setQuality('smooth');
+  first.viewer.selectDisplay(1);
+  await setImmediate();
+  first.frame(2, 1);
+  first.presented();
+  first.viewer.setMode('view');
+  await setImmediate();
+  first.viewer.lose();
+  const next = fixture(t, 'direct', '1.1.1', first.choices);
+  await next.start(true);
+  const { mode, quality, displayIndex } = next.sent('open')[0];
+  assert.deepEqual([mode, quality, displayIndex], ['view', 'smooth', 1]);
+  next.emit('modeChanged', { mode: 'control' });
+  assert.equal(next.state.control, false);
+});
+
+test('a reopened desktop takes control back from the lost one only', async t => {
+  for (const holder of ['lost', 'other']) {
+    const first = fixture(t);
+    first.answers.open = () => ({ ...opened, viewerId: 'lost' });
+    await first.start();
+    first.viewer.lose();
+    const next = fixture(t, 'direct', '1.1.1', first.choices);
+    next.answers.open = () => ({ ...opened, mode: 'view', activeController: { viewerId: holder } });
+    await next.start(true);
+    await setImmediate();
+    assert.equal(next.sent('takeOver').length, holder === 'lost' ? 1 : 0);
+    assert.equal(next.state.control, holder === 'lost');
+  }
+});
+
+function reconnecting(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = { reachable: true, opened: 0, active: false, now: 0 };
+  const reconnect = new DesktopReconnect(() => r.reachable, () => { r.opened++; },
+    active => { r.active = active; }, () => r.now);
+  r.stop = () => reconnect.stop();
+  r.stopped = (streamed, state) => reconnect.stopped(
+    Object.assign(new DesktopViewState(), { phase: 'stopped', issue: 'disconnected', ...state }), streamed);
+  r.wait = ms => {
+    for (let passed = 0; passed < ms; passed += 500) {
+      r.now += 500;
+      t.mock.timers.tick(500);
+    }
+  };
+  return r;
+}
+
+test('a lost desktop opens again as soon as the computer is reachable', t => {
+  const r = reconnecting(t);
+  r.reachable = false;
+  r.stopped(true, { lost: true });
+  r.wait(40_000);
+  assert.deepEqual([r.opened, r.active], [0, true]);
+  r.reachable = true;
+  r.wait(1500);
+  assert.deepEqual([r.opened, r.active], [1, true]);
+  r.stop();
+  r.wait(60_000);
+  assert.deepEqual([r.opened, r.active], [1, false]);
+});
+
+test('a try that never reached the computer does not use up the three', t => {
+  const r = reconnecting(t);
+  r.stopped(true, { lost: true });
+  for (let tries = 0; tries < 10; tries++) {
+    r.wait(1500);
+    // The main connection can still look fine, so that a try fails while the question waits for an answer.
+    r.stopped(false, tries % 2 ? { issue: 'offline' } : { issue: 'disconnected', lost: true });
+  }
+  assert.deepEqual([r.opened, r.active], [10, true]);
+  r.wait(45_000);
+  r.stopped(false, { issue: 'offline' });
+  assert.equal(r.active, false);
+});
+
+test('reopening ends after three tries, after a minute or when it is stopped', t => {
+  const r = reconnecting(t);
+  r.stopped(true, { lost: true });
+  for (const issue of ['timeout', 'restricted', 'timeout']) {
+    assert.equal(r.active, true);
+    r.wait(1500);
+    r.stopped(false, { issue, answered: true });
+  }
+  assert.deepEqual([r.opened, r.active], [3, false]);
+  r.reachable = false;
+  r.stopped(true, { lost: true });
+  r.wait(60_000);
+  assert.equal(r.active, false);
+  r.reachable = true;
+  r.stopped(true, { lost: true });
+  r.stop();
+  r.wait(60_000);
+  assert.deepEqual([r.opened, r.active], [3, false]);
+});
+
+test('a desktop that ended, never opened or needs consent again stays closed', t => {
+  const r = reconnecting(t);
+  r.stopped(true, {});
+  r.stopped(true, { issue: 'timeout' });
+  r.wait(5000);
+  r.stopped(false, { lost: true });
+  r.stopped(true, { lost: true, route: 'rdRelay' });
+  r.wait(5000);
+  assert.deepEqual([r.opened, r.active], [0, false]);
+  r.stopped(true, { lost: true });
+  r.wait(1500);
+  r.stopped(false, {
+    issue: 'restricted', failure: new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'declined'),
+  });
+  r.wait(5000);
+  assert.deepEqual([r.opened, r.active], [1, false]);
 });

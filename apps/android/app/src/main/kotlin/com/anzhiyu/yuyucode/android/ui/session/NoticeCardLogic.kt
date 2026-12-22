@@ -7,6 +7,8 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 
 /** Machine-readable `NoticeEntry.cause` values from Kettu's thread protocol. */
 internal object NoticeCauses {
@@ -123,8 +125,8 @@ internal fun resolveNoticePresentation(entry: NoticeEntry): NoticePresentation =
  */
 internal fun formatNoticeCopyText(entry: NoticeEntry): String =
     listOfNotNull(
-        entry.title.trim().takeIf { it.isNotEmpty() },
-        entry.description?.trim()?.takeIf { it.isNotEmpty() },
+        entry.shownTitle.trim().takeIf { it.isNotEmpty() },
+        entry.shownDescription?.trim()?.takeIf { it.isNotEmpty() },
     ).joinToString("\n")
 
 /**
@@ -263,4 +265,33 @@ private fun findLatestTurnResumableNotice(entries: List<ThreadEntry>): NoticeEnt
         }
     }
     return null
+}
+
+/** What can still run in a session whose worktree and branch are gone (#418). */
+internal enum class WorktreeGoneNext {
+    /** The next message, which makes a new worktree, so the composer stays. */
+    MESSAGE,
+
+    /** Bot work takes no messages, but Retry on its failed turn makes a new worktree too. */
+    RETRY,
+
+    /** Nothing: the host never makes a worktree again from a record it could not read. */
+    NOTHING,
+}
+
+/** Null while the worktree is there, and where neither a message nor Retry is on offer anyway. */
+internal fun worktreeGoneNext(
+    summary: SessionSummary?,
+    isArchived: Boolean,
+    noticeActionsById: Map<String, NoticeCardActions>,
+): WorktreeGoneNext? {
+    val worktree = summary?.worktree?.takeIf { it.state == "gone" } ?: return null
+    return when {
+        isArchived || summary.origin == SessionOrigin.SUBAGENT -> null
+        worktree.isUnreadable -> WorktreeGoneNext.NOTHING
+        !summary.isBotWork -> WorktreeGoneNext.MESSAGE
+        noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY || it.allowAgentSwitch } ->
+            WorktreeGoneNext.RETRY
+        else -> null
+    }
 }

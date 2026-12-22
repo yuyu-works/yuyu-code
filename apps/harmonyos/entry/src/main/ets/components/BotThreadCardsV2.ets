@@ -15,7 +15,9 @@ import {
   botDeliveryAwaitsChoice,
   botDeliveryIsUnfinished,
   botGrantLevelsUpTo,
+  botJobEnding,
   botTargetAccessRequestedLevel,
+  botWorkRequestTitle,
   botWorkRequestWaits,
   defaultBotChat,
   findBotWorkRequest,
@@ -24,10 +26,14 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
   permissionAllows,
   permissionRiskOf,
+  previewableDeliverables,
   resolveBotWorkExecutionLevel,
+  resolveEffectiveDeliverables,
 } from '@yuyu/kit';
 import type {
+  ArtifactSummary,
   BotChannelReplyEntry,
+  BotDeliverable,
   BotDelivery,
   BotDeliveryAction,
   BotDeliveryEntry,
@@ -64,19 +70,24 @@ import {
 import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag, BotSourceBadge } from './BotBadges';
+import { BotDeliverableList } from './BotDeliverableList';
 import {
   BotDeliveryDetailBlock,
   BotGrantLevelPill,
   BotSshLevelPill,
 } from './BotV2Parts';
+import type { BotJobSheetRequest } from './PersonalAgentSheets';
+import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -209,8 +220,10 @@ export struct BotReceiptCard {
 export struct BotDeliveryCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop parentSessionId: string = '';
   @Prop entry: BotDeliveryEntry;
   @Prop online: boolean = true;
+  @Prop highlighted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -221,6 +234,9 @@ export struct BotDeliveryCard {
   });
   onOpenSession: (fullSessionId: string) => void = () => {};
   onAnswered: () => void = () => {};
+  /** Without it the card shows no files. */
+  onOpenArtifact?: (art: ArtifactSummary) => void;
+  onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -240,10 +256,36 @@ export struct BotDeliveryCard {
     return key.startsWith('del:') ? key.substring(4) : '';
   }
 
-  private liveDelivery(): BotDelivery {
-    const live = this.store.botRequests.find((r: BotRequest): boolean =>
+  private liveReq(): BotRequest | undefined {
+    return this.store.botRequests.find((r: BotRequest): boolean =>
       r.hostId === this.hostId && r.id === this.entry.requestId);
-    return live?.delivery ?? this.entry.delivery;
+  }
+
+  private liveDelivery(): BotDelivery {
+    return this.liveReq()?.delivery ?? this.entry.delivery;
+  }
+
+  /** What came back besides the code change, which the card itself is about. */
+  private files(): BotDeliverable[] {
+    if (this.onOpenArtifact === undefined || !this.store.hostSupportsPersonalAgent(this.hostId)) return [];
+    return previewableDeliverables(
+      resolveEffectiveDeliverables(this.liveReq()?.deliverables, this.entry.deliverables));
+  }
+
+  private sendBack(): void {
+    if (this.onOpenSheet === undefined) return;
+    const said = this.liveDelivery().summary;
+    this.onOpenSheet({
+      kind: 'send_back',
+      content: {
+        hostId: this.hostId,
+        botId: this.entry.botId,
+        title: this.entry.title,
+        summary: botJobEnding(said) === undefined ? said : '',
+        deliverables: this.files(),
+        parentSessionId: this.parentSessionId,
+      },
+    });
   }
 
   private needsAttention(): boolean {
@@ -330,6 +372,36 @@ export struct BotDeliveryCard {
         reduceMotion: this.store.reduceMotion,
         onAction: (action: BotDeliveryAction): void => { void this.runAction(action); },
       });
+
+      if (this.files().length > 0) {
+        BotDeliverableList({
+          store: this.store,
+          hostId: this.hostId,
+          ownerBotId: this.entry.botId,
+          parentSessionId: this.parentSessionId,
+          items: this.files(),
+          palette: this.palette,
+          lang: this.lang,
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+        });
+        if (this.onOpenSheet !== undefined) {
+          Row() {
+            Text(personalAgentCopy(this.lang).resultSendBack)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.controlTint)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick((): void => this.sendBack());
+          }
+          .width('100%');
+        }
+      }
     }
     .width('100%')
     .padding(13)
@@ -338,7 +410,8 @@ export struct BotDeliveryCard {
     .border({
       width: this.needsAttention() ? 0.8 : 0.5,
       color: this.needsAttention() ? this.palette.attRing : this.palette.line,
-    });
+    })
+    .outline({ width: this.highlighted ? 2 : 0, color: this.palette.control, radius: 16 });
   }
 }
 
@@ -1385,7 +1458,7 @@ export struct BotWorkRequestCard {
     const rs = requestStrings(this.lang);
     if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return rs.alwaysAllowForBot;
     if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return rs.allowForSession;
-    return opt.label;
+    return permissionOptionLabel(opt, this.lang);
   }
 
   private visibleWorkOptions(): PermissionOption[] {
@@ -1463,7 +1536,7 @@ export struct BotWorkRequestCard {
           tint: botWorkRequestWaits(this.entry) ? this.palette.att : this.palette.ink3,
         });
         Column({ space: 1 }) {
-          Text(this.entry.toolTitle.length > 0 ? this.entry.toolTitle : this.entry.workSessionTitle)
+          Text(botWorkRequestTitle(this.entry, this.lang))
             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
@@ -1501,16 +1574,25 @@ export struct BotWorkRequestCard {
       .alignItems(VerticalAlign.Center);
 
       if (this.entry.rawInput !== undefined && this.entry.rawInput.length > 0) {
-        Text(this.entry.rawInput)
-          .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.ink2)
-          .maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        RequestSubject({
+          subject: this.entry.rawInput,
+          palette: this.palette,
+          baseSize: 12,
+          textSizeIndex: this.store.textSizeIndex,
+        })
           .width('100%')
           .padding(9)
           .borderRadius(9)
           .backgroundColor(this.palette.codeBlock);
+      }
+
+      if (this.entry.permission !== undefined && showsAskedAccess(this.entry.permission, this.lang)) {
+        AskedAccessRows({
+          permission: this.entry.permission,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.store.textSizeIndex,
+        });
       }
 
       if (this.actionError.length > 0) {

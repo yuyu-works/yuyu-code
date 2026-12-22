@@ -213,6 +213,8 @@ struct RequestCard: View {
       } else {
         RequestCommand(text: PermissionSubject.of(tool, folder: folder))
       }
+      AskedAccessRows(tool: tool)
+        .padding(.top, 8)
       if let reason = tool.description, !reason.isEmpty {
         RequestWhy(text: Text(verbatim: reason))
       }

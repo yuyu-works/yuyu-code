@@ -110,16 +110,20 @@ function pump(): void {
     })
 }
 
-/** At most one live decoder and one queued input. Each gets a new sandbox with no app bridge. */
+/**
+ * One live decoder at a time, each a new sandbox with no app bridge. A busy queue refuses an
+ * upload, which can be picked again, and makes the result of a paid job wait.
+ */
 export async function parsePluginImage(
   id: string,
   bytes: Uint8Array,
+  whenBusy: 'refuse' | 'wait' = 'refuse',
 ): Promise<ProcessedImage | null> {
   if (
     !boundedBytes(bytes, MEDIA_LIMITS.fileBytes) ||
     active?.id === id ||
     pending.some((job) => job.id === id) ||
-    (active ? 1 : 0) + pending.length >= MEDIA_LIMITS.transfers
+    (whenBusy === 'refuse' && (active ? 1 : 0) + pending.length >= MEDIA_LIMITS.transfers)
   )
     return null
   const { promise, resolve } = Promise.withResolvers<ProcessedImage | null>()

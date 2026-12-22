@@ -10,6 +10,7 @@ import zhCN from '@shared/locales/zh-CN/host.json'
 import zhCNSettings from '@shared/locales/zh-CN/settings.json'
 import zhCNUsage from '@shared/locales/zh-CN/usage.json'
 import zhCNYuyu from '@shared/locales/zh-CN/yuyu.json' // yuyu: our rows' words, as `yuyu:key`
+import { template, type HostTemplateKey, type TemplateParams } from '@shared/message-templates'
 
 // Use a dedicated instance so agent-host catalogs never collide with other i18next consumers.
 const i18n = i18next.createInstance()
@@ -35,6 +36,12 @@ export const tEnglish = i18n.getFixedT('en', 'host')
 
 export type HostKey = ParseKeys<'host'>
 export type YuyuKey = ParseKeys<'yuyu'>
+export type CatalogKey = HostKey | `yuyu:${YuyuKey}`
+
+/** Resolves a host catalog key from either `host` or `yuyu` (when prefixed with `yuyu:`). */
+export function tCatalog(key: CatalogKey): string {
+  return key.startsWith('yuyu:') ? tYuyu(key.slice('yuyu:'.length) as YuyuKey) : t(key as HostKey)
+}
 
 type Loose = (key: string, params?: Record<string, string | number>) => string
 
@@ -65,6 +72,25 @@ export function translateEnglish(message: HostMessage): string {
   )
 }
 
+/** A name, and what it means, in the user's language and for viewers in another. */
+export function named(name: HostTemplateKey, description?: HostTemplateKey) {
+  return {
+    name: translate({ key: name }),
+    nameTemplate: template(name),
+    ...(description
+      ? {
+          description: translate({ key: description }),
+          descriptionTemplate: template(description),
+        }
+      : {}),
+  }
+}
+
+/** A title Kettu writes, in the user's language and for viewers in another. */
+export function titled(title: HostTemplateKey, params?: TemplateParams) {
+  return { title: translate({ key: title, params }), titleTemplate: template(title, params) }
+}
+
 /** The language the host writes in, for dates and times formatted to match. */
 export function currentLocale(): string {
   return i18n.language
@@ -84,4 +110,9 @@ export function setLocale(locale: Locale): boolean {
 /** Words as a list the user's language writes: `a, b and c`. */
 export function listOf(items: readonly string[]): string {
   return new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(items)
+}
+
+/** Words as alternatives the user's language writes: `a, b or c`. */
+export function eitherOf(items: readonly string[]): string {
+  return new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format(items)
 }

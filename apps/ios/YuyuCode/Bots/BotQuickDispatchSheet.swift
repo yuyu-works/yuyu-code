@@ -306,8 +306,8 @@ struct BotQuickDispatchSheet: View {
   private func queuedOfflineResultCard(_ request: BotRequest) -> some View {
     let targetName = request.targetHostName.isEmpty ? (selectedHost?.name ?? host.displayName) : request.targetHostName
     let note =
-      (request.summary?.isEmpty == false)
-      ? request.summary!
+      (request.shownSummary?.isEmpty == false)
+      ? request.shownSummary!
       : String(
         localized: "Saved locally on \(host.displayName). Confirm or dispatch once \(targetName) is back online.")
 
@@ -1016,7 +1016,7 @@ struct BotQuickDispatchSheet: View {
     case .failed:
       queuedOfflineRequest = nil
       failedRequest = request
-      let reason = request.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let reason = request.shownError?.trimmingCharacters(in: .whitespacesAndNewlines)
       errorMessage =
         (reason?.isEmpty == false)
         ? reason

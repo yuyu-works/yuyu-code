@@ -13,6 +13,7 @@
 import {
   agentInboxPreferredImageBlob,
   agentInboxRecommendedOption,
+  asksForAccess,
   batchAllowOnceOption,
   batchDenyOption,
   botDeliveryAvailableActions,
@@ -25,7 +26,9 @@ import {
   isSessionApproval,
   parseArtifactLink,
   parseMarkdown,
+  permissionReasons,
   permissionRiskOf,
+  permissionSubject,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
@@ -59,6 +62,7 @@ import { stringsFor } from '../theme/Strings';
 import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
+import { AskedAccessRows, showsAskedAccess } from '../components/AskedAccessRows';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { BotChannelReplyCard, BotWorkRequestCard } from '../components/BotThreadCardsV2';
 import { DecisionCompareSheet } from '../components/DecisionCards';
@@ -73,6 +77,7 @@ import {
   buildUnifiedReviewItems,
   reviewItemArtifacts,
   reviewItemFullSessionId,
+  reviewItemIsMonoTitle,
   reviewItemProjectPath,
   reviewItemSubtitle,
   reviewItemTagLabel,
@@ -81,6 +86,7 @@ import {
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { QuestionCard } from '../components/QuestionCard';
+import { permissionOptionLabel } from '../components/RequestCardParts';
 import { RequestDock } from '../components/RequestDock';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -118,6 +124,8 @@ export struct OverviewDetailPage {
   onOpenLink?: (url: string) => void;
 
   @State currentKey: string = '';
+  /** The item on screen, if any. It stays until the reader moves on, so no other takes its place under a finger. */
+  @State shown: UnifiedReviewItem[] = [];
   @State selectedOptionId: string = '';
   @State noteText: string = '';
   @State submitting: boolean = false;
@@ -177,6 +185,7 @@ export struct OverviewDetailPage {
     this.selectedOptionId = '';
     const items = this.queueItems();
     const item = this.activeItemIn(items);
+    this.shown = item === undefined ? [] : [item];
     if (item === undefined) return;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
@@ -228,7 +237,10 @@ export struct OverviewDetailPage {
       this.selectedOptionId = '';
       if (!this.embedded) {
         this.onBack();
-      } else if (this.onSelectKey !== undefined) {
+        return;
+      }
+      this.shown = [];
+      if (this.onSelectKey !== undefined) {
         this.onSelectKey('');
       }
       return;
@@ -266,6 +278,12 @@ export struct OverviewDetailPage {
       if (state !== undefined && state.requests.length > 0) return state.requests[0];
     }
     return undefined;
+  }
+
+  /** Names the item and what it asks now: a builder keeps what it was first given until this changes. */
+  private shownKey(item: UnifiedReviewItem): string {
+    const request = item.needItem !== undefined ? this.activeRequestOf(item.needItem) : undefined;
+    return `${item.key}\n${request?.id ?? ''}`;
   }
 
   private inlineDiffOf(item: UnifiedReviewItem): DiffFile | undefined {
@@ -340,7 +358,7 @@ export struct OverviewDetailPage {
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       const answerLabel = option.label.length > 0
-        ? option.label
+        ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
       this.store.recordOverviewResolved({
         key: item.key,
@@ -606,36 +624,41 @@ export struct OverviewDetailPage {
   }
 
   build() {
-    this.PageRoot(this.queueItems());
+    this.PageRoot();
   }
 
   @Builder
-  private PageRoot(items: UnifiedReviewItem[]) {
+  private PageRoot() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         // Top bar with queue progress counter & up/down steppers
-        this.DetailTopBar(items);
+        ForEach([this.queueItems()], (items: UnifiedReviewItem[]) => {
+          this.DetailTopBar(items);
+        }, (items: UnifiedReviewItem[]): string => items.map((it: UnifiedReviewItem): string => it.key).join('\n'));
 
-        if (this.activeItemIn(items) === undefined) {
+        if (this.shown.length === 0) {
           this.EmptyStage();
-        } else {
-          this.DetailStageScroll(this.activeItemIn(items)!);
         }
+        ForEach(this.shown, (item: UnifiedReviewItem) => {
+          this.DetailStageScroll(item);
+        }, (item: UnifiedReviewItem): string => this.shownKey(item));
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette.app);
 
       // Sticky bottom unified action dock (for plain permission, plan, bot delivery, and agentInbox)
-      if (this.activeItemIn(items) !== undefined && this.showsUnifiedBottomDock(this.activeItemIn(items)!)) {
-        this.StickyActionDock(this.activeItemIn(items)!);
-      }
+      ForEach(this.shown, (item: UnifiedReviewItem) => {
+        if (this.showsUnifiedBottomDock(item)) {
+          this.StickyActionDock(item);
+        }
+      }, (item: UnifiedReviewItem): string => this.shownKey(item));
 
       // Half-screen native bindSheet context preview (`Changes diff` / `Artifacts` / `Recent thread`)
       Column()
         .width(0)
         .height(0)
-        .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(this.activeItemIn(items)), {
+        .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(this.shown[0]), {
           height: SheetSize.MEDIUM,
           dragBar: true,
           backgroundColor: this.palette.card,
@@ -751,9 +774,9 @@ export struct OverviewDetailPage {
 
       Blank();
 
-      if (this.activeItemIn(items) !== undefined) {
+      if (this.shown.length > 0) {
         Row({ space: 4 }) {
-          Text(this.openSourceLabel(this.activeItemIn(items)!))
+          Text(this.openSourceLabel(this.shown[0]))
             .fontSize(scaledFont(12.5, this.textStep()))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
@@ -762,7 +785,7 @@ export struct OverviewDetailPage {
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(999)
         .backgroundColor(this.palette.controlTint)
-        .onClick((): void => this.openItemSource(this.activeItemIn(items)!));
+        .onClick((): void => this.openItemSource(this.shown[0]));
       }
     }
     .width('100%')
@@ -774,7 +797,11 @@ export struct OverviewDetailPage {
     })
     .backgroundColor(this.palette.app)
     .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    // Drawn anew when the queue changes, so an empty page takes up what came.
+    .onAppear((): void => {
+      if (this.shown.length === 0) this.syncDraftForActiveItem();
+    });
   }
 
   @Builder
@@ -894,7 +921,10 @@ export struct OverviewDetailPage {
           .fontSize(scaledFont(19, this.textStep()))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
-          .lineHeight(scaledFont(25, this.textStep()));
+          .lineHeight(scaledFont(25, this.textStep()))
+          // A command is whole below, with its own line breaks.
+          .maxLines(reviewItemIsMonoTitle(item, this.lang) ? 3 : 500)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
       }
 
       if (reviewItemSubtitle(item, this.store.hosts.length > 1).length > 0) {
@@ -1137,6 +1167,70 @@ export struct OverviewDetailPage {
   }
 
   @Builder
+  private LastAgentMessage(item: UnifiedReviewItem) {
+    if (this.lastAgentMsgOf(item).length > 0) {
+      if (containsArtifactLink(this.lastAgentMsgOf(item))) {
+        MarkdownText({
+          blocks: parseMarkdown(this.lastAgentMsgOf(item)),
+          palette: this.palette,
+          language: this.lang,
+          textSizeIndex: this.textStep(),
+          isDark: this.isDark,
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) {
+              this.onOpenArtifactLink(rawUrl, item.hostId);
+            }
+          },
+        });
+      } else {
+        Text(this.lastAgentMsgOf(item))
+          .fontSize(scaledFont(14, this.textStep()))
+          .lineHeight(scaledFont(20.5, this.textStep()))
+          .fontColor(this.palette.prose);
+      }
+    }
+  }
+
+  @Builder
+  private PermissionFacts(need: NeedItem, perm: PermissionRequest) {
+    // Command / target facts
+    Column({ space: 8 }) {
+      if (perm.toolKind === 'execute') {
+        Text(permissionSubject(perm, need.folder, this.lang))
+          .fontSize(scaledFont(12.5, this.textStep()))
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink)
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.palette.codeBlock)
+          .borderRadius(10)
+          .border({ width: 0.5, color: this.palette.lineSubtle });
+      } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
+      }
+      if (need.folder.length > 0) {
+        this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
+      }
+      ForEach(permissionReasons(perm, need.folder), (reason: string) => {
+        Text(reason.trim())
+          .fontSize(scaledFont(13.5, this.textStep()))
+          .lineHeight(scaledFont(19.5, this.textStep()))
+          .fontColor(this.palette.ink2);
+      }, (reason: string): string => reason);
+      if (showsAskedAccess(perm, this.lang)) {
+        AskedAccessRows({
+          permission: perm,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.textStep(),
+        });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
   private PlainPermissionBody(item: UnifiedReviewItem, need: NeedItem, perm: PermissionRequest) {
     Column({ space: 14 }) {
       if (permissionRiskOf(perm) === 'destructive') {
@@ -1163,47 +1257,14 @@ export struct OverviewDetailPage {
         .alignItems(VerticalAlign.Top);
       }
 
-      if (this.lastAgentMsgOf(item).length > 0) {
-        if (containsArtifactLink(this.lastAgentMsgOf(item))) {
-          MarkdownText({
-            blocks: parseMarkdown(this.lastAgentMsgOf(item)),
-            palette: this.palette,
-            language: this.lang,
-            textSizeIndex: this.textStep(),
-            isDark: this.isDark,
-            onOpenArtifactLink: (rawUrl: string): void => {
-              if (this.onOpenArtifactLink !== undefined) {
-                this.onOpenArtifactLink(rawUrl, item.hostId);
-              }
-            },
-          });
-        } else {
-          Text(this.lastAgentMsgOf(item))
-            .fontSize(scaledFont(14, this.textStep()))
-            .lineHeight(scaledFont(20.5, this.textStep()))
-            .fontColor(this.palette.prose);
-        }
+      if (asksForAccess(perm) || perm.toolKind === 'execute') {
+        // The answers stay in view below, so what they would allow comes before a long message.
+        this.PermissionFacts(need, perm);
+        this.LastAgentMessage(item);
+      } else {
+        this.LastAgentMessage(item);
+        this.PermissionFacts(need, perm);
       }
-
-      // Command / target facts
-      Column({ space: 8 }) {
-        if (perm.command !== undefined && perm.command.trim().length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactCommand, perm.command.trim(), true);
-        } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
-        }
-        if (need.folder.length > 0) {
-          this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
-        }
-        if (perm.reason !== undefined && perm.reason.trim().length > 0) {
-          Text(perm.reason.trim())
-            .fontSize(scaledFont(13.5, this.textStep()))
-            .lineHeight(scaledFont(19.5, this.textStep()))
-            .fontColor(this.palette.ink2);
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start);
 
       if (perm.diff !== undefined) {
         DiffBlock({

@@ -2,6 +2,7 @@
 // used by RequestBar, RequestSheet, and waiting project rows.
 
 import {
+  botWorkRequestTitle,
   decisionEntryOf,
   describeFileAccessPath,
   extractPermissionCommand,
@@ -12,6 +13,8 @@ import {
   isDestructivePermission,
   mcpChangeTurnsOn,
   permissionSubject,
+  permissionTarget,
+  permissionTitle,
   projectMcpIsWhole,
 } from '@yuyu/kit';
 import type { OpenRequest, TaskViewSummary, WorkflowSuggestionItem } from '@yuyu/kit';
@@ -38,14 +41,16 @@ export function openRequestHeadline(
     case 'permission': {
       const perm = req.entry?.permission;
       if (perm === undefined) return '';
-      const subj = permissionSubject(perm, folder);
+      const subj = permissionSubject(perm, folder, lang);
+      // A title the computer wrote says it all, so no verb goes before it.
+      if (perm.titleMessage !== undefined && permissionTarget(perm, folder) === undefined) return subj;
       if (perm.toolKind === 'execute') return lang === 'zh-CN' ? `运行 ${subj}` : `Run ${subj}`;
       if (perm.toolKind === 'edit') return lang === 'zh-CN' ? `编辑 ${subj}` : `Edit ${subj}`;
       if (perm.toolKind === 'delete') return lang === 'zh-CN' ? `删除 ${subj}` : `Delete ${subj}`;
       if (perm.toolKind === 'move') return lang === 'zh-CN' ? `移动 ${subj}` : `Move ${subj}`;
       if (perm.toolKind === 'read') return lang === 'zh-CN' ? `读取 ${subj}` : `Read ${subj}`;
       if (perm.toolKind === 'fetch') return lang === 'zh-CN' ? `访问 ${subj}` : `Fetch ${subj}`;
-      return subj.length > 0 ? subj : perm.title;
+      return subj;
     }
     case 'plan': {
       const md = req.entry?.permission?.plan?.markdown ?? '';
@@ -168,7 +173,7 @@ export function openRequestHeadline(
     case 'bot_work_request': {
       const e = req.entry?.botWorkRequest;
       if (e === undefined) return '';
-      return e.toolTitle.length > 0 ? e.toolTitle : e.workSessionTitle;
+      return botWorkRequestTitle(e, lang);
     }
     case 'bot_delivery': {
       const e = req.entry?.botDelivery;
@@ -311,7 +316,7 @@ export function inboxRequestRowTitle(
   const req = item.request;
   if (req !== undefined) {
     if (req.kind === 'permission' && req.entry?.permission !== undefined) {
-      const cmd = extractPermissionCommand(req.entry.permission, item.folder);
+      const cmd = extractPermissionCommand(req.entry.permission, item.folder, lang);
       if (cmd.length > 0) {
         return { text: cmd, mono: true };
       }
@@ -323,7 +328,7 @@ export function inboxRequestRowTitle(
       }
     }
     if (req.kind === 'plan' && req.entry?.permission !== undefined) {
-      const planTitle = extractPlanTitle(req.entry.permission.plan?.markdown, req.entry.permission.title);
+      const planTitle = extractPlanTitle(req.entry.permission.plan?.markdown, permissionTitle(req.entry.permission, lang));
       if (planTitle.length > 0) {
         return { text: planTitle, mono: false };
       }

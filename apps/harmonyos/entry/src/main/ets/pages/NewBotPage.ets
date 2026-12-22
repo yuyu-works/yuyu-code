@@ -14,6 +14,7 @@ import {
   defaultBotAvatar,
   mergeBotGrants,
   sanitizeBotHandleInput,
+  shouldSetCreatedBotAsPersonal,
   standardBotLimits,
 } from '@yuyu/kit';
 import type {
@@ -42,6 +43,8 @@ import {
 } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotAddResourceSheet } from '../components/BotAddResourceSheet';
 import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
 import { BotAvatarView } from '../components/BotAvatarView';
@@ -56,6 +59,7 @@ export struct NewBotPage {
   @ObjectLink store: AppStore;
   @Prop initialHostId: string = '';
   @Prop prefill: NewBotPrefill | null = null;
+  @Prop setAsPersonal: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -231,6 +235,13 @@ export struct NewBotPage {
         chatLevel: this.chatLevel,
       };
       const created: BotView = await this.store.createBot(this.hostId, draft);
+      if (shouldSetCreatedBotAsPersonal(this.setAsPersonal, this.store.hostSupportsPersonalAgent(this.hostId))) {
+        try {
+          await this.store.setPersonalBot(this.hostId, created.id);
+        } catch {
+          this.store.showToast(personalAgentCopy(this.lang()).personalSetupSetPersonalFailed, '', undefined, 'alert');
+        }
+      }
       if (this.prefill !== null && this.prefill.sourceSessionId !== undefined && this.prefill.sourceEntryId !== undefined) {
         try {
           await this.store.answerBotChange(
@@ -244,7 +255,10 @@ export struct NewBotPage {
       }
       this.onCreated(this.hostId, created.id);
     } catch (error) {
-      this.createError = (error as Error).message;
+      this.createError = this.setAsPersonal
+        ? botActionErrorWords(error as Error, this.name.trim(), personalAgentCopy(this.lang()).jobActionFailed,
+          this.lang(), this.store.hostById(this.hostId)?.name)
+        : (error as Error).message;
     } finally {
       this.creating = false;
     }

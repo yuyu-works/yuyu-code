@@ -100,6 +100,14 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// True for a Bot dispatched work session (`bot_work`).
   public var isBotWork: Bool { origin == .botWork || bot?.role == .work }
 
+  /// Its worktree and branch are gone and no message can go on from there. The host makes a new
+  /// worktree for the next message, but never from a record it could not read, and Bot work and
+  /// sub-agents take no messages.
+  public var goneWorktreeHidesComposer: Bool {
+    guard let worktree, worktree.state == "gone" else { return false }
+    return worktree.isUnreadable || isBotWork || origin == .subagent
+  }
+
   /// True when this non-archived session should appear under a registered project:
   /// ordinary user sessions plus Bot work sessions (`bot_work`) immediately upon creation,
   /// unless the owning Bot explicitly hides its work sessions (`showWorkInProjects == false`).
@@ -168,6 +176,8 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
+  /// What it says when Kettu wrote it, for `shownError`.
+  public var errorTemplate: HostMessage?
   public var switchAgentNoticeId: String?
   public var limit: Limit?
 }
@@ -188,7 +198,8 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }
 
   /// Gone with a record the host could not read, which it never makes a worktree from again, so
-  /// nothing can run in the session any more. A readable one is made again on Retry.
+  /// nothing can run in the session any more. A readable one is made again on the next message or
+  /// on Retry.
   public var isUnreadable: Bool { state == "gone" && (path.isEmpty || branch.isEmpty) }
 
   /// The session menu offers Remove worktree: not while it is being made or prepared.
@@ -202,6 +213,10 @@ public struct WorktreeFailure: Codable, Hashable, Sendable {
   /// Nil when the command did not exit on its own.
   public var exitCode: Int?
   public var message: String
+  /// Names what the message says, where the computer wrote it.
+  public var reason: String?
+
+  public var shownMessage: String { HostMessage.worded(message, code: reason) ?? message }
 }
 
 /// How far a session's latest plan got, as its summary carries it.
@@ -469,6 +484,8 @@ public struct PlanLimit: Codable, Hashable, Sendable {
   /// The models a group window counts, by the names the agent reports; nil for whole-plan windows
   /// or older hosts that do not send it.
   public var models: [String]?
+  /// The account goes on with extra usage once the window is used up, so it holds nothing back.
+  public var extraUsage: Bool?
 
   public init(
     window: String,
@@ -477,7 +494,8 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     resetsAt: Double?,
     state: State,
     observedAt: Double,
-    models: [String]? = nil
+    models: [String]? = nil,
+    extraUsage: Bool? = nil
   ) {
     self.window = window
     self.label = label
@@ -486,6 +504,7 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     self.state = state
     self.observedAt = observedAt
     self.models = models
+    self.extraUsage = extraUsage
   }
 }
 
@@ -583,6 +602,9 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     /// How it was installed, such as `brew` or `npm`; nil when the host cannot tell.
     public var method: String?
     public var update: Update?
+    /// It is there, does not run, and can be installed again the way it was; nil otherwise, and from
+    /// older hosts.
+    public var canReinstall: Bool?
   }
 
   /// A newer adapter or CLI than the installed one, from the host's last check.
@@ -717,6 +739,8 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var updateSkipped: Bool?
   /// An install hint or an error message.
   public var detail: String?
+  public var detailTemplate: HostMessage?
+  public var shownDetail: String? { detailTemplate?.text ?? detail }
   /// The latest output lines while it is `installing` or `starting`, outside a task.
   public var progress: [String]?
   /// The providers a harness that signs in to each one itself has models from, with how many
@@ -945,6 +969,10 @@ public enum HostEvent: Sendable {
   case botMemoryProposals(botId: String, proposals: [BotMemoryProposal])
   /// Installed plugin Bot channel states or shared configuration changed.
   case botChannelsChanged([BotChannelView])
+  /// The host's designated Personal Agent or routing mode changed (`bot.personalChanged`).
+  case botPersonalChanged(personalBotId: String?, routingMode: BotRoutingMode)
+  /// The user's order of the host's Bots changed (`bot.orderChanged`).
+  case botOrderChanged([String])
   /// 本机目标电脑元数据（如显示名称）变更。
   case botTargetsChanged
   /// A target computer reconnected with pending Bot dispatches.
@@ -984,6 +1012,11 @@ public enum HostEvent: Sendable {
       let proposals: [BotMemoryProposal] = (try? (json["proposals"] ?? .array([])).decode()) ?? []
       self = .botMemoryProposals(botId: botId, proposals: proposals)
     case "bot.channelsChanged": self = .botChannelsChanged(try (json["channels"] ?? .array([])).decode())
+    case "bot.personalChanged":
+      let personalBotId = json["personalBotId"]?.stringValue
+      let routingMode = json["routingMode"]?.stringValue.flatMap(BotRoutingMode.init(rawValue:)) ?? .auto
+      self = .botPersonalChanged(personalBotId: personalBotId, routingMode: routingMode)
+    case "bot.orderChanged": self = .botOrderChanged(try (json["order"] ?? .null).decode())
     case "bot.targetsChanged": self = .botTargetsChanged
     case "bot.hostOnline":
       let botIds: [String] = (try? (json["botIds"] ?? .array([])).decode()) ?? []

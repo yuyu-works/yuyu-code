@@ -381,10 +381,10 @@ enum BotDisplay {
       )
     }
     if let latest = sorted.first {
-      if let summary = latest.summary, !summary.isEmpty {
+      if let summary = latest.shownSummary, !summary.isEmpty {
         return (nil, summary, false)
       }
-      if latest.status == .failed, let error = latest.error, !error.isEmpty {
+      if latest.status == .failed, let error = latest.shownError, !error.isEmpty {
         return (String(localized: "Failed"), error, true)
       }
       if !latest.title.isEmpty {
@@ -439,7 +439,7 @@ enum BotDisplay {
     return last.isEmpty ? target.projectPath : last
   }
 
-  /// 通用中英友好计数格式化（避免 `String(localized:)` 不解析 `inflect` 语法导致字面量漏出）。
+  /// A count with its noun, for a text worded outside the string catalogs.
   static func pluralized(_ count: Int, singular: String, plural: String) -> String {
     count == 1 ? "1 \(singular)" : "\(count) \(plural)"
   }

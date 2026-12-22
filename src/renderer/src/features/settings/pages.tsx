@@ -151,7 +151,7 @@ function linkRow(
           name={text.name}
           onOpen={() => openSettingsItem(page, target.id)}
         >
-          {text.description && <ItemLine>{text.description}</ItemLine>}
+          {text.description && <ItemLine wrap>{text.description}</ItemLine>}
         </ItemRow>
       )
     },
@@ -319,6 +319,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             'confirm-quit',
           ]),
         ),
+        // The browser's lock screen, which only the web client has.
+        ...take(general, ['web-lock', 'web-lock-timeout']),
       ],
     }
 
@@ -389,7 +391,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(cloudOff ? [] : without(account, ['storage'])),
         ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
         ...(cloudOff ? [] : edge(account, 'footer')),
-        ...take(general, ['cloud', 'other-connections']),
+        ...take(general, ['cloud', 'marketplace-catalog', 'other-connections']),
         ...(showSync
           ? [
               linkRow(
@@ -573,7 +575,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [
         linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
         ...pageRows('storage', archived),
-        ...under(sessionsGroup, take(advanced, ['scratch-root'])),
+        ...under(sessionsGroup, take(advanced, ['scratch-root', 'scratch-session-subdirs'])),
         // The space Kettu takes heads itself; the data folder sits under it.
         ...take(advanced, ['storage']),
         ...under(
@@ -600,6 +602,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...without(advanced, [
           'proxy',
           'scratch-root',
+          'scratch-session-subdirs',
           'data-folder',
           'storage',
           'remove-sessions',

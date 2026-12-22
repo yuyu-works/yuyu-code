@@ -14,7 +14,10 @@
   width: 0;
   height: 0;
 }
+/* Presses land on the tile: the figure's parts change with its face, and a press that began on a
+   part since gone makes no click. */
 .ym-figure {
+  pointer-events: none;
   --sq: 0.1;
   --up: 1;
   --dur: 1;
@@ -36,10 +39,11 @@
 .ym-white {
   background: var(--bot-figure-paper);
 }
+/* A pupil may rest to one side; it looks at things from the middle of its eye. */
 .ym-pupil {
   transform: translate(
-    calc(var(--gx, 0) * var(--pr, 0) * 1%),
-    calc(var(--gy, 0) * var(--pr, 0) * 1%)
+    calc((var(--look, 0) * var(--mx, 0) + var(--gx, 0) * var(--pr, 0)) * 1%),
+    calc((var(--look, 0) * var(--my, 0) + var(--gy, 0) * var(--pr, 0)) * 1%)
   );
   transition: transform calc(160ms * var(--motion-scale)) ease-out;
 }
@@ -73,7 +77,8 @@
 
     /* Every set */
     &[data-state='idle']:not([data-mood]) .ym-eye {
-      animation: ym-blink calc(5.2s * var(--motion-scale)) var(--ym-repeat);
+      animation: ym-blink calc(5.2s * var(--motion-scale)) calc(var(--late, 0) * 5.2s)
+        var(--ym-repeat);
     }
     &[data-blink] .ym-eye {
       animation: ym-blink2 calc(0.6s * var(--motion-scale)) 1;
@@ -93,7 +98,8 @@
 
     /* Geometric monsters: springy, settling at once */
     &[data-set='geo']:is([data-state='idle'], [data-state='unread']) .ym-fig {
-      animation: ym-breathe calc(3.8s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+      animation: ym-breathe calc(3.8s * var(--motion-scale)) ease-in-out calc(var(--late, 0) * 3.8s)
+        var(--ym-repeat);
     }
     &[data-set='geo'][data-state='working'] .ym-fig {
       animation: ym-bob calc(0.68s * var(--motion-scale)) ease-in-out var(--ym-repeat);
@@ -104,7 +110,8 @@
 
     /* Plush: soft, slow to settle */
     &[data-set='blob']:is([data-state='idle'], [data-state='unread']) .ym-fig {
-      animation: ym-breathe-soft calc(3.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+      animation: ym-breathe-soft calc(3.4s * var(--motion-scale)) ease-in-out
+        calc(var(--late, 0) * 3.4s) var(--ym-repeat);
     }
     &[data-set='blob'][data-state='working'] .ym-fig {
       animation: ym-bob-soft calc(0.9s * var(--motion-scale)) ease-in-out var(--ym-repeat);
@@ -117,6 +124,11 @@
     }
     &[data-set='blob'][data-state='done'] .ym-fig {
       animation: ym-float calc(2.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+
+    /* Dozing off, it breathes slowly in either set. */
+    &[data-set][data-mood='asleep'] .ym-fig {
+      animation: ym-sleep calc(3.6s * var(--dur) * var(--motion-scale)) ease-in-out infinite;
     }
 
     /* Reactions: a new one replaces the one playing. */
@@ -174,8 +186,58 @@
     &[data-react='enter-paused'] .ym-rx {
       animation: ym-sink calc(820ms * var(--dur) * var(--motion-scale)) var(--ease);
     }
+    &[data-react='duck'] .ym-rx {
+      animation: ym-duck calc(480ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='tilt'] .ym-rx {
+      animation: ym-tilt calc(600ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='flip'] .ym-rx {
+      --h: 14;
+      --r1: -200deg;
+      --r2: -345deg;
+      --r3: -360deg;
+      animation: ym-jump calc(760ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='stroke'] .ym-rx {
+      animation: ym-stroke calc(900ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='tickle'] .ym-rx {
+      animation: ym-tickle calc(820ms * var(--motion-scale)) linear;
+    }
+    /* A pull follows the pointer, and letting go starts from where it was. */
+    &[data-react='pull'] .ym-rx {
+      transform: rotate(var(--lean)) scale(calc(1 - 0.45 * var(--pull)), calc(1 + var(--pull)));
+    }
+    &[data-react='spring'] .ym-rx {
+      animation: ym-spring calc(640ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='fling'] .ym-rx {
+      animation: ym-fling calc(720ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='nod'] .ym-rx {
+      animation: ym-nod calc(720ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='shake'] .ym-rx {
+      animation: ym-shake calc(520ms * var(--motion-scale)) linear;
+    }
+    /* It leans in to what it reads, and blinks more often. */
+    &[data-near] .ym-hv {
+      transform: translateY(2.5%) rotate(calc(var(--side) * 2deg)) scale(1.04);
+      transition-duration: calc(320ms * var(--motion-scale));
+    }
+    &[data-near][data-state='idle']:not([data-mood]) .ym-eye {
+      animation-duration: calc(2.6s * var(--motion-scale));
+    }
+    /* It turns the way it looks, to another one on its page. */
+    &[data-turned] .ym-hv {
+      transform: translateY(calc(var(--gy, 0) * 3%)) rotate(calc(var(--gx, 0) * 5deg));
+    }
     .ym-hv {
       transition: transform calc(240ms * var(--motion-scale)) cubic-bezier(0.3, 0.7, 0.4, 1);
+    }
+    .ym-slump {
+      transition: transform calc(320ms * var(--motion-scale)) var(--ease);
     }
   }
   :root:not([data-reduce-motion='always'])
@@ -190,10 +252,37 @@
   :root:not([data-reduce-motion='always']) .ym-bit[data-kind='heart'] {
     animation-timing-function: ease-out;
   }
+  :root:not([data-reduce-motion='always']) .ym-zz i {
+    animation: ym-zz calc(2.4s * var(--motion-scale)) ease-out infinite;
+  }
+  :root:not([data-reduce-motion='always']) .ym-zz i:last-child {
+    animation-delay: calc(1.2s * var(--motion-scale));
+  }
 }
-:root:is([data-page-hidden], [data-window-blurred]) .ym-figure *,
-.ym-figure[data-offscreen] * {
+:root:is([data-page-hidden], [data-window-blurred]) :is(.ym-figure, .ym-zz) *,
+:is(.ym-figure, .ym-zz)[data-offscreen] * {
   animation-play-state: paused !important;
+  transition: none !important;
+}
+
+/* Two z's rise from one that has dozed off, past the tile's corner. */
+.ym-zz {
+  position: absolute;
+  right: 4%;
+  top: -6%;
+  width: 30%;
+  height: 40%;
+  color: var(--text-tertiary);
+  font: 700 calc(var(--bot-avatar-size, var(--bot-avatar-base)) * 0.19) / 1 var(--ui-face);
+  pointer-events: none;
+}
+.ym-zz i {
+  position: absolute;
+  font-style: normal;
+  opacity: 0;
+}
+.ym-zz i:last-child {
+  font-size: 0.75em;
 }
 
 /* Confetti and hearts fly out past the tile, so they sit beside it rather than in it. */
@@ -329,6 +418,140 @@
     transform: translateY(3%) scale(calc(1.05 + 0.6 * var(--sq)), calc(0.92 - 0.6 * var(--sq)));
   }
 }
+@keyframes ym-duck {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  30% {
+    transform: scale(calc(1.02 + 0.8 * var(--sq)), calc(0.9 - 0.8 * var(--sq)));
+  }
+  65% {
+    transform: scale(calc(1 - 0.3 * var(--sq)), calc(1 + 0.4 * var(--sq)));
+  }
+}
+@keyframes ym-tilt {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  32% {
+    transform: rotate(calc(var(--way) * 13deg));
+  }
+  68% {
+    transform: rotate(calc(var(--way) * -4deg));
+  }
+}
+@keyframes ym-stroke {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1, 1);
+  }
+  35% {
+    transform: rotate(calc(var(--way) * 5deg))
+      scale(calc(1 + 0.4 * var(--sq)), calc(1 - 0.4 * var(--sq)));
+  }
+  70% {
+    transform: rotate(calc(var(--way) * -3deg))
+      scale(calc(1 - 0.1 * var(--sq)), calc(1 + 0.1 * var(--sq)));
+  }
+}
+@keyframes ym-tickle {
+  0%,
+  100% {
+    transform: translateY(0%) rotate(0deg);
+  }
+  14% {
+    transform: translateY(-2%) rotate(-7deg);
+  }
+  28% {
+    transform: translateY(0%) rotate(7deg);
+  }
+  42% {
+    transform: translateY(-2%) rotate(-6deg);
+  }
+  56% {
+    transform: translateY(0%) rotate(6deg);
+  }
+  70% {
+    transform: translateY(-1%) rotate(-4deg);
+  }
+  84% {
+    transform: translateY(0%) rotate(3deg);
+  }
+}
+@keyframes ym-spring {
+  0% {
+    transform: rotate(var(--lean)) scale(calc(1 - 0.45 * var(--pull)), calc(1 + var(--pull)));
+  }
+  30% {
+    transform: rotate(calc(var(--lean) * -0.55))
+      scale(calc(1 + 0.35 * var(--pull)), calc(1 - 0.5 * var(--pull)));
+  }
+  62% {
+    transform: rotate(calc(var(--lean) * 0.25))
+      scale(calc(1 - 0.12 * var(--pull)), calc(1 + 0.16 * var(--pull)));
+  }
+  100% {
+    transform: rotate(0deg) scale(1, 1);
+  }
+}
+@keyframes ym-fling {
+  0% {
+    transform: translateY(0%) rotate(var(--lean))
+      scale(calc(1 - 0.45 * var(--pull)), calc(1 + var(--pull)));
+  }
+  22% {
+    transform: translateY(0%) rotate(calc(var(--lean) * -0.7))
+      scale(calc(1 + var(--sq)), calc(1 - var(--sq)));
+  }
+  46% {
+    transform: translateY(calc(var(--up) * -6%)) rotate(calc(var(--lean) * 0.35))
+      scale(calc(1 - 0.45 * var(--sq)), calc(1 + 0.55 * var(--sq)));
+  }
+  70% {
+    transform: translateY(0%) rotate(calc(var(--lean) * -0.15))
+      scale(calc(1 + 0.7 * var(--sq)), calc(1 - 0.7 * var(--sq)));
+  }
+  86% {
+    transform: translateY(0%) rotate(0deg)
+      scale(calc(1 - 0.15 * var(--sq)), calc(1 + 0.15 * var(--sq)));
+  }
+  100% {
+    transform: translateY(0%) rotate(0deg) scale(1, 1);
+  }
+}
+@keyframes ym-nod {
+  0%,
+  45%,
+  100% {
+    transform: translateY(0%) scale(1, 1);
+  }
+  22% {
+    transform: translateY(4%) scale(calc(1 + 0.3 * var(--sq)), calc(1 - 0.5 * var(--sq)));
+  }
+  68% {
+    transform: translateY(3%) scale(calc(1 + 0.2 * var(--sq)), calc(1 - 0.3 * var(--sq)));
+  }
+}
+@keyframes ym-shake {
+  0%,
+  100% {
+    transform: translateX(0%);
+  }
+  20% {
+    transform: translateX(-4%);
+  }
+  40% {
+    transform: translateX(4%);
+  }
+  60% {
+    transform: translateX(-3%);
+  }
+  80% {
+    transform: translateX(2%);
+  }
+}
 @keyframes ym-breathe {
   50% {
     transform: scale(1.014, 0.986);
@@ -457,6 +680,19 @@
   to {
     transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) rotate(var(--spin, 0deg))
       scale(var(--to, 1));
+    opacity: 0;
+  }
+}
+@keyframes ym-zz {
+  0% {
+    transform: translate(0%, 60%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(70%, -60%);
     opacity: 0;
   }
 }

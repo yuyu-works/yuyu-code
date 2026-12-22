@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.main
+import com.anzhiyu.yuyucode.android.ui.common.HeldBackLinkDialog
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -228,6 +229,16 @@ fun YuyuAppRoot(
     // 为 4 个主 Tab 各自维护独立的返回栈
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
 
+    // Clear host-scoped routes whenever the active server instance switches so no screen from the
+    // previous server remains mounted against a new isolated scope.
+    var lastActiveInstanceKey by remember { mutableStateOf(ui.activeInstance.key) }
+    LaunchedEffect(ui.activeInstance.key) {
+        if (lastActiveInstanceKey != ui.activeInstance.key) {
+            lastActiveInstanceKey = ui.activeInstance.key
+            AppSection.entries.forEach { sec -> backStacks[sec] = emptyList() }
+        }
+    }
+
     val currentStack = backStacks[ui.section].orEmpty()
     val activeRoute = currentStack.lastOrNull()
     val tabRootInFront = ui.phase == AppPhase.Main && activeRoute == null
@@ -351,6 +362,7 @@ fun YuyuAppRoot(
     // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
+        if (t.staysUp) return@LaunchedEffect
         val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {
@@ -516,15 +528,17 @@ fun YuyuAppRoot(
         // 崩溃报告提示横幅（隔离 barHeightDp 订阅，常态无崩溃提示时零监听、零根部重组）
         CrashReportBannerOverlay(
             app = app,
-            visible = ui.phase == AppPhase.Main && activeRoute == null && crashNotice,
+            visible = ui.phase == AppPhase.Main && activeRoute == null && crashNotice && ui.instancePolicy.allowProblemReportUpload,
             tabRootInFront = tabRootInFront,
             onSend = remember(pushRoute) { { pushRoute(AppRoute.PhoneReport(includeCrash = true)) } },
             onDismiss = remember(app) { { app.crashReports.closeNotice() } },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        // 全局应用内在线更新对话框（支持下载进度、SHA-256 校验与系统安装权限引导）
-        AppUpdateDialogHost(updater = app.updater)
+        // 全局应用内在线更新对话框（支持下载进度、SHA-256 校验与系统安装权限引导；私有实例下严禁展示）
+        if (ui.instancePolicy.allowUpdateChecks) {
+            AppUpdateDialogHost(updater = app.updater)
+        }
 
         // Global downloaded APK install action / permission guidance / error dialog host.
         ApkInstallDialogHost(apkInstaller = app.apkInstaller)
@@ -536,6 +550,9 @@ fun YuyuAppRoot(
 
         // Global host action error alert isolated so host streaming updates never recompose YuyuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)
+
+        // A link kept in by the active server's policy, whatever screen it was tapped on.
+        HeldBackLinkDialog()
 
         // Full-screen touch-passthrough dust particle dissolve overlay.
         RowDustHostOverlay(coordinator = dustCoordinator)
@@ -1553,7 +1570,12 @@ private fun TabletMainShell(
     val showingYouSidebar = detailRoute is AppRoute.You ||
         detailRoute is AppRoute.YouPage ||
         detailRoute is AppRoute.Language ||
-        detailRoute is AppRoute.ThemeLibrary
+        detailRoute is AppRoute.ThemeLibrary ||
+        ((detailRoute is AppRoute.CompanyServer ||
+            detailRoute is AppRoute.Servers ||
+            detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.VerifyServerCertificate) &&
+            currentStack.any { it is AppRoute.You })
 
     val isFullScreenArtifact = detailRoute is AppRoute.Artifact || detailRoute is AppRoute.RemoteDesktop
     val hasDetailRoute = detailRoute != null
@@ -1614,7 +1636,12 @@ private fun TabletMainShell(
     val showMediumDrawer = mode == TabletLayoutMode.Medium && workbenchState.sidebarOpenMedium
     val effectiveDetailStack = if (newSessionRoute != null) currentStack.dropLast(1) else currentStack
     val detailHasBack = if (sidebarShowsYou) {
-        detailRoute is AppRoute.Language || detailRoute is AppRoute.ThemeLibrary
+        detailRoute is AppRoute.Language ||
+            detailRoute is AppRoute.ThemeLibrary ||
+            detailRoute is AppRoute.CompanyServer ||
+            detailRoute is AppRoute.Servers ||
+            detailRoute is AppRoute.AddServer ||
+            detailRoute is AppRoute.VerifyServerCertificate
     } else {
         effectiveDetailStack.size > 1
     }

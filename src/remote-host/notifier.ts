@@ -18,6 +18,7 @@ import {
   type NotificationChoices,
   type PushActions,
   type PushEvent,
+  type PushPrimaryDeliverable,
 } from '@shared/remote/push'
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
@@ -92,12 +93,17 @@ export interface Attention extends NotificationTemplates {
   agentId?: string
   /** Number of modified files on turn completion for mobile subtitles. */
   changedFiles?: number
+  /** Aggregated Personal Agent / Bot metadata carried on `turn-ended` pushes. */
+  botId?: string
+  botName?: string
+  deliverableCount?: number
+  primaryDeliverable?: PushPrimaryDeliverable
   /** Plan limit alert severity and deduplication key. */
   limitLevel?: 'warning' | 'reached' | 'reset'
   limitKey?: string
   title: string
   body: string
-  /** The request that waits, which the waiting list names until it is answered or withdrawn. */
+  /** Waiting permission request ID, or Bot work request ID on `turn-ended` pushes. */
   requestId?: string
   /** The one-time answers a notification may offer, when the request fits in one. */
   actions?: PushActions
@@ -300,6 +306,15 @@ function pushEvent(attention: Attention): PushEvent {
         sessionId: attention.sessionId!,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.changedFiles ? { changedFiles: attention.changedFiles } : {}),
+        ...(attention.botId ? { botId: attention.botId } : {}),
+        ...(attention.botName ? { botName: attention.botName } : {}),
+        ...(attention.requestId ? { requestId: attention.requestId } : {}),
+        ...(attention.deliverableCount !== undefined
+          ? { deliverableCount: attention.deliverableCount }
+          : {}),
+        ...(attention.primaryDeliverable
+          ? { primaryDeliverable: attention.primaryDeliverable }
+          : {}),
       }
     case 'error':
       return {
@@ -919,7 +934,7 @@ export class Notifier {
           sessionId: err.sessionId,
           title: err.title,
           agentId: err.agentId,
-          ...(err.body ? { body: err.body } : {}),
+          ...(err.body ? { body: err.body, bodyTemplate: err.bodyTemplate } : {}),
           ...(err.exitCode !== undefined ? { exitCode: err.exitCode } : {}),
           ...(err.project ? { project: err.project } : {}),
         }
@@ -943,7 +958,7 @@ export class Notifier {
         agentId: top.agentId,
         turnStartedAt: top.turnStartedAt,
         runningCount: activeRunning.length,
-        ...(top.body ? { body: top.body } : {}),
+        ...(top.body ? { body: top.body, bodyTemplate: top.bodyTemplate } : {}),
         ...(top.phase ? { phase: top.phase } : {}),
         ...(top.activityKind ? { activityKind: top.activityKind } : {}),
         ...(top.plan ? { plan: top.plan } : {}),
@@ -963,7 +978,7 @@ export class Notifier {
           sessionId: done.sessionId,
           title: done.title,
           agentId: done.agentId,
-          ...(done.body ? { body: done.body } : {}),
+          ...(done.body ? { body: done.body, bodyTemplate: done.bodyTemplate } : {}),
           ...(done.workedMs !== undefined ? { workedMs: done.workedMs } : {}),
           ...(done.changedFiles !== undefined ? { changedFiles: done.changedFiles } : {}),
           ...(done.project ? { project: done.project } : {}),

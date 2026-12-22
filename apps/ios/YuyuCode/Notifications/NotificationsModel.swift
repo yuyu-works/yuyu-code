@@ -77,20 +77,22 @@ final class NotificationsModel {
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
   @ObservationIgnored private var followed: [String: Task<Void, Never>] = [:]
   @ObservationIgnored private var syncing: Task<Void, Never>?
+  /// Whether vendor APNs registration and remote push target delivery are permitted under the active instance policy.
+  @ObservationIgnored private var allowsVendorPush = false
   /// Serializes `push-hosts.json` writes and supports synchronous flushing before backgrounding.
   @ObservationIgnored private let pushHostsQueue = DispatchQueue(label: "com.anzhiyu.yuyucode.ios.push-hosts", qos: .utility)
 
   private init() {}
 
   /// Follows the app's hosts from launch: each connection of one with notifications reads its state
-  /// and sends this device's target.
+  /// and sends this device's target. Vendor push registration is deferred until policy allows it
+  /// (never during unchosen first launch, Local mode, or private internal-egress instances).
   func attach(_ app: AppModel) {
     guard self.app == nil else { return }
     self.app = app
     waiting.forEach { $0.resume(returning: app) }
     waiting = []
     UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
-    UIApplication.shared.registerForRemoteNotifications()
     // Ensure the dedicated Live Activity decryption key exists in the App Group container early.
     _ = try? LiveActivityKeyStore.shared.key()
     activities.start(
@@ -110,6 +112,31 @@ final class NotificationsModel {
         syncLiveActivitiesNow(force: true)
       }
     }
+  }
+
+  /// Updates whether vendor APNs push registration and target publishing are permitted for the active instance.
+  func updatePolicy(allowsVendorPush: Bool) {
+    let changed = self.allowsVendorPush != allowsVendorPush
+    self.allowsVendorPush = allowsVendorPush
+    if allowsVendorPush {
+      UIApplication.shared.registerForRemoteNotifications()
+    } else if changed {
+      deviceToken = nil
+      sent.removeAll()
+      keepPushHosts()
+    }
+    if changed { syncAll() }
+  }
+
+  /// Resets cached per-host notification state when switching server instances.
+  func resetForInstanceSwitch() {
+    for task in followed.values { task.cancel() }
+    followed.removeAll()
+    states.removeAll()
+    screenless.removeAll()
+    sent.removeAll()
+    activities.endAll()
+    keepPushHosts()
   }
 
   /// Prepares Live Activity state and App Group files synchronously BEFORE hosts are told the app
@@ -167,6 +194,7 @@ final class NotificationsModel {
   #endif
 
   func registered(deviceToken token: Data) {
+    guard allowsVendorPush else { return }
     let hex = PushTarget.hex(token)
     guard hex != deviceToken else { return }
     deviceToken = hex
@@ -270,10 +298,10 @@ final class NotificationsModel {
     }
   }
 
-  /// What a host should send to: nothing in Local, which reaches no push service, or while iOS
+  /// What a host should send to: nothing in Local or on a private internal-egress instance, or while iOS
   /// refuses Kettu's notifications, and the same while the APNs token is still to come.
   private func target(for hostId: String) -> NotificationsUpdate.Target {
-    if app?.localMode == true { return .clear }
+    if app?.localMode == true || !allowsVendorPush { return .clear }
     switch authorization {
     case .denied: return .clear
     case .notDetermined: return .keep
@@ -298,6 +326,16 @@ final class NotificationsModel {
       if SystemGallery.isOn { return }
     #endif
     guard let app, let folder = AppGroup.container else { return }
+    let file = AppGroupFile.pushHosts(in: folder)
+    if !allowsVendorPush {
+      let empty = PushHosts(known: [], liveKeys: [:])
+      let work: @Sendable () -> Void = {
+        guard file.read() != empty else { return }
+        try? file.write(empty)
+      }
+      if sync { pushHostsQueue.sync(execute: work) } else { pushHostsQueue.async(execute: work) }
+      return
+    }
     let visibleHosts = app.hosts
     let known = app.knownHosts.hosts
     let ids = Set(visibleHosts.map(\.id))
@@ -308,7 +346,6 @@ final class NotificationsModel {
       : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
     let hosts = PushHosts(known: filtered, liveKeys: liveKeys)
-    let file = AppGroupFile.pushHosts(in: folder)
     let work: @Sendable () -> Void = {
       let existing = file.read()
       if preserveNonEmpty, hosts.hosts.isEmpty, let existing, !existing.hosts.isEmpty {
@@ -525,6 +562,11 @@ final class NotificationsModel {
     let mute = UNNotificationAction(
       identifier: PushNotice.muteAction, title: String(localized: "Mute session"), options: [],
       icon: UNNotificationActionIcon(templateImageName: "bell-off"))
+    let viewArtifact = UNNotificationAction(
+      identifier: PushNotice.viewArtifactAction,
+      title: String(localized: "View artifact", table: "Yuyu"),
+      options: [.foreground],
+      icon: UNNotificationActionIcon(templateImageName: "doc"))
     let openUsage = UNNotificationAction(
       identifier: PushNotice.openAction, title: String(localized: "Open Usage"), options: [.foreground],
       icon: UNNotificationActionIcon(templateImageName: "usage"))
@@ -565,6 +607,9 @@ final class NotificationsModel {
         identifier: PushNotice.questionReplyCategory, actions: [replyText, open], intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.sessionCategory, actions: [open, mute], intentIdentifiers: [], options: []),
+      UNNotificationCategory(
+        identifier: PushNotice.deliverableCategory, actions: [viewArtifact, open, mute], intentIdentifiers: [],
+        options: []),
       UNNotificationCategory(
         identifier: PushNotice.planLimitCategory, actions: [openUsage], intentIdentifiers: [], options: []),
     ]

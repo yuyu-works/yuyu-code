@@ -5,6 +5,7 @@ export const COPILOT: AgentDefinition = {
   name: 'GitHub Copilot',
   registryId: 'github-copilot-cli',
   reportsAccount: true,
+  protocol: 'acp-providers',
   launch: { kind: 'package', package: '@github/copilot', command: 'copilot', args: ['--acp'] },
   requiresNode: '>=22',
   install: {
@@ -15,5 +16,10 @@ export const COPILOT: AgentDefinition = {
   },
   // The routes its install page lists, checked on 2026-11-21. Its script may stop to ask about the
   // shell profile, so it is left out.
-  installs: { brewCask: 'copilot-cli', winget: 'GitHub.Copilot', npm: '@github/copilot' },
+  installs: {
+    brewCask: 'copilot-cli',
+    winget: 'GitHub.Copilot',
+    wingetHome: ['AppData', 'Local', 'GitHubCopilotCLI'],
+    npm: '@github/copilot',
+  },
 }

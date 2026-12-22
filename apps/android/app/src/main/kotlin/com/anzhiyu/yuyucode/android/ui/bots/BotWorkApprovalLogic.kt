@@ -325,8 +325,10 @@ internal fun resolveBotWorkDockMode(
 internal fun syntheticBotWorkToolEntry(entry: BotWorkRequestEntry): ToolEntry = ToolEntry(
     id = entry.id,
     title = entry.toolTitle.ifBlank { entry.workSessionTitle },
+    titleTemplate = entry.toolTitleTemplate,
     toolKind = entry.toolKind,
     status = if (entry.waits) ToolEntry.Status.PENDING else ToolEntry.Status.COMPLETED,
+    content = entry.content,
     locations = entry.locations,
     rawInput = entry.rawInput,
     description = entry.reason,

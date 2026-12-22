@@ -20,10 +20,15 @@ import { botDeliveryHasSteps, botDeliveryStuck, botDeliveryWaits } from '@shared
 import type { BotRequest } from '@shared/bots'
 import type { OverviewUndoableHold } from '@shared/home-inbox'
 import {
+  createImeCompositionGuard,
+  resolveOverviewBlockingCardCaptureKey,
+  shouldSubmitOnEnterKeyDown,
+} from '@shared/ime-guard'
+import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
-import { previewsCommand, type PermissionOption, type ToolEntry } from '@shared/thread'
+import { askedAccessOf, previewsCommand, type PermissionOption } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/segmented-control'
@@ -42,11 +47,12 @@ import {
 import { planDiff } from '@renderer/features/session/entries/plan-diff'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
-import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
+import { ContentBlock, UnlistedAccess } from '@renderer/features/session/entries/tool-parts'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { descriptionWords, optionName } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -121,6 +127,7 @@ export function StageActionDock({
   leftSlot?: ReactNode
   children: ReactNode
 }) {
+  const [noteIme] = useState(createImeCompositionGuard)
   return (
     <div className="k-ov-dock">
       <div className="k-ov-dock__inner">
@@ -139,9 +146,11 @@ export function StageActionDock({
               dir="auto"
               disabled={noteDisabled}
               onChange={(e) => onNoteChange(e.target.value)}
+              onBlur={() => noteIme.reset()}
+              onCompositionStart={() => noteIme.onCompositionStart()}
+              onCompositionEnd={() => noteIme.onCompositionEnd()}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter' && !e.shiftKey && onNoteEnter) {
+                if (onNoteEnter && shouldSubmitOnEnterKeyDown(e, { imeGuard: noteIme })) {
                   e.preventDefault()
                   e.stopPropagation()
                   onNoteEnter()
@@ -190,6 +199,7 @@ export function HomeBlockingEntryBody({
   const [noteText, setNoteText] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [cardIme] = useState(createImeCompositionGuard)
 
   const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
@@ -297,9 +307,10 @@ export function HomeBlockingEntryBody({
     const toolKind = toolLike.toolKind
     const rawInput = toolLike.rawInput
     const toolTitle = toolLike.kind === 'tool' ? toolLike.title : toolLike.toolTitle
-    const syntheticTool: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> = {
+    const syntheticTool: Parameters<typeof toolLabel>[0] = {
       toolKind,
       title: toolTitle,
+      titleTemplate: toolLike.kind === 'tool' ? toolLike.titleTemplate : toolLike.toolTitleTemplate,
       locations: toolLike.locations,
       rawInput,
     }
@@ -310,7 +321,7 @@ export function HomeBlockingEntryBody({
     const extraContent =
       toolLike.kind === 'tool'
         ? toolLike.content.filter((c) => !(command && isCommandEcho(c, command)))
-        : []
+        : (toolLike.content ?? [])
 
     const respond = async (option: PermissionOption | null, hint: 'allowed' | 'denied') => {
       if (!option || busy) return
@@ -345,14 +356,14 @@ export function HomeBlockingEntryBody({
           ? ts('permission.card.allowBotMcp')
           : extraAllow.kind === 'allow_always'
             ? t('workbench.stage.allowAlways')
-            : plainOptionName(extraAllow.name)
+            : plainOptionName(optionName(extraAllow))
       : null
 
     const primaryLabel =
       allowOnce?.kind === 'allow_once'
         ? t('workbench.stage.allowOnce')
         : allowOnce
-          ? plainOptionName(allowOnce.name)
+          ? plainOptionName(optionName(allowOnce))
           : t('workbench.stage.allowOnce')
 
     return (
@@ -376,6 +387,12 @@ export function HomeBlockingEntryBody({
                 <p className="k-ov-detail-lead" dir="auto">
                   {reason}
                 </p>
+              )}
+
+              {askedAccessOf(toolLike)?.length === 0 && (
+                <div className="mb-4">
+                  <UnlistedAccess />
+                </div>
               )}
 
               {command && previewsCommand(command) && (
@@ -572,8 +589,8 @@ export function HomeBlockingEntryBody({
                   onChange={setPlanChoiceId}
                   segments={planOptions.choices.map((opt) => ({
                     value: opt.id,
-                    label: plainOptionName(opt.name),
-                    tooltip: opt.description,
+                    label: plainOptionName(optionName(opt)),
+                    tooltip: descriptionWords(opt),
                   }))}
                 />
               </div>
@@ -670,6 +687,9 @@ export function HomeBlockingEntryBody({
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             data-risk={item.risk ?? undefined}
+            onCompositionStart={() => cardIme.onCompositionStart()}
+            onCompositionEnd={() => cardIme.onCompositionEnd()}
+            onBlur={() => cardIme.reset()}
             onClickCapture={(event) => {
               const btn = (event.target as HTMLElement | null)?.closest('button')
               if (!btn) return
@@ -677,14 +697,13 @@ export function HomeBlockingEntryBody({
               onMarkActed(buttonActionHint(event.target))
             }}
             onKeyDownCapture={(event) => {
-              if (isDecision) {
-                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') onMarkActed()
-                return
-              }
-              if (event.key === 'Escape') onMarkActed('denied')
-              else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                onMarkActed('allowed')
-              }
+              const action = resolveOverviewBlockingCardCaptureKey(event, {
+                isDecision,
+                imeGuard: cardIme,
+              })
+              if (action === 'acted') onMarkActed()
+              else if (action === 'denied') onMarkActed('denied')
+              else if (action === 'allowed') onMarkActed('allowed')
             }}
           >
             {decisionEntry ? (
@@ -949,7 +968,7 @@ export function NativeBotDeliveryDetail({
   }
   if (delivery.rule) {
     facts.push({
-      label: tb('delivery.ruleLabel', { defaultValue: 'Rule' }),
+      label: tb('delivery.ruleLabel'),
       value: delivery.rule,
     })
   }

@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,6 +67,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.kit.client.answerBotSshAccess
 import com.anzhiyu.yuyucode.kit.model.BotChannelReplyEntry
@@ -1497,7 +1498,7 @@ fun BotWorkRequestCard(
     var busy by remember(entry.id) { mutableStateOf(false) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
 
-    val title = McpCall.displayTitle(entry.toolTitle).ifBlank {
+    val title = entry.displayTitle.ifBlank {
         entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
     }
 
@@ -1633,6 +1634,7 @@ fun BotWorkRequestCard(
                     )
                 }
             }
+            AskedAccessRows(syntheticBotWorkToolEntry(entry))
 
             if (!error.isNullOrBlank()) {
                 Text(text = error!!, style = YuyuType.tag, color = colors.dangerStrong)
@@ -1668,7 +1670,7 @@ fun BotWorkRequestCard(
                     ) {
                         if (rejectOpt != null) {
                             YuyuButton(
-                                text = rejectOpt.name.ifBlank { YuyuStrings.t("Deny") },
+                                text = localizedPermissionOptionLabel(rejectOpt).ifBlank { YuyuStrings.t("Deny") },
                                 style = YuyuButtonStyle.Ghost,
                                 compact = true,
                                 enabled = host.isOnline && !busy,

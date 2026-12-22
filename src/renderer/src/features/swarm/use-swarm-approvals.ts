@@ -3,7 +3,14 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmPendingApproval, SwarmSnapshot } from '@shared/swarm'
-import type { PermissionOption, ThreadEntry, ThreadState } from '@shared/thread'
+import {
+  askedAccessOf,
+  type BotWorkRequestEntry,
+  type PermissionOption,
+  type ThreadEntry,
+  type ThreadState,
+  type ToolEntry,
+} from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { entryToInboxItem, isEntryWaiting } from '@renderer/features/overview/inbox-model'
 import {
@@ -34,7 +41,10 @@ interface MemberSessionBinding {
 
 const inFlightRequests = new Map<string, string>()
 
-function pickAllowOption(options: readonly PermissionOption[]): PermissionOption | null {
+/** None for a request that asks for access, which only its card shows. */
+function pickAllowOption(entry: ToolEntry | BotWorkRequestEntry): PermissionOption | null {
+  if (!entry.permission || askedAccessOf(entry) !== null) return null
+  const { options } = entry.permission
   return (
     options.find((o) => o.kind === 'allow_once') ??
     options.find((o) => o.kind === 'allow_always') ??
@@ -76,7 +86,7 @@ function extractEntryApproval(
       (entry.toolKind === 'execute' ? entry.rawInput?.trim() : undefined) ||
       undefined
     const ask = rawDetail && rawDetail !== title ? rawDetail : undefined
-    const allow = pickAllowOption(entry.permission.options)
+    const allow = pickAllowOption(entry)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,
@@ -102,7 +112,7 @@ function extractEntryApproval(
     const rawDetail =
       entry.permission.reason?.trim() || entry.reason?.trim() || entry.rawInput?.trim() || undefined
     const ask = rawDetail && rawDetail !== title ? rawDetail : undefined
-    const allow = pickAllowOption(entry.permission.options)
+    const allow = pickAllowOption(entry)
     const reject = pickRejectOption(entry.permission.options)
     return {
       memberName: binding.memberName,

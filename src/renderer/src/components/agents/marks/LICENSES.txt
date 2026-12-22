@@ -3,7 +3,9 @@ Agent artwork for desktop, iOS and Android
 
 The names in brackets identify the source modules in
 src/renderer/src/components/agents/marks/ (one .tsx file per drawing).
-index.ts maps both qoder and qoder-cn to qoder.tsx. The desktop components
+index.ts maps both qoder and qoder-cn to qoder.tsx. presets.ts lists the
+drawings users can pick in place of an agent's own mark, as openai.tsx,
+which the mobile apps do not have yet. The desktop components
 adapt the artwork to themed SVGs with monochrome variants. Each mobile
 tools/agent-marks/generate.mjs converts those SVGs to vector layers in
 AgentMarkArt.swift or AgentMarkArt.kt, including outlines for text.
@@ -100,7 +102,8 @@ license applies to the registry, independently of each agent's license.
 MIT
 ---
 
-[codebuddy] CodeBuddy, [codex] Codex, [deveco] Huawei and [trae] TRAE
+[codebuddy] CodeBuddy, [codex] Codex, [deveco] Huawei, [doubao] Doubao, [openai] OpenAI and
+[trae] TRAE
   https://github.com/lobehub/lobe-icons (@lobehub/icons)
   Copyright (c) 2023 LobeHub
 

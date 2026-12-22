@@ -3,6 +3,7 @@
 import type { SessionComputerUseState } from './ComputerUseState';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
+import type { HostMessage, NoticeMessages, PermissionRuleMeta } from '../yuyu/HostMessage';
 import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
 import type { ExtensionChangeEntry } from './ExtensionChangeModels';
 import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
@@ -42,6 +43,7 @@ import type {
   SurfaceAccessEntry,
   SwarmReceiptEntry,
 } from './ThreadRequestModels';
+import type { FromHandoff } from './PersonalAgentModels';
 import type { PullRequestRef, SessionTaskRef, TaskDeliveryEntry } from './WorkflowModels';
 import type { RoutineChangeEntry, RoutineRef } from './RoutineModels';
 import type { SshAccessEntry, SshAlertEntry, SshExecEntry } from './SshSessionModels';
@@ -76,6 +78,7 @@ export interface HostSummary {
   terminalAllowed?: boolean;
   pushSupported?: boolean;
   loadSupported?: boolean;
+  personalAgentSupported?: boolean;
   queueReorderSupported?: boolean;
   cloudEnabled?: boolean;
   pairedAt: number;
@@ -446,9 +449,19 @@ export interface PermissionOption {
   description?: string;
   preferred?: boolean;
   takesNote?: boolean;
+  /** What an option that is remembered covers; permissionRuleText words it. */
+  ruleMeta?: PermissionRuleMeta;
+  labelMessage?: HostMessage;
+  descriptionMessage?: HostMessage;
 }
 
 export type PermissionRisk = 'safe' | 'risky' | 'destructive';
+
+/** A text of a request, with the access it lists from a computer that says so. */
+export interface RequestText {
+  text: string;
+  access?: HostMessage[];
+}
 
 export interface PermissionRequest {
   requestId: string;
@@ -456,6 +469,8 @@ export interface PermissionRequest {
   actionKind: 'execute' | 'edit' | 'review';
   toolKind?: ToolKind;
   title: string;
+  /** Of a title the computer itself wrote; an agent's own has none. */
+  titleMessage?: HostMessage;
   command?: string;
   filePath?: string;
   rawInput?: string;
@@ -465,6 +480,7 @@ export interface PermissionRequest {
   risk?: PermissionRisk;
   risky?: boolean;
   reason?: string;
+  texts?: RequestText[];
   diff?: DiffFile;
   diffs?: DiffFile[];
   toolOutput?: string;
@@ -477,6 +493,7 @@ export interface PermissionRequest {
   resolvedOptionId?: string;
   resultKind?: string;
   resultLabel?: string;
+  resultMessage?: HostMessage;
   answeredNote?: string;
   answeredDevice?: FromDevice;
   answeredFields?: AnsweredField[];
@@ -720,6 +737,7 @@ export interface ThreadEntry {
   fromSessionReport?: boolean;
   fromSessionEnded?: FromSessionEnd;
   fromBot?: FromBotInfo;
+  fromHandoff?: FromHandoff;
   singleTextPart?: boolean;
   approval?: boolean;
   kettu?: boolean;
@@ -729,6 +747,7 @@ export interface ThreadEntry {
   severity?: 'info' | 'warning' | 'error';
   noticeTitle?: string;
   noticeDescription?: string;
+  noticeMessages?: NoticeMessages;
   noticeCause?: string;
   noticeAfter?: string;
   dismissed?: boolean;
@@ -809,6 +828,8 @@ export interface ConfigChoice {
   value: string;
   name: string;
   description?: string;
+  nameMessage?: HostMessage;
+  descriptionMessage?: HostMessage;
   group?: string;
   modelId?: string;
 }
@@ -1062,4 +1083,11 @@ export interface ArtifactSummary {
   canvas?: boolean;
   typeName?: string;
   updatedAt: number;
+  /**
+   * Present only for Bot deliverable artifacts read via the Bot's home host proxy (#607):
+   * `null` = local to home host (`hostId`), non-empty string = remote source computer ID.
+   */
+  deliverableSourceHostId?: string | null;
+  /** Optional raw parent Bot chat session ID forwarded on proxied artifact calls. */
+  deliverableSessionId?: string;
 }

@@ -69,6 +69,8 @@
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
+    "cannotSettle": "这个会话不能收尾",
+    "cannotSettleWaiting": "请先处理待审批请求，再收尾这个会话",
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
@@ -109,6 +111,11 @@
     "subSessionNested": "只有顶层会话可以创建子会话",
     "subSessionNotUser": "只有普通用户会话可以创建子会话",
     "worktreeNeedsRepo": "工作树需要项目在 Git 仓库里",
+    "worktreeSubSession": "子会话会继承父会话的工作树",
+    "worktreeNotFound": "没有会话正在使用这个工作树",
+    "worktreeRemoved": "这个工作树已删除，无法在其中新建会话",
+    "worktreeMissing": "这个工作树的文件夹已不存在",
+    "worktreeSetupFailed": "这个工作树初始化失败，请先重试或跳过初始化再在其中新建会话",
     "noWorktree": "这个会话没有工作树",
     "noWorktreeToRemove": "这个会话没有可以删除的工作树",
     "noAttachments": "这台电脑不接收附件",
@@ -269,6 +276,20 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
     "protocolBridgeUpstreamFallback": "模型服务商拒绝了该请求。",
+    "accountAutoSwitchFailed": {
+      "title": "未能自动切换至备用账号 {{to}}",
+      "description": "从 {{from}} 切换至 {{to}} 失败：{{detail}}"
+    },
+    "contentRestricted": {
+      "title": "请求触发内容限制",
+      "description": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。\n{{detail}}",
+      "descriptionNoDetail": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。"
+    },
+    "concurrencyLimit": {
+      "title": "并发请求超限",
+      "description": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。\n{{detail}}",
+      "descriptionNoDetail": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。"
+    },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
       "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
@@ -454,6 +475,7 @@
     "scheduleInvalid": "定时计划无效（{{detail}}）"
   },
   "planLimitNotice": {
+    "resetTime": "{{time}}",
     "near": "{{limit}}限额已用 {{percent}}%",
     "nearLeft": "{{limit}}限额剩余 {{percent}}%",
     "reached": "{{limit}}限额已用完",
@@ -482,6 +504,8 @@
     "tokens": "Token 用量",
     "usage": "用量",
     "unlimited": "无限制",
+    "resource_pack": "资源包",
+    "org_resource_pack": "组织资源包",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -496,7 +520,17 @@
     "budget": "每月预算",
     "usage": "用量",
     "unlimited": "无限制",
+    "resource_pack": "资源包",
+    "org_resource_pack": "组织资源包",
     "scoped": "{{scope}} {{window}}"
+  },
+  "joined": {
+    "lines": "{{first}}\n{{rest}}",
+    "comma": "{{first}}、{{rest}}",
+    "pair": "{{first}}和{{last}}",
+    "last": "{{first}}和{{last}}",
+    "detail": "{{title}}：{{detail}}",
+    "dot": "{{first}} · {{rest}}"
   },
   "agent": {
     "stoppedBeforeAnswer": "智能体在回复前停止了",
@@ -645,7 +679,11 @@
       "terminal": "在终端里登录"
     },
     "sessionFolderMissing": "会话的文件夹 {{folder}} 不存在",
-    "noSessionFlag": "这个智能体没有用来启动会话的参数"
+    "noSessionFlag": "这个智能体没有用来启动会话的参数",
+    "crowMcpMissingModule": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 启动失败（crow-cli mcp 报 ModuleNotFoundError: No module named 'crow_cli.mcp.execute'）。这是 crow-cli macOS 构建版的已知打包问题。在官方发布修复版本前，可在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp（会话将正常运行，但暂不含 crow-cli 内置工具）。",
+    "crowMcpBinaryNotOnPath": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 启动失败，因为在 PATH 中找不到 \"crow-cli\"。请将 crow-cli 所在目录加入 PATH 并在设置中重新加载环境，或在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp。",
+    "crowMcpConnectFailedMacos": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 连接失败。crow-cli 的 macOS 构建版存在已知问题，会导致 \"crow-cli mcp\" 启动失败。在官方发布修复版本前，可在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp（会话将正常运行，但暂不含 crow-cli 内置工具）。",
+    "crowMcpConnectFailed": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 连接失败。请检查 \"crow-cli mcp\" 能否正常运行，或在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp。"
   },
   "detect": {
     "noVersion": "没有适合这台电脑的 {{agent}} 版本，所以无法安装。",
@@ -669,6 +707,8 @@
     "hermesInstallNotice": "官方安装程序会修改你的 Shell 配置文件，将 ~/.local/bin 加入 PATH。安装包含 ACP，会跳过浏览器和 computer-use 组件。",
     "devecoInstallNotice": "在 macOS 或 Windows 上需要 Node.js 22 或更高版本。请在终端中运行 `deveco` 查看使用条款并登录华为账号。DevEco Code 使用自身的工具权限。",
     "openclawInstallNotice": "OpenClaw 需要单独安装并完成 onboard，以配置它的 Gateway。Kettu 只检测并运行你已有的 `openclaw` 命令。",
+    "crowMacosMcpNoteTitle": "macOS 已知问题：默认 crow-mcp 服务器启动失败",
+    "crowMacosMcpNoteBody": "crow-cli 的 macOS 构建版自带的 `crow-cli mcp` 子命令缺少 `crow_cli.mcp.execute` 模块，会导致使用默认 `crow-mcp` 配置时无法启动会话。在官方发布修复版本前，可在 `~/.agents/crow/config.yaml` 中设置 `mcpServers: {}` 以正常启动会话（暂不含内置工具）。",
     "hint": {
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
@@ -686,14 +726,13 @@
       "muse": "请从 dev.meta.ai 安装 Muse Code，或在「设置 › Harness」中选择它的程序。",
       "codewhale": "请用 codewhale.net 上的安装程序安装 CodeWhale，或在「设置 › Harness」中选择它的程序。",
       "deepseek": "请从 nodejs.org 安装 Node.js 24.9 或更高版本（自带 npm），然后在设置中点击「重新加载环境」。",
-      "harn": "请安装 Harn，或在「设置 › Harness」中选择它的程序。",
       "kimchi": "请安装 Kimchi，或在「设置 › Harness」中选择它的程序。",
       "archive": "请在「设置 › Harness」中安装。",
       "fakeAgent": "Fake agent 运行仓库中的 tools/fake-agent/main.ts。",
       "claudeCode": "请在「设置 › Harness」中安装 Claude Code，或在那里选择它的程序。",
       "codex": "请在「设置 › Harness」中安装 Codex，或在那里选择它的程序。",
       "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。",
-      "deveco": "请用 `npm install -g @deveco/deveco-code` 安装 DevEco Code，然后在终端中运行 `deveco` 完成设置。",
+      "deveco": "请用 `npm install -g --allow-scripts=@deveco/deveco-code @deveco/deveco-code` 安装 DevEco Code，然后在终端中运行 `deveco` 完成设置。",
       "openclaw": "请从 openclaw.ai 安装 OpenClaw，完成 onboard 配置 Gateway，然后在设置中重新加载环境。"
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
@@ -734,6 +773,8 @@
     "operationInProgress": "请先完成正在进行的合并或变基",
     "conflicts": "请先解决冲突",
     "notAChange": "{{path}} 没有未提交的更改",
+    "ambiguousChange": "{{path}} 匹配到多条变更记录，请指定要操作的条目或刷新后重试",
+    "changeStatusChanged": "{{path}} 的变更状态已发生变化，请刷新后重试",
     "nestedRepository": "{{path}} 是一个独立的仓库，请在终端中处理",
     "alreadyPublished": "此分支已在跟踪 {{upstream}}",
     "remoteNotFound": "此仓库没有名为 {{remote}} 的远程仓库",
@@ -780,6 +821,12 @@
     "stashNothingToSave": "没有可暂存的本地更改",
     "stashNoCommits": "请先完成首次提交，再使用 Stash 暂存更改",
     "discardConflicted": "不会丢弃有冲突的文件：{{path}}",
+    "commitRenameOldPathOccupied": "无法单独提交 {{path}}：原路径 {{oldPath}} 已被未选中的文件或文件夹占用。请一并选中，或先移走后再重试。",
+    "commitRenameAncestorOccupied": "无法单独提交 {{path}}：未选中的 {{blockingPath}} 占用了原路径 {{oldPath}} 的上级路径。请一并选中 {{blockingPath}}，或先移走后再重试。",
+    "discardRenameOldPathOccupied": "无法单独丢弃 {{path}}：恢复原路径 {{oldPath}} 会覆盖未选中的文件或文件夹。请一并选中，或先移走后再重试。",
+    "discardRenameAncestorOccupied": "无法单独丢弃 {{path}}：恢复 {{oldPath}} 会覆盖未选中的 {{blockingPath}}。请一并选中 {{blockingPath}}，或先移走后再重试。",
+    "discardPathOccupied": "无法单独丢弃 {{path}}：恢复 {{path}} 会覆盖或删除未选中的文件或文件夹。请一并选中，或先移走后再重试。",
+    "discardAncestorOccupied": "无法单独丢弃 {{path}}：恢复 {{path}} 会覆盖未选中的 {{blockingPath}}。请一并选中 {{blockingPath}}，或先移走后再重试。",
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",
@@ -819,6 +866,7 @@
     "folderInTheWay": "{{path}} 是文件夹，不能用文件替换它",
     "fileInTheWay": "{{path}} 不是文件夹，不能把文件夹放进去",
     "tooManyCopies": "{{name}} 的副本太多了",
+    "copyNameTooLong": "文件名 {{name}} 太长，无法生成副本，请先缩短文件名",
     "notExist": "{{path}} 不存在",
     "previewFileUri": "{{path}} 使用了不支持直接预览的 file:// 链接，请使用项目文件夹内的文件",
     "previewOutsideProject": "{{path}} 在项目文件夹之外，无法预览",
@@ -849,6 +897,9 @@
     "outsideRoot": "工作树的文件夹超出了它的根目录",
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",
+    "commitsOnNoBranch": "{{path}} 里有提交不在任何分支上，请先为它们新建分支，再移除工作树",
+    "stoppedMidway": "{{path}} 里的变基或二分查找还没结束，请先在那里完成或中止，再重试",
+    "checkoutUnknown": "无法确定 {{path}} 当前检出的是哪个提交，所以没有合并。请检查这个文件夹，再重试",
     "notOfProject": "这个文件夹不是该项目的工作树",
     "branchGone": "分支 {{branch}} 已不存在",
     "setupStopped": "已停止",
@@ -989,6 +1040,10 @@
       "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
       "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
       "cancelling": "请等待当前回合停止后再切换完全访问"
+    },
+    "mcpBlocked": {
+      "title": "{{agent}} 未加载任何 MCP 工具",
+      "description": "Kettu 已向 {{agent}} 传入 MCP 服务，但 {{agent}} 未建立任何 MCP 连接。如果该账号属于 Google Workspace 组织，可能是管理员策略禁用了 MCP——请在 Gemini 管理控制台（gemini.admin.google.com › Browser and MCP）开启 MCP Servers 后重启会话。"
     }
   },
   "grok": {
@@ -1052,6 +1107,9 @@
         "name": "完全访问",
         "description": "从不询问。请在沙箱或工作树里使用"
       }
+    },
+    "option": {
+      "mode": "模式"
     },
     "notStarted": "Claude Code 还没有启动",
     "noProgram": "找不到 SDK 要用的 Claude Code 程序",
@@ -1164,6 +1222,19 @@
       "networkTitle": "{{protocol}} 网络访问 {{host}}",
       "read": "读取 {{path}}",
       "write": "写入 {{path}}",
+      "deny": "不能访问 {{path}}",
+      "denyDepth": "不能访问 {{path}}，只管到第 {{depth}} 层文件夹",
+      "readAll": "读取电脑上的任何文件",
+      "writeAll": "写入电脑上的任何文件",
+      "denyAll": "不能访问其他文件",
+      "readSystem": "读取程序运行要用的系统文件",
+      "readProject": "读取项目文件夹",
+      "writeProject": "写入项目文件夹",
+      "denyProject": "不能访问项目文件夹",
+      "readInProject": "读取项目文件夹里的 {{path}}",
+      "writeInProject": "写入项目文件夹里的 {{path}}",
+      "denyInProject": "不能访问项目文件夹里的 {{path}}",
+      "unlisted": "还有一部分没能列出来，先问清它要什么再允许。",
       "permissionsTitle": "更多权限",
       "elicitationTitle": "{{server}} 请求继续",
       "mcpToolTitle": "{{server}}：{{tool}}",
@@ -1204,7 +1275,8 @@
     },
     "command": {
       "plan": {
-        "description": "打开计划模式。"
+        "description": "切换计划模式，或携带任务描述直接以计划模式处理。",
+        "hint": "可选的任务描述"
       },
       "fast": {
         "description": "切换当前会话的快速模式。",
@@ -1396,6 +1468,10 @@
     },
     "noModel": "DeepSeek Harness 没有可用的模型",
     "didNotStart": "DeepSeek Harness 没有启动",
+    "emptyReply": "DeepSeek Harness 结束了这一轮，但没有返回内容。",
+    "emptyReplyAfterReasoning": "DeepSeek Harness 完成思考后没有返回回复内容。",
+    "emptyReplyWithDetail": "DeepSeek Harness 结束了这一轮，但没有返回内容：{{detail}}",
+    "queryUnsupported": "当前 DeepSeek Harness 运行时不支持 {{command}}（缺少 session/query 接口），请将 DeepSeek Harness 更新到 0.2.2 或更高版本。",
     "credentialsInvalid": "{{file}} 不是有效的 YAML，请先修好它，或自己删除那里的 key",
     "credentialsNotMap": "{{file}} 里没有凭据映射"
   },
@@ -1435,6 +1511,14 @@
     },
     "model": {
       "name": "模型"
+    },
+    "permission": {
+      "allowAlways": "本会话始终允许",
+      "reject": "拒绝"
+    },
+    "provider": {
+      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型 API。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
+      "modelFixed": "ZCode 会沿用对话开始时的模型。要换模型，请新建会话。"
     },
     "loginFailed": "ZCode 登录失败。",
     "loginCancelled": "ZCode 登录已取消。",
@@ -1551,7 +1635,8 @@
     },
     "start": {
       "failed": "Pi 还没应答就退出了",
-      "failedWith": "Pi 还没应答就退出了：{{reason}}"
+      "failedWith": "Pi 还没应答就退出了：{{reason}}",
+      "commandTooLong": "Pi 启动命令行超出 Windows 长度上限（{{length}} 字符，上限 {{limit}}）。请减少启用的 Skill 数量，或将 Pi 升级至 1.0.0 及以上以通过扩展加载 Skill。"
     },
     "fork": {
       "noReply": "Pi 的会话里没有这条回复",
@@ -1654,6 +1739,7 @@
     },
     "model": "模型",
     "provider": {
+      "needsSdk": "Cline 只有通过它的 SDK 才能使用模型 API，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
       "name": "供应商",
       "description": "Cline 通过它调用模型"
     },
@@ -1773,6 +1859,7 @@
     "notPerson": "这一步没有在等你回答",
     "notCollab": "这一步当前不支持手动完成推进",
     "inputRequired": "请先输入内容或添加附件再继续",
+    "attachmentsNotAllowed": "这一步不支持添加附件",
     "outcomeRequired": "请先选择一个分支再继续",
     "retriggerEmpty": "请输入补充说明或新指令后再重新触发此节点",
     "noOutcome": "{{step}} 没有“{{outcome}}”这个结果",
@@ -1929,6 +2016,7 @@
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
     "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
     "memoryBackendNeedsScript": "它的记忆后端 {{id}} 没有脚本来读写记忆数据，包里需要一个脚本。",
+    "quotaSourceNeedsScript": "它的额度数据源 {{id}} 没有脚本来读取额度，包里需要一个脚本。",
     "unsafePath": "它写了一个包外面的路径：{{path}}。",
     "link": "{{path}} 是一个链接，插件里不能有链接。",
     "tooLarge": "它超过了 {{files}} 个文件或 {{mb}} MB。",
@@ -1976,6 +2064,7 @@
       "channelField": "渠道 {{channel}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "syncBackendField": "云同步存储后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "memoryBackendField": "记忆后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
+      "quotaSourceField": "额度数据源 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "item": "没有带上 {{path}}：{{reason}}",
       "server": "没有带上 MCP 服务器 {{name}}：{{reason}}",
       "cwd": "MCP 服务器 {{name}} 要在 {{cwd}} 里启动，智能体会在会话的文件夹里启动它。",
@@ -2037,6 +2126,7 @@
   "commands": {
     "missingArguments": "/{{command}} 没有发出：命令后面还要写 {{names}} 的值。",
     "notSent": "/{{command}} 没有发出：它需要 {{items}}。",
+    "ambiguous": "/{{command}} 没有发出：有多个插件都提供了这个命令，请改用 {{options}}。",
     "missing": {
       "skill": "技能 {{name}}（没有安装）",
       "mcp": "MCP 服务器 {{name}}（没有安装）"
@@ -2255,7 +2345,11 @@
     "modeKind": "必须是 auto、input、collab 或 review",
     "outputKind": "必须是 note 或 document",
     "limitsMapping": "必须是包含 send_back、max_rounds 或 max_minutes 的映射",
-    "optionsMapping": "必须是包含 review_of、tools、host、project、role 或 model_hint 的映射",
+    "optionsMapping": "必须是包含 review_of、tools、host、project、role、model_hint、permission 或 allowed_paths 的映射",
+    "permissionKind": "必须是 read-only、ask、accept-edits 或 auto（工作流文件不能授予完全访问权限）",
+    "allowedPathsList": "必须是相对文件或目录路径列表",
+    "tooManyAllowedPaths": "允许的路径不能超过 {{max}} 个",
+    "allowedPathText": "必须是无 .. 与绝对根目录的相对路径，最多 {{max}} 个字符",
     "inputMapping": "必须是包含 placeholder、allow_attachments、required 或 choices 的映射",
     "inputOnlyMode": "仅在 mode 为 input 时才允许配置 input",
     "inputNoDocument": "input 步骤不能设置 output: document",
@@ -2427,8 +2521,41 @@
     "noServer": "Kettu 里没有这个需要登录的服务器",
     "noLogin": "该浏览器登录已失效或不存在",
     "landing": {
-      "done": "已登录。可以关掉这个标签页，回到 Kettu。",
-      "failed": "登录没有完成。可以关掉这个标签页，回到 Kettu 重试。"
+      "done": "访问令牌已安全保存在这台电脑的 Kettu 中。可以关闭这个标签页，回到 Kettu 继续工作。",
+      "cancelled": "你未授予访问权限，Kettu 没有保存任何凭据。可以关闭这个标签页，需要时再回到 Kettu 重新连接。",
+      "failed": "登录没有完成。可以关闭这个标签页，回到 Kettu 重试。",
+      "expired": "这次授权已经完成、超过五分钟未继续，或来自另一轮登录。请关闭这个标签页，在 Kettu 中重新发起连接。",
+      "badgeSuccess": "已连接",
+      "badgeCancelled": "已取消",
+      "badgeFailed": "连接失败",
+      "badgeExpired": "已失效",
+      "titleSuccess": "已登录 · Kettu",
+      "titleSuccessNamed": "已连接到 {{name}} · Kettu",
+      "titleCancelled": "已取消授权 · Kettu",
+      "titleFailed": "未能完成连接 · Kettu",
+      "titleExpired": "链接已失效 · Kettu",
+      "headingSuccess": "已登录",
+      "headingSuccessNamed": "已连接到 {{name}}",
+      "headingCancelled": "已取消登录",
+      "headingCancelledNamed": "已取消连接 {{name}}",
+      "headingFailed": "未能完成登录",
+      "headingFailedNamed": "未能连接到 {{name}}",
+      "headingExpired": "这个登录回调已失效",
+      "factServer": "服务器",
+      "factStorage": "凭据保管",
+      "factStorageValue": "本机钥匙串（不交给智能体）",
+      "factProtocol": "验证方式",
+      "factStatus": "状态",
+      "factReason": "原因",
+      "factNext": "下一步",
+      "expiredReason": "state 校验未通过或回调已关闭",
+      "expiredNext": "回到 Kettu 重新点击「连接」",
+      "closeTab": "关闭这个标签页",
+      "shortcutHint": "或直接按 ⌘W / Ctrl+W 返回 Kettu",
+      "closeHint": "浏览器未允许脚本自动关闭标签页，按 ⌘W（Windows 按 Ctrl+W）即可。",
+      "copyError": "复制错误摘要",
+      "copied": "已复制",
+      "footerNote": "仅本机回环处理 · 离线自包含"
     }
   },
   "project": {
@@ -2441,6 +2568,7 @@
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
+    "conflictsWithDirectScratch": "{{path}} 与当前直用的无项目会话默认目录存在路径重叠，请先在「设置 › 存储」更改该目录或开启“为每个会话创建独立 scratch-* 子目录”。",
     "nameTooLong": "项目名称最多 {{max}} 个字符",
     "repositoryOutsideProject": "请选择当前项目内的文件夹",
     "repositoryNotGit": "{{path}} 不是 Git 仓库",
@@ -2499,6 +2627,9 @@
       "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",
       "queueFull": "{{name}} 排满了（{{max}} 件在排队），这件没收下，稍后再来。",
       "queueExpiredBody": "「{{title}}」排了 24 小时还没轮到，已过期。",
+      "waitsForHost": "{{host}} 不在线，上线后自动开始。",
+      "reviewPlan": "审阅计划 · {{title}}",
+      "computerSetup": "设置 Computer use",
       "queueExpiredError": "排了 24 小时还没轮到",
       "startAsk": "开始「{{title}}」"
     },

@@ -106,11 +106,19 @@ enum AppRoute: Hashable {
   /// A workflow's page in a host's Marketplace.
   case workflow(hostId: String, workflowId: String)
   /// An artifact, opening one of its sheets when it says.
-  case artifact(hostId: String, id: String, sheet: ViewerSheet?, place: ArtifactLink.Place? = nil)
+  case artifact(
+    hostId: String,
+    id: String,
+    sheet: ViewerSheet?,
+    place: ArtifactLink.Place? = nil,
+    deliverable: DeliverableArtifactContext? = nil
+  )
   /// You, from the account's picture.
   case settings
   /// A page under You.
   case you(YouPage)
+  /// A step of adding a company server.
+  case addServer(AddServerPage)
   case language
 
   /// 转换为供 YuyuKit 导航规划器检查的抽象路由节点。
@@ -176,14 +184,15 @@ struct MainView: View {
     }
     .animation(.snappy, value: app.toast?.id)
     .coversVoiceInput(
-      app.newSession != nil || requests.sheet || app.pairingRequests.front != nil || app.pairing != nil
-        || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
+      app.newSession != nil || requests.sheet || app.pickingComputer || app.pairingRequests.front != nil
+        || app.pairing != nil || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
     .sheet(item: $app.newSession) { target in
       NewSessionView(target: target)
     }
     .sheet(isPresented: $requests.sheet) { RequestSheet() }
+    .sheet(isPresented: $app.pickingComputer) { ComputerPickerSheet() }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .modifier(PairingCover(request: $app.pairing) { app.pairing = nil })
@@ -225,6 +234,7 @@ extension MainView {
     switch app.shared {
     case .session(let ref): "session:\(ref.hostId)/\(ref.sessionId)"
     case .newSession(let share): "new:\(share.id)"
+    case .bot(let share): "bot:\(share.id)"
     case nil: nil
     }
   }
@@ -249,6 +259,17 @@ extension MainView {
         NewSessionTarget(
           hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId, draft: share.draft,
           files: share.files))
+    case .bot(let share):
+      app.open(
+        .botChat(
+          BotChatRoute(
+            hostId: share.hostId,
+            botId: share.botId,
+            chatId: share.chatId,
+            draftQuote: share.draft.isEmpty ? nil : share.draft
+          )
+        )
+      )
     }
   }
 }
@@ -494,7 +515,13 @@ struct RouteView: View {
       if let host = app.host(ref.hostId) { BotPage(host: host, botId: ref.botId) }
     case .botChat(let route):
       if let host = app.host(route.hostId) {
-        BotChatView(host: host, botId: route.botId, chatId: route.chatId, draftQuote: route.draftQuote)
+        BotChatView(
+          host: host,
+          botId: route.botId,
+          chatId: route.chatId,
+          draftQuote: route.draftQuote,
+          revealRequestId: route.revealRequestId
+        )
       }
     case .botPanel(let route):
       if let host = app.host(route.hostId) {
@@ -566,10 +593,13 @@ struct RouteView: View {
       if let host = app.host(hostId) { McpServerRoute(host: host, serverId: serverId) }
     case .workflow(let hostId, let workflowId):
       if let host = app.host(hostId) { WorkflowPage(host: host, workflowId: workflowId) }
-    case .artifact(let hostId, let id, let sheet, let place):
-      if let host = app.host(hostId) { ArtifactViewer(host: host, id: id, opening: sheet, place: place) }
+    case .artifact(let hostId, let id, let sheet, let place, let deliverable):
+      if let host = app.host(hostId) {
+        ArtifactViewer(host: host, id: id, opening: sheet, place: place, deliverable: deliverable)
+      }
     case .settings: YouView()
     case .you(let page): page.view
+    case .addServer(let page): AddServerView(page: page)
     case .language: LanguageView()
     }
   }
@@ -888,7 +918,9 @@ private struct SplitMain: View {
       Group {
         switch app.section {
         case .sessions:
-          if showsDockedSidebar {
+          if showsDockedSidebar && app.showsCompanyHome {
+            ScrollView { CompanyHome() }.scrollBounceBehavior(.basedOnSize).fadesInAfterSwitch()
+          } else if showsDockedSidebar {
             SplitSessionsEmptyView()
           } else {
             HomeView()

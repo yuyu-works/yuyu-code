@@ -12,8 +12,9 @@ import type {
   HostActivitySnapshot,
   HostActivityWaitingMeta,
 } from '@shared/host-control'
+import { template, type MessageTemplate } from '@shared/message-templates'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
-import { t } from './i18n'
+import { translate, type HostMessage } from './i18n'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -241,20 +242,23 @@ function taskErrorNeed(
   return undefined
 }
 
+type KettuLine = HostMessage & MessageTemplate
+
+/** A line Kettu writes, in the user's language and for viewers in another. */
+function said(line: KettuLine): Pick<HostActivityRecent, 'body' | 'bodyTemplate'> {
+  return { body: translate(line), bodyTemplate: line }
+}
+
 function taskErrorBody(
   task: TaskView,
   need: Extract<TaskNeed, { kind: 'stuck' | 'end_merge' }>,
   names: ReadonlyMap<string, string>,
-): string {
-  if (need.kind === 'end_merge') {
-    const detail = firstNonEmptyLine(need.error)
-    if (detail) return detail
-    return t('tasks.liveMergeFailed')
-  }
-  const detail = firstNonEmptyLine(need.detail)
-  if (detail) return detail
-  const stepName = names.get(need.stepId)?.trim() || task.workflowName.trim() || task.title.trim()
-  return t('tasks.liveStuck', { step: stepName || 'Step' })
+): Pick<HostActivityRecent, 'body' | 'bodyTemplate'> {
+  const detail = firstNonEmptyLine(need.kind === 'end_merge' ? need.error : need.detail)
+  if (detail) return { body: detail }
+  if (need.kind === 'end_merge') return said(template('tasks.liveMergeFailed'))
+  const step = names.get(need.stepId)?.trim() || task.workflowName.trim() || task.title.trim()
+  return said(template('tasks.liveStuck', { step: step || 'Step' }))
 }
 
 /**
@@ -337,7 +341,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
           agentId: s.agentId,
           title,
           endedAt: s.lastTurn?.endedAt ?? s.updatedAt,
-          ...(s.lastTurn?.error ? { body: s.lastTurn.error } : {}),
+          ...(s.lastTurn?.error
+            ? { body: s.lastTurn.error, bodyTemplate: s.lastTurn.errorTemplate }
+            : {}),
           ...(s.lastTurn?.exitCode !== undefined ? { exitCode: s.lastTurn.exitCode } : {}),
           ...(project ? { project } : {}),
         })
@@ -397,21 +403,19 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         sessionById,
         stepSessionSummary,
       )
-      const doneBody =
-        firstNonEmptyLine(lastDoneRound?.note) ??
-        (task.workflowName.trim()
-          ? t('tasks.endedBody', {
-              workflow: task.workflowName.trim(),
-              steps: task.steps.length,
-            })
-          : undefined)
+      const note = firstNonEmptyLine(lastDoneRound?.note)
+      const workflow = task.workflowName.trim()
       ended.push({
         sessionId,
         agentId,
         title,
         endedAt,
         workedMs: Math.max(0, endedAt - task.createdAt),
-        ...(doneBody ? { body: doneBody } : {}),
+        ...(note
+          ? { body: note }
+          : workflow
+            ? said(template('tasks.endedBody', { workflow, steps: task.steps.length }))
+            : {}),
         ...(project ? { project } : {}),
       })
       continue
@@ -490,7 +494,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         agentId,
         title,
         endedAt: errorAt,
-        body: taskErrorBody(task, errNeed, names),
+        ...taskErrorBody(task, errNeed, names),
         ...(project ? { project } : {}),
       })
       continue
@@ -525,14 +529,15 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     let phase: string | undefined = 'working'
     let activityKind: string | undefined
     let body: string | undefined
+    let state: KettuLine | undefined
 
     if (circuitBreakerNeed) {
-      body = t('tasks.liveCircuitBreaker')
+      state = template('tasks.liveCircuitBreaker')
     } else if (focusRound && workingRounds.includes(focusRound)) {
       if (focusRound.hostId) {
         phase = 'working'
         if (focusRound.hostName?.trim()) {
-          body = t('tasks.liveRemote', { host: focusRound.hostName.trim() })
+          state = template('tasks.liveRemote', { host: focusRound.hostName.trim() })
         }
       } else if (focusStepSummary) {
         phase = focusStepSummary.phase || 'working'
@@ -541,23 +546,25 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
           ? focusStepSummary.activity.detail
           : focusStepSummary.activity?.title || undefined
         if (!body && (focusRound.asking || focusStepSummary.permissionCount > 0)) {
-          body = t('tasks.liveAsking')
+          state = template('tasks.liveAsking')
         }
       } else if (focusRound.asking) {
-        body = t('tasks.liveAsking')
+        state = template('tasks.liveAsking')
       }
     } else if (focusRound && askingRounds.includes(focusRound)) {
-      body = t('tasks.liveAsking')
+      state = template('tasks.liveAsking')
     } else if (focusRound?.state === 'reviewing') {
-      body = t('tasks.liveReviewing')
+      state = template('tasks.liveReviewing')
     } else if (focusRound?.state === 'person') {
-      body = t('tasks.livePerson')
+      state = template('tasks.livePerson')
     } else if (focusRound?.awaitingUser) {
-      body = t('tasks.liveAwaitingUser')
+      state = template('tasks.liveAwaitingUser')
     } else if (focusRound && limitedWorkingRounds.includes(focusRound)) {
-      body = t('tasks.liveLimit')
+      state = template('tasks.liveLimit')
     } else if (focusWaiting?.blocked) {
-      body = focusWaiting.blocked.kind === 'limit' ? t('tasks.liveLimit') : t('tasks.liveBlocked')
+      state = template(
+        focusWaiting.blocked.kind === 'limit' ? 'tasks.liveLimit' : 'tasks.liveBlocked',
+      )
     }
 
     if (!runningIds.has(taskSessionId)) {
@@ -568,7 +575,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         title,
         turnStartedAt: task.createdAt,
         ...(project ? { project } : {}),
-        ...(body ? { body } : {}),
+        ...(state ? said(state) : body ? { body } : {}),
         ...(phase ? { phase } : {}),
         ...(activityKind ? { activityKind } : {}),
         ...(plan ? { plan } : {}),

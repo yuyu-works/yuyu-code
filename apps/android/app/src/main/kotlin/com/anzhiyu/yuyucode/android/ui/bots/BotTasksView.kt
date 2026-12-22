@@ -92,6 +92,7 @@ import com.anzhiyu.yuyucode.kit.model.groupDoneByChat
 import com.anzhiyu.yuyucode.kit.model.groupDoneByDay
 import com.anzhiyu.yuyucode.kit.model.notDoneBuckets
 import com.anzhiyu.yuyucode.kit.model.oneLineError
+import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
 
 // ============================================================================
 // 1. BotTasksView (Live forward-flow tasks + bottom floating Not-Done dock)
@@ -846,7 +847,7 @@ private fun BotTaskRequestRow(
                     val detailLine = when {
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
                         !req.oneLineError.isNullOrBlank() -> req.oneLineError!!
-                        !req.summary.isNullOrBlank() -> req.summary!!
+                        !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
                         else -> null
                     }
                     if (!detailLine.isNullOrBlank()) {
@@ -1475,15 +1476,16 @@ fun BotTaskDetailScreen(
                             style = YuyuType.navTitle.copy(fontSize = 18.sp),
                             color = colors.ink,
                         )
-                        if (!req.summary.isNullOrBlank()) {
-                            Text(text = req.summary!!, style = YuyuType.facts, color = colors.ink2)
+                        if (!req.shownSummary.isNullOrBlank()) {
+                            Text(text = req.shownSummary!!, style = YuyuType.facts, color = colors.ink2)
                         }
                     }
                 }
             }
 
             // Error card with copy button
-            if (!req.error.isNullOrBlank()) {
+            val errorText = req.shownError
+            if (!errorText.isNullOrBlank()) {
                 item(key = "detail_err") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1514,7 +1516,7 @@ fun BotTaskDetailScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(req.error!!))
+                                            clipboard.setText(AnnotatedString(errorText))
                                             app.showToast(YuyuStrings.t("Copied"))
                                         }
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1522,7 +1524,7 @@ fun BotTaskDetailScreen(
                             }
                             SelectionContainer {
                                 Text(
-                                    text = req.error!!,
+                                    text = errorText,
                                     style = YuyuType.code.copy(fontSize = 12.sp),
                                     color = colors.dangerStrong,
                                 )

@@ -627,6 +627,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
                 YuyuStrings.t("Computer declined pairing.")
             is PairingException.Handoff ->
                 YuyuStrings.t("Something went wrong on this phone. Try again.")
+            is PairingException.NotAllowed ->
+                YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
         }
     }
     if (error is P2pPunchException) {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,7 +18,14 @@ import { ClientNativePluginHost } from '../native-plugins/host'
 import { readRelayFeatures } from '../relay-token'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager } from './manager'
-import { readInstanceCache, writeInstanceCache } from './storage'
+import {
+  instanceAccountFilePath,
+  instancesRootDir,
+  readInstanceCache,
+  readInstanceRegistry,
+  registryFilePath,
+  writeInstanceCache,
+} from './storage'
 
 interface MockCompanyServer {
   instanceId: string
@@ -254,6 +261,72 @@ const silentLog = {
   warn: () => {},
   error: () => {},
   debug: () => {},
+}
+
+/** A manager for the servers `s<n>.corp.example`, whose certificates this computer trusts. */
+async function loadWithTrustedServers() {
+  const originOf = (n: number) => `https://s${n}.corp.example`
+  const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const inspectCertificate = vi.fn(async (origin: string) => ({
+    sha256: '1'.repeat(64),
+    spkiSha256: 'spki',
+    subject: `CN=${new URL(origin).hostname}`,
+    issuer: 'CN=Public CA',
+    dnsNames: [new URL(origin).hostname],
+    validFrom: '2026-01-01T00:00:00Z',
+    validTo: '2036-01-01T00:00:00Z',
+    authorized: true,
+    authorizationError: null,
+    hostnameMatch: true,
+    expired: false,
+    notYetValid: false,
+    selfSigned: false,
+  }))
+  const userDataPath = mkdtempSync(join(rootTmp, 'ud-trusted-'))
+  const manager = await InstanceManager.load({
+    userDataPath,
+    clientVersion: '0.2.5',
+    officialAccountOrigin: ACCOUNT_URL,
+    openBrowser: async () => {},
+    bringToFront: () => {},
+    failureText: () => 'failed',
+    changed: () => {},
+    log: silentLog as never,
+    managedPolicyPath: join(userDataPath, 'no-managed.json'),
+    inspectCertificate,
+    createProbedFetch: (origin) => async () =>
+      Response.json({
+        schemaVersion: 1,
+        instanceId: idOf(Number(/\d+/.exec(origin)![0])),
+        mode: 'self-hosted',
+        name: 'Corp',
+        identityProviders: [
+          { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
+        ],
+        endpoints: {
+          account: origin,
+          token: '/api/oauth/token',
+          revoke: '/api/oauth/revoke',
+          me: '/api/v1/me',
+        },
+        minimumClientVersion: '0.2.0',
+        modules: ['account'],
+        egress: 'internal',
+        recovery: 'members-only',
+      }),
+  })
+  const probe = (n: number) => manager.probeServer(originOf(n))
+  const trust = (n: number, activate = false) =>
+    manager.trustAndAddServer({ origin: originOf(n), instanceId: idOf(n), activate })
+  return { manager, userDataPath, inspectCertificate, idOf, probe, trust }
+}
+
+/** Makes every save of the server list fail until the returned function runs. */
+function blockSaving(userDataPath: string): () => void {
+  const path = registryFilePath(userDataPath)
+  rmSync(path)
+  mkdirSync(path)
+  return () => rmSync(path, { recursive: true })
 }
 
 beforeAll(() => {
@@ -515,7 +588,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
             source: 'auto',
             autoUpdateSafeExtensions: true,
           },
-          cloud: { enabled: true },
+          cloud: { enabled: true, marketplaceCatalog: false },
         }),
         appState: {
           get: () => ({ dismissedBrowserExtensionUpdate: null }) as never,
@@ -828,6 +901,185 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       expect(failedSnap.accounts[server.instanceId]?.failure).toBe('local')
       expect(failedSnap.accounts[server.instanceId]?.signInUrl).toContain(server.origin)
       manager.cancelSignIn(server.instanceId)
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('refuses a 32nd company server before any request and still updates saved ones', async () => {
+    const { manager, userDataPath, inspectCertificate, idOf, probe, trust } =
+      await loadWithTrustedServers()
+    try {
+      for (let n = 1; n <= 30; n++) {
+        await probe(n)
+        expect(await trust(n)).toMatchObject({ ok: true })
+      }
+
+      // Both are checked while there is room for one, so saving has to refuse the second.
+      expect(await probe(31)).toMatchObject({ ok: true })
+      expect(await probe(32)).toMatchObject({ ok: true })
+      expect(await trust(31)).toMatchObject({ ok: true })
+      expect(await trust(32)).toMatchObject({ ok: false, code: 'server-limit' })
+
+      // Once full, a new address is refused without contacting it.
+      const inspections = inspectCertificate.mock.calls.length
+      expect(await probe(32)).toMatchObject({ ok: false, errorCode: 'server-limit' })
+      expect(inspectCertificate).toHaveBeenCalledTimes(inspections)
+
+      expect(await probe(1)).toMatchObject({ ok: true })
+      expect(await trust(1)).toMatchObject({ ok: true })
+      const stored = await readInstanceRegistry(userDataPath)
+      expect(stored.instances.map((item) => item.id)).toEqual(
+        Array.from({ length: 31 }, (_, n) => idOf(n + 1)),
+      )
+
+      await manager.removeInstance(idOf(1))
+      expect(await probe(32)).toMatchObject({ ok: true })
+      expect(await trust(32)).toMatchObject({ ok: true })
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('says what is wrong with an address without contacting it', async () => {
+    const { manager, inspectCertificate } = await loadWithTrustedServers()
+    const refused = [
+      ['https://s1.corp.example/login', 'has-path'],
+      ['it@s1.corp.example', 'has-path'],
+      ['http://s1.corp.example', 'http-not-allowed'],
+      ['ftp://s1.corp.example', 'invalid-url'],
+      ['{"origin":"https://s1.corp.example"', 'invalid-config'],
+      ['{"origin":', 'invalid-config'],
+      ['"origin":', 'invalid-url'],
+      [ACCOUNT_URL, 'official-service'],
+      [JSON.stringify({ origin: RELAY_URL }), 'official-service'],
+    ] as const
+    try {
+      for (const [address, errorCode] of refused) {
+        expect(await manager.probeServer(address), address).toMatchObject({ ok: false, errorCode })
+      }
+      expect(inspectCertificate).not.toHaveBeenCalled()
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('keeps nothing of a server it could not save, and saves it on the next try', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    const folder = instancesRootDir(userDataPath)
+    const saved = async () => (await readInstanceRegistry(userDataPath)).instances
+    try {
+      // A file where the folder belongs makes every write fail.
+      rmSync(folder, { recursive: true, force: true })
+      writeFileSync(folder, '')
+      await probe(1)
+      await expect(trust(1, true)).rejects.toThrow()
+      expect(manager.snapshot()).toMatchObject({
+        activeInstanceId: OFFICIAL_INSTANCE_ID,
+        instances: [],
+      })
+      expect(manager.allowsOfficialCloud()).toBe(true)
+
+      rmSync(folder)
+      expect(await trust(1, true)).toMatchObject({ ok: true })
+      expect(manager.snapshot().activeInstanceId).toBe(idOf(1))
+      expect(await saved()).toEqual(manager.snapshot().instances)
+
+      // Checked again, it stays as it was saved.
+      const before = manager.snapshot().instances
+      await probe(1)
+      rmSync(folder, { recursive: true })
+      writeFileSync(folder, '')
+      await expect(trust(1)).rejects.toThrow()
+      expect(manager.snapshot().instances).toEqual(before)
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('keeps the servers and the active space when a switch or removal could not be saved', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    try {
+      for (const n of [1, 2, 3]) {
+        await probe(n)
+        await trust(n, n === 2)
+      }
+      const before = manager.snapshot()
+      const allowSaving = blockSaving(userDataPath)
+      await expect(manager.switchInstance(OFFICIAL_INSTANCE_ID)).rejects.toThrow()
+      expect(manager.snapshot()).toEqual(before)
+      await expect(manager.switchInstance(idOf(3))).rejects.toThrow()
+      expect(manager.snapshot()).toEqual(before)
+      await expect(manager.removeInstance(idOf(2))).rejects.toThrow()
+      expect(manager.snapshot()).toEqual(before)
+      expect(manager.allowsOfficialCloud()).toBe(false)
+
+      allowSaving()
+      expect(await manager.switchInstance(idOf(3))).toMatchObject({ ok: true })
+      expect(await manager.removeInstance(idOf(2))).toMatchObject({ ok: true })
+      const { activeInstanceId, instances } = manager.snapshot()
+      expect(instances.map((item) => item.id)).toEqual([idOf(1), idOf(3)])
+      expect(await readInstanceRegistry(userDataPath)).toMatchObject({
+        activeInstanceId,
+        instances,
+      })
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('stays signed in, with its data, when a switch or removal could not be saved', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee',
+      name: 'Unsaved Corp',
+      accountId: 'acct-unsaved',
+    })
+    const { instanceId } = server
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-unsaved-'))
+    const manager = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async (url) => {
+        const query = new URL(url).searchParams
+        const back = `${query.get('redirect_uri')}?code=test-code&state=${query.get('state')}`
+        void fetch(back).catch(() => {})
+      },
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog as never,
+      managedPolicyPath: join(userDataPath, 'no-managed.json'),
+    })
+    try {
+      await manager.probeServer(server.origin)
+      await manager.trustAndAddServer({
+        origin: server.origin,
+        instanceId,
+        expectedSha256: server.certSha256,
+      })
+      await manager.signIn(instanceId)
+      await vi.waitFor(
+        () => expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in'),
+        { timeout: 5_000 },
+      )
+      const { storageKey } = manager.snapshot().instances[0]!
+      const account = instanceAccountFilePath(userDataPath, storageKey)
+
+      const allowSaving = blockSaving(userDataPath)
+      await expect(manager.switchInstance(OFFICIAL_INSTANCE_ID)).rejects.toThrow()
+      await expect(manager.removeInstance(instanceId)).rejects.toThrow()
+      expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in')
+      expect(manager.getAccessToken(instanceId)).toBe('yca_acct-unsaved_token')
+      expect(server.revokedTokens).toEqual([])
+      expect(existsSync(account)).toBe(true)
+      allowSaving()
+
+      await manager.removeInstance(instanceId)
+      expect(manager.getAccessToken(instanceId)).toBeNull()
+      expect(server.revokedTokens).toEqual(['yca_acct-unsaved_token'])
+      expect(existsSync(account)).toBe(false)
     } finally {
       manager.stop()
       await server.close()

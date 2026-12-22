@@ -5,17 +5,21 @@
 // - 8vp top padding on the horizontal strip so top-right status dots never clip
 // - Avatar + Bot name only (no computer name underneath); bottom-right 22vp OS badge in All view
 // - Top-right status priority: orange waiting dot -> 3x3 TurnDots working -> blue done unseen -> gray offline pending
-// - Direct hold-and-drag reorder via horizontal List + ForEach.onMove (no separate Edit order screen)
+// - Direct hold-and-drag reorder via horizontal List + ForEach.onMove (no separate Edit order screen);
+//   Reorder in the menu of a held Bot makes the same moves
 // - Idle 30+ days cleanup banner with Review & Dismiss
 
 import {
   botTotalWaitingCount,
   homeBotOrderId,
   isBotIdleEligible,
+  orderBotsWithPersonalFirst,
   orderHomeBots,
 } from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, Routine } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { yuyuBotOrderStrings } from '../yuyu/YuyuBotOrderText';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import type { ThemePalette } from '../theme/Palette';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -41,6 +45,7 @@ export struct HomeBotsStrip {
   onOpenBotAction: (hostId: string, botId: string, action: 'new_chat' | 'tasks' | 'settings') => void = () => {};
   onCreateBot: (hostId: string) => void = () => {};
   onToggleCollapse: () => void = () => {};
+  private scroller: ListScroller = new ListScroller();
 
   private scopedHosts(): HostSummary[] {
     const scope = this.store.selectedHostId;
@@ -57,11 +62,33 @@ export struct HomeBotsStrip {
     const filtered = scope === null
       ? this.store.bots
       : this.store.bots.filter((b: BotView): boolean => b.hostId === scope);
-    return orderHomeBots(filtered, this.store.homeBotOrder);
+    return orderBotsWithPersonalFirst(
+      orderHomeBots(filtered, this.store.homeBotOrder, this.store.keptBotOrders()),
+      this.store.personalBotIdMap(),
+      this.store.personalAgentSupportedHostSet(),
+    );
   }
 
   private visibleKeys(): string[] {
     return this.scopedBots().map((b: BotView): string => homeBotOrderId(b.hostId, b.id));
+  }
+
+  // The Bots a move can take another's place among: a personal one keeps the front.
+  private movableKeys(): string[] {
+    return this.scopedBots()
+      .filter((b: BotView): boolean => !this.store.isPersonalBot(b))
+      .map((b: BotView): string => homeBotOrderId(b.hostId, b.id));
+  }
+
+  private placeOf(bot: BotView): number {
+    return this.movableKeys().indexOf(homeBotOrderId(bot.hostId, bot.id));
+  }
+
+  private moveBotTo(bot: BotView, place: number): void {
+    const visible = this.visibleKeys();
+    const to = visible.length - this.movableKeys().length + place;
+    this.store.moveHomeBotByIndex(visible.indexOf(homeBotOrderId(bot.hostId, bot.id)), to, visible);
+    this.scroller.scrollToIndex(to, !this.store.reduceMotion, ScrollAlign.CENTER);
   }
 
   private botWaitingCount(bot: BotView): number {
@@ -174,6 +201,18 @@ export struct HomeBotsStrip {
           .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'tasks'));
       }
       MenuItemGroup() {
+        if (this.store.hostSupportsPersonalAgent(bot.hostId)) {
+          MenuItem({
+            content: this.store.isPersonalBot(bot)
+              ? personalAgentCopy(this.lang).unsetPersonalAction
+              : personalAgentCopy(this.lang).setAsPersonalAction,
+          })
+            .enabled(this.store.isHostConnected(bot.hostId))
+            .onClick((): void => {
+              const nextId = this.store.isPersonalBot(bot) ? null : bot.id;
+              void this.store.setPersonalBot(bot.hostId, nextId).catch(() => {});
+            });
+        }
         MenuItem({ content: bot.paused ? projectStrings(this.lang).resume : projectStrings(this.lang).pause })
           .enabled(this.store.isHostConnected(bot.hostId))
           .onClick((): void => {
@@ -182,6 +221,30 @@ export struct HomeBotsStrip {
         MenuItem({ content: projectStrings(this.lang).botSettings })
           .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'settings'));
       }
+      if (this.placeOf(bot) >= 0 && this.movableKeys().length > 1) {
+        MenuItemGroup() {
+          MenuItem({
+            content: yuyuBotOrderStrings(this.lang).reorder,
+            labelInfo: '›',
+            builder: (): void => { this.ReorderSubMenu(bot); },
+          });
+        }
+      }
+    }
+  }
+
+  @Builder
+  private ReorderSubMenu(bot: BotView) {
+    Menu() {
+      MenuItem({ content: yuyuBotOrderStrings(this.lang).moveToFront })
+        .enabled(this.placeOf(bot) > 0)
+        .onClick((): void => this.moveBotTo(bot, 0));
+      MenuItem({ content: projectStrings(this.lang).moveLeft })
+        .enabled(this.placeOf(bot) > 0)
+        .onClick((): void => this.moveBotTo(bot, this.placeOf(bot) - 1));
+      MenuItem({ content: projectStrings(this.lang).moveRight })
+        .enabled(this.placeOf(bot) < this.movableKeys().length - 1)
+        .onClick((): void => this.moveBotTo(bot, this.placeOf(bot) + 1));
     }
   }
 
@@ -285,6 +348,9 @@ export struct HomeBotsStrip {
     }
     .width(72)
     .alignItems(HorizontalAlign.Center)
+    .accessibilityText(this.store.isPersonalBot(bot)
+      ? `${bot.name}, ${personalAgentCopy(this.lang).assistantBadge}`
+      : '')
     .onClick((): void => this.onOpenBot(bot.hostId, bot.id))
     .bindContextMenu(this.BotContextMenu(bot), ResponseType.LongPress);
   }
@@ -390,7 +456,7 @@ export struct HomeBotsStrip {
           // Horizontal Bot strip with 8vp top padding so top-right status dots never clip,
           // and direct hold-and-drag reorder via ForEach.onMove.
           if (this.scopedBots().length > 0) {
-            List({ space: 4 }) {
+            List({ space: 4, scroller: this.scroller }) {
               if (this.scopedBots().length > 1) {
                 ForEach(this.scopedBots(), (bot: BotView) => {
                   ListItem() {

@@ -384,10 +384,11 @@ class YuyuKeepAliveServiceTest {
 
         try {
             remote.start()
+            // The channel goes online before it tells the model, so wait for the model.
             withTimeout(10_000L) {
-                remote.connectionState.first { it is ConnectionState.Online }
+                hostModel.state.first { it.linkVisual == HostLinkVisual.Online }
             }
-            assertEquals(HostLinkVisual.Online, hostModel.state.value.linkVisual)
+            assertEquals(ConnectionState.Online, remote.connectionState.value)
 
             // Active running session enables background keepalive on HostModel -> RemoteChannel.
             hostModel.setBackgroundKeepAlive(true)

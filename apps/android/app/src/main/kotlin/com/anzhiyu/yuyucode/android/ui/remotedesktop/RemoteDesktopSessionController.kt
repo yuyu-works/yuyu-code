@@ -38,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
@@ -166,11 +167,6 @@ internal data class RemoteDesktopSessionUiState(
 
     val isActiveSession: Boolean
         get() = viewerId != null && (phase is Phase.Live || phase is Phase.Paused)
-
-    fun shouldRenderLocalCursor(touchMode: RemoteDesktopTouchMode): Boolean =
-        hasRenderedVideo &&
-            phase is Phase.Live &&
-            (touchMode == RemoteDesktopTouchMode.TRACKPAD || !cursorIncluded)
 }
 
 /** Minimal binary viewer session boundary so [RemoteDesktopSessionController] can be unit-tested on JVM. */
@@ -248,6 +244,7 @@ internal class RemoteDesktopSessionController(
     private var binarySession: RemoteDesktopBinarySessionHandle? = null
     private var usingLegacyRpc: Boolean = false
     private var sessionJob: Job? = null
+    private var statusJob: Job? = null
     private var reachGuardJob: Job? = null
     private var pingJob: Job? = null
     private var watchdogJob: Job? = null
@@ -685,7 +682,7 @@ internal class RemoteDesktopSessionController(
             quality = current.quality,
             codec = preferredCodec,
             displayIndex = current.activeDisplayIndex.takeIf { current.displays.isNotEmpty() },
-            mapPrimaryModifier = true,
+            mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
             localCursor = current.localCursorPreferred,
             bypassP2pBackoff = bypassBackoff,
             languageTag = RelayDisplay.activeRegionLanguageTag(),
@@ -699,6 +696,13 @@ internal class RemoteDesktopSessionController(
         val session = remote.openBinarySession(openParams)
         binarySession = session
         usingLegacyRpc = false
+
+        // The lane reports this viewer's own mode. Only a status says that another controller left.
+        statusJob = scope.launch {
+            host.remoteDesktop.events.collect { ev ->
+                if (ev is RemoteDesktopEvent.Status && !stopped && generation == gen) applyStatus(ev.status)
+            }
+        }
 
         sessionJob = scope.launch {
             for (event in session.events) {
@@ -865,6 +869,15 @@ internal class RemoteDesktopSessionController(
                     }
                 }
             }
+        }
+    }
+
+    private fun applyStatus(status: RemoteDesktopHostStatus) {
+        _uiState.update { cur ->
+            cur.copy(
+                activeController = status.activeController?.takeIf { it.viewerId != cur.viewerId },
+                agentOperator = status.agentOperator,
+            )
         }
     }
 
@@ -1146,9 +1159,7 @@ internal class RemoteDesktopSessionController(
                         enterClosed(ev.reason)
                     }
 
-                    is RemoteDesktopEvent.Status -> {
-                        _uiState.update { it.copy(agentOperator = ev.status.agentOperator) }
-                    }
+                    is RemoteDesktopEvent.Status -> applyStatus(ev.status)
                 }
             }
 
@@ -1166,7 +1177,7 @@ internal class RemoteDesktopSessionController(
                     quality = cur.quality,
                     codec = preferredCodec,
                     displayIndex = cur.activeDisplayIndex.takeIf { cur.displays.isNotEmpty() },
-                    mapPrimaryModifier = true,
+                    mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
                     localCursor = cur.localCursorPreferred,
                 )
             }
@@ -1522,6 +1533,8 @@ internal class RemoteDesktopSessionController(
     private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean) {
         sessionJob?.cancel()
         sessionJob = null
+        statusJob?.cancel()
+        statusJob = null
         reachGuardJob?.cancel()
         reachGuardJob = null
         pingJob?.cancel()
@@ -1569,6 +1582,13 @@ internal class RemoteDesktopSessionController(
         private const val INPUT_COALESCE_INTERVAL_MS: Long = 16L
         private const val PING_INTERVAL_MS: Long = 2_000L
         private const val FIRST_FRAME_TIMEOUT_MS: Long = 15_000L
+
+        /**
+         * The modifier keys on screen are the computer's own, so the host must not swap Ctrl and
+         * Command again. [externalKeyModifiers] does it for an external keyboard only.
+         */
+        private const val MAP_PRIMARY_MODIFIER: Boolean = false
+
         internal val P2P_RECONNECT_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L)
 
         private val NON_RETRYABLE_ERROR_CODES = setOf(

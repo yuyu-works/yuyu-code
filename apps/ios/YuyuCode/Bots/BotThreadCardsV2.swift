@@ -864,7 +864,7 @@ struct BotWorkRequestCard: View {
           .font(Typography.icon(15))
           .foregroundStyle(entry.waits ? Palette.att : Palette.ink3)
         VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : YuyuBrand.toolTitle(entry.toolTitle))
+          Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
@@ -892,6 +892,8 @@ struct BotWorkRequestCard: View {
           .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
       }
 
+      if entry.waits { AskedAccessRows(tool: entry.syntheticToolEntry) }
+
       if let reason = entry.reason, !reason.isEmpty {
         Text(verbatim: reason)
           .font(Typography.scaled(13, relativeTo: .footnote))
@@ -911,7 +913,7 @@ struct BotWorkRequestCard: View {
                     answered += 1
                     model.answerer.permission(perm.requestId, option)
                   } label: {
-                    Text(verbatim: workOptionLabel(option))
+                    Text(verbatim: PermissionOptionCopy.title(for: option, isEdit: entry.toolKind == .edit))
                   }
                   .buttonStyle(.secondary(.regular, fill: true))
                   .disabled(!model.host.state.isConnected)
@@ -959,12 +961,6 @@ struct BotWorkRequestCard: View {
         .strokeBorder(entry.waits ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
     .sensoryFeedback(.success, trigger: answered)
-  }
-
-  private func workOptionLabel(_ option: PendingPermission.Option) -> String {
-    if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
-    if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
-    return option.name
   }
 }
 
@@ -1122,7 +1118,7 @@ struct BotWorkReadOnlyPermissionCard: View {
               .foregroundStyle(Palette.ink)
           }
           if !tool.title.isEmpty {
-            Text(verbatim: YuyuBrand.toolTitle(tool.title))
+            Text(verbatim: tool.displayTitle)
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
               .lineLimit(2)
@@ -1130,6 +1126,8 @@ struct BotWorkReadOnlyPermissionCard: View {
         }
         Spacer(minLength: 0)
       }
+
+      AskedAccessRows(tool: tool)
 
       if escalated, let botId = botRef?.botId {
         Button {

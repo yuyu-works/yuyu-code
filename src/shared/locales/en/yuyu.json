@@ -1,4 +1,5 @@
 {
+  "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
   "providers": {
@@ -85,6 +86,12 @@
         "title": "Update this computer’s relay?",
         "body": "Yuyu Code will reach it at this link’s addresses and relay. It stays paired. If you did not start this, choose Cancel.",
         "agree": "Update"
+      },
+      "wsl": {
+        "title": "Add this WSL distribution?",
+        "body": "Yuyu Code will start this local distribution and install or update its daemon. If you did not start this, choose Cancel.",
+        "distro": "Distribution",
+        "agree": "Add"
       },
       "ssh": {
         "title": "Add this computer over SSH?",
@@ -375,14 +382,38 @@
     "simulator": "{{name}} simulator",
     "simulatorNote": "This shuts it down. Its apps and data stay."
   },
+  "agentInstall": {
+    "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
+    "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",
+    "notPutBack": "The program did not run after the update, and {{version}} could not be put back. Reason: {{reason}} To put it back yourself, run this in a terminal: {{command}}",
+    "notAProgram": "{{name}} is not a program this computer can run, so its install may be incomplete.",
+    "heldBack": "The version is {{version}}, not {{next}}: pnpm installs a version only once it has been out for {{hours}} hours. The update will be offered again then.",
+    "unchanged": "The update command reported no error, but the version is {{version}}, not {{next}}."
+  },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
-    "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+    "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
+    "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
+    "hint": {
+      "doubao": "Install Doubao CLI with `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
+    }
+  },
+  "doubao": {
+    "auth": {
+      "login": "Sign in with Doubao",
+      "description": "Run `doubao login` in your terminal. Doubao CLI handles your account and credentials."
+    }
   },
   "harnesses": {
     "about": {
+      "doubao": "ByteDance’s official Doubao agent CLI for terminal and automation workflows.",
       "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+    },
+    "reinstall": {
+      "open": "Reinstall…",
+      "title": "Reinstall {{name}}",
+      "body": "The {{name}} on your computer can’t run. Yuyu Code installs it again in the background, the way it was installed before, and detects it again when it is done."
     }
   },
   "onboarding": {
@@ -675,6 +706,8 @@
       "connectingLine": "Connecting to {{host}}…",
       "slowLine": "{{host}} hasn’t answered yet…",
       "companyLabel": "Company",
+      "companyNoteFingerprint": "The server chose this name. It only counts once the fingerprints match.",
+      "companyNoteTrusted": "The server chose this name. Go by the address above.",
       "signInMethodLabel": "Sign-in",
       "signInMethodValue": "Company account, in your browser",
       "signInMethodNote": "Separate from your Yuyu Code account.",
@@ -687,6 +720,7 @@
       "fpMatched": "They match",
       "fpMismatched": "They don’t match",
       "fpMismatchHint": "Don’t go on. This may not be your company’s server. Check with IT.",
+      "fpFromPageHint": "That’s the fingerprint from this page. Use the one IT gave you.",
       "noFpSummary": "Don’t have a fingerprint?",
       "noFpBody": "Ask your company’s IT. Yuyu Code won’t trust a server you haven’t checked.",
       "certHostValidityLabel": "Address and validity",
@@ -727,6 +761,8 @@
       "openServer": "Open {{server}}",
       "errNotUrl": "That’s not an address. Start with https://, like https://yuyu.example.com",
       "errHttp": "Company server addresses start with https://.",
+      "errHasPath": "Enter only the server address without a path, like https://yuyu.example.com",
+      "errOfficialService": "That’s the official service address, so you don’t need to add it as a company server.",
       "errUnreachable": "Can’t reach {{host}}. Check that you’re on your company’s network or VPN, and that the address is right.",
       "errTimeout": "{{host}} didn’t answer. Check that you’re on your company’s network or VPN.",
       "errOffline": "This computer is offline. Connect, then try again.",
@@ -735,6 +771,7 @@
       "errOriginMismatch": "The server reports a different address from the one you entered, so Yuyu Code stopped. Ask IT for the exact address.",
       "errBadConfig": "Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.",
       "errManagedMismatch": "This computer is managed by your company and can’t add another server.",
+      "errServerLimit": "You can add up to {{limit}} company servers. Remove one you don’t use, then try again.",
       "errTrustFailed": "Couldn’t save this server. Try again.",
       "webCertUntrustedTitle": "This browser doesn’t trust {{server}}’s certificate",
       "webCertUntrustedBody": "Ask IT to install your company’s certificate on this computer, then reload.",
@@ -744,6 +781,7 @@
       "title": "Sign in to your company account in your browser",
       "body": "Your browser opened {{login}}. You’ll come back here when you’re done.",
       "openAgain": "Open browser again",
+      "notPrivateNote": "If your browser says the site isn’t private, this device doesn’t have your company’s certificate yet. Don’t continue there. Ask IT to install it, then try again.",
       "troubleSummary": "Seeing an error in your browser?",
       "troubleBody": "Usually your company account isn’t set up for Yuyu Code yet, or it’s turned off. Ask IT, then try again.",
       "timeoutTitle": "Sign-in didn’t finish",
@@ -889,6 +927,135 @@
       "errServiceBody": "Try again in a bit, and ask IT if it keeps happening."
     }
   },
+  "pluginJobs": {
+    "consent": {
+      "title": "Confirm this request",
+      "titleWithPlugin": "{{plugin}} wants to send a request",
+      "loading": "Loading request details…",
+      "empty": "No pending request to confirm.",
+      "errorFallback": "Could not send your response. Try again.",
+      "fields": {
+        "plugin": "Plugin",
+        "target": "Destination",
+        "model": "Model",
+        "requests": "Requests",
+        "maxOutputs": "Max outputs",
+        "parameters": "Parameters",
+        "cost": "Estimated cost",
+        "prompt": "Prompt",
+        "refs": "Reference images"
+      },
+      "requestCount_one": "{{count}} request",
+      "requestCount_other": "{{count}} requests",
+      "outputCount": "Up to {{count}}",
+      "outputCountUnknown": "Decided by the service",
+      "outputCountInParameters": "Decided by the service; see the parameters below",
+      "showAll_one": "Show all ({{count}} character)",
+      "showAll_other": "Show all ({{count}} characters)",
+      "costUnknown": "May incur charges; pricing is determined by the provider",
+      "noPrompt": "No prompt text",
+      "noRefs": "None",
+      "refLabel": "Reference {{index}} ({{width}}×{{height}})",
+      "remoteMaskedNotice": "Started from another device. Prompt and reference images are hidden until you expand and review them.",
+      "revealContent": "Show prompt and reference images",
+      "hideContent": "Hide prompt and reference images",
+      "revealRequired": "Expand and review the prompt and reference images before confirming.",
+      "expires": "Expires in {{time}}",
+      "arming": "Review details before confirming…",
+      "decline": "Decline",
+      "confirmOnce": "Confirm once",
+      "submitting": "Confirming…",
+      "footerNote": "Applies to this single request only. No automatic approval."
+    },
+    "card": {
+      "loading": "Loading job status…",
+      "empty": "No job details available yet.",
+      "loadError": "Could not load the latest job status.",
+      "retryLoad": "Refresh status",
+      "sentMayBeCharged": "The request was already sent and may have incurred charges.",
+      "notSentSafe": "Not sent yet; no charges were incurred. You can regenerate.",
+      "unknownTitle": "Result unconfirmed",
+      "unknownExplain": "The app closed or lost connection while waiting for a response, so the result is unknown. The request was sent and may have been charged. Check your provider’s bill before regenerating.",
+      "failure": {
+        "address_restricted": {
+          "title": "Address restricted",
+          "body": "Direct public HTTPS only. Proxies and local network addresses are not supported."
+        },
+        "download_domain_blocked": {
+          "title": "Download domain not approved",
+          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched. Use a model or service that returns the image itself."
+        },
+        "connection_failed": {
+          "title": "Connection failed",
+          "bodyNotSent": "Could not reach the service before sending the request. No charges were incurred.",
+          "bodySent": "The connection dropped after the request was sent. It may have already been charged."
+        },
+        "timeout": {
+          "title": "Request timed out",
+          "body": "The service did not respond in time."
+        },
+        "too_large": {
+          "title": "Response too large",
+          "body": "The service returned more data than allowed."
+        },
+        "service_error": {
+          "title": "Service error",
+          "body": "The service rejected or failed this request. Check the API key, the model name and your balance."
+        },
+        "parse_failed": {
+          "title": "Could not read service response",
+          "body": "The response format or image data could not be verified."
+        },
+        "quota_exceeded": {
+          "title": "Library space full",
+          "body": "Free up space in this plugin’s library before generating more."
+        },
+        "revoked": {
+          "title": "Access changed",
+          "body": "The plugin or service settings changed before this job finished."
+        },
+        "unavailable": {
+          "title": "Service unavailable",
+          "body": "Check your service configuration and key in settings."
+        },
+        "cancelled": {
+          "title": "Stopped",
+          "body": "This job was stopped."
+        },
+        "declined": {
+          "title": "Declined",
+          "body": "You declined this request. Nothing was sent."
+        },
+        "expired": {
+          "title": "Expired",
+          "bodyNotSent": "It wasn’t confirmed within 90 seconds, or the app restarted while it was queued. Nothing was sent.",
+          "bodySent": "The image links from the service expired before the images were downloaded."
+        }
+      },
+      "actions": {
+        "openSettings": "Change address in settings",
+        "switchService": "Switch service",
+        "cancel": "Cancel",
+        "stop": "Stop",
+        "retryDownload": "Retry download",
+        "retryItemDownload": "Retry #{{index}}",
+        "checkStatus": "Check original job",
+        "regenerate": "Regenerate",
+        "mayChargeAgain": "May incur new charges",
+        "actionFailed": "Could not complete that action. Try again."
+      }
+    },
+    "image": {
+      "open": "Open image {{place}}",
+      "save": "Save image {{place}}",
+      "saveAs": "Save as…",
+      "saved": "Image saved",
+      "saveFailed": "Couldn’t save the image.",
+      "gone": "This image is no longer kept.",
+      "keptUntil": "Images are kept until {{time}}. Save the ones you want.",
+      "cleared": "These images are gone. Finished images stay here for {{minutes}} minutes, so save the ones you want."
+    }
+  },
   "queueReorder": {
     "drag": "Drag to reorder",
     "moreActions": "Reorder",
@@ -899,5 +1066,268 @@
     "restoredAt": "Couldn't move. Still at position {{position}}.",
     "restored": "Order restored.",
     "failed": "Couldn't reorder: {{reason}}"
+  },
+  "personalAgent": {
+    "badge": "Assistant",
+    "asksYou": "asks you:",
+    "setAsPersonal": "Set as Personal Assistant",
+    "unsetPersonal": "Remove Personal Assistant role",
+    "setDone": "{{name}} is now your Personal Assistant.",
+    "unsetDone": "Personal Assistant role removed.",
+    "setup": {
+      "rowTitle": "Set up Personal Assistant",
+      "rowDesc": "One inbox to delegate tasks",
+      "rowAction": "Set up",
+      "dismiss": "Dismiss",
+      "dialogTitle": "Set up your Personal Assistant",
+      "dialogDesc": "Pinned to the first row of your Bot list to take forwarded messages, delegate to specialist Bots, and bring back finished files.",
+      "modeCreate": "Create a dedicated assistant",
+      "modeCreateDesc": "Starts ready to triage tasks, delegate to other Bots, and run one-off jobs in clean sessions.",
+      "modePick": "Use an existing Bot",
+      "modePickDesc": "Pin one of your existing Bots to the first row as your default inbox.",
+      "nameLabel": "Assistant name",
+      "defaultName": "My Assistant",
+      "defaultHandle": "me",
+      "defaultDescription": "Takes forwarded messages and files, delegates to specialist Bots, and handles one-off jobs.",
+      "defaultRole": "You are my Personal Assistant.\n\n- When I drop in a forwarded message, screenshot, or file, check whether one of my specialist Bots fits it and hand off directly when confident.\n- When no specialist Bot fits, start a fresh work session to finish the job and return the deliverables here.\n- Keep each task's details scoped to that task so different clients or projects never mix.\n- Only ask a quick clarifying question when the destination or required access is genuinely ambiguous.",
+      "pickPlaceholder": "Choose a Bot",
+      "pickUnchangedNote": "Pins this Bot to the first row without changing its existing role, memory, or grants.",
+      "noAgentTitle": "No ready agent on this computer",
+      "noAgentDesc": "Configure or sign in to at least one agent first, then come back to enable your Personal Assistant.",
+      "openAgentSettings": "Open Agent Settings",
+      "confirm": "Enable now",
+      "creating": "Setting up…",
+      "retry": "Try again",
+      "cancel": "Cancel",
+      "createdToast": "{{name}} is ready at the top of your Bot list."
+    },
+    "empty": {
+      "placeholder": "Drop anything to handle: forwarded chats, screenshots, or files",
+      "handsToLead": "Can hand off to",
+      "handsToTail": "and handles anything else in its own session",
+      "noSpecialists": "No specialist Bots yet — it will handle tasks in its own sessions.",
+      "starter1": "Paste a client message to handle",
+      "starter2": "Summarize a file I drop in",
+      "starter3": "What’s the status of today’s tasks?"
+    },
+    "sidebar": {
+      "working": "{{count}} working",
+      "queued": "{{count}} queued",
+      "waitingHost": "{{count}} waiting for computer",
+      "needsYou_one": "{{count}} needs you",
+      "needsYou_other": "{{count}} need you",
+      "failed": "{{count}} couldn’t finish",
+      "done": "{{count}} returned"
+    },
+    "ticket": {
+      "selfPrefix": "Doing it itself",
+      "handoffPrefix": "Handed to",
+      "sep": ": ",
+      "reassign": "Reassign",
+      "moreNamed": "More actions for {{title}}",
+      "showDetails": "Details",
+      "hideDetails": "Hide details",
+      "openTask": "Open in Tasks",
+      "openBot": "Open {{name}}",
+      "cancelJob": "Cancel",
+      "retryJob": "Try again",
+      "switchComputer": "Run on this computer",
+      "switchComputerUnavailable": "This computer does not have {{project}}",
+      "giveToOther": "Hand to another Bot",
+      "status": {
+        "running": "Working",
+        "queued": "Queued",
+        "waitingHost": "Waiting for computer",
+        "needsYou": "Needs you",
+        "done": "Returned",
+        "failed": "Couldn’t finish",
+        "expired": "Expired",
+        "cancelled": "Cancelled",
+        "stopped": "Stopped",
+        "reassignedTo": "Reassigned to {{name}}",
+        "reassignedSelf": "Reassigned to the assistant"
+      },
+      "jobsAhead": "{{count}} ahead of it",
+      "noJobsAhead": "next in line",
+      "carriesOn": "carries on when its turn comes",
+      "cutOff": "Interrupted",
+      "cutOffNote": "What it did so far is kept",
+      "asksYou": "Asks you: {{question}}",
+      "waitingFor": "Waiting for {{host}}",
+      "toResult": "Go to the result of {{title}}",
+      "waitingHostNote": "Starts automatically when {{host}} comes online",
+      "waitingHostUntil": "Starts when {{host}} comes online · Expires: {{when}}",
+      "expiredNote": "{{host}} stayed offline",
+      "expiredNoAnswer": "No one answered within {{hours}} hours",
+      "details": {
+        "where": "Where",
+        "workspace": "{{name}}’s workspace",
+        "why": "Why this pick",
+        "whyReassigned": "Reassigned by you",
+        "whyDefaultProject": "Handles {{project}} by default",
+        "whyMatched": "Matched this Bot’s specialties",
+        "whySelf": "No specialist Bot matched; started a fresh session",
+        "access": "Can see",
+        "accessWorkspace": "Messages and files in this request",
+        "accessProject": "{{project}} ({{level}}), and the messages and files in this request"
+      }
+    },
+    "reassign": {
+      "title": "Reassign to",
+      "currentTag": "Has it now",
+      "pausedTag": "Paused. Resume it to hand it work",
+      "noHandoffTag": "Not taking work from other Bots",
+      "selfOption": "{{name}} does it",
+      "selfOptionDesc": "Starts a new session and brings the result back",
+      "selfElsewhere": "Do it somewhere else",
+      "workspaceOption": "Assistant workspace (no project)",
+      "rememberLabel": "Do this for similar jobs too",
+      "rememberHint": "Kept in the assistant’s memory, where you can change it",
+      "rememberDefaultBot": "Hand jobs like “{{title}}” to {{name}} first",
+      "rememberDefaultSelf": "Do jobs like “{{title}}” in the assistant’s own session",
+      "noTargets": "No other Bots on this computer yet.",
+      "submitting": "Reassigning…",
+      "doneToast": "Reassigned to {{name}}",
+      "undo": "Undo",
+      "undoneToast": "Reassignment undone",
+      "conflictAlready": "This job was just reassigned elsewhere. Showing where it stands now",
+      "rejectedKeepRunning": "Couldn’t reassign it. The job goes on as it was",
+      "rejectedUnchanged": "Couldn’t reassign it. Nothing changed",
+      "undoFailed": "Couldn’t undo it. The job goes on as it is"
+    },
+    "deliverables": {
+      "open": "Open",
+      "preview": "Preview",
+      "openFull": "Open full viewer",
+      "closeViewer": "Close preview",
+      "maximizeViewer": "Expand preview",
+      "restoreViewer": "Restore size",
+      "askChanges": "Ask for changes",
+      "askChangesDraft": "Please update “{{title}}”: ",
+      "sendBack": "Send back",
+      "sendBackCopyReply": "Copy reply",
+      "sendBackExport": "Export…",
+      "copiedAt": "Copied · {{time}}",
+      "sheetFormulaFallback": "Some formulas couldn’t be calculated here. Export to Excel to see all values.",
+      "sheetRowsTruncated": "Showing first {{shown}} of {{total}} rows.",
+      "sheetColsTruncated": "Showing first {{shown}} of {{total}} columns.",
+      "sheetRowsAndColsTruncated": "Showing first {{shownRows}} of {{totalRows}} rows and {{shownCols}} of {{totalCols}} columns.",
+      "exportExcel": "Export Excel",
+      "slidesOutlineNotice": "Simplified text preview — export to PowerPoint for full layout, theme, and images.",
+      "exportPowerPoint": "Export PowerPoint",
+      "showInFolder": "Show in {{name}}",
+      "viewCodeChanges": "View changes",
+      "codeChangeTitle": "Code changes",
+      "offlineHint": "{{host}} is offline. Reconnect to view or export.",
+      "offlineGeneric": "Source computer is offline. Reconnect to view or export.",
+      "loading": "Fetching deliverables…",
+      "version": "v{{version}}",
+      "kinds": {
+        "page": "Page",
+        "document": "Document",
+        "sheet": "Spreadsheet",
+        "slides": "Presentation",
+        "canvas": "Canvas"
+      },
+      "drawerTitle": "Artifact preview",
+      "drawerOfflineTitle": "Source computer is offline",
+      "drawerOfflineDesc": "This deliverable lives on {{host}}. Once it reconnects, you can preview and export it here.",
+      "drawerRetry": "Try again"
+    },
+    "errors": {
+      "hostStillOffline": "{{host}} is still offline.",
+      "hostOffline": "{{host}} is offline.",
+      "botPaused": "{{name}} is paused.",
+      "botPausedReassign": "“{{name}}” is paused. Resume it before reassigning work to it.",
+      "botDailyLimit": "“{{name}}” reached its daily limit ({{max}}).",
+      "botMoved": "“{{name}}” moved to another computer.",
+      "alreadyAssignedToBot": "This job is already assigned to “{{name}}”.",
+      "alreadyRunningTarget": "This job is already running in that location.",
+      "alreadyReassigned": "This job was already reassigned.",
+      "previousStillStopping": "The previous work session is still stopping. Try again in a moment.",
+      "requestNotWaiting": "This job is no longer waiting for its computer.",
+      "requestStatusChanged": "This job’s status just changed. Showing the latest state.",
+      "computerNotFound": "That computer is no longer available.",
+      "hostUnreachable": "Could not reach {{host}}. Check its connection and try again.",
+      "requestNotFound": "This job is no longer available.",
+      "botStartFailed": "{{name}} could not start the work: {{reason}}"
+    },
+    "settings": {
+      "personalSection": "Personal Assistant",
+      "personalToggle": "Set as Personal Assistant",
+      "personalToggleHint": "Pins this Bot to the first row of your Bot list as your default inbox for delegating tasks.",
+      "personalSwitchHint": "Currently “{{name}}”. Turning this on switches the Personal Assistant role here.",
+      "personalRelocatedHint": "This Bot moved to another computer and cannot be set as Personal Assistant here.",
+      "routingModeLabel": "When delegating tasks",
+      "routingModeHint": "Choose whether the assistant starts matched tasks right away or asks before handing off.",
+      "routingModeAuto": "Start right away",
+      "routingModeConfirm": "Ask before delegating",
+      "routingSection": "Auto-routing scope & tags",
+      "routingAccept": "Allow Personal Assistant to auto-route here",
+      "routingAcceptHint": "When on, your Personal Assistant can hand matching tasks straight to {{name}}.",
+      "routingBlockedPrivate": "Private Bots stay hidden from auto-routing. Add your Personal Assistant under “Exceptions” above if you want it to hand off here.",
+      "routingBlockedHandoff": "Turn on “Other Bots can hand work over while you are present” above to enable auto-routing.",
+      "specialtiesLabel": "Specialty tags",
+      "specialtiesHint": "Short topics so the assistant knows what belongs here ({{count}}/{{max}}).",
+      "specialtiesPlaceholder": "Add a tag, e.g. Weekly report",
+      "specialtiesAdd": "Add",
+      "specialtiesEmpty": "No tags yet. Adding 2–3 keywords makes auto-routing much more accurate.",
+      "specialtiesDuplicate": "That tag is already added.",
+      "specialtiesRemove": "Remove tag {{tag}}",
+      "examplesLabel": "Example requests",
+      "examplesHint": "Sample messages that should go to {{name}} ({{count}}/{{max}}).",
+      "examplesPlaceholder": "e.g. Turn this week’s commits into a Friday report",
+      "examplesRemove": "Remove example",
+      "defaultTargetLabel": "Default project",
+      "defaultTargetHint": "Where auto-routed jobs run when your message doesn’t name a project.",
+      "defaultTargetNone": "Decide per task",
+      "defaultTargetNoGrants": "No authorized projects yet.",
+      "defaultTargetAddGrant": "Add project access",
+      "scopeOverviewTitle": "Specialists in auto-routing scope",
+      "scopeOverviewHint": "Your Personal Assistant can delegate matching work to these Bots. Private or paused Bots are skipped.",
+      "scopeOverviewEmpty": "No other specialist Bots are enabled for auto-routing yet. Your assistant will handle everything in its own sessions.",
+      "scopeOverviewSkipped_one": "{{count}} Bot excluded (private or auto-route off)",
+      "scopeOverviewSkipped_other": "{{count}} Bots excluded (private or auto-route off)"
+    }
+  },
+  "topLevel": {
+    "move": "Move to top level",
+    "moveSubSessions": "Move sub-sessions to top level",
+    "moved": "Moved “{{title}}” to the top level",
+    "movedMany_one": "Moved {{count}} session to the top level",
+    "movedMany_other": "Moved {{count}} sessions to the top level",
+    "movedSome": "Moved {{done}} of {{total}} sessions to the top level. {{error}}",
+    "cannotMove": "This session can’t be moved to the top level",
+    "closing": "This session or its parent is being archived or deleted",
+    "parentGone": "Its former parent was archived or deleted, so it stays at the top level",
+    "hasSubSessions": "It has sub-sessions of its own now, so it stays at the top level",
+    "setting": {
+      "name": "Show at top level",
+      "description": "New sessions agents start appear on their own at the top level, not under the session that started them. Ones already started stay where they are.",
+      "keywords": "top level sub-session parent nested indent own list sidebar"
+    }
+  },
+  "agentIcon": {
+    "name": "Icon",
+    "description": "Shown in the sidebar, sessions, menus, usage and everywhere else.",
+    "descriptionShared": "Shown in the sidebar, sessions, menus, usage and everywhere else. All its accounts share the icon and keep their color dots.",
+    "of": "{{name}} icon",
+    "keywords": "change custom icon logo mark avatar picture image",
+    "default": "Default",
+    "presets": {
+      "openai": "OpenAI"
+    },
+    "picture": "Your image",
+    "choose": "Choose image…",
+    "replace": "Change image…",
+    "reset": "Restore default",
+    "hint": "Use a PNG, JPEG, WebP or SVG image. It stays on this device and does not sync.",
+    "hintWeb": "Use a PNG, JPEG, WebP or SVG image. It stays in this browser and does not sync.",
+    "errors": {
+      "tooLarge": "That image is too large. The limit is {{size}} MB and {{px}} pixels a side. The icon has not changed.",
+      "unsupported": "That file is not a PNG, JPEG, WebP or SVG image. The icon has not changed.",
+      "unreadable": "That image is damaged or blank. Try another one. The icon has not changed.",
+      "svg": "That SVG is too complex or has something that cannot be drawn here. Export it as a PNG and choose that. The icon has not changed."
+    }
   }
 }

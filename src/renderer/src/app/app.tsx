@@ -1,7 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { AppShell } from '@renderer/components/affect/app-shell'
+import {
+  ACTIVITY_BAR_COLUMN_WIDTH,
+  ACTIVITY_SIDEBAR_WIDTH_DEFAULT,
+  ACTIVITY_SIDEBAR_WIDTH_MAX,
+  ACTIVITY_SIDEBAR_WIDTH_MIN,
+  clampActivitySidebarWidth,
+  resolveEffectiveSidebarStyle,
+  type SidebarStyle,
+} from '@shared/sidebar-style'
+import { AppShell, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { Toaster, useToastArea } from '@renderer/components/ui/toast'
 import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -26,7 +35,7 @@ import {
   TitleBand,
   TitleBandActions,
 } from '@renderer/features/shell/top-bar'
-import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
+import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
@@ -37,6 +46,7 @@ import { useCommandQuestion } from '@renderer/features/updates/command-confirm-m
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
+import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
@@ -46,6 +56,7 @@ import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { AddApprovalDialog } from '@renderer/features/settings/add-approval-dialog'
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
+import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { hasBand, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -63,6 +74,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
+import { usePluginJobs } from '@renderer/stores/plugin-jobs'
 import { openPluginProfiles, usePluginProfiles } from '@renderer/stores/plugin-profiles'
 import { useReportStore } from '@renderer/stores/report'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -191,6 +203,11 @@ const PluginPermissionDialog = lazy(() =>
     default: m.PluginPermissionDialog,
   })),
 )
+const PluginJobConsentDialog = lazy(() =>
+  import('@renderer/features/plugin-pages/plugin-job-consent-dialog').then((m) => ({
+    default: m.PluginJobConsentDialog,
+  })),
+)
 const PluginProfilesDialog = lazy(() => import('@renderer/features/marketplace/plugin-profiles'))
 
 /** Latches true once active so lazy dialogs stay mounted through their close transitions. */
@@ -264,6 +281,7 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   const pluginPermissionPending = usePluginPermissions((s) => s.pending.length > 0)
+  const pluginJobConsentPending = usePluginJobs((s) => s.consents.length > 0)
   const profilePrompt = usePluginProfiles((s) => s.prompt)
   useEffect(() => {
     if (!isWeb) return window.kettu.pluginProfiles?.onManage(openPluginProfiles)
@@ -295,6 +313,7 @@ export function App() {
   useKeyboardShortcuts()
   useAppCommands()
   useAttentionNotices()
+  useMarketInboxMonitor()
   useActionLog()
   useReportNotices()
   useMobileHistory()
@@ -379,6 +398,11 @@ export function App() {
         {!isWeb && pluginPermissionPending && (
           <Suspense fallback={null}>
             <PluginPermissionDialog />
+          </Suspense>
+        )}
+        {!isWeb && pluginJobConsentPending && (
+          <Suspense fallback={null}>
+            <PluginJobConsentDialog />
           </Suspense>
         )}
         {!isWeb && profilePrompt && (
@@ -491,14 +515,17 @@ export function App() {
   )
 }
 
-// The sidebar's width as last set, kept across launches.
+// The sidebar's width as last set, kept across launches (Classic and Activity keep their own).
 const SIDEBAR_WIDTH = SIDEBAR_WIDTH_STORAGE_KEY
+const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
 const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = <SidebarList />
 const SIDEBAR_NOTICES = <SidebarNotices />
+const ACTIVITY_SIDEBAR_BODY = <ActivitySidebarBody />
+const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />
 
 /**
@@ -506,12 +533,35 @@ const CORNER = <CornerControls />
  * the main area's sheets on the desk.
  */
 function Workbench() {
+  const configuredStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
+  const phone = usePhoneWindow()
+  const sidebarStyle = resolveEffectiveSidebarStyle(configuredStyle, { isPhoneWeb: phone })
+  if (sidebarStyle === 'activity') {
+    return <WorkbenchFrame sidebarStyle="activity" />
+  }
+  return <ClassicWorkbenchFrame />
+}
+
+/** Classic sidebar workbench: subscribes to the Classic row nav and account row hooks. */
+function ClassicWorkbenchFrame() {
+  const nav = useSidebarNav()
+  const account = useAccountShell()
+  return <WorkbenchFrame sidebarStyle="classic" nav={nav} account={account} />
+}
+
+function WorkbenchFrame({
+  sidebarStyle,
+  nav,
+  account,
+}: {
+  sidebarStyle: SidebarStyle
+  nav?: ReturnType<typeof useSidebarNav>
+  account?: ReturnType<typeof useAccountShell>
+}) {
   const { t } = useTranslation('sidebar')
   const searchKey = useFormattedShortcut('searchSessions')
   const collapsed = useViewStore((s) => s.sidebarCollapsed)
   const drawer = useViewStore((s) => s.sidebarDrawer)
-  const nav = useSidebarNav()
-  const account = useAccountShell()
   const peek = useViewStore((s) => s.sidebarPeek)
   const frame = useRef<HTMLDivElement>(null)
   useSidebarPeek(frame)
@@ -519,7 +569,12 @@ function Workbench() {
   useMobilePanelSwipe(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
-  const [initial] = useState(() => clampSidebarWidth(readJson(SIDEBAR_WIDTH, 0)))
+  const [classicInitial, setClassicInitial] = useState(() =>
+    clampSidebarWidth(readJson(SIDEBAR_WIDTH, 0)),
+  )
+  const [activityInitial, setActivityInitial] = useState(() =>
+    clampActivitySidebarWidth(readJson(SIDEBAR_WIDTH_ACTIVITY, 0)),
+  )
   const save = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(save.current), [])
   // Opening a place, Settings or Search from the drawer puts the drawer away, as App Shell's own
@@ -537,6 +592,20 @@ function Workbench() {
       }),
     [],
   )
+  const isActivity = sidebarStyle === 'activity'
+  const sidebarWidthConfig = isActivity
+    ? {
+        default: ACTIVITY_SIDEBAR_WIDTH_DEFAULT,
+        min: ACTIVITY_SIDEBAR_WIDTH_MIN,
+        max: ACTIVITY_SIDEBAR_WIDTH_MAX,
+        initial: activityInitial,
+      }
+    : {
+        default: SIDEBAR_WIDTH_DEFAULT,
+        min: SIDEBAR_WIDTH_MIN,
+        max: SIDEBAR_WIDTH_MAX,
+        initial: classicInitial,
+      }
   return (
     <div ref={frame} data-kettu-region="workbench" className="relative h-full">
       <TitleBand />
@@ -551,8 +620,15 @@ function Workbench() {
         workspacePlacement="none"
         header={false}
         sideCards={false}
-        {...nav}
-        {...account}
+        sidebarStyle={sidebarStyle}
+        sidebarBody={isActivity ? ACTIVITY_SIDEBAR_BODY : undefined}
+        nav={nav?.nav ?? EMPTY_NAV}
+        active={nav?.active}
+        onNavigate={nav?.onNavigate}
+        user={account?.user}
+        userMenu={account?.userMenu}
+        userAction={account?.userAction}
+        userTools={account?.userTools}
         list={SIDEBAR_LIST}
         footCards={SIDEBAR_NOTICES}
         sidebarActions={SIDEBAR_HEAD_ACTIONS}
@@ -564,16 +640,16 @@ function Workbench() {
         onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
         peek={peek !== null}
         peekClosing={peek === 'closing'}
-        sidebarWidth={{
-          default: SIDEBAR_WIDTH_DEFAULT,
-          min: SIDEBAR_WIDTH_MIN,
-          max: SIDEBAR_WIDTH_MAX,
-          initial,
-        }}
+        sidebarWidth={sidebarWidthConfig}
         onSidebarWidthChange={(width) => {
           useToolbarStore.setState({ sidebarWidth: Math.round(width) })
+          if (isActivity) setActivityInitial(Math.round(width))
+          else setClassicInitial(Math.round(width))
           clearTimeout(save.current)
-          save.current = setTimeout(() => writeJson(SIDEBAR_WIDTH, width), 300)
+          save.current = setTimeout(
+            () => writeJson(isActivity ? SIDEBAR_WIDTH_ACTIVITY : SIDEBAR_WIDTH, width),
+            300,
+          )
         }}
         corner={CORNER}
         labels={{
@@ -696,13 +772,18 @@ function MainFrame() {
     if (appW <= NARROW_FRAME) return
     const cached = slideMetrics.current
     // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
+    const isActivityStyle = app.dataset.sidebarStyle === 'activity'
     let side: number
     if (cached && !cached.customSideCol) {
       if (collapsed || app.hasAttribute('data-peek')) {
-        side = cached.frameGap
+        side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH : cached.frameGap
       } else {
         const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
-        side = Number.isFinite(inlineSide) ? inlineSide : SIDEBAR_WIDTH_DEFAULT
+        side = Number.isFinite(inlineSide)
+          ? inlineSide
+          : isActivityStyle
+            ? ACTIVITY_SIDEBAR_WIDTH_DEFAULT
+            : SIDEBAR_WIDTH_DEFAULT
       }
     } else {
       const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))

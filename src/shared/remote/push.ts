@@ -337,6 +337,15 @@ export interface PushActions {
   deny?: { optionId: string; label: string }
 }
 
+/** Primary deliverable summary carried on a Bot `turn-ended` push notification. */
+export interface PushPrimaryDeliverable {
+  kind: 'artifact' | 'file'
+  title: string
+  artifactId?: string
+  /** The computer that has it, null for the one that notifies. Older hosts do not say. */
+  hostId?: string | null
+}
+
 /** 移动端灵动岛与锁屏实时活动快捷选项的视觉语义（与桌面刘海岛对齐）。 */
 export type LiveQuickOptionStyle = 'normal' | 'recommended' | 'allow' | 'deny'
 
@@ -383,6 +392,11 @@ export type PushEvent =
       workedMs?: number
       changedFiles?: number
       project?: string
+      botId?: string
+      botName?: string
+      requestId?: string
+      deliverableCount?: number
+      primaryDeliverable?: PushPrimaryDeliverable
     }
   | {
       kind: 'error'

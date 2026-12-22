@@ -101,6 +101,7 @@ class AccountAvatarStore(
     private val validate: (ByteArray) -> Boolean = ::hasSupportedImageSignature,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val fetch: AccountAvatarFetcher = okHttpFetcher(maxBytes = maxBytes, validate = validate),
+    private val urlAllowed: (String) -> Boolean = { true },
 ) {
     @Serializable
     internal data class DiskMetadata(
@@ -333,7 +334,7 @@ class AccountAvatarStore(
     }
 
     private fun isUrlAllowedLocked(url: String): Boolean =
-        !activeUrlInitialized || activeUrl == url
+        urlAllowed(url) && (!activeUrlInitialized || activeUrl == url)
 
     private fun isStale(checkedAtMs: Long, now: Long): Boolean {
         if (revalidateAfterMs <= 0L) return true

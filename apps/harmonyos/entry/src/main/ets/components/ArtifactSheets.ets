@@ -21,10 +21,12 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { sharingErrorWords } from '../yuyu/YuyuServerCopy';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -347,7 +349,11 @@ export struct ArtifactVersionsSheet {
   private async loadVersions(): Promise<void> {
     this.loading = true;
     try {
-      this.versions = await this.store.listArtifactVersions(this.art.hostId, this.art.id);
+      this.versions = await this.store.listArtifactVersions(
+        this.art.hostId,
+        this.art.id,
+        this.store.proxyScopeForArtifact(this.art),
+      );
     } catch {
       this.versions = [];
     } finally {
@@ -355,8 +361,15 @@ export struct ArtifactVersionsSheet {
     }
   }
 
+  private isRemoteProxiedDeliverable(): boolean {
+    return this.art.deliverableSourceHostId !== undefined &&
+      this.art.deliverableSourceHostId !== null &&
+      this.art.deliverableSourceHostId.length > 0 &&
+      this.art.deliverableSourceHostId !== this.art.hostId;
+  }
+
   private async handleRestore(): Promise<void> {
-    if (this.restoring || this.shownVersion >= this.headVersion) return;
+    if (this.restoring || this.shownVersion >= this.headVersion || this.isRemoteProxiedDeliverable()) return;
     this.restoring = true;
     try {
       const next = await this.store.restoreArtifactVersion(this.art.hostId, this.art.id, this.shownVersion, this.headVersion);
@@ -439,7 +452,7 @@ export struct ArtifactVersionsSheet {
 
         Divider().color(this.palette.lineSubtle);
         Column({ space: 8 }) {
-          if (this.shownVersion < this.headVersion && !this.inTrash) {
+          if (this.shownVersion < this.headVersion && !this.inTrash && !this.isRemoteProxiedDeliverable()) {
             Text(this.copy().restoreVersionNote).fontSize(12).fontColor(this.palette.ink3).width('100%');
             Button(this.copy().restoreVersion)
               .height(42).width('100%').fontSize(14.5).fontWeight(600)
@@ -461,6 +474,7 @@ export struct ArtifactVersionsSheet {
 
 @Component
 export struct ArtifactShareSheet {
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop art: ArtifactSummary;
   @Prop headVersion: number = 1;
@@ -547,6 +561,11 @@ export struct ArtifactShareSheet {
               Text(this.errorText).fontSize(13).fontColor(this.palette.danger).width('100%');
             }
 
+            if (!this.instanceState.policy.allowPublicSharing) {
+              Text(yuyuInstanceCopy(this.language).managedSharingOff)
+                .fontSize(13).lineHeight(19).fontColor(this.palette.ink2).width('100%');
+            }
+
             if (this.publishedEntry() !== undefined) {
               Column({ space: 12 }) {
                 Text(this.publishedEntry()!.url)
@@ -577,7 +596,7 @@ export struct ArtifactShareSheet {
                   }.width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.subtle);
                 }
 
-                if (this.publishedEntry()!.target !== 'cloudflare') {
+                if (this.instanceState.policy.allowPublicSharing && this.publishedEntry()!.target !== 'cloudflare') {
                   Row({ space: 8 }) {
                     ForEach(['private', 'code', 'public'], (mode: string) => {
                       Text(mode === 'private' ? this.copy().accessPrivate : mode === 'code' ? this.copy().accessCode : this.copy().accessPublic)
@@ -595,7 +614,7 @@ export struct ArtifactShareSheet {
                   }.width('100%');
                 }
 
-                if (this.publishedEntry()!.version < this.headVersion) {
+                if (this.instanceState.policy.allowPublicSharing && this.publishedEntry()!.version < this.headVersion) {
                   Button(`${this.copy().updatePublished} (v${this.headVersion})`)
                     .height(40).width('100%').fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
                     .enabled(!this.busy)
@@ -615,7 +634,7 @@ export struct ArtifactShareSheet {
                     });
                   });
               }.width('100%');
-            } else {
+            } else if (this.instanceState.policy.allowPublicSharing) {
               Column({ space: 12 }) {
                 Row({ space: 8 }) {
                   ForEach(['private', 'code', 'public'], (mode: string) => {

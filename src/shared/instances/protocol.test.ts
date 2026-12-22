@@ -5,6 +5,8 @@ import {
   compareClientVersions,
   fingerprintsMatch,
   formatCertificateFingerprintLines,
+  isPageFingerprint,
+  markPageFingerprint,
   normalizeFingerprintInput,
   normalizeInstanceOrigin,
   parseInstanceDiscovery,
@@ -57,6 +59,16 @@ describe('normalizeInstanceOrigin', () => {
     expect(normalizeInstanceOrigin('https://yuyu.shanque.example?x=1')).toBeNull()
     expect(normalizeInstanceOrigin('https://yuyu.shanque.example#frag')).toBeNull()
     expect(normalizeInstanceOrigin('https://user:pass@yuyu.shanque.example')).toBeNull()
+  })
+
+  it('takes no text for a host name that could not be one, as setup text cut off early', () => {
+    for (const text of ['{"origin":', '{"origin"', '{"origin":443', '{', '"origin":']) {
+      expect(normalizeInstanceOrigin(text), text).toBeNull()
+    }
+    expect(normalizeInstanceOrigin('10.0.0.8:8443')).toBe('https://10.0.0.8:8443')
+    expect(normalizeInstanceOrigin('[FD00::8]')).toBe('https://[fd00::8]')
+    expect(normalizeInstanceOrigin('yuyu_dev.corp')).toBe('https://yuyu_dev.corp')
+    expect(normalizeInstanceOrigin('bücher.example')).toBe('https://xn--bcher-kva.example')
   })
 })
 
@@ -133,6 +145,17 @@ describe('certificate fingerprints and classification', () => {
     expect(normalizeFingerprintInput(`SHA256:${line1.toUpperCase()}:${line2}`)).toBe(SAMPLE_FP)
     expect(fingerprintsMatch(`sha256: ${line1} ${line2}`, SAMPLE_FP)).toBe(true)
     expect(fingerprintsMatch('0'.repeat(64), SAMPLE_FP)).toBe(false)
+  })
+
+  it('never takes a fingerprint copied from the page that shows it as the one from IT', () => {
+    const copied = markPageFingerprint(`Received SHA-256: ${SAMPLE_FP}`)
+    // IT still gets the fingerprint to compare.
+    expect(copied).toContain(SAMPLE_FP)
+    expect(isPageFingerprint(copied)).toBe(true)
+    // Mail and chat apps rewrap lines and may change the case.
+    expect(isPageFingerprint(copied.replace(/ /g, '\r\n').toUpperCase())).toBe(true)
+    expect(fingerprintsMatch(markPageFingerprint(SAMPLE_FP), SAMPLE_FP)).toBe(false)
+    expect(isPageFingerprint(`SHA-256: ${SAMPLE_FP}`)).toBe(false)
   })
 
   it('detects invalid hostname, expired certs, new self-signed certs, and fingerprint changes', () => {

@@ -31,6 +31,15 @@ export interface LinkTarget {
 /** What is wrong with what was entered, or kept it from being used. */
 export type LinkProblem = PairRefusal | 'code_not_found' | 'code_rate_limited' | 'lookup_failed'
 
+export type PairFailure = Exclude<HostPairingFailure, `ssh_${string}` | `wsl_${string}`>
+
+/** Links and account discovery share the general pairing errors, never installer errors. */
+export function pairFailure(reason: HostPairingFailure): PairFailure {
+  return reason.startsWith('ssh_') || reason.startsWith('wsl_')
+    ? 'unreachable'
+    : (reason as PairFailure)
+}
+
 export type LinkStep =
   | { kind: 'form'; problem: LinkProblem | null }
   /** `target` is null while only a code is known. */
@@ -42,7 +51,7 @@ export type LinkStep =
   /** The user agreed that it signs in to the account again. */
   | { kind: 'signing_in'; target: LinkTarget }
   | { kind: 'expired' }
-  | { kind: 'failed'; target: LinkTarget; reason: HostPairingFailure }
+  | { kind: 'failed'; target: LinkTarget; reason: PairFailure }
   | { kind: 'added'; host: HostStatus; updated: boolean }
 
 export interface LinkCalls {
@@ -120,9 +129,7 @@ export function addByLink({
           } else if (progress.state === 'added') {
             show({ kind: 'added', host: progress.host, updated: progress.updated === true })
           } else if (progress.state === 'failed') {
-            // Only adding over SSH fails for ssh.
-            const reason = progress.reason.startsWith('ssh_') ? 'unreachable' : progress.reason
-            show({ kind: 'failed', target, reason })
+            show({ kind: 'failed', target, reason: pairFailure(progress.reason) })
           }
         },
       )

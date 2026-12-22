@@ -52,6 +52,7 @@ const RemoteDesktopHub = lazy(() => import('@renderer/features/remote-desktop/re
 const RemoteDesktopViewer = lazy(
   () => import('@renderer/features/remote-desktop/remote-desktop-viewer'),
 )
+const PluginPage = lazy(() => import('@renderer/features/plugin-pages/plugin-page'))
 const TeamAddServerPage = lazy(() => import('@renderer/features/team/add-server-page'))
 const TeamServerInfoPage = lazy(() => import('@renderer/features/team/server-info-page'))
 const TeamCompanyHomePage = lazy(() => import('@renderer/features/team/company-home-page'))
@@ -69,7 +70,7 @@ function mainResetKey(main: MainView): string {
     case 'bot-edit':
       return `bot-edit:${main.botId ?? 'new'}:${main.hostId ?? ''}:${main.example ?? ''}`
     case 'routine':
-      return `routine:${main.routineId ?? 'new'}`
+      return `routine:${main.routineId ?? 'new'}:${main.projectPath ?? ''}`
     case 'artifact':
       return `artifact:${main.id}:${main.history ? '1' : '0'}`
     case 'artifacts':
@@ -84,6 +85,8 @@ function mainResetKey(main: MainView): string {
       return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${main.hostId ?? 'self'}`
+    case 'plugin-page':
+      return `plugin-page:${main.hostId ?? ''}:${main.pluginId}:${main.pageId}`
     case 'team-server-add':
       return `team-server-add:${main.initialUrl ?? ''}:${main.returnToInvite ?? ''}`
     case 'team-server-info':
@@ -298,12 +301,13 @@ function MainAreaContent() {
           <RoutinePage
             key={
               main.routineId ??
-              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}`
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`
             }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
             botId={main.botId ?? null}
+            projectPath={main.projectPath ?? null}
           />
         </Suspense>
       </PageSheet>
@@ -375,6 +379,23 @@ function MainAreaContent() {
             subtab={main.subtab}
             hostId={main.hostId}
             from={main.from}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'plugin-page') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <PluginPage
+            key={`${main.hostId ?? ''}:${main.pluginId}:${main.pageId}:${JSON.stringify(main.params ?? {})}`}
+            hostId={main.hostId}
+            pluginId={main.pluginId}
+            pageId={main.pageId}
+            params={main.params ?? {}}
+            returnTo={main.returnTo}
+            restore={main.restore}
           />
         </Suspense>
       </PageSheet>

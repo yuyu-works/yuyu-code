@@ -1,7 +1,7 @@
 // Bot approval views & live work strip — 1:1 port of Kettu for iOS
 // BotNeedsApprovalCard (BotsListView.swift), BotWorkApprovalDock & BotLiveWorkStrip (BotChatView.swift).
 
-import { isExternalBotSource } from '@yuyu/kit';
+import { isExternalBotSource, wordedText } from '@yuyu/kit';
 import type { BotRequest } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { PendingBotAsk, WaitingBotWorkItem } from '../state/BotHelpers';
@@ -11,6 +11,7 @@ import { botStrings } from '../theme/BotStrings';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotSourceBadge } from './BotBadges';
+import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
@@ -80,7 +81,7 @@ export struct BotNeedsApprovalCard {
     if (ask.kind === 'bot_target_access' && ask.botTargetAccess?.registerProjectOnly === true) {
       return botV2Strings(this.lang).addAsProjectAndAllow;
     }
-    return ask.approveLabel ?? botStrings(this.lang).approve;
+    return ask.approve !== undefined ? permissionOptionLabel(ask.approve, this.lang) : botStrings(this.lang).approve;
   }
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
@@ -155,12 +156,23 @@ export struct BotNeedsApprovalCard {
 
         Column({ space: 3 }) {
           if (this.currentAsk() !== undefined) {
-            Text(this.currentAsk()!.headline)
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.currentAsk()!.command !== undefined) {
+              RequestSubject({
+                subject: this.currentAsk()!.command!,
+                palette: this.palette,
+                baseSize: 12.5,
+                shownHeight: 120,
+                textSizeIndex: this.store.textSizeIndex,
+              });
+            }
+            if (this.currentAsk()!.headline.length > 0) {
+              Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
             if (this.current()!.title.length > 0) {
               Text(this.current()!.title)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -359,7 +371,7 @@ export struct BotWorkApprovalDock {
     if (ask.kind === 'bot_target_access' && ask.botTargetAccess?.registerProjectOnly === true) {
       return botV2Strings(this.lang).addAsProjectAndAllow;
     }
-    return ask.approveLabel ?? botStrings(this.lang).approve;
+    return ask.approve !== undefined ? permissionOptionLabel(ask.approve, this.lang) : botStrings(this.lang).approve;
   }
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
@@ -434,12 +446,23 @@ export struct BotWorkApprovalDock {
 
         Column({ space: 4 }) {
           if (this.currentAsk() !== undefined) {
-            Text(this.currentAsk()!.headline)
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.currentAsk()!.command !== undefined) {
+              RequestSubject({
+                subject: this.currentAsk()!.command!,
+                palette: this.palette,
+                baseSize: 12.5,
+                shownHeight: 120,
+                textSizeIndex: this.store.textSizeIndex,
+              });
+            }
+            if (this.currentAsk()!.headline.length > 0) {
+              Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
             if (this.current()!.title.length > 0) {
               Text(this.current()!.title)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))

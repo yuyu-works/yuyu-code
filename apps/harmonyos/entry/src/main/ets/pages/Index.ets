@@ -10,11 +10,15 @@
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
+  closedShareSheet,
   initialAccountState,
   parseArtifactLink,
   planExternalSession,
   resolveAdaptiveLayout,
+  resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
+  ShareIntake,
+  TEAM_INSTANCES,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -35,11 +39,17 @@ import type {
   Routine,
   RoutineExample,
   SessionSummary,
+  ShareArrival,
+  ShareEnding,
+  ShareSheetView,
   SwarmPendingApproval,
   TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
+import { InstanceGatePage } from './InstanceGatePage';
+import { handleActiveCertVerifyBackPress, InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
 import {
   BOTTOM_INSET_KEY,
   DEMO_LAUNCH_KEY,
@@ -51,6 +61,7 @@ import {
   PENDING_DEEP_LINK_KEY,
   PENDING_NOTIFICATION_ACTION_KEY,
   PENDING_PAIRING_LINK_KEY,
+  PENDING_SYSTEM_SHARE_KEY,
   SYSTEM_BOTTOM_INSET_KEY,
   SYSTEM_DARK_MODE_KEY,
   SYSTEM_LANGUAGE_KEY,
@@ -59,7 +70,11 @@ import {
   WINDOW_HEIGHT_KEY,
   WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
-import type { DemoLaunchConfig, FoldPostureName, PendingDeepLinkEnvelope } from '../entryability/EntryAbility';
+import type {
+  DemoLaunchConfig,
+  FoldPostureName,
+  PendingDeepLinkEnvelope,
+} from '../entryability/EntryAbility';
 import {
   DEMO_BOT_PRIMARY_ID,
   DEMO_HERO_SESSION_ID,
@@ -72,6 +87,7 @@ import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppSt
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
+import { hasPhoneScreen } from '../state/MainWindow';
 import { resolveNotificationPermission } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
@@ -123,6 +139,8 @@ import type {
   WorkbenchSessionAction,
 } from '../components/SessionWorkbenchSheet';
 import { TabTopBar } from '../components/TabTopBar';
+import { SystemShareSheet } from '../components/SystemShareSheet';
+import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
@@ -154,9 +172,7 @@ import { HostHarnessesPage } from './HostHarnessesPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
-import { HostOwnRelayPage } from './HostOwnRelayPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
-import { HostRemoteActivityPage } from './HostRemoteActivityPage';
 import { HostReportPage } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
@@ -235,9 +251,7 @@ type NavRouteKind =
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
-  | 'host_own_relay'
   | 'host_plugins'
-  | 'host_remote_activity'
   | 'host_notifications'
   | 'host_artifacts_permissions'
   | 'host_devices'
@@ -263,6 +277,7 @@ interface NavRoute {
   artifact?: ArtifactSummary;
   artifactInitialSheet?: string;
   artifactInTrash?: boolean;
+  artifactBotId?: string;
   artifactInitialPlace?: string;
   artifactOpenLatest?: boolean;
   sessionId?: string;
@@ -270,11 +285,13 @@ interface NavRoute {
   botId?: string;
   chatId?: string;
   draftQuote?: string;
+  revealRequestId?: string;
   panelTab?: BotPanelTab;
   settingsTab?: BotSettingsTab;
   channelKey?: string;
   webhookId?: string;
   newBotPrefill?: NewBotPrefill;
+  setAsPersonal?: boolean;
   noProject?: boolean;
   routineId?: string;
   routineTemplate?: RoutineExample;
@@ -312,6 +329,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 @Component
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
+  @StorageLink(INSTANCE_STATE_KEY) @Watch('onInstanceStateChanged') instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
   @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
@@ -329,6 +347,7 @@ struct Index {
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
   @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
+  @StorageLink(PENDING_SYSTEM_SHARE_KEY) @Watch('consumeSystemShare') pendingSystemShare: string = '';
   @StorageLink(DEMO_LAUNCH_KEY) @Watch('applyDemoLaunch') demoLaunchJson: string = '';
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
@@ -345,6 +364,7 @@ struct Index {
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
+  @State phoneScreen: boolean = false;
   @State viewportWidth: number = 0;
   @State viewportHeight: number = 0;
   @State sidebarOpenWide: boolean = true;
@@ -358,10 +378,19 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
+  @State shareView: ShareSheetView = closedShareSheet();
+  private shareIntake: ShareIntake = new ShareIntake(
+    (uris: string[]): void => cleanupStagedShareFiles(uris),
+    (view: ShareSheetView): void => { this.shareView = view; },
+  );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
+  @State private certOverlayOpen: boolean = false;
+  @State private certOverlayOrigin: string = '';
+  @State private certOverlayAutoProbe: boolean = false;
+  @State private certOverlayReverify: boolean = false;
   // Folds to one glass circle while scrolling down; unfolds at the top or when tapped.
   @State dockExpanded: boolean = true;
   private routeSeq: number = 1;
@@ -406,8 +435,10 @@ struct Index {
     return stringsFor(resolveLanguage(this.store.languagePreference, this.systemLanguage));
   }
 
+  // A phone that a video or a desktop turned keeps one column. The split slots would rebuild the page showing it.
   private effectiveViewportWidth(): number {
-    return this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    const width = this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    return this.phoneScreen ? Math.min(width, this.effectiveViewportHeight()) : width;
   }
 
   private effectiveViewportHeight(): number {
@@ -702,6 +733,24 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (TEAM_INSTANCES && this.certOverlayOpen) {
+      if (handleActiveCertVerifyBackPress()) {
+        return true;
+      }
+      const alert = this.instanceState.certAlert;
+      if (alert !== null) {
+        this.dismissedCertAlertAtMs = alert.detectedAtMs;
+      }
+      this.certOverlayOpen = false;
+      return true;
+    }
+    if (this.shareView.open) {
+      this.shareIntake.close('cancelled');
+      return true;
+    }
+    if (this.isGated()) {
+      return false;
+    }
     if (this.teamUnsupportedTarget !== null) {
       this.teamUnsupportedTarget = null;
       return true;
@@ -752,7 +801,12 @@ struct Index {
       return true;
     }
     if (top?.kind === 'settings' && this.settingsSubPage !== 'none') {
-      if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
+      if (this.settingsSubPage === 'certVerify') {
+        if (handleActiveCertVerifyBackPress()) {
+          return true;
+        }
+        this.settingsSubPage = 'server';
+      } else if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
         this.settingsSubPage = 'appearance';
       } else {
         this.settingsSubPage = 'none';
@@ -800,6 +854,19 @@ struct Index {
   private openSettings(subPage: YouSubPage = 'none'): void {
     this.settingsSubPage = subPage;
     this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
+  }
+
+  /** No server may be used until the user, or IT, did something about it. */
+  private isGated(): boolean {
+    return TEAM_INSTANCES && this.instanceState.gate.length > 0;
+  }
+
+  /** Looks for a new version. From a company server this goes back to the official service first. */
+  private openUpdates(): void {
+    instanceStore.prepareUpdateCheck();
+    this.store.finishOnboarding();
+    this.openSettings('about');
+    void appUpdateStore.checkForUpdates(true, true);
   }
 
   private openHosts(): void {
@@ -913,6 +980,7 @@ struct Index {
     inTrash: boolean = false,
     initialPlace: string = '',
     openLatest: boolean = false,
+    botId: string = '',
   ): void {
     this.pushRoute({
       id: this.nextRouteId(),
@@ -923,6 +991,7 @@ struct Index {
       artifactInTrash: inTrash,
       artifactInitialPlace: initialPlace,
       artifactOpenLatest: openLatest,
+      artifactBotId: botId,
     });
   }
 
@@ -982,9 +1051,7 @@ struct Index {
     else if (dest === 'agents') kind = 'host_agents';
     else if (dest === 'harnesses') kind = 'host_harnesses';
     else if (dest === 'sharing') kind = 'host_sharing';
-    else if (dest === 'ownRelay') kind = 'host_own_relay';
     else if (dest === 'plugins') kind = 'host_plugins';
-    else if (dest === 'remote') kind = 'host_remote_activity';
     else if (dest === 'notifications') kind = 'host_notifications';
     else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
     else if (dest === 'mobileDevices') kind = 'host_devices';
@@ -1058,6 +1125,28 @@ struct Index {
     });
   }
 
+  /** Opens a Bot's chat at the result of a finished request, in place of that chat if it is open. */
+  private openBotResult(hostId: string, botId: string, chatId: string, requestId: string): void {
+    const top = this.topRoute();
+    const shown = top?.kind === 'bot_chat' && top.hostId === hostId && top.botId === botId && top.chatId === chatId;
+    const route: NavRoute = {
+      id: this.nextRouteId(),
+      kind: 'bot_chat',
+      hostId,
+      botId,
+      chatId,
+      revealRequestId: requestId,
+    };
+    this.activeBotHostId = hostId;
+    this.activeBotId = botId;
+    this.navStack = (shown ? this.navStack.slice(0, this.navStack.length - 1) : this.navStack).concat([route]);
+  }
+
+  private askBotToRevise(hostId: string, botId: string, prompt: string): void {
+    this.store.addRevisionToBotDraft(hostId, botId, prompt);
+    this.openBotChat(hostId, botId, this.store.botDefaultChatId(hostId, botId));
+  }
+
   private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab): void {
     this.pushRoute({
       id: this.nextRouteId(),
@@ -1107,7 +1196,7 @@ struct Index {
     });
   }
 
-  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill): void {
+  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill, setAsPersonal: boolean = false): void {
     if (!this.hasConnectedHost()) {
       this.store.openPairingSheet();
       return;
@@ -1120,6 +1209,7 @@ struct Index {
       kind: 'new_bot',
       hostId: targetHostId,
       newBotPrefill: prefill,
+      setAsPersonal: setAsPersonal ? true : undefined,
     });
   }
 
@@ -1405,25 +1495,73 @@ struct Index {
         isRoutine: ev.isRoutine,
         isSubtask: ev.isSubtask,
         isBot: ev.isBot,
+        botId: ev.botId,
+        botName: ev.botName,
+        requestId: ev.requestId,
+        deliverableCount: ev.deliverableCount,
+        primaryDeliverable: ev.primaryDeliverable,
+        supportsPersonalAgent: ev.supportsPersonalAgent,
         sessionOrigin: ev.sessionOrigin,
         parentId: ev.parentId,
         routineId: ev.routineId,
       }, lang);
     };
     this.store.loadAppearance();
+    this.store.onServerChosen = (): void => {
+      instanceStore.markServerChosen();
+    };
+    this.store.isOfficialRelayAllowedByPolicy = (): boolean => {
+      return instanceStore.activePolicy().allowOfficialRelay;
+    };
+    // Computers belong to the user's own service. From a company server, show the way back to it.
+    this.store.onAddComputerRefused = (): boolean => {
+      if (this.isGated()) {
+        return true;
+      }
+      if (!instanceStore.activePolicy().isPrivateInstance) {
+        return false;
+      }
+      this.computerPickerOpen = true;
+      return true;
+    };
+    instanceStore.onInstanceSwitched = (): void => {
+      // The next server may have no computers, which must not bring the first run back.
+      if (!this.store.showsOnboarding) {
+        this.store.finishOnboarding();
+      }
+      // Clear stale host/session/bot routes belonging to the previous server instance.
+      const keepSettings = this.topRoute()?.kind === 'settings';
+      this.navStack = keepSettings ? this.navStack.filter((r: NavRoute): boolean => r.kind === 'settings') : [];
+      this.activeBotId = '';
+      this.activeBotHostId = '';
+      this.workbenchOpen = false;
+      this.workbenchTarget = null;
+      this.hostsRemoteAccessHostId = '';
+      this.store.handleInstanceSwitched(deviceCache() ?? null);
+      this.consumePairingLink();
+      this.consumeSystemShare();
+    };
+    if (instanceStore.activePolicy().isPrivateInstance) {
+      this.store.finishOnboarding();
+    }
+    this.onInstanceStateChanged();
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
     this.syncHostForeground();
     this.syncActiveMainTab();
     this.syncHostNetwork();
     this.syncHostAccount();
+    // Before the computers connect, or the first to come online would find nothing to send.
+    this.store.loadOfflineBotShares();
     this.store.restoreHosts();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
     this.consumeNotificationAction();
+    this.consumeSystemShare();
     this.store.syncNotificationsNow();
-    if (this.demoLaunchJson.length === 0) {
+    if (this.demoLaunchJson.length === 0 &&
+      (!TEAM_INSTANCES || (!this.store.showsOnboarding && instanceStore.activePolicy().allowPublicUpdateCheck))) {
       void appUpdateStore.checkForUpdates(false, false);
     }
     setTimeout(() => {
@@ -1439,6 +1577,10 @@ struct Index {
     this.store.onHostConnected = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
+    this.store.onServerChosen = null;
+    this.store.isOfficialRelayAllowedByPolicy = null;
+    this.store.onAddComputerRefused = null;
+    instanceStore.onInstanceSwitched = null;
     this.store.closeConnections();
   }
 
@@ -1470,10 +1612,37 @@ struct Index {
       this.consumePairingLink();
       this.consumeDeepLink();
       this.consumeNotificationAction();
+      this.consumeSystemShare();
     }
   }
 
   private lastDemoSeq: number = 0;
+  private dismissedCertAlertAtMs: number = 0;
+
+  private openCertVerifyOverlay(origin: string, autoProbe: boolean, isReverify: boolean): void {
+    this.certOverlayOrigin = origin;
+    this.certOverlayAutoProbe = autoProbe;
+    this.certOverlayReverify = isReverify;
+    this.certOverlayOpen = true;
+  }
+
+  onInstanceStateChanged(): void {
+    if (!TEAM_INSTANCES) {
+      return;
+    }
+    if (this.isGated()) {
+      // Whatever server comes next, the first run is not what this device was in.
+      this.store.finishOnboarding();
+    }
+    const alert = this.instanceState.certAlert;
+    if (alert === null) {
+      this.dismissedCertAlertAtMs = 0;
+      return;
+    }
+    if (!this.certOverlayOpen && alert.detectedAtMs !== this.dismissedCertAlertAtMs) {
+      this.openCertVerifyOverlay(alert.origin, true, true);
+    }
+  }
 
   applyDemoLaunch(): void {
     if (this.demoLaunchJson.length === 0) return;
@@ -1643,6 +1812,8 @@ struct Index {
 
   consumePairingLink(): void {
     if (this.security.locked) return;
+    // A link opened while in a company server waits until the user is back in the official service.
+    if (this.isGated() || instanceStore.activePolicy().isPrivateInstance) return;
     if (this.pendingPairingLink.length > 0) {
       const link = this.pendingPairingLink;
       this.pendingPairingLink = '';
@@ -1686,9 +1857,65 @@ struct Index {
     void this.handleNotificationActionLink(link);
   }
 
+  consumeSystemShare(): void {
+    // With no server open there is no computer to send it to; it waits for one.
+    if (this.security.locked || this.isGated() || this.pendingSystemShare.length === 0) return;
+    const raw = this.pendingSystemShare;
+    this.pendingSystemShare = '';
+    let arrival: ShareArrival | null = null;
+    try {
+      arrival = JSON.parse(raw) as ShareArrival;
+    } catch {
+      return;
+    }
+    if (arrival !== null) this.shareIntake.arrived(arrival);
+  }
+
+  private async openArtifactDeepLink(link: ExternalDeepLink): Promise<void> {
+    if (link.hostId === undefined || link.artifactId === undefined) return;
+    const homeId = link.hostId;
+    const hostNameFor = (hId: string): string => this.store.hostById(hId)?.name ??
+      (this.store.botTargetsByHost[homeId] ?? []).find((target): boolean => target.hostId === hId)?.name ?? '';
+    let resolved = resolveArtifactDeepLinkTarget(
+      link,
+      this.store.artifacts,
+      this.store.botRequests,
+      this.store.bots,
+      hostNameFor,
+    );
+    if (
+      resolved !== null &&
+      link.deliverableSourceHostId === undefined &&
+      !resolved.foundDeliverableMetadata &&
+      (link.requestId !== undefined || link.botId !== undefined) &&
+      this.store.isHostConnected(link.hostId)
+    ) {
+      try {
+        await this.store.refreshBots(link.hostId);
+      } catch { /* proceed with available metadata */ }
+      resolved = resolveArtifactDeepLinkTarget(
+        link,
+        this.store.artifacts,
+        this.store.botRequests,
+        this.store.bots,
+        hostNameFor,
+      );
+    }
+    if (resolved === null) return;
+    this.openArtifactViewer(resolved.summary, '', false, '', resolved.openLatest, link.botId ?? '');
+  }
+
   private routeExternalDeepLink(link: ExternalDeepLink): void {
     if (link.kind === 'team_unsupported') {
       this.teamUnsupportedTarget = link.teamTarget ?? 'team';
+      return;
+    }
+    if (link.kind === 'artifact' && link.hostId !== undefined && link.artifactId !== undefined) {
+      void this.openArtifactDeepLink(link);
+      return;
+    }
+    if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
+      void this.openArtifactLink(link.rawUri);
       return;
     }
     if (link.kind === 'session') {
@@ -1703,7 +1930,10 @@ struct Index {
       return;
     }
     if (link.kind === 'bot' && link.hostId !== undefined && link.botId !== undefined) {
-      if (link.chatId !== undefined && link.chatId.length > 0) {
+      if (link.requestId !== undefined && link.requestId.length > 0) {
+        const chatId = link.chatId ?? this.store.botDefaultChatId(link.hostId, link.botId);
+        this.openBotResult(link.hostId, link.botId, chatId, link.requestId);
+      } else if (link.chatId !== undefined && link.chatId.length > 0) {
         this.openBotChat(link.hostId, link.botId, link.chatId);
       } else {
         this.openBot(link.hostId, link.botId);
@@ -1946,6 +2176,7 @@ struct Index {
         store: this.store,
         art: route.artifact,
         inTrash: route.artifactInTrash === true,
+        associatedBotId: route.artifactBotId ?? '',
         palette: this.palette(),
         language: this.strings().language,
         isDark: this.isDark(),
@@ -1956,6 +2187,10 @@ struct Index {
         onOpenSession: (sid: string): void => {
           this.popRoute();
           this.openSessionWithExternalPlan(sid);
+        },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.popRoute();
+          this.askBotToRevise(hId, bId, prompt);
         },
         onOpenArtifactLink: (rawUrl: string): void => {
           void this.openArtifactLink(rawUrl, route.artifact?.hostId ?? route.hostId);
@@ -2017,6 +2252,7 @@ struct Index {
         },
         onOpenSignIn: (): void => this.openSettings('none'),
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+        onOpenServerSettings: (): void => this.openSettings('server'),
       });
     } else if (route.kind === 'marketplace_plugin') {
       MarketplacePluginPage({
@@ -2133,15 +2369,6 @@ struct Index {
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
       });
-    } else if (route.kind === 'host_desktop') {
-      RemoteDesktopPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
-      });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
         store: this.store,
@@ -2251,15 +2478,6 @@ struct Index {
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
       });
-    } else if (route.kind === 'host_own_relay') {
-      HostOwnRelayPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
-      });
     } else if (route.kind === 'host_plugins') {
       HostPluginsSettingsPage({
         store: this.store,
@@ -2269,16 +2487,6 @@ struct Index {
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
-      });
-    } else if (route.kind === 'host_remote_activity') {
-      HostRemoteActivityPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
-        onOpenOwnRelay: (): void => this.openHostManage(route.hostId ?? '', 'ownRelay'),
       });
     } else if (route.kind === 'host_notifications') {
       HostNotificationsSettingsPage({
@@ -2445,7 +2653,8 @@ struct Index {
           onOpenBot: (hostId: string, botId: string): void => this.openBot(hostId, botId),
           onOpenBotSettings: (hostId: string, botId: string, tab: BotSettingsTab): void =>
             this.openBotSettings(hostId, botId, tab),
-          onNewBot: (hostId: string, prefill?: NewBotPrefill): void => this.openNewBotPage(hostId, prefill),
+          onNewBot: (hostId: string, prefill?: NewBotPrefill, setAsPersonal?: boolean): void =>
+            this.openNewBotPage(hostId, prefill, setAsPersonal === true),
           onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
           onOpenMarketplace: (hostId: string): void => this.openMarketplace('discover', 'plugin', hostId),
           onOpenHostPlugins: (hostId: string): void => this.openHostManage(hostId, 'plugins'),
@@ -2556,6 +2765,8 @@ struct Index {
         onOpenHosts: (): void => this.openHosts(),
         onOpenHost: (hId: string): void => this.openHostView(hId),
         onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenHome: (): void => this.selectSectionFromSidebar(0),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenBots: (): void => this.openBotsList(),
         onOpenWorkflows: (): void => this.openWorkflowLibrary(),
         onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
@@ -2588,6 +2799,7 @@ struct Index {
         botId: route.botId,
         chatId: route.chatId ?? 'main',
         draftQuote: route.draftQuote ?? '',
+        revealRequestId: route.revealRequestId ?? '',
         palette: this.palette(),
         strings: this.strings(),
         showBackButton: true,
@@ -2694,6 +2906,7 @@ struct Index {
         store: this.store,
         initialHostId: route.hostId ?? '',
         prefill: route.newBotPrefill ?? null,
+        setAsPersonal: route.setAsPersonal === true,
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
@@ -2737,6 +2950,8 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
+          this.askBotToRevise(hId, bId, prompt),
       });
     }
   }
@@ -2745,7 +2960,16 @@ struct Index {
     // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
     Stack({ alignContent: Alignment.Center }) {
       Stack({ alignContent: Alignment.Bottom }) {
-        if (this.store.showsOnboarding) {
+        if (this.isGated()) {
+          InstanceGatePage({
+            store: this.store,
+            isDark: this.isDark(),
+            strings: this.strings(),
+            topInset: this.topInset,
+            bottomInset: this.bottomInset,
+            onOpenServer: (origin: string): void => this.openCertVerifyOverlay(origin, origin.length > 0, false),
+          });
+        } else if (this.store.showsOnboarding) {
           WelcomeView({
             store: this.store,
             palette: this.protectedPalette(),
@@ -2754,6 +2978,7 @@ struct Index {
             topInset: this.topInset,
             bottomInset: this.bottomInset,
             initialStep: this.demoOnboardingStep,
+            onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
           });
         } else if (!this.shellReady) {
           Column()
@@ -2790,6 +3015,7 @@ struct Index {
             sidebarContent: (): void => { this.SplitSidebarSlot(); },
             detailContent: (): void => { this.SplitDetailSlot(); },
             workbenchContent: (): void => { this.SplitWorkbenchSlot(); },
+            fullScreenContent: (): void => { this.FullScreenSlot(); },
             onToggleSidebar: (): void => {
               if (this.layoutMetrics().canDockSidebar) {
                 this.sidebarOpenWide = !this.sidebarOpenWide;
@@ -2881,6 +3107,9 @@ struct Index {
             onOpenHost: (hId: string): void => this.openHostView(hId),
             onAddComputer: (): void => this.store.openPairingSheet(),
             onManageComputers: (): void => this.openHosts(),
+            onOpenServerSwitcher: (): void => this.openSettings('server'),
+            onOpenAddCompanyServer: (): void => this.openCertVerifyOverlay('', false, false),
+            onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
           });
         }
 
@@ -2953,6 +3182,31 @@ struct Index {
           .height('100%');
         }
 
+        // System Share intake bottom sheet (#408 Personal Agent). It stays under the app lock, so that
+        // locking the app ends no upload and loses no note.
+        if (this.shareView.open) {
+          SystemShareSheet({
+            store: this.store,
+            loading: this.shareView.loading,
+            payload: this.shareView.payload,
+            loadError: this.shareView.error,
+            palette: this.palette(),
+            lang: this.strings().language,
+            isDark: this.isDark(),
+            onClose: (ending: ShareEnding): void => { this.shareIntake.close(ending); },
+            onBusyChange: (busy: boolean): void => this.shareIntake.setBusy(busy),
+            onPairComputer: (): void => {
+              this.store.openPairingSheet();
+            },
+            onOpenBot: (hId: string, bId: string): void => {
+              this.openBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
+            },
+            onOpenSession: (fullSessionId: string): void => {
+              this.openSessionWithExternalPlan(fullSessionId);
+            },
+          });
+        }
+
         ToastOverlay({
           palette: this.palette(),
           textSizeIndex: this.store.textSizeIndex,
@@ -2967,9 +3221,10 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding(this.store.showsOnboarding ? 0 : { top: this.topInset })
+      .padding(this.store.showsOnboarding || this.isGated() || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
+        this.phoneScreen = hasPhoneScreen();
         if (typeof newArea.width === 'number' && newArea.width > 0) {
           this.viewportWidth = newArea.width;
         }
@@ -3009,6 +3264,46 @@ struct Index {
         lang: this.strings().language,
         textSizeIndex: this.store.textSizeIndex,
       });
+
+      if (TEAM_INSTANCES && this.certOverlayOpen) {
+        Column() {
+          InstanceCertVerifyPage({
+            store: this.store,
+            isDark: this.isDark(),
+            strings: this.strings(),
+            initialOrigin: this.certOverlayOrigin,
+            autoProbe: this.certOverlayAutoProbe,
+            isReverify: this.certOverlayReverify,
+            applyTopInset: true,
+            onBack: (): void => {
+              const alert = this.instanceState.certAlert;
+              if (alert !== null) {
+                this.dismissedCertAlertAtMs = alert.detectedAtMs;
+              }
+              this.certOverlayOpen = false;
+            },
+            onOpenUpdates: (): void => {
+              this.certOverlayOpen = false;
+              this.openUpdates();
+            },
+            onFinished: (end: InstanceFlowEnd): void => {
+              this.dismissedCertAlertAtMs = 0;
+              this.certOverlayOpen = false;
+              // Otherwise the first run goes on at the step it was left at.
+              if (end === 'server') {
+                this.store.finishOnboarding();
+              }
+            },
+          });
+        }
+        .width('100%')
+        .height('100%')
+        .transition(
+          this.store.reduceMotion
+            ? TransitionEffect.IDENTITY
+            : TransitionEffect.move(TransitionEdge.END).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
+        );
+      }
 
       if (this.security.locked) {
         AppLockOverlay({
@@ -3052,6 +3347,21 @@ struct Index {
     }
   }
 
+  // Turning a phone swaps the compact and split slots. A page in one of them is rebuilt, which ends its desktop session.
+  @Builder
+  private FullScreenSlot() {
+    ForEach(this.navStack.slice(this.navStack.length - 1)
+      .filter((route: NavRoute): boolean => route.kind === 'host_desktop'), (route: NavRoute) => {
+      RemoteDesktopPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
+    }, (route: NavRoute): string => `${route.id}:${route.kind}`);
+  }
+
   @Builder
   private SplitSidebarSlot() {
     if (this.topRoute()?.kind === 'settings' && this.showsDockedSidebarNow()) {
@@ -3066,6 +3376,8 @@ struct Index {
         onOpenHosts: (): void => { this.openHosts(); },
         onOpenHost: (hId: string): void => { this.openHostView(hId); },
         onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenHome: (): void => this.selectSectionFromSidebar(0),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenBots: (): void => { this.openBotsList(); },
         onOpenWorkflows: (): void => { this.openWorkflowLibrary(); },
         onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
@@ -3343,6 +3655,8 @@ struct Index {
             void this.handleHomeBotAction(hostId, botId, action);
           },
           onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
+          onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
+          onOpenUpdates: (): void => this.openUpdates(),
           onDockScroll: (_delta: number, _atTop: boolean): void => {},
           onScrollStateChange: (scrolled: boolean): void => {
             this.tabScrolled = scrolled;
@@ -3548,6 +3862,8 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
+          this.askBotToRevise(hId, bId, prompt),
       });
     } else if (this.showsNarrowSplitHomeRoot()) {
       this.NarrowSplitHomeDetail();
@@ -3747,6 +4063,8 @@ struct Index {
                   void this.handleHomeBotAction(hostId, botId, action);
                 },
                 onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
+                onOpenVerifyCert: (origin: string): void => this.openCertVerifyOverlay(origin, true, true),
+                onOpenUpdates: (): void => this.openUpdates(),
                 onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
                 onScrollStateChange: (scrolled: boolean): void => {
                   if (this.currentTab === 0) this.tabScrolled = scrolled;

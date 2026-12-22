@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
-import android.content.Intent
-import android.net.Uri
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -146,6 +146,8 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
 
 // ============================================================================
@@ -696,6 +698,8 @@ private fun PermissionRequestBody(
             )
         }
 
+        AskedAccessRows(tool)
+
         // Tool reason or context description (selectable and expandable when long).
         val reasonText = presentation.reason ?: request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
         if (!reasonText.isNullOrBlank()) {
@@ -788,7 +792,7 @@ private fun PermissionRequestBody(
                         }
                         PermissionActionCardButton(
                             label = optLabel,
-                            description = opt.description,
+                            description = opt.shownDescription,
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
@@ -1230,10 +1234,10 @@ private fun PlanApprovalRequestBody(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     buildModes.forEach { mode ->
-                        val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.name)
+                        val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.wordedName ?: mode.name)
                         SelectableOptionCard(
                             title = cleanLabel,
-                            description = mode.description,
+                            description = mode.shownDescription,
                             selected = mode.id == selectedModeId,
                             multiSelect = false,
                             recommended = labelRecommended || mode.preferred == true,
@@ -1588,10 +1592,9 @@ private fun ElicitationRequestBody(
                     )
                     YuyuButton(
                         text = YuyuStrings.t("Open in browser"),
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(elicitation.url)))
-                            }
+                        onClick = onClick@{
+                            // Answering says the user was sent there, so a page that never opened leaves it waiting.
+                            if (!openExternalUrl(context, elicitation.url)) return@onClick
                             val allowOpt = request.permission.options.firstOrNull { it.kind.allows }
                             onAnswer(
                                 allowOpt?.kind?.rawValue ?: "allow_once",
@@ -3561,7 +3564,7 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
 
 internal fun requestHeadline(request: ThreadRequest, computerName: String? = null): String = when (request) {
     is ThreadRequest.Permission -> request.tool.label?.let { McpCall.displayTitle(it) }?.trim()?.takeIf { it.isNotEmpty() }
-        ?: McpCall.displayTitle(request.tool.title).trim().takeIf { it.isNotEmpty() }
+        ?: request.tool.displayTitle.trim().takeIf { it.isNotEmpty() }
         ?: YuyuStrings.t(permissionActionTagKey(request.tool.toolKind))
     is ThreadRequest.Questions -> request.questions.firstOrNull()?.header?.takeIf { it.isNotBlank() }
         ?: YuyuStrings.t("Questions")
@@ -3641,7 +3644,7 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     }
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
-    is ThreadRequest.BotWorkRequest -> McpCall.displayTitle(request.entry.toolTitle).ifBlank {
+    is ThreadRequest.BotWorkRequest -> request.entry.displayTitle.ifBlank {
         request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
     }
     is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {
@@ -3670,6 +3673,7 @@ private fun localizedPermissionFallback(key: String, zhFallback: String): String
 }
 
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+    option.wordedName?.let { return it }
     val trimmed = option.name.trim()
     val lowered = trimmed.lowercase(java.util.Locale.US)
     when (option.id) {

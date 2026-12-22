@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { workflowStepDisplayName } from '@yuyu/kit';
+import { wordedText, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   HandedDocument,
   RoundView,
@@ -447,7 +447,7 @@ export struct TaskDock {
         }
         .width('100%');
       } else {
-        Text(item.error ?? workflowCopy(this.lang).endMergeDetail)
+        Text(wordedText(item.errorMessage, item.error ?? workflowCopy(this.lang).endMergeDetail, this.lang))
           .fontSize(12.5)
           .fontColor(this.palette.ink2);
         Button({ type: ButtonType.Normal }) {

@@ -2,8 +2,11 @@
 // connected, followed through its events and written there. The rest is this browser's own and
 // stays in its localStorage, as a window's would stay with that window.
 
+import { readAgentIconImages, readAgentIcons } from '@shared/agent-icon'
+import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
+import { readSidebarBotsMode } from '@shared/sidebar-bots'
 import { readSidebarPinsMode } from '@shared/sidebar-pins'
 import {
   HOST_SETTING_KEYS,
@@ -19,6 +22,7 @@ import {
   isCodeSize,
   isConversationWidth,
   isEffortStyle,
+  isPetChoice,
   isTokenUnit,
   normalizeAppIcon,
   normalizeTrayIconColor,
@@ -26,6 +30,7 @@ import {
   normalizeToolbarSettings,
   readSidebarOrder,
   readSidebarPages,
+  readSidebarStyle,
   readUsageIndicators,
   type SettingsFile,
   type SettingsPatch,
@@ -58,7 +63,8 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
       section === 'version' ||
       section === 'agentRegistrationVersion' ||
       section === 'remoteDirectVersion' ||
-      section === 'startedSessionsLimitsVersion'
+      section === 'startedSessionsLimitsVersion' ||
+      section === 'hostWorkspaces'
     ) {
       return []
     }
@@ -203,16 +209,19 @@ function read(storage: Pick<Storage, 'getItem'> | null): SettingsPatch {
 }
 
 /** What this browser stores: its own keys of each section. */
-function clientPart(settings: SettingsFile): Record<string, Record<string, unknown>> {
-  return Object.fromEntries(
-    Object.entries(CLIENT_KEYS).map(([section, keys]) => {
-      const values = settings[section as Section] as Record<string, unknown>
-      return [
-        section,
-        Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]])),
-      ]
-    }),
-  )
+function clientPart(settings: SettingsFile): Record<string, unknown> {
+  return {
+    ...Object.fromEntries(
+      Object.entries(CLIENT_KEYS).map(([section, keys]) => {
+        const values = settings[section as Section] as Record<string, unknown>
+        return [
+          section,
+          Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]])),
+        ]
+      }),
+    ),
+    hostWorkspaces: settings.hostWorkspaces,
+  }
 }
 
 /**
@@ -264,6 +273,10 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
   next.appearance = {
     ...next.appearance,
     appIcon: normalizeAppIcon(next.appearance.appIcon) ?? DEFAULT_SETTINGS.appearance.appIcon,
+    macSyncAppBundleIcon:
+      typeof next.appearance.macSyncAppBundleIcon === 'boolean'
+        ? next.appearance.macSyncAppBundleIcon
+        : DEFAULT_SETTINGS.appearance.macSyncAppBundleIcon,
     trayIconStyle:
       next.appearance.trayIconStyle === null
         ? null
@@ -280,12 +293,17 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     conversationWidth: isConversationWidth(next.appearance.conversationWidth)
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
+    pet: isPetChoice(next.appearance.pet) ? next.appearance.pet : DEFAULT_SETTINGS.appearance.pet,
+    sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
     sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
+    sidebarBots: readSidebarBotsMode(next.appearance.sidebarBots),
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
     ...toolbar,
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
+    agentIcons: readAgentIcons(next.appearance.agentIcons),
+    agentIconImages: readAgentIconImages(next.appearance.agentIconImages),
   }
   next.usage = {
     ...next.usage,
@@ -325,5 +343,8 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     overrides: sanitizeShortcutOverrides(givenOverrides),
     toggleWindow: sanitizeToggleWindowShortcut(givenToggleWindow),
   }
+  next.hostWorkspaces = sanitizeHostWorkspaces(
+    patch.hostWorkspaces !== undefined ? patch.hostWorkspaces : settings.hostWorkspaces,
+  )
   return next
 }

@@ -1,8 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.bots
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import com.anzhiyu.yuyucode.android.ui.session.shownWaitingTitle
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -131,6 +132,7 @@ import com.anzhiyu.yuyucode.android.app.resolveBotComposerOptions
 import com.anzhiyu.yuyucode.android.app.resolveBotModeOption
 import com.anzhiyu.yuyucode.android.app.resolvePendingSwitchOptions
 import com.anzhiyu.yuyucode.android.app.waitingRequests
+import com.anzhiyu.yuyucode.android.share.PendingBotShareState
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerActionControls
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerFooterMetric
@@ -161,13 +163,17 @@ import com.anzhiyu.yuyucode.android.voice.VoiceMicButton
 import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
 import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.removeMemory
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
+import com.anzhiyu.yuyucode.kit.model.BotReassignParams
+import com.anzhiyu.yuyucode.kit.model.BotReassignTarget
 import com.anzhiyu.yuyucode.kit.model.BotTargetMode
 import com.anzhiyu.yuyucode.kit.model.ComposerTrayFoldPolicy
+import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import java.util.UUID
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -349,6 +355,7 @@ fun BotChatScreen(
     botId: String,
     chatId: String = "main",
     draftQuote: String? = null,
+    focusRequestId: String? = null,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -369,6 +376,14 @@ fun BotChatScreen(
     }
 
     val hostChannels = hostState.botChannels
+    val isPersonalAgent = hostState.isPersonalBot(bot.id)
+    val otherBots = remember(hostState.bots, bot.id) {
+        hostState.bots.filter { it.id != bot.id }
+    }
+    val allPendingShares by app.pendingBotShares.items.collectAsState()
+    val botPendingShares = remember(allPendingShares, host.id, bot.id) {
+        allPendingShares.filter { it.hostId == host.id && it.botId == bot.id }
+    }
     val botRequests = remember(hostState.botRequests, bot.id) {
         hostState.botRequests.filter { it.botId == bot.id && it.archivedAt == null }
     }
@@ -452,7 +467,7 @@ fun BotChatScreen(
             out.add(
                 BotWorkApprovalItem(
                     key = "req:${req.id}",
-                    title = req.waitingTitle?.let { McpCall.displayTitle(it) }?.takeIf { it.isNotBlank() }
+                    title = req.shownWaitingTitle
                         ?: req.title.ifBlank { req.projectName.ifBlank { YuyuStrings.t("Waiting for approval") } },
                     projectName = req.projectName.ifBlank { req.projectPath.substringAfterLast('/') },
                     hostName = req.targetHostName.ifBlank { targetHost?.state?.value?.name ?: hostState.name },
@@ -576,6 +591,7 @@ fun BotChatScreen(
     var showChatSwitcher by remember(bot.id) { mutableStateOf(false) }
     var showBotColumn by remember(bot.id) { mutableStateOf(false) }
     var showQuickDispatch by remember(bot.id) { mutableStateOf(false) }
+    var reassignRequest by remember(bot.id) { mutableStateOf<ReassignSheetRequest?>(null) }
     var creatingChat by remember(bot.id) { mutableStateOf(false) }
     var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
@@ -612,7 +628,7 @@ fun BotChatScreen(
                     app.showToast(YuyuStrings.t("Downloading…"))
                     runCatching {
                         host.client.downloadMediaToDir(
-                            cacheRoot = File(context.cacheDir, "remote-media"),
+                            cacheRoot = File(context.serverCacheDir, "remote-media"),
                             projectPath = botProjectPath,
                             path = decision.path,
                             sessionId = mainSessionId,
@@ -652,17 +668,39 @@ fun BotChatScreen(
     }
     val preSessionState by botComposer.state.collectAsState()
 
-    // Apply incoming draftQuote once (e.g. arriving from "Tell <Bot>" on a read-only work session).
+    // Apply incoming draftQuote once. Unsent text is never erased: a computer with a personal agent adds the
+    // quote after it, any other leaves the quote out.
     LaunchedEffect(draftQuote, sessionModel, appliedQuote) {
         val quote = draftQuote?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (appliedQuote) return@LaunchedEffect
         appliedQuote = true
+        val unsent = sessionModel?.state?.value?.draft ?: botComposer.state.value.draft
+        if (unsent.isNotBlank() && !hostState.supportsPersonalAgent) return@LaunchedEffect
         if (sessionModel != null) {
-            if (sessionModel.state.value.draft.isBlank()) {
-                sessionModel.updateDraft(quote)
-            }
-        } else if (botComposer.state.value.draft.isBlank()) {
-            botComposer.updateDraft(quote)
+            sessionModel.appendToDraft(quote)
+        } else {
+            botComposer.appendToDraft(quote)
+        }
+    }
+
+    // Takes what "Save to draft" kept for this Bot: the text now, each file once the computer has it.
+    LaunchedEffect(host.id, bot.id, sessionModel, botComposer, isDefaultChat, hostOnline) {
+        if (!isDefaultChat) return@LaunchedEffect
+        app.pendingBotShares.items.collect {
+            app.moveBotDrafts(
+                host = host,
+                botId = bot.id,
+                addText = { text ->
+                    val unsent = sessionModel?.state?.value?.draft ?: botComposer.state.value.draft
+                    val merged = if (unsent.isBlank()) text else "$unsent\n\n$text"
+                    if (sessionModel != null) sessionModel.updateDraft(merged) else botComposer.updateDraft(merged)
+                },
+                attach = { load ->
+                    val error = if (sessionModel != null) sessionModel.attachNow(load) else botComposer.attachNow(load)
+                    if (error == null) haptics.contextClick()
+                    error
+                },
+            )
         }
     }
 
@@ -1160,6 +1198,46 @@ fun BotChatScreen(
             headerCount = botHeaderCount,
         )
 
+    // Scroll to and highlight the target delivery card when opened from a delivery notification.
+    val deliveryMotionEnabled = botMotionEnabled()
+    var focusedDeliveryConsumed by remember(host.id, bot.id, focusRequestId) { mutableStateOf(false) }
+    LaunchedEffect(focusRequestId, timelineItems, botHeaderCount, hostState.botRequests, focusedDeliveryConsumed) {
+        val targetReq = focusRequestId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (focusedDeliveryConsumed || timelineItems.isEmpty()) return@LaunchedEffect
+        val match = findDeliveryTimelineTarget(
+            items = timelineItems,
+            requestId = targetReq,
+            headerCount = botHeaderCount,
+            botRequests = hostState.botRequests,
+        ) ?: return@LaunchedEffect
+        focusedDeliveryConsumed = true
+        initialScrollDone = true
+        jumpToWaitingCard(match.lazyListIndex, match.entryId, animated = deliveryMotionEnabled)
+    }
+
+    fun prefillRevisePrompt(deliverableTitle: String) {
+        val prompt = YuyuStrings.tf("Revise “%@”: ", deliverableTitle)
+        if (sessionModel != null) {
+            sessionModel.appendToDraft(prompt)
+        } else {
+            botComposer.appendToDraft(prompt)
+        }
+    }
+
+    fun jumpToDeliveryCard(requestId: String) {
+        val match = findDeliveryTimelineTarget(
+            items = timelineItems,
+            requestId = requestId,
+            headerCount = botHeaderCount,
+            botRequests = hostState.botRequests,
+        )
+        if (match != null) {
+            jumpToWaitingCard(match.lazyListIndex, match.entryId, animated = deliveryMotionEnabled)
+        } else {
+            onNavigate(AppRoute.BotTaskDetail(host.id, bot.id, requestId))
+        }
+    }
+
     fun openWorkSession(targetHostId: String?, workSessionId: String?) {
         if (workSessionId.isNullOrBlank()) return
         val targetHost = resolveTargetHost(targetHostId)
@@ -1338,6 +1416,7 @@ fun BotChatScreen(
             host = host,
             hostName = hostState.name,
             chatTitle = chatTitle,
+            isPersonalAgent = isPersonalAgent,
             isOnline = host.isOnline,
             waitingCount = waitingCapsuleCount,
             activeCount = activeCapsuleCount,
@@ -1449,6 +1528,8 @@ fun BotChatScreen(
                                 hostChannels = hostChannels,
                                 isDefaultChat = isDefaultChat,
                                 isSoleEmptyChat = isSoleEmptyChat,
+                                isPersonalAgent = isPersonalAgent,
+                                otherBots = otherBots,
                                 isOnline = host.isOnline,
                                 sending = preSessionState.sending,
                                 onPickSuggestion = { promptText ->
@@ -1502,6 +1583,8 @@ fun BotChatScreen(
                                 hostChannels = hostChannels,
                                 isDefaultChat = isDefaultChat,
                                 isSoleEmptyChat = isSoleEmptyChat,
+                                isPersonalAgent = isPersonalAgent,
+                                otherBots = otherBots,
                                 isOnline = host.isOnline,
                                 sending = isMainRunning,
                                 onPickSuggestion = { promptText ->
@@ -1672,7 +1755,37 @@ fun BotChatScreen(
                                     when (val entry = item.entry) {
                                         is ThreadEntry.User -> {
                                             val kettuEv = entry.entry.kettuEvent
-                                            if (kettuEv?.isKettuDivider == true) {
+                                            val fromHandoff = entry.entry.from?.handoff
+                                            if (hostState.supportsPersonalAgent && fromHandoff != null) {
+                                                PersonalAgentHandoffResultCard(
+                                                    entryId = entry.id,
+                                                    handoff = fromHandoff,
+                                                    host = host,
+                                                    hostState = hostState,
+                                                    app = app,
+                                                    currentBotId = bot.id,
+                                                    parentSessionId = activeSid,
+                                                    onOpenArtifact = { deliverable ->
+                                                        onNavigate(
+                                                            AppRoute.Artifact(
+                                                                hostId = host.id,
+                                                                artifactId = deliverable.artifactId,
+                                                                sourceHostId = deliverable.hostId,
+                                                                sourceSessionId = activeSid,
+                                                                sourceBotId = bot.id,
+                                                                sourceTitle = deliverable.title.takeIf { it.isNotBlank() },
+                                                                sourceArtifactType = deliverable.artifactType,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onAskForChanges = ::prefillRevisePrompt,
+                                                    onRequestReassign = { req -> reassignRequest = req },
+                                                    onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                                    onOpenTask = { bid, rid ->
+                                                        onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                                    },
+                                                )
+                                            } else if (kettuEv?.isKettuDivider == true) {
                                                 YuyuDividerRow(entry = entry.entry)
                                             } else if (kettuEv != null) {
                                                 YuyuEventLine(
@@ -1716,6 +1829,7 @@ fun BotChatScreen(
 
                                         is ThreadEntry.BotDispatch -> BotDispatchCard(
                                             entry = entry.entry,
+                                            request = hostState.botRequests.firstOrNull { it.id == entry.entry.requestId },
                                             projectIcon = resolveProjectIcon(
                                                 entry.entry.targetHostId,
                                                 entry.entry.projectPath,
@@ -1735,12 +1849,62 @@ fun BotChatScreen(
                                             onCancel = { host.cancelBotRequest(entry.entry.requestId) },
                                         )
 
-                                        is ThreadEntry.BotHandoff -> BotHandoffRow(
-                                            entry = entry.entry,
-                                            onOpenBot = {
-                                                onNavigate(AppRoute.BotPage(host.id, entry.entry.botId))
-                                            },
-                                        )
+                                        is ThreadEntry.BotHandoff -> {
+                                            val handoff = entry.entry
+                                            val usePersonalHandoff = hostState.supportsPersonalAgent && (
+                                                isPersonalAgent ||
+                                                    !handoff.handoffId.isNullOrBlank() ||
+                                                    !handoff.deliverables.isNullOrEmpty() ||
+                                                    handoff.reassignedTo != null
+                                                )
+                                            if (usePersonalHandoff) {
+                                                val hasReturnCard = !handoff.handoffId.isNullOrBlank() &&
+                                                    timelineItems.any { item ->
+                                                        val u = (item as? SessionTimelineItem.Entry)?.entry as? ThreadEntry.User
+                                                        u?.entry?.from?.handoff?.id == handoff.handoffId
+                                                    }
+                                                PersonalAgentHandoffCard(
+                                                    entry = handoff,
+                                                    host = host,
+                                                    hostState = hostState,
+                                                    app = app,
+                                                    currentBotId = bot.id,
+                                                    parentSessionId = activeSid,
+                                                    hasSeparateReturnCard = hasReturnCard,
+                                                    onOpenBot = {
+                                                        onNavigate(AppRoute.BotPage(host.id, handoff.botId))
+                                                    },
+                                                    onOpenArtifact = { deliverable ->
+                                                        onNavigate(
+                                                            AppRoute.Artifact(
+                                                                hostId = host.id,
+                                                                artifactId = deliverable.artifactId,
+                                                                sourceHostId = deliverable.hostId,
+                                                                sourceSessionId = activeSid,
+                                                                sourceBotId = bot.id,
+                                                                sourceTitle = deliverable.title.takeIf { it.isNotBlank() },
+                                                                sourceArtifactType = deliverable.artifactType,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onRequestReassign = { req -> reassignRequest = req },
+                                                    onAskForChanges = ::prefillRevisePrompt,
+                                                    onJumpToDelivery = ::jumpToDeliveryCard,
+                                                    onCancelRequest = { rid -> host.cancelBotRequest(rid) },
+                                                    onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                                    onOpenTask = { bid, rid ->
+                                                        onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                                    },
+                                                )
+                                            } else {
+                                                BotHandoffRow(
+                                                    entry = handoff,
+                                                    onOpenBot = {
+                                                        onNavigate(AppRoute.BotPage(host.id, handoff.botId))
+                                                    },
+                                                )
+                                            }
+                                        }
 
                                         is ThreadEntry.BotChange -> BotChangeTimelineCard(
                                             entry = entry.entry,
@@ -1761,25 +1925,99 @@ fun BotChatScreen(
                                             },
                                         )
 
-                                        is ThreadEntry.BotReceipt -> BotReceiptCard(
-                                            entry = entry.entry,
-                                            host = host,
-                                            hostState = hostState,
-                                            onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
-                                            onOpenTask = { bid, rid ->
-                                                onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
-                                            },
-                                        )
+                                        is ThreadEntry.BotReceipt -> {
+                                            if (shouldRenderPersonalReceiptCard(entry.entry, hostState, isPersonalAgent)) {
+                                                PersonalAgentReceiptCard(
+                                                    entry = entry.entry,
+                                                    host = host,
+                                                    hostState = hostState,
+                                                    app = app,
+                                                    parentSessionId = activeSid,
+                                                    hasSeparateDeliveryCard = { reqId ->
+                                                        timelineItems.any { item ->
+                                                            val d = (item as? SessionTimelineItem.Entry)?.entry as? ThreadEntry.BotDelivery
+                                                            d?.entry?.requestId == reqId
+                                                        }
+                                                    },
+                                                    onOpenArtifact = { deliverable ->
+                                                        onNavigate(
+                                                            AppRoute.Artifact(
+                                                                hostId = host.id,
+                                                                artifactId = deliverable.artifactId,
+                                                                sourceHostId = deliverable.hostId,
+                                                                sourceSessionId = activeSid,
+                                                                sourceBotId = bot.id,
+                                                                sourceTitle = deliverable.title.takeIf { it.isNotBlank() },
+                                                                sourceArtifactType = deliverable.artifactType,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onAskForChanges = ::prefillRevisePrompt,
+                                                    onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                                    onOpenTask = { bid, rid ->
+                                                        onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                                    },
+                                                    onRequestReassign = { req -> reassignRequest = req },
+                                                    onJumpToDelivery = ::jumpToDeliveryCard,
+                                                    onRetryRequest = { rid -> host.retryPendingBotRequest(rid) },
+                                                    onCancelRequest = { rid -> host.cancelBotRequest(rid) },
+                                                )
+                                            } else {
+                                                BotReceiptCard(
+                                                    entry = entry.entry,
+                                                    host = host,
+                                                    hostState = hostState,
+                                                    onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                                    onOpenTask = { bid, rid ->
+                                                        onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                                    },
+                                                )
+                                            }
+                                        }
 
-                                        is ThreadEntry.BotDelivery -> BotDeliveryCard(
-                                            entry = entry.entry,
-                                            host = host,
-                                            hostState = hostState,
-                                            onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
-                                            onOpenTask = { bid, rid ->
-                                                onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
-                                            },
-                                        )
+                                        is ThreadEntry.BotDelivery -> {
+                                            val liveReq = hostState.botRequests.firstOrNull { it.id == entry.entry.requestId }
+                                            if (shouldRenderPersonalDeliverablesCard(entry.entry, liveReq, hostState.supportsPersonalAgent)) {
+                                                PersonalAgentDeliverablesCard(
+                                                    entry = entry.entry,
+                                                    host = host,
+                                                    hostState = hostState,
+                                                    app = app,
+                                                    currentBotId = bot.id,
+                                                    parentSessionId = activeSid,
+                                                    onOpenArtifact = { deliverable ->
+                                                        onNavigate(
+                                                            AppRoute.Artifact(
+                                                                hostId = host.id,
+                                                                artifactId = deliverable.artifactId,
+                                                                sourceHostId = deliverable.hostId,
+                                                                sourceSessionId = activeSid,
+                                                                sourceBotId = bot.id,
+                                                                sourceTitle = deliverable.title.takeIf { it.isNotBlank() },
+                                                                sourceArtifactType = deliverable.artifactType,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onAskForChanges = ::prefillRevisePrompt,
+                                                    onRequestReassign = { req -> reassignRequest = req },
+                                                    onRetryRequest = { rid -> host.retryPendingBotRequest(rid) },
+                                                    onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                                    onOpenTask = { bid, rid ->
+                                                        onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                                    },
+                                                )
+                                            } else {
+                                                BotDeliveryCard(
+                                                    entry = entry.entry,
+                                                    host = host,
+                                                    hostState = hostState,
+                                                    onOpenWorkSession = { thid, sid -> openWorkSession(thid, sid) },
+                                                    onOpenTask = { bid, rid ->
+                                                        onNavigate(AppRoute.BotTaskDetail(host.id, bid, rid))
+                                                    },
+                                                )
+                                            }
+                                        }
 
                                         is ThreadEntry.BotNotice -> BotNoticeCard(
                                             entry = entry.entry,
@@ -2355,6 +2593,19 @@ fun BotChatScreen(
                     }
                 }
 
+                // 3.5. Locally queued offline shares waiting for this computer to reconnect
+                val shownPendingShares = botPendingShares.filter {
+                    it.state != PendingBotShareState.DRAFT || (isDefaultChat && (!hostOnline || it.lastError != null))
+                }
+                if (shownPendingShares.isNotEmpty()) {
+                    PendingBotSharesStrip(
+                        items = shownPendingShares,
+                        isOnline = host.isOnline,
+                        onRetry = { shareId -> app.retryPendingBotShare(shareId) },
+                        onCancel = { shareId -> app.cancelPendingBotShare(shareId) },
+                    )
+                }
+
                 // 4. Main-thread pending RequestDock or Liquid Glass BotComposerBar
                 if (dockMainPendingRequests.isNotEmpty() && sessionModel != null && sessionState != null && !sessionState.replyInsteadMode) {
                     ComposerBottomBackdrop(
@@ -2416,6 +2667,7 @@ fun BotChatScreen(
                         host = host,
                         composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
                         botName = bot.name,
+                        isPersonalAgent = isPersonalAgent,
                         hostName = hostState.name,
                         hostPlatform = hostState.platform,
                         linkVisual = hostState.linkVisual,
@@ -2982,6 +3234,55 @@ fun BotChatScreen(
         )
     }
 
+    reassignRequest?.let { req ->
+        BotReassignSheet(
+            request = req,
+            host = host,
+            hostState = hostState,
+            personalBot = hostState.personalBot ?: bot.takeIf { isPersonalAgent },
+            originBotId = bot.id,
+            onReassigned = { result, targetName ->
+                reassignRequest = null
+                val newHandoffId = result.handoff?.id?.takeIf { it.isNotBlank() }
+                val newRequestId = result.request?.id?.takeIf { it.isNotBlank() }
+                val undoTarget: BotReassignTarget? = when {
+                    newHandoffId == null && newRequestId == null -> null
+                    req.currentTargetBotId.isNullOrBlank() || req.currentTargetBotId == bot.id ->
+                        BotReassignTarget.Self()
+                    else -> BotReassignTarget.Bot(req.currentTargetBotId)
+                }
+                if (undoTarget != null) {
+                    app.showAsyncToast(
+                        message = YuyuStrings.tf("Reassigned to %@", targetName),
+                        actionLabel = YuyuStrings.t("Undo"),
+                        onAction = {
+                            val undoParams = BotReassignParams(
+                                requestId = if (newHandoffId == null) newRequestId else null,
+                                handoffId = newHandoffId,
+                                target = undoTarget,
+                                rememberRule = false,
+                            )
+                            host.reassignBotWork(undoParams)
+                                .onSuccess {
+                                    val memId = result.rememberedMemoryId?.takeIf { it.isNotBlank() }
+                                    if (memId != null) {
+                                        runCatching { host.client.removeMemory(MemoryScope.Bot(bot.id), memId) }
+                                    }
+                                    app.showToast(YuyuStrings.t("Reassignment undone"))
+                                }
+                                .onFailure { err ->
+                                    app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
+                                }
+                        },
+                    )
+                } else {
+                    app.showToast(YuyuStrings.tf("Reassigned to %@", targetName))
+                }
+            },
+            onDismiss = { reassignRequest = null },
+        )
+    }
+
     problemReportController.EditSheetHost()
 
     pendingExternalUrl?.let { url ->
@@ -2989,11 +3290,7 @@ fun BotChatScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure {
-                    app.showToast(YuyuStrings.t("Cannot open link"))
-                }
+                openExternalUrl(context, url) { app.showToast(YuyuStrings.t("Cannot open link")) }
             },
             onDismiss = { pendingExternalUrl = null },
         )
@@ -3045,6 +3342,7 @@ private fun BotChatTopBarV2(
     host: HostModel,
     hostName: String,
     chatTitle: String,
+    isPersonalAgent: Boolean = false,
     isOnline: Boolean,
     waitingCount: Int,
     activeCount: Int,
@@ -3115,16 +3413,24 @@ private fun BotChatTopBarV2(
                         )
                         YuyuIconView(icon = YuyuIcon.ChevronDown, size = 12.dp, tint = colors.ink3)
                     }
-                    Text(
-                        text = listOfNotNull(
-                            bot.name.takeIf { it.isNotBlank() },
-                            hostName.takeIf { it.isNotBlank() },
-                        ).joinToString(" · "),
-                        style = YuyuType.tag,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (isPersonalAgent) {
+                            PersonalAgentBadgePill(compact = true)
+                        }
+                        Text(
+                            text = listOfNotNull(
+                                bot.name.takeIf { it.isNotBlank() },
+                                hostName.takeIf { it.isNotBlank() },
+                            ).joinToString(" · "),
+                            style = YuyuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -3150,6 +3456,8 @@ private fun BotEmptyChatView(
     hostChannels: List<BotChannelView>,
     isDefaultChat: Boolean,
     isSoleEmptyChat: Boolean,
+    isPersonalAgent: Boolean = false,
+    otherBots: List<BotView> = emptyList(),
     isOnline: Boolean,
     sending: Boolean,
     onPickSuggestion: (String) -> Unit,
@@ -3159,8 +3467,14 @@ private fun BotEmptyChatView(
     val colors = Palette.colors
     val channels = remember(bot, hostChannels) { resolvedBotChannels(bot, hostChannels) }
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
-    val suggestions = remember(bot, hostName, channels, isDefaultChat, locale) {
-        if (isDefaultChat) {
+    val suggestions = remember(bot, hostName, channels, isDefaultChat, isPersonalAgent, locale) {
+        if (isPersonalAgent) {
+            listOf(
+                YuyuIcon.Table to YuyuStrings.t("Turn a customer chat into a clean quote sheet"),
+                YuyuIcon.Doc to YuyuStrings.t("Summarize this week's updates into a weekly report"),
+                YuyuIcon.Bolt to YuyuStrings.t("Check why the order export returned 500"),
+            )
+        } else if (isDefaultChat) {
             val firstProject = bot.targets.firstOrNull()?.let { target ->
                 target.projectName?.takeIf { it.isNotBlank() }
                     ?: target.projectPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
@@ -3214,19 +3528,85 @@ private fun BotEmptyChatView(
             isPrivate = bot.isPrivate,
             offline = !isOnline,
         )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = if (isSoleEmptyChat) bot.name else YuyuStrings.tf("New chat with %@", bot.name),
+                style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            if (isPersonalAgent) {
+                PersonalAgentBadgePill()
+            }
+        }
         Text(
-            text = if (isSoleEmptyChat) bot.name else YuyuStrings.tf("New chat with %@", bot.name),
-            style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = YuyuStrings.tf("Shares %@’s memory, workspace and grants from a clean context.", bot.name),
+            text = if (isPersonalAgent) {
+                YuyuStrings.t("Hands matching tasks to your Bots, or runs them in a clean session and brings results back.")
+            } else {
+                YuyuStrings.tf("Shares %@’s memory, workspace and grants from a clean context.", bot.name)
+            },
             style = YuyuType.facts.copy(lineHeight = 19.sp),
             color = colors.ink2,
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 305.dp),
         )
+        if (isPersonalAgent) {
+            if (otherBots.isNotEmpty()) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    Text(
+                        text = YuyuStrings.t("Can hand off to:"),
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        otherBots.take(6).forEach { helper ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.subtle)
+                                    .border(0.5.dp, colors.lineSubtle, CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                BotAvatarView(
+                                    avatar = helper.avatar,
+                                    name = helper.name,
+                                    size = 16.dp,
+                                    botId = helper.id,
+                                    host = host,
+                                )
+                                Text(
+                                    text = helper.name,
+                                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = YuyuStrings.t("No other Bots yet — it will handle tasks in clean sessions for you."),
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 290.dp),
+                )
+            }
+        }
         if (channels.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3583,6 +3963,7 @@ private fun BotComposerBar(
     host: HostModel,
     composerKey: String,
     botName: String,
+    isPersonalAgent: Boolean = false,
     hostName: String,
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
@@ -3846,8 +4227,8 @@ private fun BotComposerBar(
         ) {
             if (pendingMode != null && modeOption != null) {
                 ModeSwitchBanner(
+                    option = modeOption,
                     pending = pendingMode,
-                    modeName = modeOption.pendingValueName ?: pendingMode.value,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
                         {
                             haptics.contextClick()
@@ -4055,6 +4436,7 @@ private fun BotComposerBar(
                         pendingSwitchAgentId != null -> YuyuStrings.t("Message for new agent…")
                         isRunning && hasMainSession && steersByDefault -> YuyuStrings.t("Send into this turn…")
                         isRunning && hasMainSession -> YuyuStrings.t("Queue a follow-up…")
+                        isPersonalAgent -> YuyuStrings.t("Send me a chat, screenshot, or file")
                         else -> YuyuStrings.tf("Message %@…", botName)
                     }
                     Text(
@@ -4080,13 +4462,8 @@ private fun BotComposerBar(
                 )
 
                 if (modeOption != null) {
-                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                    val modeName = modeOption.valueName
                     ComposerModeIconButton(
-                        modeValue = modeValue,
-                        modeName = modeName,
-                        pending = modeOption.pending,
-                        pendingModeName = modeOption.pendingValueName,
+                        option = modeOption,
                         open = modePickerOpen,
                         enabled = isOnline && !switchTaken,
                         onClick = onOpenModePicker,

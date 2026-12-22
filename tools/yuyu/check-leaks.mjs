@@ -136,7 +136,7 @@ function displaysBrand(file, line) {
   if (/^native\/.*\.rs$/.test(file) && KETTU_WORD.test(line.replace(/\s\/\/.*$/, ''))) return true
   if (!UI.test(file)) return false
   if (
-    /["'`]Kettu["'`]|>[^<>{}]*\bKettu\b[^<>{}]*<|>\s*Kettu\s*$|^\s*Kettu\s*$|\/Kettu"|Kettu (?:recording|screenshot)\b/.test(
+    /["'`]Kettu["'`]|©[^"'`]*\bKettu\b|>[^<>{}]*\bKettu\b[^<>{}]*<|>\s*Kettu\s*$|^\s*Kettu\s*$|\/Kettu"|Kettu (?:recording|screenshot)\b/.test(
       line,
     )
   )
@@ -473,10 +473,30 @@ function scanSource(errors) {
   return found
 }
 
+// Separate entry points inline the same settings catalogs and service-domain checks.
+// Count a complete, byte-identical copy once across chunks. A changed copy, a second
+// use in the same file and all addresses outside these declarations still count.
+const SETTINGS_CATALOG = /^var settings_default(?:\$\d+)? = \{\n\tsections: \{[\s\S]*?^\};$/gm
+const SERVICE_DOMAINS =
+  /^var YUYU_DOMAINS = \[\s*\.\.\.SERVICE_DOMAINS,\s*"kettu\.sh",\s*"kettu\.page"\s*\];$|\[\.\.\.[\w$]+,`kettu\.sh`,`kettu\.page`\](?=;function [\w$]+\([\w$]+,[\w$]+=\[\]\)\{let [\w$]+=URL\.parse\()/gm
+
+function distinctOutput(text, seen) {
+  const here = new Set()
+  const keepFirst = (block) => {
+    if (here.has(block)) return block
+    here.add(block)
+    if (seen.has(block)) return ''
+    seen.add(block)
+    return block
+  }
+  return text.replace(SETTINGS_CATALOG, keepFirst).replace(SERVICE_DOMAINS, keepFirst)
+}
+
 /** The build's matches, added up over out/, since its file names change with every build. */
 function scanOut(errors) {
   const root = repoRoot()
   const totals = {}
+  const seen = new Set()
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
@@ -491,8 +511,7 @@ function scanOut(errors) {
           PRIVATE_PLUGIN_CHANNEL.test(text)
         )
           errors.push(`${path}: unexpected native plugin name, publisher or release URL`)
-        for (const [match, count] of Object.entries(matches(text)))
-          totals[match] = (totals[match] ?? 0) + count
+        matches(/\.[cm]?js$/.test(entry.name) ? distinctOutput(text, seen) : text, totals)
       }
     }
   }

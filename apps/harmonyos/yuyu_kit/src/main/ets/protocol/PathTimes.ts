@@ -44,11 +44,17 @@ export const MOVE_RATIO = 0.7;
 /** Minimum composite score improvement required before moving between healthy paths. */
 export const MIN_MOVE_GAIN = 25;
 
-/** A ping on the current path over this many times its median makes the device compare again. */
+/**
+ * Two pings in a row on the current path over this many times its median make the device compare
+ * again.
+ */
 export const SLOW_RATIO = 2;
 
 /** Minimum gap between slow-ping path comparisons (2 minutes). */
 export const SLOW_COMPARE_GAP_MS = 2 * 60000;
+
+/** How long after a comparison the paths it left in doubt are tried again. */
+export const COMPARE_AGAIN_MS = 10000;
 
 /** Compresses latency differences inside the 150 ms sweet spot, leaving higher RTT linear. */
 export function effectiveRtt(ms: number): number {
@@ -99,6 +105,8 @@ interface RankedPathEntry<T extends PathRef> {
 /** The round trips and failures of each path to a host, by key. */
 export class PathTimes {
   private readonly samples: Map<string, number[]> = new Map();
+  /** Samples set aside until the path's next one, as they may have been held up. */
+  private readonly doubted: Map<string, number> = new Map();
   private readonly failures: Map<string, number[]> = new Map();
   private readonly repeatedCooldownUntil: Map<string, number> = new Map();
   private readonly now: () => number;
@@ -107,16 +115,27 @@ export class PathTimes {
     this.now = now;
   }
 
-  /** Records an RTT sample (ms) for `key`; true when it exceeds SLOW_RATIO times the prior median. */
-  sample(key: string, ms: number): boolean {
+  /** Records an RTT sample (ms) for `key`. */
+  sample(key: string, ms: number): void {
     if (!Number.isFinite(ms) || ms < 0) {
-      return false;
+      return;
     }
-    const before = this.rtt(key);
     const kept = this.samples.get(key) ?? [];
-    kept.push(ms);
+    // The faster counts of one set aside and the one after it.
+    kept.push(Math.min(ms, this.doubted.get(key) ?? ms));
+    this.doubted.delete(key);
     this.samples.set(key, kept.slice(-PATH_SAMPLES));
-    return before !== undefined && ms > before * SLOW_RATIO;
+  }
+
+  /** Takes back the path's last sample, which is to be checked; undefined when it has none. */
+  takeLast(key: string): number | undefined {
+    return this.samples.get(key)?.pop();
+  }
+
+  /** Whether a round trip of `ms` is far slower than the path has been. */
+  isSlow(key: string, ms: number): boolean {
+    const rtt = this.rtt(key);
+    return rtt !== undefined && ms > rtt * SLOW_RATIO;
   }
 
   /** Records a path drop, failure, or timeout, updating single-drop and repeated-failure cooldowns. */
@@ -141,6 +160,14 @@ export class PathTimes {
       const prev = this.repeatedCooldownUntil.get(key);
       this.repeatedCooldownUntil.set(key, prev !== undefined ? Math.max(prev, until) : until);
     }
+  }
+
+  /** Forgets every failure, as once this device is on another network. Returns whether there were any. */
+  clearFailures(): boolean {
+    const held = this.failures.size > 0 || this.repeatedCooldownUntil.size > 0;
+    this.failures.clear();
+    this.repeatedCooldownUntil.clear();
+    return held;
   }
 
   /** The median of the path's recent RTT samples, or undefined before the first sample. */
@@ -208,12 +235,38 @@ export class PathTimes {
     return age >= 0 && age < RECENT_DROP_COOLDOWN_MS;
   }
 
+  /**
+   * After a comparison that did not move to `path`: true, setting its last sample aside, when that
+   * alone kept the session from moving there from `current`. The path did well enough before it, or
+   * was never timed and may yet, so the handshake may only have been held up.
+   */
+  doubt(path: PathRef, current: PathRef): boolean {
+    const from = this.score(current);
+    const kept = this.samples.get(path.key);
+    const last = kept?.pop();
+    if (kept === undefined || last === undefined) {
+      return false;
+    }
+    if (from !== null && clearlyBetter(this.score(path) ?? this.scoreAt(path, 0), from)) {
+      this.doubted.set(path.key, last);
+      return true;
+    }
+    kept.push(last);
+    return false;
+  }
+
+  /** Whether the path's last sample is set aside, so the next one settles how fast it is. */
+  inDoubt(key: string): boolean {
+    return this.doubted.has(key);
+  }
+
   /** Composite stability score of `path`, or null before its first sample. Lower is better. */
   score(path: PathRef): number | null {
     const rtt = this.rtt(path.key);
-    if (rtt === undefined) {
-      return null;
-    }
+    return rtt === undefined ? null : this.scoreAt(path, rtt);
+  }
+
+  private scoreAt(path: PathRef, rtt: number): number {
     const base =
       effectiveRtt(rtt) +
       this.jitterPenalty(path.key) +
@@ -259,6 +312,170 @@ export class PathTimes {
   }
 }
 
+/** A slow ping, or the handshake a session begins with, which another ping checks. */
+interface CheckedTrip {
+  sentAt: number;
+  ms: number;
+}
+
+/**
+ * The pings that time the path a session is on. A slow one may only have been held up, so another
+ * goes at once and the faster of the two counts, which is the first once the second has taken as
+ * long. The handshake a session begins with is checked so as well, slow or not: of a new path there
+ * is nothing else to go by.
+ */
+export class PathPings {
+  private readonly times: PathTimes;
+  private readonly key: string;
+  private readonly send: () => void;
+  private readonly slow: (since: number) => void;
+  private first: CheckedTrip | undefined;
+  /** When the ping went that checks `first`. */
+  private sentAt: number = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Whoever waits for that check. */
+  private waiting: (() => void)[] = [];
+
+  /** `send` sends a ping; `slow` hears that two in a row were slow, the first of which went at `since`. */
+  constructor(times: PathTimes, key: string, send: () => void, slow: (since: number) => void) {
+    this.times = times;
+    this.key = key;
+    this.send = send;
+    this.slow = slow;
+  }
+
+  /** The session begins, its handshake being the path's last sample. */
+  begin(): void {
+    const ms = this.times.takeLast(this.key);
+    if (ms !== undefined) {
+      this.check({ sentAt: Date.now(), ms });
+    }
+  }
+
+  /** Resolves once no check is under way, before which a comparison might go by a stall. */
+  checked(): Promise<void> {
+    if (this.first === undefined) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve): void => {
+      this.waiting.push(resolve);
+    });
+  }
+
+  /**
+   * An answer came at `at`: to the ping that checks another when there is one, else to one that went
+   * at `sentAt`, which is 0 when it waited behind something else and so tells nothing of the path.
+   */
+  pong(at: number, sentAt: number): void {
+    if (this.first !== undefined) {
+      this.settle(this.first, at - this.sentAt);
+    } else if (sentAt !== 0) {
+      const ms = at - sentAt;
+      if (this.times.isSlow(this.key, ms)) {
+        this.check({ sentAt, ms });
+      } else {
+        this.times.sample(this.key, ms);
+      }
+    }
+  }
+
+  /** Ends a check under way, which finds nothing. */
+  stop(): void {
+    clearTimeout(this.timer);
+    this.first = undefined;
+    const waiting = this.waiting;
+    this.waiting = [];
+    for (const resolve of waiting) {
+      resolve();
+    }
+  }
+
+  /** Checks `first` by a ping that goes now and is waited for no longer than that took. */
+  private check(first: CheckedTrip): void {
+    this.first = first;
+    this.sentAt = Date.now();
+    this.timer = setTimeout((): void => this.settle(first, first.ms), first.ms);
+    this.send();
+  }
+
+  /** The ping that checks `first` took `ms`, or has gone as long without an answer. */
+  private settle(first: CheckedTrip, ms: number): void {
+    const slow = this.times.isSlow(this.key, ms);
+    this.times.sample(this.key, Math.min(ms, first.ms));
+    this.stop();
+    if (slow) {
+      this.slow(first.sentAt);
+    }
+  }
+}
+
+/**
+ * When a device compares its paths: once at the soonest time asked, however often it is asked
+ * meanwhile. Each comparison opens a handshake on every other path, so where round trips jitter
+ * slow pings wait until SLOW_COMPARE_GAP_MS after the last comparison; nothing else is held back.
+ * `compare` gets true to try only the paths the last comparison left in doubt.
+ */
+export class CompareTimer {
+  private readonly compare: (again: boolean) => void;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private at: number = 0;
+  private last: number | undefined;
+  private second: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(compare: (again: boolean) => void) {
+    this.compare = compare;
+  }
+
+  /** Compares after `delay` ms, or sooner when already asked to. */
+  soon(delay: number): void {
+    const at = Date.now() + delay;
+    if (this.timer !== undefined && this.at <= at) {
+      return;
+    }
+    clearTimeout(this.timer);
+    this.at = at;
+    this.timer = setTimeout((): void => {
+      this.timer = undefined;
+      this.compare(false);
+    }, delay);
+  }
+
+  /** The comparison left a path in doubt: that one is tried again, unless another comes first. */
+  again(): void {
+    if (this.second !== undefined) {
+      return;
+    }
+    this.second = setTimeout((): void => {
+      this.second = undefined;
+      this.compare(true);
+    }, COMPARE_AGAIN_MS);
+  }
+
+  /** Pings from `since` on were slow, which a comparison begun meanwhile may not have known. */
+  slow(since: number): void {
+    const last = this.last;
+    const wait = last === undefined || last >= since ? 0 : last + SLOW_COMPARE_GAP_MS - Date.now();
+    this.soon(Math.max(0, wait));
+  }
+
+  /** A comparison opens its handshakes now, whatever asked for it. */
+  started(): void {
+    this.last = Date.now();
+    this.stopSecond();
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.stopSecond();
+  }
+
+  private stopSecond(): void {
+    clearTimeout(this.second);
+    this.second = undefined;
+  }
+}
+
 /** The paths best first; those whose score is unknown last, in the order given. */
 export function rankPaths<T extends PathRef>(paths: ReadonlyArray<T>, times: PathTimes): T[] {
   const entries: RankedPathEntry<T>[] = paths.map((path: T, order: number): RankedPathEntry<T> => ({
@@ -297,5 +514,10 @@ export function shouldMove(current: PathRef, best: PathRef, times: PathTimes, fa
   if (fromScore === null) {
     return true;
   }
-  return toScore <= fromScore * MOVE_RATIO && (fromScore - toScore) >= MIN_MOVE_GAIN;
+  return clearlyBetter(toScore, fromScore);
+}
+
+/** Whether a path's score beats the current one's by enough to move there. */
+function clearlyBetter(score: number, current: number): boolean {
+  return score <= current * MOVE_RATIO && current - score >= MIN_MOVE_GAIN;
 }

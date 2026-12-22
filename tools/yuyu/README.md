@@ -25,7 +25,7 @@ foreground process with Ctrl+C.
 
 ### Optional local relay
 
-The [relay](../../services/relay/README.md) can pair clients with an access key. With the Go
+The [relay](../../services/relay/README.en.md) can pair clients with an access key. With the Go
 toolchain specified in [go.mod](../../services/relay/go.mod), run:
 
 ```sh
@@ -70,6 +70,15 @@ upstream string files a sync resets, and `--check` verifies them. The plush felt
 images per shape, which each app tints: `node tools/yuyu/bot-felt.mjs` paints them with the
 desktop's own painter in Chrome. Canvas drawing differs a little between machines, so run it by hand
 when the felt or a plush shape changes.
+
+## Host messages
+
+A host sends much of what it writes for the user twice: as text in its own language, and as a key
+and params that each app words in the language it shows. `node tools/yuyu/host-messages.mjs` writes
+the text of those keys for the phone apps, in English and Chinese, from the desktop's catalogs and
+the roots in [message-templates.ts](../../src/shared/message-templates.ts), into a file of its own;
+Android's build takes the iPhone's. Run it after that text changes, here or in a sync; `--check`
+verifies the results, and CI runs it.
 
 ## Syncing with Kettu
 
@@ -545,7 +554,7 @@ program, commands, service, user, settings file and Docker image. Build `cmd/yuy
 them. `brandCommand()` gives upstream's text that says `kettu-relay` ours, and so do
 `ios-strings.mjs` and `android-strings.mjs` for the phone apps.
 
-See the [relay guide](../../services/relay/README.md) for source builds and the
+See the [relay guide](../../services/relay/README.en.md) for source builds and the
 [protocol description](../../services/relay/PROTOCOL.md) for interoperability.
 
 ### The iOS app
@@ -569,7 +578,9 @@ Changing the text as the app looks it up, as the desktop does, would miss what t
 up by itself (widgets, controls, Siri, Shortcuts) and what `String(localized:)` and
 `LocalizedStringResource` look up, which never calls `Bundle`'s public methods. So the catalogs
 are upstream's with the tool run over them, written again on every sync (see Syncing with Kettu);
-`--check` exits 1 while one says Kettu or lacks our Chinese. Around it:
+`--check` exits 1 while one says Kettu or lacks our Chinese, or while two keys we wrote into a table
+ourselves would get the same symbol in Xcode, which stops the build: those with the same words and
+placeholders, whatever their case and punctuation. Around it:
 
 - Chinese we word otherwise than upstream, or translate where upstream has not, goes in
   `ios-strings.json` by catalog and key, and the tool writes it over upstream's. To change such a
@@ -611,11 +622,13 @@ Syncing with Kettu); `--check` exits 1 while one still says Kettu. Around it:
 
 - Text written out in Kotlin, outside the table, says Yuyu Code (鱼鱼 Code in Chinese) where
   upstream's said Kettu, and a name on its own uses `YuyuBrand.shownName(...)`. The tool doesn't
-  see such text, so read what a sync brings in. The copyright line, `© 2026 Kettu`, stays, as on
-  iOS, and so do the demo workspace's made-up projects.
+  see such text, so read what a sync brings in. The demo workspace's made-up projects stay.
 - Our own text stays out of the table.
-- About doesn't say what the app is based on. The notice of what we modified and since when is in
-  `LICENSE-EXCEPTION`, which the desktop packages ship and the phones' Acknowledgements link to.
+- About doesn't say what the app is based on, and its copyright line names our app, as on iOS.
+  Upstream's own notice, with what we modified and since when, is in `LICENSE-EXCEPTION`, which the
+  desktop packages ship. The phones' Acknowledgements link to it, and the iOS and Android builds put
+  its full text first in their third-party notices (AGPL section 5). `check-leaks.mjs` reports a
+  copyright line that names Kettu.
 
 ### The HarmonyOS app
 
@@ -634,6 +647,10 @@ missing keys, undeclared value edits, non-string edits in upstream tables, and n
 `*Strings.ets` files under `entry/src/main/ets/theme/` — Yuyu-only copy belongs under
 `entry/src/main/ets/yuyu/`. `check-leaks.mjs` scans `apps/harmonyos/AppScope/resources`,
 `apps/harmonyos/entry/src/main` and `apps/harmonyos/yuyu_kit/src/main`.
+
+The license dialog opens the third-party notices in `rawfile/licenses`. They begin with
+`LICENSE-EXCEPTION`, a copy of the one at the root, which `third-party-notices.test.mjs` compares
+with it byte for byte.
 
 ## Icons and pictures
 

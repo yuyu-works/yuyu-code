@@ -32,10 +32,7 @@ export function installKind(status: AgentStatus): InstallKind | null {
 
 /** The route a failed install took, to retry it the same way; null for an update's. */
 export function installRoute(task: AgentTask | null | undefined): InstallRoute['id'] | null {
-  if (task?.kind !== 'install') return null
-  const { method } = task
-  if (method === null) return 'copy'
-  return method === 'pnpm' || method === 'bun' || method === 'yarn' ? null : method
+  return task?.kind === 'install' ? (task.method ?? 'copy') : null
 }
 
 export type SettingsHook = {

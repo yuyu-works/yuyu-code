@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  askedAccess,
   batchAllowOnceOption,
   batchDenyOption,
   buildElicitationValues,
@@ -36,6 +37,7 @@ import {
   isValidPublisherHandle,
   mcpChangeTurnsOn,
   parsePermissionRisk,
+  permissionReasons,
   permissionRiskOf,
   permissionSubject,
   permissionWasAllowed,
@@ -54,8 +56,10 @@ import {
   validateElicitationField,
   waitingOpenRequests,
 } from '../main/ets/index.ts';
+import { extractPendingAsk } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { extractSwarmPendingApprovals } from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 
 const summary = () => ({
   id: 'session-1',
@@ -143,7 +147,7 @@ test('OpenRequests classifies risky commands, plan modes, inline vs dock, and wo
   assert.equal(planFeedbackOption(planOpts)?.optionId, 'keep');
 
   assert.equal(
-    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app'),
+    permissionSubject({ requestId: 'r', sessionId: 's', actionKind: 'edit', title: 'Edit', filePath: '/repo/app/src/a.ts', summary: '', options: [] }, '/repo/app', 'en'),
     'src/a.ts',
   );
   assert.equal(isValidPublisherHandle('@kettu-dev'), true);
@@ -451,9 +455,10 @@ test('LiveSessions builds exact iOS RPC payloads for all request actions', () =>
   });
   assert.deepEqual(client.answerPublish('s1', 'e13', 'confirm', 'unlisted', 'v1.1 notes', 'alice').params, {
     sessionId: 's1', entryId: 'e13', decision: 'confirm', visibility: 'unlisted', notes: 'v1.1 notes', handle: 'alice',
+    locale: 'en',
   });
   assert.deepEqual(client.answerPublish('s1', 'e13', 'later', 'public', 'ignored', 'ignored').params, {
-    sessionId: 's1', entryId: 'e13', decision: 'later',
+    sessionId: 's1', entryId: 'e13', decision: 'later', locale: 'en',
   });
   assert.equal(client.listWorkflowSuggestions('s1').method, 'workflows.suggestions');
   assert.deepEqual(client.answerWorkflowSuggestion('wfs-1', 'start', 'claude-code', { model: 'sonnet' }).params, {
@@ -550,6 +555,83 @@ test('Permission risk decoding prefers host risk over legacy risky and local heu
   // Older host without risk or risky: local heuristic marks risky, never destructive
   assert.equal(permissionRiskOf(byId['e-old-cmd'].permission), 'risky');
   assert.equal(isDestructivePermission(byId['e-old-cmd'].permission), false);
+});
+
+const forcePush = 'git push --force';
+/** Claude Code names a command with the command itself, and describes it in its own words. */
+const bash = {
+  kind: 'tool', id: 'e1', createdAt: 1, title: forcePush, toolKind: 'execute', status: 'pending', content: [],
+  locations: [], rawInput: forcePush, description: 'Publish the branch',
+  permission: {
+    requestId: 'r1',
+    options: [
+      { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+      { id: 'deny', name: 'Deny', kind: 'reject_once' },
+    ],
+  },
+};
+const threadOf = entry => {
+  const client = new LiveSessions('host-1', 'WorkMac');
+  const [watch, open] = client.openSession('s1');
+  client.receive({ type: 'response', id: watch.id, result: null });
+  const session = {
+    id: 's1', agentId: 'claude-code', projectPath: '/repo', status: 'ready', queue: [], queuePaused: false, config: [],
+  };
+  return client.receive({ type: 'response', id: open.id, result: { session, entries: [entry], seq: 1, older: null } }).thread;
+};
+
+test('An approval shows the command it would run, and what the agent says of it as a reason', () => {
+  const asked = change => threadOf({ ...bash, ...change }).entries[0].permission;
+  const shows = permission => [permissionSubject(permission, '/repo', 'en'), ...permissionReasons(permission, '/repo')];
+
+  assert.deepEqual(shows(asked({})), [forcePush, 'Publish the branch']);
+  assert.equal(extractPermissionCommand(asked({}), '/repo', 'en'), forcePush);
+  // A computer that sends no risk leaves it to the command, and so whether a batch may allow it.
+  assert.equal(permissionRiskOf(asked({})), 'risky');
+  // Some agents send the description as a text, too. It asks for no access.
+  assert.deepEqual(askedAccess(asked({ content: [{ type: 'markdown', markdown: bash.description }] }), 'en'), []);
+  assert.deepEqual(
+    shows(asked({ locations: [{ path: '/repo' }], permission: { ...bash.permission, reason: 'Rewrites history' } })),
+    [forcePush, 'Rewrites history', 'Publish the branch'],
+  );
+
+  // Without a command of its own, the whole input, or else the title.
+  const script = JSON.stringify({ script: forcePush, path: 'deploy.sh' });
+  assert.deepEqual(shows(asked({ rawInput: script, locations: [{ path: '/repo' }] })), [script, 'Publish the branch']);
+  assert.deepEqual(shows(asked({ rawInput: undefined, title: 'Run a command' })), ['Run a command', 'Publish the branch']);
+
+  // A step that asks nothing keeps the description.
+  assert.equal(threadOf({ ...bash, permission: null, status: 'completed' }).entries[0].tool.target, 'Publish the branch');
+});
+
+test('A command to approve is shown where a Bot or a teammate asks, too', () => {
+  const named = { ...bash, title: 'Publish the branch', description: undefined };
+  const passedOn = ({ title, ...entry }) => ({
+    ...entry, kind: 'bot_work_request', workSessionId: 's2', workSessionTitle: 'Release', toolTitle: title,
+    locations: [{ path: '/repo' }], reason: 'The release waits for it',
+  });
+  assert.equal(permissionSubject(threadOf(passedOn(named)).entries[0].botWorkRequest.permission, '/repo', 'en'), forcePush);
+
+  const asks = entry => {
+    const { command, headline } = extractPendingAsk('h1', 's1', threadOf(entry));
+    return [command, headline];
+  };
+  assert.deepEqual(asks(bash), [forcePush, 'Publish the branch']);
+  assert.deepEqual(asks(named), [forcePush, 'Publish the branch']);
+  assert.deepEqual(asks(passedOn(bash)), [forcePush, 'The release waits for it']);
+  assert.deepEqual(asks(passedOn(named)), [forcePush, 'Publish the branch: The release waits for it']);
+
+  const teammate = entry => {
+    const requests = waitingOpenRequests(threadOf(entry).entries);
+    const member = { memberName: 'Ada', sessionId: 's1', summary: { pendingRequestCount: 1 }, requests };
+    const [{ title, ask }] = extractSwarmPendingApprovals([member], 'Request', 'en');
+    return [title, ask];
+  };
+  assert.deepEqual(teammate(bash), [forcePush, 'Publish the branch']);
+  assert.deepEqual(
+    teammate({ ...named, permission: { ...bash.permission, reason: 'Rewrites history' } }),
+    ['Publish the branch', `${forcePush}\nRewrites history`],
+  );
 });
 
 test('Overview Inbox request fan-out, filter counts, titles, last agent message, and badge logic', () => {
@@ -662,7 +744,7 @@ test('Overview Inbox request fan-out, filter counts, titles, last agent message,
   assert.deepEqual(countInboxFilterCategories(cats), { all: 3, permissions: 1, questions: 1, plans: 1 });
   assert.equal(inboxFilterMatches('permissions', 'all'), true);
   assert.equal(inboxFilterMatches('questions', 'permissions'), false);
-  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app'), 'pnpm vitest run src/main/relay');
+  assert.equal(extractPermissionCommand(permEntry.permission, '/repo/app', 'en'), 'pnpm vitest run src/main/relay');
   assert.equal(extractQuestionPrompt(qEntry), 'Which database should we target?');
   assert.equal(extractPlanTitle(planEntry.permission.plan.markdown, 'Fallback'), 'Migrate inbox rows');
   assert.equal(formatWaitingDuration(1000, 1000 + 45_000, false), 'now');

@@ -53,11 +53,14 @@ struct BotAVProfileHeader: View {
       .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
 
       VStack(spacing: 4) {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .center, spacing: 6) {
           Text(verbatim: bot.name)
             .font(Typography.scaled(compact ? 18 : 20, .semibold, relativeTo: .title3))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
+          if host.isPersonalBot(bot.id) {
+            PersonalAgentBadgePill(compact: compact)
+          }
           if !bot.handle.isEmpty {
             Text(verbatim: "@\(bot.handle)")
               .font(Typography.mono(12.5, relativeTo: .caption))
@@ -700,7 +703,7 @@ struct BotAVSegmentPreview: View {
               .font(Typography.scaled(14, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
-            Text(verbatim: req.waitingTitle.map(YuyuBrand.toolTitle) ?? taskPlaceLine(req))
+            Text(verbatim: req.shownWaitingTitle ?? taskPlaceLine(req))
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink2)
               .lineLimit(1)

@@ -545,7 +545,11 @@ public struct BotChannelTestResult: Codable, Hashable, Sendable {
   public var ok: Bool
   public var label: String?
   public var error: String?
+  public var errorCode: String?
+  public var errorParams: JSONObject?
   public var conflict: Bool?
+
+  public var shownError: String? { HostMessage.worded(error, code: errorCode, params: errorParams) }
 
   public init(ok: Bool, label: String? = nil, error: String? = nil, conflict: Bool? = nil) {
     self.ok = ok
@@ -957,6 +961,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var notify: BotNotify?
   /// Collaboration and privacy configuration.
   public var collab: BotCollab?
+  /// Routing metadata for Personal Agent auto-dispatch (nil on older hosts).
+  public var routing: BotRoutingProfile?
   /// Whether project work sessions appear under their projects; defaults to true when nil.
   public var showWorkInProjects: Bool?
   /// ROLE.md 最近一次修改时间。
@@ -1004,7 +1010,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     paused: Bool = false, mainSessionId: String? = nil, defaultChatId: String? = nil,
     chats: [BotChat]? = nil,
     chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
-    showWorkInProjects: Bool? = nil,
+    routing: BotRoutingProfile? = nil, showWorkInProjects: Bool? = nil,
     roleChangedAt: Double? = nil, createdBy: BotCreatedBy? = nil, lastWorkAt: Double? = nil,
     idleDismissedAt: Double? = nil, createdAt: Double = 0, updatedAt: Double = 0,
     roleMarkdown: String = "", status: BotStatus = .idle, unread: Bool = false, activeCount: Int = 0,
@@ -1039,6 +1045,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     self.chatLevel = chatLevel
     self.notify = notify
     self.collab = collab
+    self.routing = routing
     self.showWorkInProjects = showWorkInProjects
     self.roleChangedAt = roleChangedAt
     self.createdBy = createdBy
@@ -1101,6 +1108,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
+    routing = try? c.decodeIfPresent(BotRoutingProfile.self, forKey: .routing)
     showWorkInProjects = try c.decodeIfPresent(Bool.self, forKey: .showWorkInProjects)
     roleChangedAt = try c.decodeIfPresent(Double.self, forKey: .roleChangedAt)
     createdBy = try? c.decodeIfPresent(BotCreatedBy.self, forKey: .createdBy)
@@ -1349,6 +1357,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
   public var roleMarkdown: String?
   public var createdBy: BotCreatedBy?
   public var chatLevel: BotGrantLevel?
+  public var routing: BotRoutingProfile?
   public var showWorkInProjects: Bool?
 
   public init(
@@ -1358,7 +1367,8 @@ public struct BotDraft: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    createdBy: BotCreatedBy? = nil, chatLevel: BotGrantLevel? = nil, showWorkInProjects: Bool? = nil
+    createdBy: BotCreatedBy? = nil, chatLevel: BotGrantLevel? = nil, routing: BotRoutingProfile? = nil,
+    showWorkInProjects: Bool? = nil
   ) {
     self.name = name
     self.handle = handle
@@ -1379,6 +1389,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
     self.roleMarkdown = roleMarkdown
     self.createdBy = createdBy
     self.chatLevel = chatLevel
+    self.routing = routing
     self.showWorkInProjects = showWorkInProjects
   }
 }
@@ -1410,12 +1421,15 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var chatLevel: BotGrantLevel?
   public var notify: BotNotify?
   public var collab: BotCollab?
+  public var routing: BotRoutingProfile?
+  /// When true, explicitly encodes `"routing": null` to reset routing metadata.
+  public var clearRouting: Bool
   public var showWorkInProjects: Bool?
 
   enum CodingKeys: String, CodingKey {
     case name, handle, description, avatar, agentId, model, effort, grants, authorizedHosts, unassignedTargetPolicy,
       targetMode, targets, scope, ownerPermissionMode, limits, channels, roleMarkdown, paused, chatLevel, notify,
-      collab, showWorkInProjects
+      collab, routing, showWorkInProjects
   }
 
   public init(
@@ -1426,7 +1440,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
     paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
-    showWorkInProjects: Bool? = nil
+    routing: BotRoutingProfile? = nil, clearRouting: Bool = false, showWorkInProjects: Bool? = nil
   ) {
     self.name = name
     self.handle = handle
@@ -1451,6 +1465,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.chatLevel = chatLevel
     self.notify = notify
     self.collab = collab
+    self.routing = routing
+    self.clearRouting = clearRouting
     self.showWorkInProjects = showWorkInProjects
   }
 
@@ -1479,6 +1495,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
+    routing = try? c.decodeIfPresent(BotRoutingProfile.self, forKey: .routing)
+    clearRouting = (try? c.decodeNil(forKey: .routing)) == true && routing == nil
     showWorkInProjects = try c.decodeIfPresent(Bool.self, forKey: .showWorkInProjects)
   }
 
@@ -1513,6 +1531,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
     try c.encodeIfPresent(notify, forKey: .notify)
     try c.encodeIfPresent(collab, forKey: .collab)
+    if clearRouting {
+      try c.encodeNil(forKey: .routing)
+    } else {
+      try c.encodeIfPresent(routing, forKey: .routing)
+    }
     try c.encodeIfPresent(showWorkInProjects, forKey: .showWorkInProjects)
   }
 }
@@ -1974,6 +1997,8 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   public var status: BotRequestStatus
   public var summary: String?
   public var error: String?
+  public var errorCode: String?
+  public var errorParams: JSONObject?
   public var dedupKey: String?
   public var createdAt: Double
   public var updatedAt: Double
@@ -1997,9 +2022,19 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   public var queueAt: Double?
   public var inPlace: Bool?
   public var waitingTitle: String?
+  /// For a waiting title Kettu wrote; counts only beside one. See `shownWaitingTitle`.
+  public var waitingTitleTemplate: HostMessage?
   public var escalatedEntryId: String?
   public var escalatedSessionId: String?
   public var delivery: BotDelivery?
+  public var reassignedTo: BotReassignRef?
+  public var reassignedFrom: BotReassignRef?
+  public var routingReason: String?
+  public var deliverables: [BotDeliverable]?
+  public var replySuggestion: BotReplySuggestion?
+  public var waitingExpiresAt: Double?
+
+  public var shownError: String? { HostMessage.worded(error, code: errorCode, params: errorParams) }
 
   public var isAwaitingApproval: Bool {
     guard archivedAt == nil, supersededBy == nil else { return false }
@@ -2044,7 +2079,10 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     taskId: String? = nil, attempt: Int? = nil, supersededBy: String? = nil,
     waitsFor: String? = nil, waitsForWriter: Bool? = nil, queuedSince: Double? = nil,
     queueAt: Double? = nil, inPlace: Bool? = nil, waitingTitle: String? = nil,
-    escalatedEntryId: String? = nil, escalatedSessionId: String? = nil, delivery: BotDelivery? = nil
+    escalatedEntryId: String? = nil, escalatedSessionId: String? = nil, delivery: BotDelivery? = nil,
+    reassignedTo: BotReassignRef? = nil, reassignedFrom: BotReassignRef? = nil,
+    routingReason: String? = nil, deliverables: [BotDeliverable]? = nil,
+    replySuggestion: BotReplySuggestion? = nil, waitingExpiresAt: Double? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -2101,6 +2139,12 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     self.escalatedEntryId = escalatedEntryId
     self.escalatedSessionId = escalatedSessionId
     self.delivery = delivery
+    self.reassignedTo = reassignedTo
+    self.reassignedFrom = reassignedFrom
+    self.routingReason = routingReason
+    self.deliverables = deliverables
+    self.replySuggestion = replySuggestion
+    self.waitingExpiresAt = waitingExpiresAt
   }
 
   public init(from decoder: any Decoder) throws {
@@ -2134,6 +2178,8 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     status = try c.decodeIfPresent(BotRequestStatus.self, forKey: .status) ?? .queued
     summary = try c.decodeIfPresent(String.self, forKey: .summary)
     error = try c.decodeIfPresent(String.self, forKey: .error)
+    errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+    errorParams = try c.decodeIfPresent(JSONObject.self, forKey: .errorParams)
     dedupKey = try c.decodeIfPresent(String.self, forKey: .dedupKey)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
@@ -2157,9 +2203,16 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     queueAt = try c.decodeIfPresent(Double.self, forKey: .queueAt)
     inPlace = try c.decodeIfPresent(Bool.self, forKey: .inPlace)
     waitingTitle = try c.decodeIfPresent(String.self, forKey: .waitingTitle)
+    waitingTitleTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .waitingTitleTemplate)
     escalatedEntryId = try c.decodeIfPresent(String.self, forKey: .escalatedEntryId)
     escalatedSessionId = try c.decodeIfPresent(String.self, forKey: .escalatedSessionId)
     delivery = try? c.decodeIfPresent(BotDelivery.self, forKey: .delivery)
+    reassignedTo = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedTo)
+    reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
+    routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+    deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    replySuggestion = try? c.decodeIfPresent(BotReplySuggestion.self, forKey: .replySuggestion)
+    waitingExpiresAt = try c.decodeIfPresent(Double.self, forKey: .waitingExpiresAt)
   }
 
   /// 按同一任务将多次重试折叠：每个任务主行取最新一次尝试，历史尝试挂在 `earlier[latest.id]` 下。
@@ -2222,13 +2275,27 @@ public struct BotList: Codable, Hashable, Sendable {
   public var bots: [BotView]
   public var requests: [BotRequest]
   public var channels: [BotChannelView]
+  /// ID of the host's designated Personal Agent Bot, or nil when none is set or on older hosts.
+  public var personalBotId: String?
+  /// Routing mode for the Personal Agent (`auto` or `confirm`); nil on older hosts.
+  public var routingMode: BotRoutingMode?
+  /// The user's order of these Bots by ID, empty until they set one; nil on older hosts.
+  public var order: [String]?
+
+  public var effectiveRoutingMode: BotRoutingMode { routingMode ?? .auto }
 
   public static let empty = BotList(bots: [], requests: [], channels: [])
 
-  public init(bots: [BotView], requests: [BotRequest], channels: [BotChannelView] = []) {
+  public init(
+    bots: [BotView], requests: [BotRequest], channels: [BotChannelView] = [],
+    personalBotId: String? = nil, routingMode: BotRoutingMode? = nil, order: [String]? = nil
+  ) {
     self.bots = bots
     self.requests = requests
     self.channels = channels
+    self.personalBotId = personalBotId
+    self.routingMode = routingMode
+    self.order = order
   }
 
   public init(from decoder: any Decoder) throws {
@@ -2236,6 +2303,9 @@ public struct BotList: Codable, Hashable, Sendable {
     bots = try c.decodeIfPresent([BotView].self, forKey: .bots) ?? []
     requests = try c.decodeIfPresent([BotRequest].self, forKey: .requests) ?? []
     channels = try c.decodeIfPresent([BotChannelView].self, forKey: .channels) ?? []
+    personalBotId = try c.decodeIfPresent(String.self, forKey: .personalBotId)
+    routingMode = try? c.decodeIfPresent(BotRoutingMode.self, forKey: .routingMode)
+    order = try? c.decodeIfPresent([String].self, forKey: .order)
   }
 }
 
@@ -2347,6 +2417,7 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
   }
 
   public var id: String
+  public var handoffId: String?
   public var botId: String
   public var botName: String
   public var botHandle: String
@@ -2358,15 +2429,31 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
   public var fromBot: Bool?
   public var title: String?
   public var endedAt: Double?
+  public var routingReason: String?
+  public var targetHostId: String?
+  public var targetHostName: String?
+  public var projectPath: String?
+  public var projectName: String?
+  /// Explicit boolean per `#620` so JSON `entry.update` patches can clear `workspace: true` with `false`.
+  public var workspace: Bool?
+  public var reassignedTo: BotReassignRef?
+  public var reassignedFrom: BotReassignRef?
+  public var deliverables: [BotDeliverable]?
+  public var error: String?
   public var after: String?
 
   public init(
-    id: String, botId: String, botName: String, botHandle: String, botSessionId: String? = nil,
-    prompt: String = "", status: Status = .sent, summary: String? = nil,
+    id: String, handoffId: String? = nil, botId: String, botName: String, botHandle: String,
+    botSessionId: String? = nil, prompt: String = "", status: Status = .sent, summary: String? = nil,
     dispatches: [BotHandoffDispatchRef]? = nil, fromBot: Bool? = nil, title: String? = nil,
-    endedAt: Double? = nil, after: String? = nil
+    endedAt: Double? = nil, routingReason: String? = nil, targetHostId: String? = nil,
+    targetHostName: String? = nil, projectPath: String? = nil, projectName: String? = nil,
+    workspace: Bool? = nil, reassignedTo: BotReassignRef? = nil,
+    reassignedFrom: BotReassignRef? = nil, deliverables: [BotDeliverable]? = nil,
+    error: String? = nil, after: String? = nil
   ) {
     self.id = id
+    self.handoffId = handoffId
     self.botId = botId
     self.botName = botName
     self.botHandle = botHandle
@@ -2378,12 +2465,23 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
     self.fromBot = fromBot
     self.title = title
     self.endedAt = endedAt
+    self.routingReason = routingReason
+    self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
+    self.projectPath = projectPath
+    self.projectName = projectName
+    self.workspace = workspace
+    self.reassignedTo = reassignedTo
+    self.reassignedFrom = reassignedFrom
+    self.deliverables = deliverables
+    self.error = error
     self.after = after
   }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
+    handoffId = try c.decodeIfPresent(String.self, forKey: .handoffId)
     botId = try c.decode(String.self, forKey: .botId)
     botName = try c.decodeIfPresent(String.self, forKey: .botName) ?? ""
     botHandle = try c.decodeIfPresent(String.self, forKey: .botHandle) ?? ""
@@ -2395,6 +2493,16 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
     fromBot = try c.decodeIfPresent(Bool.self, forKey: .fromBot)
     title = try c.decodeIfPresent(String.self, forKey: .title)
     endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
+    routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+    targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
+    targetHostName = try c.decodeIfPresent(String.self, forKey: .targetHostName)
+    projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+    projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+    workspace = try c.decodeIfPresent(Bool.self, forKey: .workspace)
+    reassignedTo = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedTo)
+    reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
+    deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    error = try c.decodeIfPresent(String.self, forKey: .error)
     after = try c.decodeIfPresent(String.self, forKey: .after)
   }
 }

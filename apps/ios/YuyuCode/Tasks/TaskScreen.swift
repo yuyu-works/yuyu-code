@@ -221,7 +221,7 @@ struct TaskScreen: View {
           }
       }
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .yuyuSafeAreaBar(edge: .top) {
       TaskViewSwitch(chart: $chart)

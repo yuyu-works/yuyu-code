@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.swarm
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.ui.bots.syntheticBotWorkToolEntry
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.sessionSwarmState
 import com.anzhiyu.yuyucode.kit.core.HostEvent
@@ -42,6 +43,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.countSwarmActivity
 import com.anzhiyu.yuyucode.kit.model.resolveSwarmMemberSessionId
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -128,7 +130,7 @@ data class SwarmContextState(
         get() = countSwarmActivity(snapshot, approvals, badge)
 }
 
-private data class SwarmMemberSessionBinding(
+internal data class SwarmMemberSessionBinding(
     val memberName: String,
     val sessionId: String,
     val summary: SessionSummary,
@@ -164,7 +166,7 @@ private fun pickRejectOption(options: List<PendingPermission.Option>): PendingPe
     options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
         ?: options.firstOrNull { it.kind == PermissionKind.REJECT_ALWAYS }
 
-private fun extractSwarmApproval(
+internal fun extractSwarmApproval(
     request: ThreadRequest,
     binding: SwarmMemberSessionBinding,
     askedAtMs: Long?,
@@ -175,7 +177,7 @@ private fun extractSwarmApproval(
         ?: System.currentTimeMillis()
     return when (request) {
         is ThreadRequest.Permission -> {
-            val title = McpCall.displayTitle(request.tool.title).trim().ifEmpty { fallbackTitle }
+            val title = request.tool.displayTitle.trim().ifEmpty { fallbackTitle }
             val rawDetail = request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.tool.description?.trim()?.takeIf { it.isNotEmpty() }
                 ?: if (request.tool.toolKind == ToolEntry.Kind.EXECUTE) {
@@ -184,7 +186,7 @@ private fun extractSwarmApproval(
                     null
                 }
             val ask = rawDetail?.takeIf { it != title }
-            val allow = pickAllowOption(request.permission.options)
+            val allow = pickAllowOption(request.permission.options).takeUnless { request.tool.asksForAccess }
             val reject = pickRejectOption(request.permission.options)
             SwarmPendingApproval(
                 memberName = binding.memberName,
@@ -200,12 +202,13 @@ private fun extractSwarmApproval(
         }
         is ThreadRequest.BotWorkRequest -> {
             val perm = request.entry.permission
-            val title = McpCall.displayTitle(request.entry.toolTitle).trim().ifEmpty { fallbackTitle }
+            val title = request.entry.displayTitle.trim().ifEmpty { fallbackTitle }
             val rawDetail = perm?.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.entry.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.entry.rawInput?.trim()?.takeIf { it.isNotEmpty() }
             val ask = rawDetail?.takeIf { it != title }
             val allow = perm?.options?.let(::pickAllowOption)
+                .takeUnless { syntheticBotWorkToolEntry(request.entry).asksForAccess }
             val reject = perm?.options?.let(::pickRejectOption)
             SwarmPendingApproval(
                 memberName = binding.memberName,
@@ -224,7 +227,7 @@ private fun extractSwarmApproval(
             sessionId = binding.sessionId,
             entryId = request.id,
             requestId = request.permission.requestId,
-            title = McpCall.displayTitle(request.tool.title).trim().ifEmpty { fallbackTitle },
+            title = request.tool.displayTitle.trim().ifEmpty { fallbackTitle },
             requestedAt = requestedAt,
         )
         is ThreadRequest.Questions -> SwarmPendingApproval(
@@ -233,7 +236,7 @@ private fun extractSwarmApproval(
             entryId = request.id,
             requestId = request.permission.requestId,
             title = request.questions.firstOrNull()?.header?.trim()?.takeIf { it.isNotEmpty() }
-                ?: McpCall.displayTitle(request.tool.title).trim().ifEmpty { fallbackTitle },
+                ?: request.tool.displayTitle.trim().ifEmpty { fallbackTitle },
             ask = request.questions.firstOrNull()?.question?.trim()?.takeIf { it.isNotEmpty() },
             requestedAt = requestedAt,
         )

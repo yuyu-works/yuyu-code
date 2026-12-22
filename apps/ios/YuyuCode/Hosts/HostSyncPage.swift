@@ -1,9 +1,9 @@
 import YuyuKit
 import SwiftUI
 
-/// Cloud sync on one computer: E2EE sync status & Sync now, encrypted vault storage meter,
-/// pending local approvals (executable configs, 6-digit key transfer verification, text conflicts),
-/// and the read-only list of synced domains.
+/// Cloud sync on one computer: E2EE sync status & Sync now, what did not sync, encrypted vault storage
+/// meter, pending local approvals (executable configs, 6-digit key transfer verification, text
+/// conflicts), and the read-only list of synced domains.
 struct HostSyncPage: View {
   let host: HostModel
   @State private var busy = false
@@ -13,32 +13,11 @@ struct HostSyncPage: View {
 
   private var admin: HostAdminModel { host.admin }
 
-  private static let coreDomainLabels: [(key: String, title: LocalizedStringKey)] = [
-    ("settings", "Settings & preferences"),
-    ("themes", "Themes"),
-    ("skills", "Skills"),
-    ("mcp", "MCP servers"),
-    ("workflows", "Workflows"),
-    ("commands-roles", "Slash commands & roles"),
-    ("plugins", "Plugins"),
-    ("memory", "Memory (global, project & bot)"),
-    ("secrets", "Credentials vault (E2EE)"),
-    ("hosts-network", "Hosts & relay preferences"),
-    ("tasks-board", "Projects & scripts metadata"),
-    ("client-prefs", "Cross-platform UI preferences"),
-  ]
-
-  private static let optionalDomainLabels: [(key: String, title: LocalizedStringResource)] = [
-    ("botPersonas", "Bot personas"),
-    ("routines", "Routines templates"),
-    ("sshBookmarks", "SSH server bookmarks"),
-    ("modelProviders", "Model providers"),
-  ]
-
   var body: some View {
     Form {
       if let state = admin.syncState {
         statusSection(state)
+        issuesSection(state)
         if state.pendingAttentionCount > 0 {
           pendingApprovalsSection(state)
         }
@@ -76,7 +55,7 @@ struct HostSyncPage: View {
 
   @ViewBuilder private func statusSection(_ state: HostConfigSyncState) -> some View {
     Section {
-      if state.keyInitialized {
+      if state.standing != .noKey {
         VStack(alignment: .leading, spacing: 10) {
           HStack(alignment: .top, spacing: 10) {
             MarkTile(size: .small) { Image(icon: .cloud).font(Typography.icon(17)) }
@@ -88,7 +67,12 @@ struct HostSyncPage: View {
                 Circle().fill(statusColor(state)).frame(width: 7, height: 7)
                 Text(verbatim: statusSummary(state))
                   .font(Typography.facts)
-                  .foregroundStyle(state.status == "error" ? Palette.danger : Palette.ink2)
+                  .foregroundStyle(state.standing == .failed ? Palette.danger : Palette.ink2)
+              }
+              if let detail = state.detail {
+                Text(verbatim: detail)
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink2)
               }
             }
             Spacer(minLength: 4)
@@ -107,7 +91,7 @@ struct HostSyncPage: View {
               run { try await admin.syncNow() }
             } label: {
               HStack(spacing: 8) {
-                if busy || state.status == "syncing" {
+                if busy || state.standing == .syncing {
                   ProgressView().controlSize(.small)
                   Text("Syncing…")
                 } else {
@@ -118,7 +102,7 @@ struct HostSyncPage: View {
               .frame(maxWidth: .infinity)
             }
             .buttonStyle(.secondary(fill: true))
-            .disabled(busy || state.status == "syncing")
+            .disabled(busy || state.standing == .syncing || state.standing == .waiting)
           }
         }
         .padding(.vertical, 4)
@@ -152,53 +136,87 @@ struct HostSyncPage: View {
     }
   }
 
+  // MARK: What Did Not Sync
+
+  @ViewBuilder private func issuesSection(_ state: HostConfigSyncState) -> some View {
+    if let title = state.issuesTitle {
+      Section {
+        NavigationLink {
+          SyncIssuesPage(host: host)
+        } label: {
+          HStack(alignment: .top, spacing: 10) {
+            Image(icon: .alert).font(Typography.icon(18)).foregroundStyle(Palette.warning).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(verbatim: title)
+                .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+                .foregroundStyle(Palette.ink)
+              if let detail = state.issuesDetail {
+                Text(verbatim: detail)
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+          }
+          .padding(.vertical, 2)
+        }
+      }
+    }
+  }
+
   // MARK: Pending Approvals
 
   @ViewBuilder private func pendingApprovalsSection(_ state: HostConfigSyncState) -> some View {
     Section {
       if !state.activePendingApprovals.isEmpty {
         let count = state.activePendingApprovals.count
-        Button {
-          showApproveSheet = true
-        } label: {
+        approvalRow(opens: $showApproveSheet) {
           HStack(alignment: .top, spacing: 10) {
             Image(icon: .shield).font(Typography.icon(18)).foregroundStyle(Palette.att).padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
               Text("^[\(count) executable config](inflect: true) waiting")
                 .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
-              Text("Synced MCP servers, plugins or workflows stay off until you review and approve them.")
-                .font(Typography.facts)
-                .foregroundStyle(Palette.ink3)
+              Text(
+                host.supportsSyncApprovals
+                  ? "Synced MCP servers, plugins or workflows stay off until you review and approve them."
+                  : "Confirm these synced items directly in Settings › Cloud sync on \(host.displayName)."
+              )
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
             }
             Spacer(minLength: 6)
-            Pill("Review", tone: .fox)
+            if host.supportsSyncApprovals { Pill("Review", tone: .fox) }
           }
           .padding(.vertical, 2)
         }
-        .buttonStyle(.plain)
       }
 
       if let handoff = state.activeHandoff {
-        Button {
-          showKeyVerifySheet = true
-        } label: {
+        approvalRow(opens: handoff.isOutgoing ? nil : $showKeyVerifySheet) {
           HStack(alignment: .top, spacing: 10) {
             Image(icon: .key).font(Typography.icon(18)).foregroundStyle(Palette.primaryInk).padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-              Text("Key transfer from \(handoff.peerDeviceName)")
+              Text(verbatim: handoff.request(on: host.displayName))
                 .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
-              Text("Security code \(handoff.sasCode) · \(handoff.viaLabel)")
+              Text("Security code \(handoff.sasCode)", tableName: "Yuyu")
                 .font(Typography.mono(12.5, relativeTo: .caption))
                 .foregroundStyle(Palette.ink2)
+              if let there = handoff.confirmThere {
+                Text(verbatim: there)
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink3)
+              } else if !host.supportsSyncApprovals {
+                Text("Confirm this key transfer directly on \(host.displayName).")
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink3)
+              }
             }
             Spacer(minLength: 6)
-            Pill("Verify", tone: .blue)
+            if host.supportsSyncApprovals && !handoff.isOutgoing { Pill("Verify", tone: .blue) }
           }
           .padding(.vertical, 2)
         }
-        .buttonStyle(.plain)
       }
 
       if !state.conflicts.isEmpty {
@@ -212,6 +230,11 @@ struct HostSyncPage: View {
             Spacer()
             Pill("Both copies kept", tone: .warn)
           }
+          ForEach(state.conflicts) { conflict in
+            Text(verbatim: conflict.shownName)
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink2)
+          }
           Text("Compare and pick the copy to keep in Settings › Cloud sync on \(host.displayName).")
             .font(Typography.facts)
             .foregroundStyle(Palette.ink3)
@@ -220,6 +243,23 @@ struct HostSyncPage: View {
       }
     } header: {
       CountedHeader(title: Text("Waiting for local approval"), count: state.pendingAttentionCount)
+    }
+  }
+
+  /// A row that opens its sheet, or only says what waits when it has none or the host takes no
+  /// approvals from here.
+  @ViewBuilder private func approvalRow(
+    opens sheet: Binding<Bool>?, @ViewBuilder content: () -> some View
+  ) -> some View {
+    if host.supportsSyncApprovals, let sheet {
+      Button {
+        sheet.wrappedValue = true
+      } label: {
+        content()
+      }
+      .buttonStyle(.plain)
+    } else {
+      content()
     }
   }
 
@@ -270,40 +310,22 @@ struct HostSyncPage: View {
     }
   }
 
-  // MARK: Read-Only Synced Domains (13 domains: 12 core + optional extensions)
+  // MARK: Read-Only Synced Domains
 
   @ViewBuilder private func syncedDomainsSection(_ state: HostConfigSyncState) -> some View {
-    let anyOptionalOn = Self.optionalDomainLabels.contains { state.optionalDomains[$0.key] == true }
+    let domains = HostConfigSyncState.domainKeys
     Section {
-      ForEach(Self.coreDomainLabels, id: \.key) { item in
-        let isOn = state.coreDomains[item.key] ?? true
+      ForEach(domains, id: \.self) { domain in
+        let isOn = state.isOn(domain)
         LabeledContent {
-          Text(isOn ? "On" : "Off")
-            .foregroundStyle(isOn ? Palette.ink2 : Palette.faint)
+          Text(isOn == nil ? "Unknown" : isOn == true ? "On" : "Off")
+            .foregroundStyle(isOn == true ? Palette.ink2 : Palette.faint)
         } label: {
-          Text(item.title)
-        }
-      }
-      LabeledContent {
-        Text(anyOptionalOn ? "On" : "Off")
-          .foregroundStyle(anyOptionalOn ? Palette.ink2 : Palette.faint)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Optional extensions")
-          let activeNames = Self.optionalDomainLabels
-            .filter { state.optionalDomains[$0.key] == true }
-            .map { String(shown: $0.title) }
-          Text(
-            activeNames.isEmpty
-              ? String(localized: "Bot personas, routines, SSH bookmarks, model providers")
-              : activeNames.joined(separator: ", ")
-          )
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
+          Text(verbatim: HostConfigSyncState.domainName(domain))
         }
       }
     } header: {
-      CountedHeader(title: Text("Synced domains"), count: 13)
+      CountedHeader(title: Text("Synced domains"), count: domains.count)
     } footer: {
       FormFootnoteMark {
         Text("Change which domains sync in Settings › Cloud sync on \(host.displayName).")
@@ -314,28 +336,36 @@ struct HostSyncPage: View {
   // MARK: Helpers
 
   private func statusColor(_ state: HostConfigSyncState) -> Color {
-    if state.status == "error" { return Palette.dangerStrong }
-    if !state.enabled { return Palette.faint }
-    if state.status == "syncing" { return Palette.primaryInk }
-    return Palette.online
+    switch state.standing {
+    case .synced: Palette.online
+    case .syncing: Palette.primaryInk
+    case .waiting: Palette.warning
+    case .failed: Palette.dangerStrong
+    case .notSynced, .off, .noKey, .unknown: Palette.faint
+    }
   }
 
   private func statusSummary(_ state: HostConfigSyncState) -> String {
-    if let err = state.error, !err.isEmpty { return err }
-    if !state.enabled { return String(localized: "Paused") }
-    if state.status == "syncing" { return String(localized: "Syncing…") }
-    var parts: [String] = []
-    if let last = state.lastSyncAt {
-      let rel = Date(timeIntervalSince1970: last / 1000).formatted(
-        .relative(presentation: .named, unitsStyle: .abbreviated))
-      parts.append(String(localized: "Synced \(rel)"))
-    } else {
-      parts.append(String(localized: "Synced"))
+    switch state.standing {
+    case .synced:
+      var parts: [String] = []
+      if let last = state.lastSyncAt {
+        let rel = Date(timeIntervalSince1970: last / 1000).formatted(
+          .relative(presentation: .named, unitsStyle: .abbreviated))
+        parts.append(String(localized: "Synced \(rel)"))
+      }
+      if state.relayPushEnabled {
+        parts.append(String(localized: "Live push over relay"))
+      }
+      return parts.joined(separator: " · ")
+    case .syncing: return String(localized: "Syncing…")
+    case .notSynced: return String(localized: "Not synced", table: "Yuyu")
+    case .waiting: return String(localized: "Waiting for you", table: "Yuyu")
+    case .off: return String(localized: "Paused")
+    case .noKey: return String(localized: "Not set up")
+    case .failed: return String(localized: "Sync error", table: "Yuyu")
+    case .unknown: return String(localized: "Unknown")
     }
-    if state.relayPushEnabled {
-      parts.append(String(localized: "Live push over relay"))
-    }
-    return parts.joined(separator: " · ")
   }
 
   private func quotaText(_ state: HostConfigSyncState) -> String {
@@ -356,6 +386,36 @@ struct HostSyncPage: View {
         self.error = error.localizedDescription
       }
     }
+  }
+}
+
+// MARK: What Did Not Sync
+
+private struct SyncIssuesPage: View {
+  let host: HostModel
+
+  var body: some View {
+    // Two of them may read alike, so each goes by its place.
+    let issues = Array((host.admin.syncState?.shownIssues ?? []).enumerated())
+    Form {
+      Section {
+        ForEach(issues, id: \.offset) { _, issue in
+          VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: issue.shownName)
+              .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+            Text(verbatim: issue.shownReason)
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
+          .padding(.vertical, 2)
+        }
+      } footer: {
+        FormFootnoteMark { Text(verbatim: HostMessage("sync.issues.dialogBody").text ?? "") }
+      }
+    }
+    .formPage(
+      Text(verbatim: HostMessage("sync.issues.dialogTitle").text ?? ""), computer: host, density: .compact)
   }
 }
 
@@ -402,10 +462,10 @@ private struct SyncApproveExecutableSheet: View {
             ) {
               VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                  Text(verbatim: item.summary)
+                  Text(verbatim: item.shownName)
                     .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)
-                  Pill(Text(verbatim: kindLabel(item.kind)), tone: .neutral)
+                  Pill(Text(verbatim: item.shownKind), tone: .neutral)
                 }
                 if let cmd = item.fullCommandLine {
                   Text(verbatim: cmd)
@@ -456,15 +516,6 @@ private struct SyncApproveExecutableSheet: View {
     }
   }
 
-  private func kindLabel(_ kind: String) -> String {
-    switch kind {
-    case "mcp_server": String(localized: "MCP server")
-    case "native_plugin": String(localized: "Plugin")
-    case "workflow": String(localized: "Workflow")
-    default: kind
-    }
-  }
-
   private func submit(approve: Bool) async {
     busy = true
     defer { busy = false }
@@ -506,7 +557,7 @@ private struct SyncKeyHandoffSheet: View {
               .font(Typography.scaled(19, .semibold, relativeTo: .title3))
               .foregroundStyle(Palette.ink)
             Text(
-              "Confirm that \(handoff.peerDeviceName) shows the exact same 6-digit security code before sharing your Cloud sync master key."
+              "Confirm that \(handoff.shownPeer) shows the exact same 6-digit security code before sharing your Cloud sync master key."
             )
             .font(Typography.facts)
             .foregroundStyle(Palette.ink2)
@@ -519,10 +570,6 @@ private struct SyncKeyHandoffSheet: View {
               .padding(.horizontal, 20)
               .padding(.vertical, 12)
               .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-            Text(verbatim: handoff.viaLabel)
-              .font(Typography.facts)
-              .foregroundStyle(Palette.faint)
           }
           .frame(maxWidth: .infinity)
           .padding(.vertical, 10)

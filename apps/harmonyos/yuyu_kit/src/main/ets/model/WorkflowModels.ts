@@ -2,6 +2,8 @@
 // ported 1:1 from Kettu for iOS WorkflowTypes.swift, WorkflowSuggestion.swift, and TaskWords.swift.
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
+import type { HostMessage } from '../yuyu/HostMessage';
+
 export type TaskStatus = 'running' | 'done' | 'dropped' | 'cancelled' | 'unknown';
 export type TaskEnd = 'done' | 'dropped' | 'unknown';
 export type StepState = 'not_reached' | 'waiting' | 'running' | 'needs_you' | 'error' | 'done' | 'unknown';
@@ -84,6 +86,7 @@ export interface WorkflowDefinition {
 export interface WorkflowProblem {
   at: string;
   message: string;
+  hostMessage?: HostMessage;
 }
 
 export type WorkflowOriginKind = 'github' | 'file' | 'agent' | 'community' | 'unknown';
@@ -309,6 +312,7 @@ export interface TaskNeedSummary {
   detail?: string;
   conflicts?: string[];
   error?: string;
+  errorMessage?: HostMessage;
 }
 
 export interface ArrowView {

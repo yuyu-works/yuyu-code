@@ -16,7 +16,9 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   buildNotificationDeepLinkUri,
+  buildPersonalAgentNotificationSpec,
   parseHostSoundScenario,
+  permissionTitle,
   resolveTurnEventSoundScenario,
   resolveWaitingItemSoundScenario,
   unifiedWaitingCount,
@@ -25,6 +27,7 @@ import type {
   NotificationDeepLinkParams,
   NotificationSoundScenario,
   PairingQueueNotificationSummary,
+  PrimaryDeliverable,
 } from '@yuyu/kit';
 import { NotificationButtons, notificationPermissionOption } from './NotificationActions';
 import type { NotificationApprovalPolicy } from './NotificationActions';
@@ -33,6 +36,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 export const NOTIFICATION_STATE_KEY: string = 'kettu_notification_state';
 export const NOTIFICATION_INLINE_REPLY_KEY: string = 'kettuReplyText';
@@ -84,6 +88,13 @@ export interface TurnEventNoticeInput {
   isRoutine?: boolean;
   isSubtask?: boolean;
   isBot?: boolean;
+  botId?: string;
+  chatId?: string;
+  botName?: string;
+  requestId?: string;
+  deliverableCount?: number;
+  primaryDeliverable?: PrimaryDeliverable;
+  supportsPersonalAgent?: boolean;
   sessionOrigin?: string;
   parentId?: string;
   soundScenario?: NotificationSoundScenario;
@@ -321,7 +332,7 @@ class NotificationController {
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, alreadyPublished);
       }
     }
     this.lastPublishedLanguage = language;
@@ -347,37 +358,95 @@ class NotificationController {
       return;
     }
     const copy = systemTabletStrings(language);
-    const notifId = stableNotificationId(`turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
-    const title = this.prefs.showDetails
-      ? (input.sessionTitle.length > 0 ? input.sessionTitle : input.hostName)
-      : input.hostName;
-    const prefix = input.isError
-      ? copy.notifError
-      : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
-    const meta = input.agentName !== undefined && input.agentName.length > 0
-      ? `${prefix} · ${input.hostName} · ${input.agentName}`
-      : `${prefix} · ${input.hostName}`;
-    const body = this.prefs.showDetails
-      ? (input.summaryText.length > 0 ? input.summaryText : meta)
-      : copy.notifHiddenBody;
+    // A Bot's plain reply in its chat is a turn like any other.
+    const isPersonalAgentCompletion = input.isBot === true &&
+      input.supportsPersonalAgent === true && input.requestId !== undefined;
+    const notifId = stableNotificationId(isPersonalAgentCompletion
+      ? `bot-done:${input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
+      : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
 
-    const openLink: NotificationDeepLinkParams = input.isRoutine === true
-      ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId, notificationId: notifId }
-      : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId, notificationId: notifId };
-    const tapAgent = await this.createWantAgent(openLink);
+    let title: string;
+    let body: string;
+    let meta: string;
+    let tapAgent: WantAgent | undefined;
     const buttons: notificationManager.NotificationActionButton[] = [];
-    if (tapAgent !== undefined) {
-      buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
-    }
-    const muteAgent = await this.createWantAgent({
-      kind: 'notification_action',
-      action: 'mute',
-      hostId: input.hostId,
-      sessionId: input.sessionId,
-      notificationId: notifId,
-    }, 1);
-    if (muteAgent !== undefined) {
-      buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+
+    if (isPersonalAgentCompletion) {
+      const paCopy = personalAgentCopy(language);
+      const spec = buildPersonalAgentNotificationSpec(
+        {
+          hostId: input.hostId,
+          hostName: input.hostName,
+          sessionId: input.sessionId,
+          sessionTitle: input.sessionTitle,
+          botId: input.botId,
+          chatId: input.chatId,
+          botName: input.botName,
+          requestId: input.requestId,
+          summaryText: input.summaryText,
+          isError: input.isError,
+          deliverableCount: input.deliverableCount,
+          primaryDeliverable: input.primaryDeliverable,
+          supportsPersonalAgent: true,
+        },
+        this.prefs.showDetails,
+        language === 'zh-CN',
+        notifId,
+      );
+      title = spec.title;
+      body = spec.body;
+      meta = spec.meta;
+      tapAgent = await this.createWantAgent(spec.primaryLink, 0);
+      const artifactAgent = spec.artifactLink !== undefined
+        ? await this.createWantAgent(spec.artifactLink, 1) : undefined;
+      if (artifactAgent !== undefined) {
+        buttons.push({ title: paCopy.notifViewArtifactAction, wantAgent: artifactAgent });
+      } else if (tapAgent !== undefined) {
+        buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
+      }
+      if (input.sessionId.length > 0) {
+        const muteAgent = await this.createWantAgent({
+          kind: 'notification_action',
+          action: 'mute',
+          hostId: input.hostId,
+          sessionId: input.sessionId,
+          notificationId: notifId,
+        }, 2);
+        if (muteAgent !== undefined) {
+          buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+        }
+      }
+    } else {
+      title = this.prefs.showDetails
+        ? (input.sessionTitle.length > 0 ? input.sessionTitle : input.hostName)
+        : input.hostName;
+      const prefix = input.isError
+        ? copy.notifError
+        : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
+      meta = input.agentName !== undefined && input.agentName.length > 0
+        ? `${prefix} · ${input.hostName} · ${input.agentName}`
+        : `${prefix} · ${input.hostName}`;
+      body = this.prefs.showDetails
+        ? (input.summaryText.length > 0 ? input.summaryText : meta)
+        : copy.notifHiddenBody;
+
+      const openLink: NotificationDeepLinkParams = input.isRoutine === true
+        ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId, notificationId: notifId }
+        : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId, notificationId: notifId };
+      tapAgent = await this.createWantAgent(openLink);
+      if (tapAgent !== undefined) {
+        buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
+      }
+      const muteAgent = await this.createWantAgent({
+        kind: 'notification_action',
+        action: 'mute',
+        hostId: input.hostId,
+        sessionId: input.sessionId,
+        notificationId: notifId,
+      }, 1);
+      if (muteAgent !== undefined) {
+        buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+      }
     }
 
     const request: notificationManager.NotificationRequest = {
@@ -525,6 +594,7 @@ class NotificationController {
 
   private async publishWaitingItem(
     item: NeedItem,
+    language: AppLanguage,
     copy: SystemTabletStrings,
     silent: boolean = false,
   ): Promise<void> {
@@ -545,8 +615,8 @@ class NotificationController {
     let expandedText = copy.notifHiddenBody;
     if (showDetails) {
       if (isPermission && permission !== undefined) {
-        const cmd = (permission.command ?? permission.summary ?? permission.title).trim();
-        bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permission.title;
+        const cmd = (permission.toolKind === 'execute' ? permission.command ?? '' : permission.summary).trim();
+        bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permissionTitle(permission, language);
         expandedText = permission.description !== undefined && permission.description.length > 0
           ? `${bodyText}\n${permission.description}`
           : bodyText;

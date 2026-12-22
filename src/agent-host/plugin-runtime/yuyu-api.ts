@@ -1,9 +1,12 @@
 // The calls of the plugin API that upstream Kettu does not have. Their names start with `yuyu.`,
 // so one Kettu adds later cannot take them.
 
+import { PLUGIN_QUOTA_EVENTS } from '@shared/external-quotas'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_JOB_EVENTS } from '@shared/plugin-jobs'
+import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_PLATFORMS, pluginCapabilities, PLATFORM_LIMITS } from '@shared/plugin-platform'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
@@ -21,6 +24,8 @@ export const ALL_PLUGIN_EVENTS: readonly string[] = [
   ...PLUGIN_EVENTS,
   ...Object.keys(PLUGIN_HOOK_EVENTS),
   ...PLUGIN_VIEW_EVENTS,
+  ...PLUGIN_PAGE_EVENTS,
+  ...PLUGIN_JOB_EVENTS,
   ...PLUGIN_REF_EVENTS,
   PLUGIN_CHANNEL_EVENT,
   ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),
@@ -28,6 +33,7 @@ export const ALL_PLUGIN_EVENTS: readonly string[] = [
   PLUGIN_REMOTE_MESSAGE_EVENT,
   ...Object.values(PLUGIN_SYNC_EVENTS),
   ...Object.values(PLUGIN_MEMORY_EVENTS),
+  ...Object.values(PLUGIN_QUOTA_EVENTS),
 ].sort()
 
 export interface PluginInfoDeps {

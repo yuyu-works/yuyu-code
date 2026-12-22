@@ -2892,7 +2892,7 @@ data class PluginLinkPattern(
             when (seg) {
                 is Segment.Literal -> if (seg.text != part) return null
                 is Segment.Capture -> {
-                    val decoded = runCatching { URLDecoder.decode(part, StandardCharsets.UTF_8) }.getOrDefault(part)
+                    val decoded = runCatching { URLDecoder.decode(part, StandardCharsets.UTF_8.name()) }.getOrDefault(part)
                     found[seg.name] = decoded.take(200)
                 }
                 Segment.AnyOne -> Unit

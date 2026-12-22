@@ -923,7 +923,7 @@ struct SessionScreen: View {
           SubagentBar(model: model, session: thread.session)
         } else if model.host.isArchived(model.id) {
           ArchivedBar(model: model) { deleting = true }
-        } else if let summary, summary.worktree?.state == "gone" {
+        } else if let summary, summary.goneWorktreeHidesComposer {
           WorktreeGoneBar(model: model, summary: summary)
         } else if thread.session.status == .authRequired {
           SignInNeededCard(model: model, agentId: thread.session.agentId)
@@ -1000,7 +1000,7 @@ struct SessionScreen: View {
   /// when an escalated approval is actively being answered directly in place.
   private func docks(_ session: SessionView) -> Bool {
     guard session.origin != .subagent, !model.host.isArchived(model.id),
-      summary?.worktree?.state != "gone", session.status != .authRequired
+      summary?.goneWorktreeHidesComposer != true, session.status != .authRequired
     else { return false }
     if session.origin == .botWork {
       guard botWorkDockRequest != nil else { return false }
@@ -2432,7 +2432,7 @@ private struct SessionFeedbackAndKeyboardModifier: ViewModifier {
         }
       }
       .animation(.easeOut(duration: 0.2), value: model.actionFailure)
-      .ignoresSafeArea(.keyboard, edges: .bottom)
+      .ownKeyboardRoom()
       .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
   }
 }
@@ -2867,15 +2867,8 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
       .overlay(alignment: .bottom) {
         Group {
           if farFromEnd {
-            Group {
-              if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
-                WaitingBelowChip(agentName: model.agentName) { jump() }
-              } else if !suppressFloatingJumpButton {
-                JumpButton(state: jumpState) { jump() }
-              }
-            }
-            .padding(.bottom, 12)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+            jumpControl
+              .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
           }
         }
         // The animation covers the floating button alone, not the whole thread's list.
@@ -2932,6 +2925,21 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
           backOnline = false
         }
       }
+  }
+
+  /// Goes back to the latest entry. Left out where large text or the keyboard leaves the thread less
+  /// height than it takes, as it would reach up under the title.
+  private var jumpControl: some View {
+    ViewThatFits(in: .vertical) {
+      Group {
+        if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
+          WaitingBelowChip(agentName: model.agentName) { jump() }.padding(.bottom, WaitingBelowChip.gap)
+        } else if !suppressFloatingJumpButton {
+          JumpButton(state: jumpState) { jump() }.padding(.bottom, JumpButton.gap)
+        }
+      }
+      Color.clear.frame(width: 0, height: 0)
+    }
   }
 
   /// 统一悬浮在对话列表安全区顶部的胶囊栈（重连、页内查找、工作流面包屑、计划条与历史加载），

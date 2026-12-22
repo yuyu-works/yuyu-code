@@ -1,12 +1,79 @@
 package com.anzhiyu.yuyucode.kit.client
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
+import java.util.Base64
+
+internal const val DEMO_PERSONAL_AGENT_SESSION_ID: String = "sess-demo-personal-agent"
+
+private const val DEMO_QUOTE_ARTIFACT_ID = "art-demo-quote"
+private const val DEMO_PRICING_ARTIFACT_ID = "art-demo-pricing"
+
+/** One version of a sample artifact with its only file; [type] is null for a web page. */
+private class DemoArtifact(
+    val title: String,
+    val version: Int,
+    val type: String?,
+    val path: String,
+    val mimeType: String,
+    val text: String,
+) {
+    val bytes: ByteArray = text.toByteArray(Charsets.UTF_8)
+}
+
+private class DemoFile(val name: String, val path: String, val bytes: ByteArray)
+
+private fun demoQuoteArtifactTitle(chinese: Boolean): String =
+    if (chinese) "50 席二季度续费报价单" else "Q2 Renewal Quote (50 Seats)"
+
+/** The breakdown handed back with the quote: a line a month, adding up to the quote's total. */
+private fun demoQuoteCsv(chinese: Boolean): DemoFile {
+    val price = if (chinese) 176 else 24
+    val header = if (chinese) "月份,席位,单价（元）,小计（元）" else "Month,Seats,Unit price (USD),Subtotal (USD)"
+    val months = (1..12).map { month -> "$month,50,$price,${50 * price}" }
+    val total = "${if (chinese) "合计" else "Total"},,,${12 * 50 * price}"
+    val name = if (chinese) "二季度报价明细.csv" else "q2-renewal-breakdown.csv"
+    return DemoFile(
+        name = name,
+        path = "notes/handoffs/ho-demo-quote/$name",
+        bytes = (listOf(header) + months + total).joinToString("\n", postfix = "\n").toByteArray(Charsets.UTF_8),
+    )
+}
+
+/** What the quote job brought back, as the request, the hand-off, its entry and its result all list it. */
+private fun demoQuoteDeliverables(projectPath: String, chinese: Boolean): JsonArray {
+    val csv = demoQuoteCsv(chinese)
+    return buildJsonArray {
+        addJsonObject {
+            put("kind", "artifact")
+            put("artifactId", DEMO_QUOTE_ARTIFACT_ID)
+            put("version", 2)
+            put("title", demoQuoteArtifactTitle(chinese))
+            put("artifactType", "document")
+            put("hostId", JsonNull)
+            put("projectPath", projectPath)
+        }
+        addJsonObject {
+            put("kind", "file")
+            put("name", csv.name)
+            put("relativePath", csv.path)
+            put("bytes", csv.bytes.size)
+            put("mimeType", "text/csv")
+            put("hostId", JsonNull)
+        }
+    }
+}
 
 /**
  * Registers rich offline demo fixtures (Bots, Swarm, Artifacts, Routines, Files/Editor/Changes,
@@ -20,15 +87,152 @@ internal fun registerRichDemoFixtures(
     projectPath: String,
     sessionId: String,
     nowMs: Double,
+    chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
 ) {
-    // 1. Bots (drives Home collapsible Bots strip + Bots A·V profile + single-page Bot Settings)
+    val paName = if (chinese) "我的助理" else "My Assistant"
+    val paDesc = if (chinese) {
+        "你的日常助理。顺手的活交给对口的 Bot，其余自己做完把结果带回来。"
+    } else {
+        "Your daily assistant. Routes tasks to matching Bots or handles them directly and brings results back."
+    }
+    val releaseName = if (chinese) "报价与发布" else "Release Pilot"
+    val releaseDesc = if (chinese) {
+        "负责客户报价单、版本核查和发布清单整理。"
+    } else {
+        "Coordinates customer quotes, release checklists, and mobile builds."
+    }
+    val ciName = if (chinese) "CI 值班" else "CI On-Call"
+    val ciDesc = if (chinese) {
+        "盯线上的报错日志、预发环境核查与构建回归排查。"
+    } else {
+        "Monitors production errors, staging checklists, and CI triage."
+    }
+    val legalName = if (chinese) "法务审核" else "Legal Review"
+    val legalDesc = if (chinese) {
+        "审核客户合同条款、保密协议与法务红线。"
+    } else {
+        "Reviews customer contract terms, NDAs, and compliance redlines."
+    }
+    val mainChatTitle = if (chinese) "主对话" else "Main"
+    val quoteTitle = if (chinese) "50 席二季度续费报价" else "Q2 Renewal Quote (50 Seats)"
+    val quoteSummary = if (chinese) {
+        "已整理 **50 席二季度续费报价**，含 **88 折年付方案**（年付 ¥105,600）与零停服席位迁移排期。"
+    } else {
+        "Prepared the **Q2 renewal quote** for 50 seats with **12% annual discount** (\$14,400/yr) and zero-downtime rollout."
+    }
+    val quoteReason = if (chinese) {
+        "报价与发布维护最新二季度报价模板与客户核价明细。"
+    } else {
+        "Release Pilot maintains the Q2 pricing templates and customer quote workbooks."
+    }
+    val stagingTitle = if (chinese) "核对预发环境发布清单" else "Staging deploy checklist"
+    val stagingReason = if (chinese) {
+        "CI 值班负责预发环境核查与发布前门禁确认。"
+    } else {
+        "CI On-Call owns pre-release staging verification and gate checks."
+    }
+    val failedTitle = if (chinese) "排查后台订单导出 500 报错" else "Check order export 500 error in backend"
+    val failedReason = if (chinese) {
+        "CI 值班能直接查线上报错日志与最近发布记录。"
+    } else {
+        "CI On-Call monitors production logs and recent deploy regressions."
+    }
+    val failedError = if (chinese) {
+        "线上日志查询超过 30 秒未返回"
+    } else {
+        "Production log query timed out after 30s"
+    }
+    val selfTitle = if (chinese) "整理二季度团队版阶梯价要点" else "Q2 Pricing Tier Brief"
+    val selfArtifactTitle = if (chinese) "二季度阶梯价对比表" else "Q2 Pricing Comparison"
+    val selfSummary = if (chinese) {
+        "已整理 **团队年付** 与 **企业版** 阶梯价：\n- **团队年付**：50 席享 **88 折**，含优先入驻\n- **企业版**：支持 SSO、审计日志与季度复盘\n- 续费无缝迁移席位，无需停服。"
+    } else {
+        "Summarized **Team Annual** and **Enterprise** tiers:\n- **Team Annual**: \$24/seat/mo (**12% off** 50+ seats)\n- **Enterprise**: custom SSO, audit logs, quarterly review\n- Instant license migration with zero downtime."
+    }
+    val csv = demoQuoteCsv(chinese)
+    val quoteDeliverables = demoQuoteDeliverables(projectPath, chinese)
+
+    // 1. Bots (drives Home collapsible Bots strip + Bots A·V profile + Personal Agent demo)
+    val botPersonal = YuyuJson.parseToJsonElement(
+        """
+        {
+          "id": "bot-personal-assistant",
+          "name": "$paName",
+          "handle": "me",
+          "description": "$paDesc",
+          "avatar": { "kind": "preset", "preset": "architect", "palette": "amber" },
+          "agentId": "claude-code",
+          "model": "claude-sonnet-4-6",
+          "effort": "medium",
+          "paused": false,
+          "mainSessionId": "$DEMO_PERSONAL_AGENT_SESSION_ID",
+          "defaultChatId": "main",
+          "status": "running",
+          "activeCount": 1,
+          "todayCount": 4,
+          "memoryCount": 2,
+          "roleMarkdown": "# $paName\n\n$paDesc",
+          "chats": [
+            { "id": "main", "title": "$mainChatTitle", "sessionId": "$DEMO_PERSONAL_AGENT_SESSION_ID", "updatedAt": ${nowMs - 60_000.0}, "unread": true }
+          ],
+          "handoffs": [
+            {
+              "id": "ho-demo-quote",
+              "fromBotId": "bot-personal-assistant",
+              "toBotId": "bot-release-pilot",
+              "fromSessionId": "$DEMO_PERSONAL_AGENT_SESSION_ID",
+              "title": "$quoteTitle",
+              "status": "completed",
+              "createdAt": ${nowMs - 600_000.0},
+              "endedAt": ${nowMs - 415_000.0},
+              "routingReason": "$quoteReason",
+              "targetHostName": "MacBook Pro",
+              "projectPath": "$projectPath",
+              "projectName": "YuyuApp",
+              "deliverables": $quoteDeliverables
+            },
+            {
+              "id": "ho-demo-needs-you",
+              "fromBotId": "bot-personal-assistant",
+              "toBotId": "bot-ci-oncall",
+              "fromSessionId": "$DEMO_PERSONAL_AGENT_SESSION_ID",
+              "title": "$stagingTitle",
+              "status": "running",
+              "createdAt": ${nowMs - 180_000.0},
+              "routingReason": "$stagingReason",
+              "targetHostName": "MacBook Pro",
+              "projectPath": "$projectPath",
+              "projectName": "YuyuApp"
+            },
+            {
+              "id": "ho-demo-failed",
+              "fromBotId": "bot-personal-assistant",
+              "toBotId": "bot-ci-oncall",
+              "fromSessionId": "$DEMO_PERSONAL_AGENT_SESSION_ID",
+              "title": "$failedTitle",
+              "status": "failed",
+              "createdAt": ${nowMs - 1_500_000.0},
+              "endedAt": ${nowMs - 1_470_000.0},
+              "routingReason": "$failedReason",
+              "targetHostName": "MacBook Pro",
+              "projectPath": "$projectPath",
+              "projectName": "YuyuApp"
+            }
+          ],
+          "createdAt": ${nowMs - 86_400_000.0 * 7},
+          "updatedAt": ${nowMs - 60_000.0},
+          "lastActivityAt": ${nowMs - 20_000.0},
+          "unread": true
+        }
+        """.trimIndent(),
+    )
     val botRelease = YuyuJson.parseToJsonElement(
         """
         {
           "id": "bot-release-pilot",
-          "name": "Release Pilot",
+          "name": "$releaseName",
           "handle": "release",
-          "description": "Coordinates mobile builds, release checklists, and CI triage across Kettu repos.",
+          "description": "$releaseDesc",
           "avatar": { "kind": "preset", "preset": "fox", "palette": "fox" },
           "agentId": "claude-code",
           "model": "claude-sonnet-4-6",
@@ -40,9 +244,9 @@ internal fun registerRichDemoFixtures(
           "activeCount": 1,
           "todayCount": 4,
           "memoryCount": 2,
-          "roleMarkdown": "# Release Pilot\n\nCoordinate Kettu mobile release verification, test gates, and changelogs.",
+          "roleMarkdown": "# $releaseName\n\n$releaseDesc",
           "chats": [
-            { "id": "main", "title": "Main", "sessionId": "$sessionId", "updatedAt": ${nowMs - 180_000.0}, "unread": true },
+            { "id": "main", "title": "$mainChatTitle", "sessionId": "$sessionId", "updatedAt": ${nowMs - 180_000.0}, "unread": true },
             { "id": "chat-rc2", "title": "v0.1.22 Release", "sessionId": "sess-demo-perm", "updatedAt": ${nowMs - 3_600_000.0}, "unread": false }
           ],
           "createdAt": ${nowMs - 86_400_000.0 * 14},
@@ -56,9 +260,9 @@ internal fun registerRichDemoFixtures(
         """
         {
           "id": "bot-ci-oncall",
-          "name": "CI On-Call",
+          "name": "$ciName",
           "handle": "ci",
-          "description": "Monitors workflow failures and prepares minimal root-cause patches.",
+          "description": "$ciDesc",
           "avatar": { "kind": "preset", "preset": "owl", "palette": "indigo" },
           "agentId": "codex",
           "model": "gpt-5.3-codex",
@@ -70,13 +274,42 @@ internal fun registerRichDemoFixtures(
           "activeCount": 0,
           "todayCount": 2,
           "memoryCount": 1,
-          "roleMarkdown": "# CI On-Call\n\nWatch CI pipelines and open minimal fixes when regressions occur.",
+          "roleMarkdown": "# $ciName\n\n$ciDesc",
           "chats": [
-            { "id": "main", "title": "Main", "sessionId": "sess-demo-edit", "updatedAt": ${nowMs - 7_200_000.0}, "unread": false }
+            { "id": "main", "title": "$mainChatTitle", "sessionId": "sess-demo-edit", "updatedAt": ${nowMs - 7_200_000.0}, "unread": false }
           ],
           "createdAt": ${nowMs - 86_400_000.0 * 21},
           "updatedAt": ${nowMs - 7_200_000.0},
           "lastActivityAt": ${nowMs - 7_200_000.0},
+          "unread": false
+        }
+        """.trimIndent(),
+    )
+    val botPaused = YuyuJson.parseToJsonElement(
+        """
+        {
+          "id": "bot-legal-review",
+          "name": "$legalName",
+          "handle": "legal",
+          "description": "$legalDesc",
+          "avatar": { "kind": "preset", "preset": "shield", "palette": "slate" },
+          "agentId": "claude-code",
+          "model": "claude-sonnet-4-6",
+          "effort": "medium",
+          "paused": true,
+          "mainSessionId": "sess-demo-edit",
+          "defaultChatId": "main",
+          "status": "paused",
+          "activeCount": 0,
+          "todayCount": 0,
+          "memoryCount": 1,
+          "roleMarkdown": "# $legalName\n\n$legalDesc",
+          "chats": [
+            { "id": "main", "title": "$mainChatTitle", "sessionId": "sess-demo-edit", "updatedAt": ${nowMs - 86_400_000.0}, "unread": false }
+          ],
+          "createdAt": ${nowMs - 86_400_000.0 * 30},
+          "updatedAt": ${nowMs - 86_400_000.0},
+          "lastActivityAt": ${nowMs - 86_400_000.0},
           "unread": false
         }
         """.trimIndent(),
@@ -125,17 +358,194 @@ internal fun registerRichDemoFixtures(
         }
         """.trimIndent(),
     )
-    channel.respond(
-        "bots.list",
-        buildJsonObject {
-            put("bots", JsonArray(listOf(botRelease, botCi)))
-            put("requests", JsonArray(listOf(botReqRunning, botReqDone)))
-            put("channels", JsonArray(emptyList()))
-        },
+    val botReqPersonalNeedsYou = YuyuJson.parseToJsonElement(
+        """
+        {
+          "id": "breq-pa-ho-needs-you",
+          "botId": "bot-ci-oncall",
+          "title": "$stagingTitle",
+          "prompt": "$stagingTitle",
+          "targetHostName": "MacBook Pro",
+          "targetPlatform": "darwin",
+          "projectPath": "$projectPath",
+          "projectName": "YuyuApp",
+          "agentId": "codex",
+          "model": "gpt-5.3-codex",
+          "level": "read",
+          "status": "waiting_user",
+          "sessionId": "sess-demo-perm",
+          "source": { "kind": "handoff", "handoffId": "ho-demo-needs-you" },
+          "routingReason": "$stagingReason",
+          "createdAt": ${nowMs - 180_000.0},
+          "updatedAt": ${nowMs - 20_000.0},
+          "startedAt": ${nowMs - 170_000.0}
+        }
+        """.trimIndent(),
     )
+    val botReqPersonalDelivered = YuyuJson.parseToJsonElement(
+        """
+        {
+          "id": "breq-pa-ho-quote",
+          "botId": "bot-release-pilot",
+          "title": "$quoteTitle",
+          "prompt": "$quoteTitle",
+          "targetHostName": "MacBook Pro",
+          "targetPlatform": "darwin",
+          "projectPath": "$projectPath",
+          "projectName": "YuyuApp",
+          "agentId": "claude-code",
+          "model": "claude-sonnet-4-6",
+          "status": "delivered",
+          "source": { "kind": "handoff", "handoffId": "ho-demo-quote" },
+          "summary": "$quoteSummary",
+          "workedMs": 185000.0,
+          "deliverables": $quoteDeliverables,
+          "createdAt": ${nowMs - 600_000.0},
+          "updatedAt": ${nowMs - 415_000.0},
+          "startedAt": ${nowMs - 595_000.0},
+          "endedAt": ${nowMs - 415_000.0}
+        }
+        """.trimIndent(),
+    )
+    val botReqPersonalFailed = YuyuJson.parseToJsonElement(
+        """
+        {
+          "id": "breq-pa-ho-failed",
+          "botId": "bot-ci-oncall",
+          "title": "$failedTitle",
+          "prompt": "$failedTitle",
+          "targetHostName": "MacBook Pro",
+          "targetPlatform": "darwin",
+          "projectPath": "$projectPath",
+          "projectName": "YuyuApp",
+          "agentId": "codex",
+          "model": "gpt-5.3-codex",
+          "level": "read",
+          "status": "failed",
+          "error": "$failedError",
+          "source": { "kind": "handoff", "handoffId": "ho-demo-failed" },
+          "routingReason": "$failedReason",
+          "createdAt": ${nowMs - 1_500_000.0},
+          "updatedAt": ${nowMs - 1_470_000.0},
+          "startedAt": ${nowMs - 1_495_000.0},
+          "endedAt": ${nowMs - 1_470_000.0}
+        }
+        """.trimIndent(),
+    )
+    val botReqPersonalSelfDone = YuyuJson.parseToJsonElement(
+        """
+        {
+          "id": "breq-pa-self-done",
+          "botId": "bot-personal-assistant",
+          "title": "$selfTitle",
+          "prompt": "$selfTitle",
+          "targetHostName": "MacBook Pro",
+          "targetPlatform": "darwin",
+          "projectPath": "$projectPath",
+          "projectName": "YuyuApp",
+          "agentId": "claude-code",
+          "model": "claude-sonnet-4-6",
+          "level": "read",
+          "status": "delivered",
+          "summary": ${JsonPrimitive(selfSummary)},
+          "workedMs": 74000.0,
+          "deliverables": [
+            {
+              "kind": "artifact",
+              "artifactId": "$DEMO_PRICING_ARTIFACT_ID",
+              "version": 3,
+              "title": "$selfArtifactTitle",
+              "artifactType": "page",
+              "hostId": null,
+              "projectPath": "$projectPath"
+            }
+          ],
+          "createdAt": ${nowMs - 1_100_000.0},
+          "updatedAt": ${nowMs - 1_026_000.0},
+          "startedAt": ${nowMs - 1_095_000.0},
+          "endedAt": ${nowMs - 1_026_000.0}
+        }
+        """.trimIndent(),
+    )
+    var currentPersonalBotId: String? = "bot-personal-assistant"
+    var currentRoutingMode = "auto"
+    channel.handle("bots.list") {
+        buildJsonObject {
+            put("bots", JsonArray(listOf(botRelease, botCi, botPaused, botPersonal)))
+            put(
+                "requests",
+                JsonArray(
+                    listOf(
+                        botReqRunning,
+                        botReqDone,
+                        botReqPersonalNeedsYou,
+                        botReqPersonalDelivered,
+                        botReqPersonalFailed,
+                        botReqPersonalSelfDone,
+                    ),
+                ),
+            )
+            put("channels", JsonArray(emptyList()))
+            if (currentPersonalBotId != null) {
+                put("personalBotId", currentPersonalBotId!!)
+            }
+            put("routingMode", currentRoutingMode)
+        }
+    }
     channel.handle("bots.get") { params ->
-        val bid = params.str("botId")
-        if (bid == "bot-ci-oncall") botCi else botRelease
+        when (params.str("botId")) {
+            "bot-personal-assistant" -> botPersonal
+            "bot-ci-oncall" -> botCi
+            "bot-legal-review" -> botPaused
+            else -> botRelease
+        }
+    }
+    channel.handle("bots.setPersonal") { params ->
+        currentPersonalBotId = params.str("botId")?.takeIf { it.isNotBlank() }
+        params.str("routingMode")?.takeIf { it.isNotBlank() }?.let { currentRoutingMode = it }
+        val stateObj = buildJsonObject {
+            if (currentPersonalBotId != null) put("personalBotId", currentPersonalBotId!!)
+            put("routingMode", currentRoutingMode)
+        }
+        channel.tryEmitEvent("bot.personalChanged", stateObj)
+        stateObj
+    }
+    channel.handle("bots.reassign") { params ->
+        val targetObj = params["target"] as? JsonObject
+        val targetBotId = targetObj?.str("botId") ?: "bot-release-pilot"
+        val remember = (params["rememberRule"] as? JsonPrimitive)?.content == "true"
+        buildJsonObject {
+            params.str("requestId")?.let { put("previousRequestId", it) }
+            params.str("handoffId")?.let { put("previousHandoffId", it) }
+            put(
+                "handoff",
+                buildJsonObject {
+                    put("id", "ho-demo-reassigned-1")
+                    put("fromBotId", "bot-personal-assistant")
+                    put("toBotId", targetBotId)
+                    put("fromSessionId", DEMO_PERSONAL_AGENT_SESSION_ID)
+                    put("title", stagingTitle)
+                    put("status", "running")
+                    put("createdAt", nowMs)
+                },
+            )
+            if (remember) {
+                put("rememberedMemoryId", "mem-demo-route-1")
+            }
+        }
+    }
+    channel.respondOk("memory.remove")
+    channel.handle("bots.sendMain") {
+        buildJsonObject {
+            put("sessionId", DEMO_PERSONAL_AGENT_SESSION_ID)
+            put("bot", botPersonal)
+        }
+    }
+    channel.handle("bots.sendChat") {
+        buildJsonObject {
+            put("sessionId", DEMO_PERSONAL_AGENT_SESSION_ID)
+            put("bot", botPersonal)
+        }
     }
     channel.respondOk("bots.show")
     channel.respondJson("bots.channelsList", "[]")
@@ -176,6 +586,24 @@ internal fun registerRichDemoFixtures(
         }
         """.trimIndent(),
     )
+    channel.handle("bots.workspaceRead") { params ->
+        if (params.str("path") != csv.path) throw HostRpcException("not_found", "File not found.")
+        buildJsonObject {
+            put("path", csv.path)
+            put("content", String(csv.bytes, Charsets.UTF_8))
+            put("size", csv.bytes.size)
+        }
+    }
+    channel.handle("attachments.add") { params ->
+        val source = params["source"] as? JsonObject
+        val mimeType = source?.str("mimeType") ?: "application/octet-stream"
+        buildJsonObject {
+            put("id", "att-demo-1")
+            put("type", if (mimeType.startsWith("image/")) "image" else "file")
+            put("name", source?.str("name") ?: "file")
+            put("mimeType", mimeType)
+        }
+    }
     channel.respondJson("bots.memoryProposals", "[]")
     channel.respondJson(
         "memory.list",
@@ -234,10 +662,33 @@ internal fun registerRichDemoFixtures(
         """{ "backendId": "builtin", "state": "ready", "healthy": true }""",
     )
 
-    // 2. Artifacts (3 rich items across Page, Document, Canvas; return empty for deleted trash query)
+    // 2. Artifacts (3 rich items across Page, Document, Canvas, plus the assistant's two deliverables;
+    // return empty for deleted trash query)
+    val quoteArtifactTitle = demoQuoteArtifactTitle(chinese)
     val liveArtifactsJson = YuyuJson.parseToJsonElement(
         """
         [
+          {
+            "id": "$DEMO_QUOTE_ARTIFACT_ID",
+            "title": "$quoteArtifactTitle",
+            "project": "$projectPath",
+            "sessionId": "$sessionId",
+            "version": 2,
+            "pages": 1,
+            "size": 9340,
+            "type": "document",
+            "updatedAt": ${nowMs - 415_000.0}
+          },
+          {
+            "id": "$DEMO_PRICING_ARTIFACT_ID",
+            "title": "$selfArtifactTitle",
+            "project": "$projectPath",
+            "sessionId": "$sessionId",
+            "version": 3,
+            "pages": 1,
+            "size": 18420,
+            "updatedAt": ${nowMs - 1_026_000.0}
+          },
           {
             "id": "art-demo-1",
             "title": "Android Hi-Fi Visual Audit Dashboard",
@@ -280,6 +731,109 @@ internal fun registerRichDemoFixtures(
     }
     channel.respondJson("artifacts.trash", "[]")
     channel.respondJson("artifacts.comments", "[]")
+    val demoQuoteMarkdown = if (chinese) {
+        """
+        # 50 席二季度续费报价单
+
+        客户：**王总** · 有效期至 6 月 30 日
+
+        ## 报价概览
+        - **方案**：团队年付版（50 席）
+        - **单价**：¥176 / 席 / 月（含 88 折续费优惠）
+        - **年付总计**：**¥105,600**
+        - **切换安排**：零停服席位迁移，当天生效
+
+        ## 包含支持
+        1. 优先支持 2 个新工作区初始化
+        2. 共享 Bot 模板与审计日志导出
+        3. 专属季度使用复盘
+        """.trimIndent()
+    } else {
+        """
+        # Q2 Renewal Quote (50 Seats)
+
+        Prepared for **Wang** · Valid through June 30
+
+        ## Summary
+        - **Plan**: Team Annual (50 seats)
+        - **Unit price**: $24 / seat / month (12% renewal discount)
+        - **Annual total**: **$14,400**
+        - **Rollout**: Instant license transfer, zero downtime
+
+        ## Included Support
+        1. Priority onboarding for 2 new workspaces
+        2. Shared Bot templates and audit log export
+        3. Dedicated quarterly review
+        """.trimIndent()
+    }
+    val demoPricingRows = if (chinese) {
+        listOf(
+            listOf("方案", "席位", "单价", "包含"),
+            listOf("团队年付", "50 席起", "¥176 / 席 / 月", "88 折，优先入驻"),
+            listOf("企业版", "定制", "按需报价", "SSO、审计日志、季度复盘"),
+        )
+    } else {
+        listOf(
+            listOf("Plan", "Seats", "Price", "Includes"),
+            listOf("Team Annual", "50+", "$24 / seat / month", "12% off, priority onboarding"),
+            listOf("Enterprise", "Custom", "On request", "SSO, audit logs, quarterly review"),
+        )
+    }
+    val demoPricingHtml =
+        "<!doctype html><html><body style='font-family:sans-serif;padding:16px'><h1>$selfArtifactTitle</h1>" +
+            "<table border='1' cellpadding='8' style='border-collapse:collapse'>" +
+            demoPricingRows.joinToString("") { row -> row.joinToString("", "<tr>", "</tr>") { "<td>$it</td>" } } +
+            "</table></body></html>"
+    val demoArtifacts = mapOf(
+        DEMO_QUOTE_ARTIFACT_ID to
+            DemoArtifact(quoteArtifactTitle, 2, "document", "document.md", "text/markdown", demoQuoteMarkdown),
+        DEMO_PRICING_ARTIFACT_ID to
+            DemoArtifact(selfArtifactTitle, 3, null, "index.html", "text/html", demoPricingHtml),
+    )
+    fun demoArtifact(params: JsonObject): DemoArtifact =
+        demoArtifacts[params.str("id")] ?: throw HostRpcException("not_found", "Artifact not found.")
+    channel.handle("artifacts.read") { params ->
+        val artifact = demoArtifact(params)
+        buildJsonObject {
+            put("title", artifact.title)
+            put("version", artifact.version)
+            put("html", if (artifact.type == null) artifact.text else "")
+            putJsonArray("files") {
+                addJsonObject {
+                    put("path", artifact.path)
+                    put("size", artifact.bytes.size)
+                    put("type", artifact.mimeType)
+                }
+            }
+            if (artifact.type != null) {
+                putJsonObject("type") {
+                    put("name", artifact.type)
+                    put("format", 1)
+                }
+            }
+        }
+    }
+    channel.handle("artifacts.file") { params ->
+        val artifact = demoArtifact(params)
+        buildJsonObject {
+            put("type", artifact.mimeType)
+            put("bytes", Base64.getEncoder().encodeToString(artifact.bytes))
+        }
+    }
+    channel.handle("artifacts.versions") { params ->
+        val latest = demoArtifact(params).version
+        buildJsonArray {
+            for (version in latest downTo 1) {
+                addJsonObject {
+                    put("version", version)
+                    put("createdAt", nowMs - 415_000.0 - (latest - version) * 480_000.0)
+                }
+            }
+        }
+    }
+    channel.respondOk("artifacts.watch")
+    channel.respondOk("artifacts.unwatch")
+    channel.respondJson("sharing.status", """{ "enabled": false, "pages": [] }""")
 
     // 3. Routines (2 scheduled routines + run history matching Routine/Schedule/RoutineRun schema)
     channel.respondJson(
@@ -562,7 +1116,7 @@ internal fun registerRichDemoFixtures(
         """
         {
           "enabled": true,
-          "status": "synced",
+          "status": "idle",
           "plan": "pro",
           "cloudOff": false,
           "keyInitialized": true,
@@ -570,22 +1124,32 @@ internal fun registerRichDemoFixtures(
           "lastSyncAt": ${nowMs - 120_000.0},
           "vaultGeneration": 14,
           "objectCount": 38,
-          "syncedDomainCount": 6,
+          "syncedDomainCount": 12,
           "usedBytes": 148200,
           "quotaBytes": 104857600,
           "coreDomains": {
             "settings": true,
-            "projects": true,
+            "themes": true,
+            "skills": true,
+            "mcp": true,
+            "workflows": true,
+            "commands-roles": true,
+            "plugins": true,
             "memory": true,
-            "bots": true
+            "secrets": true,
+            "hosts-network": true,
+            "tasks-board": true,
+            "client-prefs": true
           },
           "optionalDomains": {
+            "botPersonas": true,
             "routines": true,
-            "ssh": true
+            "sshBookmarks": true,
+            "modelProviders": false
           },
           "backendId": "kettu-cloud",
           "availableBackends": [
-            { "id": "kettu-cloud", "label": "Kettu Cloud", "available": true }
+            { "id": "kettu-cloud", "name": "Yuyu Code Cloud", "kind": "official", "requiresPro": false }
           ],
           "relayPushEnabled": true,
           "autoTrustPairedKeyHandoff": true,
@@ -1189,4 +1753,251 @@ internal fun createDemoLinuxChannel(nowMs: Double): FixtureChannel {
     channel.respondJson("host.load.watch", """{ "load": { "at": $nowMs, "cpu": { "percent": 11.2, "cores": 16.0 }, "memory": { "used": 8589934592.0, "total": 34359738368.0, "state": "plenty" } } }""")
     channel.respondOk("host.load.unwatch")
     return channel
+}
+
+/**
+ * Personal Agent demo conversation built strictly from real host wire entries:
+ * - `bot_handoff` linked via `BotRequest.source.handoffId` (failed, returned, waiting_user)
+ * - `user` entry carrying `from.handoff` where a handed-off job returns, done or failed
+ * - self-done `bot_receipt` (no `targetBotId`/`handoffId`) with inline deliverables & Markdown summary
+ */
+internal fun demoPersonalAgentSessionSnapshot(
+    projectPath: String,
+    nowMs: Double,
+    chinese: Boolean = java.util.Locale.getDefault().language.startsWith("zh"),
+): JsonObject {
+    val paName = if (chinese) "我的助理" else "My Assistant"
+    val releaseName = if (chinese) "报价与发布" else "Release Pilot"
+    val ciName = if (chinese) "CI 值班" else "CI On-Call"
+    val mainChatTitle = if (chinese) "主对话" else "Main"
+
+    val user1 = if (chinese) {
+        "查一下今天上线后导出订单 CSV 为什么报 500。"
+    } else {
+        "Check why the CSV order export returned HTTP 500 after today's deploy."
+    }
+    val failedTitle = if (chinese) "排查后台订单导出 500 报错" else "Check order export 500 error in backend"
+    val failedReason = if (chinese) {
+        "CI 值班能直接查线上报错日志与最近发布记录。"
+    } else {
+        "CI On-Call monitors production logs and recent deploy regressions."
+    }
+    val failedError = if (chinese) {
+        "线上日志查询超过 30 秒未返回"
+    } else {
+        "Production log query timed out after 30s"
+    }
+
+    val user2 = if (chinese) {
+        "帮我整理一下二季度团队版和企业版的阶梯价要点。"
+    } else {
+        "Summarize our Q2 Team Annual and Enterprise pricing tiers for the sales deck."
+    }
+    val selfTitle = if (chinese) "整理二季度团队版阶梯价要点" else "Q2 Pricing Tier Brief"
+    val selfArtifactTitle = if (chinese) "二季度阶梯价对比表" else "Q2 Pricing Comparison"
+    val selfSummary = if (chinese) {
+        "已整理 **团队年付** 与 **企业版** 阶梯价：\n- **团队年付**：50 席享 **88 折**，含优先入驻\n- **企业版**：支持 SSO、审计日志与季度复盘\n- 续费无缝迁移席位，无需停服。"
+    } else {
+        "Summarized **Team Annual** and **Enterprise** tiers:\n- **Team Annual**: \$24/seat/mo (**12% off** 50+ seats)\n- **Enterprise**: custom SSO, audit logs, quarterly review\n- Instant license migration with zero downtime."
+    }
+
+    val user3 = if (chinese) {
+        "王总要一份 50 席二季度续费报价单和费用明细表。"
+    } else {
+        "Wang asked for a Q2 renewal quote for 50 seats and a CSV breakdown."
+    }
+    val quoteTitle = if (chinese) "50 席二季度续费报价" else "Q2 Renewal Quote (50 Seats)"
+    val quoteSummary = if (chinese) {
+        "已整理 **50 席二季度续费报价**，含 **88 折年付方案**（年付 ¥105,600）与零停服席位迁移排期。"
+    } else {
+        "Prepared the **Q2 renewal quote** for 50 seats with **12% annual discount** (\$14,400/yr) and zero-downtime rollout."
+    }
+    val quoteReason = if (chinese) {
+        "报价与发布维护最新二季度报价模板与客户核价明细。"
+    } else {
+        "Release Pilot maintains the Q2 pricing templates and customer quote workbooks."
+    }
+    val csv = demoQuoteCsv(chinese)
+    val quoteDeliverables = demoQuoteDeliverables(projectPath, chinese)
+
+    val user4 = if (chinese) {
+        "顺手核一下今晚发布前的预发环境清单。"
+    } else {
+        "Check the staging deploy checklist before tonight's cut."
+    }
+    val stagingTitle = if (chinese) "核对预发环境发布清单" else "Staging deploy checklist"
+    val stagingReason = if (chinese) {
+        "CI 值班负责预发环境核查与发布前门禁确认。"
+    } else {
+        "CI On-Call owns pre-release staging verification and gate checks."
+    }
+
+    return YuyuJson.parseToJsonElement(
+        """
+        {
+          "session": {
+            "id": "$DEMO_PERSONAL_AGENT_SESSION_ID",
+            "agentId": "claude-code",
+            "projectPath": "$projectPath",
+            "scratch": false,
+            "title": "$mainChatTitle",
+            "status": "ready",
+            "attention": "none",
+            "permissionCount": 0,
+            "createdAt": ${nowMs - 1_500_000.0},
+            "updatedAt": ${nowMs - 20_000.0},
+            "origin": "bot_main",
+            "bot": {
+              "botId": "bot-personal-assistant",
+              "role": "main",
+              "botName": "$paName",
+              "botHandle": "me"
+            },
+            "model": "claude-sonnet-4-6"
+          },
+          "entries": [
+            {
+              "id": "e-pa-user-1",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": ${JsonPrimitive(user1)} }],
+              "at": ${nowMs - 1_500_000.0}
+            },
+            {
+              "id": "e-pa-ho-failed",
+              "kind": "bot_handoff",
+              "botId": "bot-ci-oncall",
+              "botName": "$ciName",
+              "botHandle": "ci",
+              "handoffId": "ho-demo-failed",
+              "title": "$failedTitle",
+              "status": "failed",
+              "summary": ${JsonPrimitive(failedError)},
+              "endedAt": ${nowMs - 1_470_000.0},
+              "routingReason": "$failedReason",
+              "targetHostName": "MacBook Pro",
+              "projectPath": "$projectPath",
+              "projectName": "YuyuApp"
+            },
+            {
+              "id": "e-pa-return-failed",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": "" }],
+              "at": ${nowMs - 1_470_000.0},
+              "from": {
+                "sessionId": "sess-demo-edit",
+                "handoff": {
+                  "id": "ho-demo-failed",
+                  "botId": "bot-ci-oncall",
+                  "name": "$ciName",
+                  "title": "$failedTitle",
+                  "status": "failed",
+                  "result": ${JsonPrimitive(failedError)},
+                  "tookMs": 30000.0
+                }
+              }
+            },
+            {
+              "id": "e-pa-user-2",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": ${JsonPrimitive(user2)} }],
+              "at": ${nowMs - 1_100_000.0}
+            },
+            {
+              "id": "e-pa-receipt-self",
+              "kind": "bot_receipt",
+              "botId": "bot-personal-assistant",
+              "jobs": [
+                {
+                  "requestId": "breq-pa-self-done",
+                  "title": "$selfTitle",
+                  "agentId": "claude-code",
+                  "targetHostName": "MacBook Pro",
+                  "projectPath": "$projectPath",
+                  "projectName": "YuyuApp",
+                  "level": "read",
+                  "status": "delivered",
+                  "deliverables": [
+                    {
+                      "kind": "artifact",
+                      "artifactId": "$DEMO_PRICING_ARTIFACT_ID",
+                      "version": 3,
+                      "title": "$selfArtifactTitle",
+                      "artifactType": "page",
+                      "hostId": null,
+                      "projectPath": "$projectPath"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "e-pa-user-3",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": ${JsonPrimitive(user3)} }],
+              "at": ${nowMs - 600_000.0}
+            },
+            {
+              "id": "e-pa-ho-quote",
+              "kind": "bot_handoff",
+              "botId": "bot-release-pilot",
+              "botName": "$releaseName",
+              "botHandle": "release",
+              "handoffId": "ho-demo-quote",
+              "title": "$quoteTitle",
+              "status": "completed",
+              "summary": ${JsonPrimitive(quoteSummary)},
+              "endedAt": ${nowMs - 415_000.0},
+              "routingReason": "$quoteReason",
+              "targetHostName": "MacBook Pro",
+              "projectPath": "$projectPath",
+              "projectName": "YuyuApp",
+              "deliverables": $quoteDeliverables
+            },
+            {
+              "id": "e-pa-return-quote",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": "" }],
+              "at": ${nowMs - 415_000.0},
+              "from": {
+                "sessionId": "sess-demo-1",
+                "handoff": {
+                  "id": "ho-demo-quote",
+                  "botId": "bot-release-pilot",
+                  "name": "$releaseName",
+                  "title": "$quoteTitle",
+                  "status": "completed",
+                  "result": ${JsonPrimitive(quoteSummary)},
+                  "tookMs": 185000.0,
+                  "files": [
+                    { "name": "${csv.name}", "path": "${csv.path}", "bytes": ${csv.bytes.size} }
+                  ],
+                  "deliverables": $quoteDeliverables
+                }
+              }
+            },
+            {
+              "id": "e-pa-user-4",
+              "kind": "user",
+              "content": [{ "kind": "text", "text": ${JsonPrimitive(user4)} }],
+              "at": ${nowMs - 180_000.0}
+            },
+            {
+              "id": "e-pa-ho-needs-you",
+              "kind": "bot_handoff",
+              "botId": "bot-ci-oncall",
+              "botName": "$ciName",
+              "botHandle": "ci",
+              "handoffId": "ho-demo-needs-you",
+              "title": "$stagingTitle",
+              "status": "sent",
+              "routingReason": "$stagingReason",
+              "targetHostName": "MacBook Pro",
+              "projectPath": "$projectPath",
+              "projectName": "YuyuApp"
+            }
+          ],
+          "seq": 10
+        }
+        """.trimIndent(),
+    ) as JsonObject
 }

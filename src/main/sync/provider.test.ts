@@ -128,6 +128,7 @@ describe('sync provider whitelist & sanitization', () => {
         openAtLogin: true,
         sessionTitleConstraints: 'Keep under 40 chars',
         scratchRoot: '/Users/alice/KettuScratch',
+        scratchSessionSubdirs: false,
         lightModel: { mode: 'pinned', agentId: 'claude-code~work', model: 'fast' },
         agentPasswords: true,
       },
@@ -142,6 +143,8 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
+        sidebarStyle: 'activity',
+        sidebarBots: 'global',
         sidebarActivityTime: false,
         sidebarOrder: [
           'overview',
@@ -202,6 +205,8 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
+    expect(portable['appearance.sidebarStyle']).toBe('activity')
+    expect(portable['appearance.sidebarBots']).toBe('global')
     expect(portable['appearance.sidebarActivityTime']).toBe(false)
     expect(portable['thread.promptCacheExpiryNotice']).toBe(false)
     expect(portable['terminal.fontSize']).toBe(13)
@@ -223,6 +228,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
+    expect(portable['general.scratchSessionSubdirs']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()
     expect(portable['git.worktreeRoot']).toBeUndefined()
     const serialized = JSON.stringify(portable)
@@ -237,7 +243,7 @@ describe('sync provider whitelist & sanitization', () => {
 
     // Applying portable settings must not overwrite target machine paths, ports, or update channel.
     const targetMachine = {
-      general: { scratchRoot: '/home/bob/scratch' },
+      general: { scratchRoot: '/home/bob/scratch', scratchSessionSubdirs: true },
       appearance: { theme: 'light', colorTheme: 'kettu', sidebarActivityTime: true },
       thread: { promptCacheExpiryNotice: true },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
@@ -254,6 +260,7 @@ describe('sync provider whitelist & sanitization', () => {
       'updates.channel': 'beta',
     })
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
+    expect(merged.general.scratchSessionSubdirs).toBe(true)
     expect(merged.appearance.theme).toBe('dark')
     expect(merged.appearance.sidebarActivityTime).toBe(false)
     expect(merged.thread.promptCacheExpiryNotice).toBe(false)
@@ -732,6 +739,30 @@ describe('sync provider whitelist & sanitization', () => {
     })
     expect(JSON.stringify(withRouting)).not.toContain('/Users/alice/secret-repo')
     expect(() => assertNoSensitiveLeak(withRouting)).not.toThrow()
+
+    // Explicit null distinguishes a cleared/default routing profile from legacy payloads omitting `routing`.
+    expect(withOwner.routing).toBeNull()
+    const privateOptedIn = sanitizeBotPersona(
+      {
+        bot: {
+          ...bot,
+          collab: { acceptHandoffs: true, private: true, exceptions: ['bot-main1234'] },
+          routing: {
+            acceptAutoRoute: true,
+            specialties: [],
+            examples: [],
+            defaultTarget: null,
+          },
+        },
+        roleMarkdown: '# Reviewer Persona',
+      },
+      { hostId: 'host-mac-studio', hostName: 'Mac Studio', deviceId: 'dev-a' },
+    )
+    expect(privateOptedIn.routing).toEqual({
+      acceptAutoRoute: true,
+      specialties: [],
+      examples: [],
+    })
 
     const fullJson = JSON.stringify(optedIn)
     expect(fullJson).not.toContain('PRIVATE KEY')

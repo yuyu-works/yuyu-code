@@ -127,6 +127,39 @@ extension HostClient {
     try await call("bots.resetMain", ["botId": .string(botId)])
   }
 
+  /// Designates or clears the host's Personal Agent Bot and optionally updates its routing mode (`bots.setPersonal`).
+  public func setPersonalBot(
+    _ botId: String?,
+    routingMode: BotRoutingMode? = nil
+  ) async throws -> BotPersonalState {
+    var params: JSONObject = [
+      "botId": botId.map(JSONValue.string) ?? .null
+    ]
+    if let routingMode {
+      params["routingMode"] = .string(routingMode.rawValue)
+    }
+    return try await call("bots.setPersonal", .object(params))
+  }
+
+  /// Puts the host's Bots in the user's order and returns the one it keeps now (`bots.setOrder`),
+  /// nil on a host from before it kept one. `ifUnset` hands over the order this device kept
+  /// itself, which never replaces one the host has.
+  public func setBotOrder(_ botIds: [String], ifUnset: Bool = false) async throws -> [String]? {
+    struct Answer: Decodable { var order: [String] }
+    var params: JSONObject = ["order": .array(botIds.map(JSONValue.string))]
+    if ifUnset { params["ifUnset"] = true }
+    do {
+      return try await call("bots.setOrder", .object(params), as: Answer.self).order
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return nil
+    }
+  }
+
+  /// Reassigns a Bot work request or handoff to another Bot or to self, optionally remembering the rule (`bots.reassign`).
+  public func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    try await call("bots.reassign", params.json)
+  }
+
   // MARK: - 多对话管理
 
   /// 在主对话之外新建一条并行对话，或复用已有的空白新对话（`bots.newChat`）。

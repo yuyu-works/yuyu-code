@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -511,7 +512,7 @@ private fun BotSpaceFilePreviewSheet(
                             } ?: if (wsRoot != null) {
                                 runCatching {
                                     host.client.downloadFileToDir(
-                                        cacheRoot = File(context.cacheDir, "bot-space"),
+                                        cacheRoot = File(context.serverCacheDir, "bot-space"),
                                         path = entry.path,
                                         projectPath = wsRoot,
                                         hostId = host.id,
@@ -528,13 +529,13 @@ private fun BotSpaceFilePreviewSheet(
                                 mediaLoading = true
                                 val downloaded = runCatching {
                                     host.client.downloadMediaToDir(
-                                        cacheRoot = File(context.cacheDir, "bot-space"),
+                                        cacheRoot = File(context.serverCacheDir, "bot-space"),
                                         projectPath = wsRoot,
                                         path = entry.path,
                                     ).first
                                 }.getOrNull() ?: runCatching {
                                     host.client.downloadFileToDir(
-                                        cacheRoot = File(context.cacheDir, "bot-space"),
+                                        cacheRoot = File(context.serverCacheDir, "bot-space"),
                                         path = entry.path,
                                         projectPath = wsRoot,
                                         hostId = host.id,
@@ -568,7 +569,7 @@ private fun BotSpaceFilePreviewSheet(
                     existing to resolvedMime
                 } else {
                     val (downloaded, _, serverMime) = host.client.downloadFileToDir(
-                        cacheRoot = File(context.cacheDir, "bot-space"),
+                        cacheRoot = File(context.serverCacheDir, "bot-space"),
                         path = entry.path,
                         projectPath = wsRoot,
                         hostId = host.id,

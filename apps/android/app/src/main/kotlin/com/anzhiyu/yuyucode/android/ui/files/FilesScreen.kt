@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.files
 
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.MediaController
@@ -75,6 +74,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -351,7 +352,7 @@ fun FilesPanelScreen(
                     shareArchiveBytes(context, zip.filename, zip.bytes)
                 } else {
                     val (file, _, mime) = host.client.downloadFileToDir(
-                        cacheRoot = context.cacheDir,
+                        cacheRoot = context.serverCacheDir,
                         path = target.path,
                         projectPath = projectPath,
                         hostId = host.id,
@@ -371,7 +372,7 @@ fun FilesPanelScreen(
             archivingZip = true
             runCatching {
                 val (file, name, mime) = host.client.downloadFileToDir(
-                    cacheRoot = context.cacheDir,
+                    cacheRoot = context.serverCacheDir,
                     path = target.path,
                     projectPath = projectPath,
                     hostId = host.id,
@@ -1462,7 +1463,7 @@ fun FileViewerScreen(
             downloadingFile = true
             runCatching {
                 val (file, _, mime) = host.client.downloadFileToDir(
-                    cacheRoot = context.cacheDir,
+                    cacheRoot = context.serverCacheDir,
                     path = effectiveFilePath,
                     projectPath = effectiveProjectPath,
                     hostId = host.id,
@@ -1491,7 +1492,7 @@ fun FileViewerScreen(
             apkDownloadProgress = null
             runCatching {
                 val (file, name, mime) = host.client.downloadFileToDir(
-                    cacheRoot = context.cacheDir,
+                    cacheRoot = context.serverCacheDir,
                     path = effectiveFilePath,
                     projectPath = effectiveProjectPath,
                     hostId = host.id,
@@ -1503,7 +1504,7 @@ fun FileViewerScreen(
                 val validation = withContext(Dispatchers.IO) {
                     ApkInstaller.validateApkFile(
                         file = file,
-                        allowedRoots = listOf(context.cacheDir),
+                        allowedRoots = listOf(context.serverCacheDir),
                         mimeType = resolvedMime,
                         requireApkArchive = true,
                     )
@@ -1646,7 +1647,7 @@ fun FileViewerScreen(
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
                         val downloaded = runCatching {
                             host.client.downloadFileToDir(
-                                cacheRoot = context.cacheDir,
+                                cacheRoot = context.serverCacheDir,
                                 path = effectiveFilePath,
                                 projectPath = effectiveProjectPath,
                                 hostId = host.id,
@@ -2178,11 +2179,7 @@ fun FileViewerScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure {
-                    app.showToast(YuyuStrings.t("Cannot open link"))
-                }
+                openExternalUrl(context, url) { app.showToast(YuyuStrings.t("Cannot open link")) }
             },
             onDismiss = { pendingExternalUrl = null },
         )

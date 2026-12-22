@@ -75,6 +75,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -85,6 +87,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -111,6 +114,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSettingsSection
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import com.anzhiyu.yuyucode.android.ui.requests.formatProblemReportFailure
@@ -271,6 +275,7 @@ import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.io.File
 import java.text.DateFormat
 import java.text.SimpleDateFormat
@@ -1182,9 +1187,9 @@ private fun HarnessItemCard(
                 }.joinToString(" · ")
                 if (info.isNotEmpty()) {
                     Text(text = info, style = YuyuType.facts, color = colors.ink3)
-                } else if (agent.uninstalled != true && !agent.detail.isNullOrBlank()) {
+                } else if (agent.uninstalled != true && !agent.shownDetail.isNullOrBlank()) {
                     // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
-                    Text(text = agent.detail!!, style = YuyuType.facts, color = colors.ink3, maxLines = 2)
+                    Text(text = agent.shownDetail!!, style = YuyuType.facts, color = colors.ink3, maxLines = 2)
                 }
             }
             if (isRunning) {
@@ -1770,7 +1775,7 @@ fun HarnessLogScreen(
     val displayName = harness?.harnessName ?: harness?.name ?: harnessId
     val command = task?.command
     val lines = task?.progress.orEmpty().ifEmpty { harness?.progress.orEmpty() }
-    val taskError = task?.error ?: if (isFailed) harness?.detail else null
+    val taskError = task?.error ?: if (isFailed) harness?.shownDetail else null
 
     Column(
         modifier = Modifier
@@ -6336,6 +6341,7 @@ private fun HostSharingPage(
     var error by remember { mutableStateOf<String?>(null) }
 
     var cfToken by remember { mutableStateOf("") }
+    val mayPublish by app.state.collectSliceAsState { it.instancePolicy.allowPublicSharing }
     var cfChoices by remember { mutableStateOf<List<CloudflareAccountChoice>>(emptyList()) }
     var confirmUnpublish by remember { mutableStateOf<PublishedArtifact?>(null) }
     var confirmPublic by remember { mutableStateOf<PublishedArtifact?>(null) }
@@ -6393,6 +6399,15 @@ private fun HostSharingPage(
         ) {
             if (!error.isNullOrBlank()) {
                 item { HostBanner(text = error!!, tone = "danger") }
+            }
+            if (!mayPublish) {
+                item {
+                    HostBanner(
+                        text = YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online."),
+                        icon = YuyuIcon.ShieldCheck,
+                        tone = "info",
+                    )
+                }
             }
 
             if (loading && status == null) {
@@ -6454,7 +6469,7 @@ private fun HostSharingPage(
                                             busy = true
                                             scope.launch {
                                                 runCatching { status = host.client.setAutoPublish(on) }
-                                                    .onFailure { error = it.message }
+                                                    .onFailure { error = sharingFailureText(it) }
                                                 busy = false
                                             }
                                         },
@@ -6583,7 +6598,7 @@ private fun HostSharingPage(
                                                     onClick = {
                                                         scope.launch {
                                                             runCatching { status = host.client.newShareCode(item.id) }
-                                                                .onFailure { error = it.message }
+                                                                .onFailure { error = sharingFailureText(it) }
                                                         }
                                                     },
                                                 )
@@ -6687,7 +6702,7 @@ private fun HostSharingPage(
                                                     is CloudflareConnection.Choose -> cfChoices = res.accounts
                                                 }
                                             }
-                                            .onFailure { error = it.message }
+                                            .onFailure { error = sharingFailureText(it) }
                                         busy = false
                                     }
                                 },
@@ -6735,7 +6750,7 @@ private fun HostSharingPage(
                                                     app.showToast(YuyuStrings.t("Cloudflare connected"))
                                                 }
                                             }
-                                            .onFailure { error = it.message }
+                                            .onFailure { error = sharingFailureText(it) }
                                         busy = false
                                     }
                                 },
@@ -6896,7 +6911,7 @@ private fun HostReportProblemPage(
 
     fun shareZipLocally(report: DeviceReport) {
         runCatching {
-            val outDir = File(context.cacheDir, "reports").apply { mkdirs() }
+            val outDir = File(context.serverCacheDir, "reports").apply { mkdirs() }
             val outFile = File(outDir, "yuyu-report-${System.currentTimeMillis()}.zip")
             outFile.writeBytes(report.zip)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
@@ -7381,9 +7396,7 @@ private fun CodexDeviceSignIn(
                         icon = YuyuIcon.External,
                         compact = true,
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CODEX_DEVICE_URL)))
-                            }.onFailure {
+                            openExternalUrl(context, CODEX_DEVICE_URL) {
                                 app.showToast(if (zh) "无法打开浏览器，请复制链接。" else "Couldn’t open the browser. Copy the link instead.")
                             }
                         },
@@ -8138,7 +8151,7 @@ fun AgentDetailScreen(
                                 val modeLabel = if (storedStartMode == null) {
                                     YuyuStrings.tf("Follow %@", a.harnessName ?: a.name)
                                 } else {
-                                    modeChoices.firstOrNull { it.value == storedStartMode }?.name ?: storedStartMode
+                                    modeChoices.firstOrNull { it.value == storedStartMode }?.shownName ?: storedStartMode
                                 }
                                 Row(
                                     modifier = Modifier
@@ -8380,7 +8393,7 @@ fun AgentDetailScreen(
                 ) {
                     val entries: List<Pair<String?, String>> = listOf(
                         null to YuyuStrings.tf("Follow %@", a.harnessName ?: a.name),
-                    ) + modeChoices.map { it.value to it.name }
+                    ) + modeChoices.map { it.value to it.shownName }
                     entries.forEach { (value, label) ->
                         val picked = currentMode == value
                         Row(

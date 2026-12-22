@@ -2,9 +2,11 @@
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
 import {
+  asksForAccess,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  permissionReasons,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
@@ -20,7 +22,9 @@ import type {
   BotTargetAccessEntry,
   BotView,
   BotWorkRequestEntry,
+  HostMessage,
   HostSummary,
+  PermissionOption,
   PermissionRequest,
   SessionSummary,
   SessionThread,
@@ -76,18 +80,49 @@ export interface PendingBotAsk {
   sessionId: string;
   fullSessionId: string;
   headline: string;
+  headlineMessage?: HostMessage;
+  /** What approving it runs, to show whole. */
+  command?: string;
   requestId: string;
   approveOptionId?: string;
-  approveLabel?: string;
+  approve?: PermissionOption;
   botMcpOptionId?: string;
   declineOptionId?: string;
-  declineLabel?: string;
   botChange?: BotChangeEntry;
   botTargetAccess?: BotTargetAccessEntry;
   botSshAccess?: BotSshAccessEntry;
   botChannelReply?: BotChannelReplyEntry;
   botWorkRequest?: BotWorkRequestEntry;
   botDelivery?: BotDeliveryEntry;
+}
+
+/** What approves it beside its headline; a request for more access is approved in its session, which lists it. */
+function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
+  if (asksForAccess(perm)) return undefined;
+  return perm.options.find((o): boolean => o.kind === 'allow_once') ??
+    perm.options.find((o): boolean => o.tone === 'primary') ??
+    perm.options.find((o): boolean => o.tone !== 'danger');
+}
+
+interface AskWords {
+  headline: string;
+  headlineMessage?: HostMessage;
+  command?: string;
+}
+
+/** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
+function askWords(perm: PermissionRequest, said: string): AskWords {
+  const command = perm.command?.trim() || undefined;
+  const title = perm.title.trim() === command ? '' : perm.title;
+  const detail = command !== undefined ? permissionReasons(perm, '')[0] ?? '' : said;
+  if (title.length === 0) return { headline: detail, command };
+  if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
+  return {
+    headline: `${title}: ${detail}`,
+    headlineMessage: perm.titleMessage !== undefined
+      ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
+    command,
+  };
 }
 
 export function extractPendingAsk(
@@ -101,25 +136,23 @@ export function extractPendingAsk(
     const entry = thread.entries[i];
     if (entry.kind === 'permission' && entry.permission !== undefined && entry.permission.resolvedOptionId === undefined) {
       const perm: PermissionRequest = entry.permission;
-      const approve = perm.options.find((o): boolean => o.kind === 'allow_once') ??
-        perm.options.find((o): boolean => o.tone === 'primary') ??
-        perm.options.find((o): boolean => o.tone !== 'danger');
+      const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const detail = perm.command ?? perm.filePath ?? perm.summary;
-      const headline = detail.length > 0 ? `${perm.title}: ${detail}` : perm.title;
+      const words = askWords(perm, perm.filePath ?? perm.summary);
       return {
         kind: 'permission',
         hostId,
         sessionId,
         fullSessionId,
-        headline,
+        headline: words.headline,
+        headlineMessage: words.headlineMessage,
+        command: words.command,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
-        approveLabel: approve?.label,
+        approve,
         botMcpOptionId: botMcp?.optionId,
         declineOptionId: decline?.optionId,
-        declineLabel: decline?.label,
       };
     }
     if (entry.kind === 'bot_change' && entry.botChange !== undefined && entry.botChange.outcome === undefined) {
@@ -185,23 +218,23 @@ export function extractPendingAsk(
       botWorkRequestWaits(entry.botWorkRequest)) {
       const wr = entry.botWorkRequest;
       const perm = wr.permission!;
-      const approve = perm.options.find((o): boolean => o.kind === 'allow_once') ??
-        perm.options.find((o): boolean => o.tone === 'primary') ??
-        perm.options.find((o): boolean => o.tone !== 'danger');
+      const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
+      const words = askWords(perm, '');
       return {
         kind: 'bot_work_request',
         hostId,
         sessionId,
         fullSessionId,
-        headline: wr.toolTitle.length > 0 ? wr.toolTitle : wr.workSessionTitle,
+        headline: words.headline || (words.command !== undefined ? '' : wr.workSessionTitle),
+        headlineMessage: words.headlineMessage,
+        command: words.command,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
-        approveLabel: approve?.label,
+        approve,
         botMcpOptionId: botMcp?.optionId,
         declineOptionId: decline?.optionId,
-        declineLabel: decline?.label,
         botWorkRequest: wr,
       };
     }

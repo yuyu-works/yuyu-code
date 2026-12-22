@@ -82,6 +82,7 @@ import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
+import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
 import java.util.Locale
 import kotlin.math.abs
 
@@ -550,6 +551,7 @@ fun botRequestStatusColors(status: BotRequestStatus): Triple<String, Color, Colo
 @Composable
 fun BotDispatchCard(
     entry: BotDispatchEntry,
+    request: BotRequest?,
     onOpenSession: (() -> Unit)?,
     projectIcon: ProjectIcon? = null,
     onDetachSession: (() -> Unit)? = null,
@@ -743,9 +745,11 @@ fun BotDispatchCard(
             }
 
             // Optional brief error or summary note
-            val noteText = entry.error?.takeIf { it.isNotBlank() } ?: entry.summary?.takeIf { it.isNotBlank() }
+            val errorText = request?.shownError?.takeIf { it.isNotBlank() } ?: entry.error?.takeIf { it.isNotBlank() }
+            val noteText = errorText ?: request?.shownSummary?.takeIf { it.isNotBlank() }
+                ?: entry.summary?.takeIf { it.isNotBlank() }
             if (noteText != null) {
-                if (!entry.error.isNullOrBlank()) {
+                if (errorText != null) {
                     SelectionContainer {
                         Text(
                             text = noteText,
@@ -1194,6 +1198,7 @@ internal fun BotActionSheet(
     item: ScopedBotItem,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
+    onTogglePersonalAgent: (() -> Unit)? = null,
     onOpenChat: () -> Unit,
     onOpenChannels: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
@@ -1261,6 +1266,21 @@ internal fun BotActionSheet(
                     onDismiss()
                 },
             )
+            if (isOnline && onTogglePersonalAgent != null) {
+                BotSheetActionRow(
+                    icon = YuyuIcon.Sparkles,
+                    label = if (item.isPersonalAgent) {
+                        YuyuStrings.t("Remove Personal Assistant role")
+                    } else {
+                        YuyuStrings.t("Set as Personal Assistant")
+                    },
+                    iconTint = if (item.isPersonalAgent) colors.ink2 else colors.primaryInk,
+                    onClick = {
+                        onTogglePersonalAgent()
+                        onDismiss()
+                    },
+                )
+            }
             BotSheetActionRow(
                 icon = YuyuIcon.Chat,
                 label = YuyuStrings.t("Open chat"),

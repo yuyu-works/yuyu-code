@@ -1258,9 +1258,83 @@ private final class FakeRegionRelays: Sendable {
     #expect(await !service.isRepeatedFailureCoolingDown(shOrigin))
     #expect(await service.preferMessage()?["regions"] == ["sh-1", "main"])
   }
+
+  @Test func forgetsFailuresAndTheCooldownsTheyStarted() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let shOrigin = relays.origin("sh-1")
+    await service.failed(origin: shOrigin)
+    await service.failed(origin: shOrigin)
+    #expect(await service.isRepeatedFailureCoolingDown(shOrigin))
+    #expect(await service.preferMessage()?["regions"] == ["main", "hk-1"])
+    await service.clearFailures()
+    #expect(await service.recentFailureCount(shOrigin) == 0)
+    #expect(await !service.isCoolingDown(shOrigin))
+    #expect(await service.preferMessage()?["regions"] == ["sh-1", "main"])
+  }
 }
 
 @Suite struct RegionChannels {
+  @Test func aNetworkChangeForgetsTheFailuresEveryHostShares() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let (main, hkOrigin) = (file.regions.main, regions.origin("hk-1"))
+    regions.state.withLock { $0.pings = [main: 20, hkOrigin: 10, regions.origin("sh-1"): 30] }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+
+    let setup = await Setup(addresses: [])
+    let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 5, count: 32)), urls: [hkOrigin, main])
+    let relays = FakeRelays()
+    relays.online(hostRelay.id, host: setup.host)
+    relays.accept("kr1.1")
+    await setup.host.useRelay(hostRelay)
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature])
+    var known = setup.known
+    known.relay = hostRelay
+    var access = RemoteChannel.RelayAccess(
+      main: main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
+    access.stagger = .milliseconds(50)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [setup] in setup.device },
+      store: setup.store, relay: access, timing: fastTiming, connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    let origins = { @Sendable in
+      recorder.reaches.compactMap { if case .relay(let origin, _, _, _) = $0 { origin } else { nil } }
+    }
+    try await waitFor { await setup.host.prefers.last?["regions"] == ["hk-1", "main"] }
+    #expect(origins() == [hkOrigin])
+
+    // The host is told of the fastest that do not keep failing, and again once the network is another.
+    await service.failed(origin: main)
+    await service.failed(origin: main)
+    try await waitFor { await setup.host.prefers.last?["regions"] == ["hk-1", "sh-1"] }
+    await channel.networkChanged()
+    try await waitFor { await setup.host.prefers.last?["regions"] == ["hk-1", "main"] }
+
+    // A connection that ends before the change is known counts against its relay only until then.
+    for relay in [hkOrigin, main] { relays.set(.silent, for: relay) }
+    await setup.host.drop()
+    try await waitFor { await service.isCoolingDown(hkOrigin) }
+    for relay in [hkOrigin, main] { relays.set(.up, for: relay) }
+    await channel.networkChanged()
+    #expect(await !service.isCoolingDown(hkOrigin))
+    try await waitFor { origins().count == 2 }
+
+    // One that ends after it never does.
+    await setup.host.silence()
+    await channel.networkChanged()
+    await setup.host.drop()
+    try await waitFor { origins().count == 3 }
+    #expect(await !service.isCoolingDown(hkOrigin))
+    #expect(origins() == [hkOrigin, hkOrigin, hkOrigin])
+    await channel.stop()
+  }
+
   @Test func tellsTheHostItsFastestAndConnectsThroughTheHostsRegionsByTheWholePath() async throws {
     let file = try #require(RegionVectors.file)
     let regions = FakeRegionRelays(file)

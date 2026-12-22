@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Where the Routines tab goes: a host's routine, or New routine, filled in from an example.
 enum RoutineRoute: Hashable, Identifiable {
@@ -88,8 +88,10 @@ struct RoutinesView: View {
   /// On compact screens the tab's root wears the tabs' own top bar, New routine in the search's place.
   private var tabRoot: Bool { root && !inSplitLayout }
 
-  /// Which hosts are online, so the lists are read again as one connects.
-  private var states: String { app.hosts.map { "\($0.id)=\($0.state.isConnected)" }.joined(separator: ",") }
+  /// Which hosts are online, so the lists are read again as one connects or quietly resumes.
+  private var states: String {
+    app.hosts.map { "\($0.id)=\($0.state.isConnected)#\($0.welcomeGeneration)" }.joined(separator: ",")
+  }
 
   private var all: [(host: HostModel, routines: [Routine])] {
     hosts.compactMap { host in store.lists[host.id]?.routines.map { (host, $0) } }
@@ -336,6 +338,7 @@ struct RoutineRunRef: Hashable {
   var routineName: String
   var runTime: Double?
   var level: PermissionScope.Level
+  var botFullAccess: Bool
 
   init(host: HostModel, routine: Routine, run: RoutineRun, sessionId: String) {
     hostId = host.id
@@ -343,6 +346,11 @@ struct RoutineRunRef: Hashable {
     routineName = routine.name
     runTime = run.time
     level = routine.scope.level
+    botFullAccess = routine.hasBotFullAccess
+  }
+
+  var levelDisplayName: String {
+    botFullAccess ? String(localized: "Full access") : RoutineFormat.levelName(level)
   }
 }
 
@@ -359,10 +367,10 @@ struct RoutineRunScreen: View {
           Group {
             if let at = ref.runTime {
               Text(
-                "**\(ref.routineName)** · run of \(RoutineFormat.when(at, midSentence: true)) · \(RoutineFormat.levelName(ref.level).lowercased())"
+                "**\(ref.routineName)** · run of \(RoutineFormat.when(at, midSentence: true)) · \(ref.levelDisplayName.lowercased())"
               )
             } else {
-              Text("**\(ref.routineName)** · \(RoutineFormat.levelName(ref.level).lowercased())")
+              Text("**\(ref.routineName)** · \(ref.levelDisplayName.lowercased())")
             }
           }
           .lineLimit(1)
@@ -420,26 +428,35 @@ final class RoutinesStore {
     lists[hostId]?.routines?.first { $0.id == id }
   }
 
+  func apply(_ hostId: String, list: RoutineList) {
+    lists[hostId] = HostRoutines(routines: list.routines, problem: list.problem, readAt: .now)
+  }
+
   func load(_ host: HostModel) async {
     do {
-      let list = try await host.client.routines()
-      lists[host.id] = HostRoutines(routines: list.routines, problem: list.problem, readAt: .now)
+      apply(host.id, list: try await host.client.routines())
     } catch {
       lists[host.id, default: HostRoutines()].error = error.localizedDescription
     }
   }
 
-  /// Follows the host's routine events until the page goes away.
-  func follow(_ host: HostModel) async {
-    for await event in host.events() {
-      switch event["type"]?.stringValue {
-      case "routine.changed":
-        if let routine = try? (event["routine"] ?? .null).decode(as: Routine.self) { put(host.id, routine) }
-      case "routine.removed":
-        if let id = event["routineId"]?.stringValue { lists[host.id]?.routines?.removeAll { $0.id == id } }
-      case "routine.run":
-        if let run = try? (event["run"] ?? .null).decode(as: RoutineRun.self) { record(host.id, run) }
-      default: break
+  /// Follows the host's routine events until the page goes away, reloading after reconnects and
+  /// returns to the foreground so missed events never leave stale routines on screen.
+  func follow(_ host: HostModel, updates: AsyncStream<HostUpdate>? = nil) async {
+    for await update in updates ?? host.updates() {
+      switch update {
+      case .connected, .resumed, .foreground:
+        if host.state.isConnected { await load(host) }
+      case .event(let event):
+        switch event["type"]?.stringValue {
+        case "routine.changed":
+          if let routine = try? (event["routine"] ?? .null).decode(as: Routine.self) { put(host.id, routine) }
+        case "routine.removed":
+          if let id = event["routineId"]?.stringValue { lists[host.id]?.routines?.removeAll { $0.id == id } }
+        case "routine.run":
+          if let run = try? (event["run"] ?? .null).decode(as: RoutineRun.self) { record(host.id, run) }
+        default: break
+        }
       }
     }
   }

@@ -43,6 +43,7 @@ import {
   botTurnDotChaseOpacity,
   yuyuMonsterLabel,
 } from '../main/ets/yuyu/YuyuMonsters.ts';
+import { orderHomeBots } from '../main/ets/model/ProjectSessionOrder.ts';
 
 const makeBot = (overrides = {}) => ({
   hostId: 'h1',
@@ -78,6 +79,23 @@ test('sortBotsHomeOrder ranks needs_you before active before quiet, and idle pau
   assert.equal(botHomePriority(quiet), 2);
   assert.equal(botHomePriority(paused), 3);
   assert.equal(botSortTimestamp(makeBot({ updatedAt: 2000, lastActivityAt: 8000 })), 8000);
+});
+
+test('orderHomeBots puts each computer\'s Bots in the order it keeps, mixed as this device has them', () => {
+  const bots = [
+    makeBot({ id: 'a1', hostId: 'a', createdAt: 1 }),
+    makeBot({ id: 'b1', hostId: 'b', createdAt: 2 }),
+    makeBot({ id: 'a2', hostId: 'a', createdAt: 3 }),
+    makeBot({ id: 'b2', hostId: 'b', createdAt: 4 }),
+    makeBot({ id: 'a3', hostId: 'a', createdAt: 5 }),
+  ];
+  const ids = (saved, kept) => orderHomeBots(bots, saved, kept).map((bot) => bot.id);
+  const saved = 'b/b2\na/a1\nb/b1\na/a2\na/a3';
+  assert.deepEqual(ids(saved), ['b2', 'a1', 'b1', 'a2', 'a3']);
+  // The computer's own Bots change places among the slots they hold; a Bot its order lacks comes last.
+  assert.deepEqual(ids(saved, new Map([['a', ['a3', 'a1']]])), ['b2', 'a3', 'b1', 'a1', 'a2']);
+  // An order not set yet leaves them as this device has them.
+  assert.deepEqual(ids(saved, new Map([['a', []]])), ['b2', 'a1', 'b1', 'a2', 'a3']);
 });
 
 test('channel localization, active channel matching, and how-to-ask formatting', () => {

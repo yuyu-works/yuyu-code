@@ -5,9 +5,12 @@ import Foundation
 // Loaded out-of-process by com.apple.dock.extra from Contents/PlugIns/YuyuDockTile.docktileplugin.
 @objc(YuyuDockTilePlugIn)
 final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
+    // yuyu: our app ID (APP_ID), not Kettu's
+    private static let appBundleIdentifier = "com.anzhiyu.yuyucode"
     private static let defaultIconId = "kettu"
     // yuyu: our app ID (APP_ID), so a running Kettu and Yuyu Code do not wake each other's tiles.
     private static let notificationName = Notification.Name("com.anzhiyu.yuyucode.dock-icon-changed")
+    private static let postTerminateRenderDelay: TimeInterval = 0.15
     private static let maxDockIconBytes = 8 * 1024
     private static let maxSettingsBytes = 512 * 1024
     private static let maxImageBytes = 10 * 1024 * 1024
@@ -31,21 +34,10 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
     }
 
     private var tile: NSDockTile?
+    private var renderGeneration: UInt64 = 0
     private let notificationCenter = DistributedNotificationCenter.default()
+    private let workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
     private let pluginBundle = Bundle(for: YuyuDockTilePlugin.self)
-
-    private lazy var appIconsDir: URL? = {
-        let pluginsDir = pluginBundle.bundleURL.deletingLastPathComponent()
-        let contentsDir = pluginsDir.deletingLastPathComponent()
-        guard pluginsDir.lastPathComponent == "PlugIns",
-              contentsDir.lastPathComponent == "Contents" else {
-            return nil
-        }
-        return contentsDir
-            .appendingPathComponent("Resources/app-icons", isDirectory: true)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-    }()
 
     private lazy var userDataDir: URL = {
         FileManager.default.homeDirectoryForCurrentUser
@@ -67,6 +59,8 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
 
     private func attach(_ dockTile: NSDockTile?) {
         notificationCenter.removeObserver(self)
+        workspaceNotificationCenter.removeObserver(self)
+        renderGeneration &+= 1
         tile = dockTile
         guard dockTile != nil else { return }
         notificationCenter.addObserver(
@@ -75,6 +69,12 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
             name: Self.notificationName,
             object: nil,
             suspensionBehavior: .deliverImmediately
+        )
+        workspaceNotificationCenter.addObserver(
+            self,
+            selector: #selector(handleApplicationTerminated(_:)),
+            name: NSWorkspace.didTerminateApplicationNotification,
+            object: nil
         )
         render()
     }
@@ -86,6 +86,32 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
             DispatchQueue.main.async { [weak self] in
                 self?.render()
             }
+        }
+    }
+
+    @objc private func handleApplicationTerminated(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == Self.appBundleIdentifier else {
+            return
+        }
+        let redraw = { [weak self] in
+            guard let self, self.tile != nil else { return }
+            self.render()
+            self.renderGeneration &+= 1
+            let expectedGeneration = self.renderGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.postTerminateRenderDelay) { [weak self] in
+                guard let self,
+                      self.renderGeneration == expectedGeneration,
+                      self.tile != nil else {
+                    return
+                }
+                self.render()
+            }
+        }
+        if Thread.isMainThread {
+            redraw()
+        } else {
+            DispatchQueue.main.async(execute: redraw)
         }
     }
 
@@ -115,14 +141,59 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
 
         let normalized = choice.icon == "default" ? Self.defaultIconId : choice.icon
         guard normalized != Self.defaultIconId,
-              isSafeIconId(normalized),
-              let appIconsDir else {
+              isSafeIconId(normalized) else {
             return nil
         }
 
+        // yuyu: icon IDs keep the upstream name and our files do not, as in src/main/app-icon.ts
         let file = normalized.replacingOccurrences(of: "kettu", with: "yuyu")
-        let iconURL = appIconsDir.appendingPathComponent("\(file).png", isDirectory: false)
-        return loadImage(at: iconURL, allowedDirectory: appIconsDir)
+        for dir in candidateAppIconsDirs() {
+            let iconURL = dir.appendingPathComponent("\(file).png", isDirectory: false)
+            if let image = loadImage(at: iconURL, allowedDirectory: dir) {
+                return image
+            }
+        }
+
+        return nil
+    }
+
+    // Resolves Resources/app-icons dynamically so Squirrel.Mac in-place updates cannot strand a
+    // long-lived com.apple.dock.extra instance on a replaced bundle path.
+    private func candidateAppIconsDirs() -> [URL] {
+        var dirs: [URL] = []
+        var seen: Set<String> = []
+
+        func appendIfUnique(_ candidate: URL) {
+            let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+            if seen.insert(resolved.path).inserted {
+                dirs.append(resolved)
+            }
+        }
+
+        let pluginsDir = pluginBundle.bundleURL.deletingLastPathComponent()
+        let contentsDir = pluginsDir.deletingLastPathComponent()
+        if pluginsDir.lastPathComponent == "PlugIns",
+           contentsDir.lastPathComponent == "Contents" {
+            appendIfUnique(contentsDir.appendingPathComponent("Resources/app-icons", isDirectory: true))
+        }
+
+        if let installedBundle = NSWorkspace.shared.urlForApplication(
+            withBundleIdentifier: Self.appBundleIdentifier
+        ) {
+            appendIfUnique(
+                installedBundle.appendingPathComponent("Contents/Resources/app-icons", isDirectory: true)
+            )
+        }
+
+        // yuyu: our app's name (PRODUCT_NAME), so an installed Kettu never lends us its icons.
+        let installedIcons = "Applications/Yuyu Code.app/Contents/Resources/app-icons"
+        appendIfUnique(URL(fileURLWithPath: "/\(installedIcons)", isDirectory: true))
+        appendIfUnique(
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(installedIcons, isDirectory: true)
+        )
+
+        return dirs
     }
 
     private func readChoice() -> ResolvedChoice {
@@ -194,5 +265,6 @@ final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
 
     deinit {
         notificationCenter.removeObserver(self)
+        workspaceNotificationCenter.removeObserver(self)
     }
 }

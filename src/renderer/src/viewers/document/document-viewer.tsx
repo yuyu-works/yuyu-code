@@ -532,15 +532,20 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     [],
   )
 
-  const saveRef = useRef<(options?: { urgent?: boolean; silent?: boolean }) => Promise<void>>(
-    async () => {},
-  )
+  const saveRef = useRef<
+    (options?: { urgent?: boolean; silent?: boolean; retry?: boolean }) => Promise<void>
+  >(async () => {})
   const save = useCallback(
-    async (options: { urgent?: boolean; silent?: boolean } = {}): Promise<void> => {
+    async (
+      options: { urgent?: boolean; silent?: boolean; retry?: boolean } = {},
+    ): Promise<void> => {
       const r = run.current
       const editor = live.editor
       clearTimeout(r.timer)
-      if (!r.base || r.saved === null) return
+      if (!r.base || r.saved === null) {
+        if (options.retry) tell('failed')
+        return
+      }
       if (!options.urgent && slashOpen()) {
         r.scheduled = true
         r.timer = window.setTimeout(() => live.save(), SAVE_AFTER_MS)
@@ -566,11 +571,19 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       }
       const now = readNow()
       r.scheduled = false
-      if (!now) return
+      if (!now) {
+        if (options.retry) tell('failed')
+        return
+      }
       if (now.text === r.saved) {
         r.pendingText = null
         r.pendingBase = null
-        if (r.state === 'editing' || r.state === 'failed' || r.state === 'conflict') {
+        if (
+          r.state === 'editing' ||
+          r.state === 'failed' ||
+          r.state === 'conflict' ||
+          r.state === 'refused'
+        ) {
           tell('saved', r.last, null)
         }
         return
@@ -695,8 +708,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   useEffect(() => {
     asks.current = (ask) => {
       const editor = live.editor
+      if (ask === 'retry') return void save({ urgent: true, retry: true })
       if (!editor) return
-      if (ask === 'retry') return void save()
       if (!live.typable) return
       if (ask === 'undo') editor.chain().focus().undo().run()
       else if (ask === 'redo') editor.chain().focus().redo().run()
@@ -924,7 +937,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       const given = writing.cursor ?? null
       const cursor: AgentCursor | null = given
         ? {
-            mark: (into) => drawMark(given.agent, into),
+            mark: (into) => drawMark(given.agent, given.icon ?? null, into),
             name: given.name,
             text: given.text,
             replacing: given.replacing,

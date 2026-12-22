@@ -302,6 +302,7 @@ class RelayRegionService(
     private val proRelay: Boolean = YuyuBrand.PRO_RELAY,
     private val rdAccount: () -> String? = { null },
     private val accountSession: () -> Long = { 0L },
+    private val allowActivation: () -> Boolean = { true },
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -632,16 +633,17 @@ class RelayRegionService(
 
     /** 开启或关闭中继服务（登录且未开启纯本地模式时为 true；关闭时立即清除中继令牌并停止轮询）。 */
     suspend fun setActive(active: Boolean) {
+        val effective = active && allowActivation()
         mutex.withLock {
             val session = accountSession()
             val account = rdAccount()
-            if (this.active == active && activeSession == session && activeAccount == account) return
+            if (this.active == effective && activeSession == session && activeAccount == account) return
             val switched = session != activeSession || account != activeAccount
             activeSession = session
             activeAccount = account
-            this.active = active
+            this.active = effective
             activeGeneration += 1L
-            if (!active || switched) {
+            if (!effective || switched) {
                 relay = null
                 relayTokenJob = null
                 recentRelayTokens.clear()

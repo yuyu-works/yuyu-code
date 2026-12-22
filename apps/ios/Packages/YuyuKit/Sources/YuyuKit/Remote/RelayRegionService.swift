@@ -225,12 +225,14 @@ public actor RelayRegionService {
   ///   - accessToken: the account's access token, refreshed when `refused`; nil while signed out.
   ///   - exchange: a relay token for the account; throws when none can be had now.
   ///   - file: where the list and the day's numbers are kept; nil keeps them in memory.
+  ///   - reachable: whether the server in use lets this device contact a relay; one it does not is never timed.
   ///   - preference: initial user relay selection.
   public init(
     main: String, keys: [String: String] = RelayRegions.keys, file: URL?,
     accessToken: @escaping @Sendable (_ refused: String?) async -> String?,
     exchange: @escaping @Sendable () async throws -> RelayToken, fetch: Fetch? = nil,
     pinnedFetch: PinnedFetch? = nil, ping: Ping? = nil,
+    reachable: @escaping @Sendable (RelayEndpoint) -> Bool = { _ in true },
     timing: Timing = Timing(), now: @escaping @Sendable () -> Date = Date.init,
     preference: RelayPreference = .automatic, officialOnly: Bool = false, proRelay: Bool = YuyuBrand.PRO_RELAY,
     rdAccount: YuyuAccount? = nil
@@ -246,7 +248,8 @@ public actor RelayRegionService {
     self.customFetch = fetch != nil
     self.fetch = fetch ?? Self.urlSession
     self.pinnedFetch = pinnedFetch
-    self.ping = ping ?? Self.timePing
+    let time = ping ?? Self.timePing
+    self.ping = { reachable($0) ? await time($0) : nil }
     self.timing = timing
     self.now = now
     self.preference = preference
@@ -1909,6 +1912,14 @@ public actor RelayRegionService {
         changed()
       }
     }
+  }
+
+  /// Forgets every relay's failures, as once this device is on another network.
+  func clearFailures() {
+    guard !regionFailures.isEmpty || !regionRepeatedCooldownUntil.isEmpty else { return }
+    regionFailures = [:]
+    regionRepeatedCooldownUntil = [:]
+    changed()
   }
 
   /// Number of failures recorded for `origin` within the 10-minute failure window.

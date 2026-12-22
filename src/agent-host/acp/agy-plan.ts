@@ -5,7 +5,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption, PermissionOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named } from '../i18n'
 import { compareVersions } from '../versions'
 
 export const AGY_PLAN_VERSION = '1.5.9'
@@ -74,6 +74,8 @@ export function planOptions(
       const option: PermissionOption = {
         id: BUILD_OPTIONS[choice.value]!,
         name: choice.name,
+        nameTemplate: choice.nameTemplate,
+        descriptionTemplate: choice.descriptionTemplate,
         kind: 'allow_once',
       }
       if (choice.description) option.description = choice.description
@@ -82,7 +84,7 @@ export function planOptions(
     }),
     {
       id: KEEP_PLANNING,
-      name: t('permission.exitPlan.keepPlanning'),
+      ...named('permission.exitPlan.keepPlanning'),
       kind: 'reject_once',
       note: true,
     },

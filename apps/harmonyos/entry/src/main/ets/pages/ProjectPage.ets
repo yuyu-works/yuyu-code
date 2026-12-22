@@ -1213,13 +1213,13 @@ export struct ProjectPage {
               }
               .width('100%')
               .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-              .margin({ left: 16, right: 16, top: 12 })
               .borderRadius(14)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
               .alignItems(VerticalAlign.Center)
               .onClick((): void => this.onOpenArchived(this.hostId, this.activePath));
             }
+            .padding({ left: 16, right: 16, top: 12 });
           }
 
           // Safe bottom room for floating ProjectNewSessionBar

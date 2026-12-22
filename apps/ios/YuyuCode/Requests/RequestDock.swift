@@ -120,9 +120,12 @@ struct RequestDock: View {
     }
   }
 
-  /// What the MCP requests show above their answers; the others need only their head.
+  /// What the MCP requests and one for more access show above their answers; the others need only
+  /// their head.
   @ViewBuilder private var content: some View {
     switch request {
+    case .permission(let tool) where tool.asksForAccess || !tool.askedAccess.isEmpty:
+      DockScroll { AskedAccessRows(tool: tool) }
     case .projectMcp(let entry):
       DockScroll { ProjectSettingsDock(entry: entry, agentName: agentName) }
     case .extensionChange(let entry):
@@ -324,7 +327,7 @@ enum PermissionSubject {
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
     case .search, .fetch, .think:
       let subject = tool.semanticSubject
-      return subject.isEmpty ? tool.title : subject
+      return subject.isEmpty ? tool.displayTitle : subject
     default:
       return tool.rawInput ?? tool.displayTitle
     }

@@ -3,6 +3,7 @@ import type { HostEvent } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { FrontBotTracker, FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { consumePageRecoveryHash } from '@shared/page-recovery'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -44,6 +45,9 @@ import {
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { toast } from '@renderer/components/ui/toast'
+import { identityOf } from '@renderer/features/account/model'
+import { i18n } from '@renderer/lib/i18n'
 import { initInstances } from '@renderer/stores/instances'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
@@ -62,6 +66,11 @@ import {
   forgetSessionMedia,
   invalidateMediaForSession,
 } from '@renderer/features/session/media/grants'
+import {
+  botPreparedHostRestarted,
+  botPreparedRemoved,
+  receiveBotPrepared,
+} from '@renderer/features/bots/bot-prepared'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   hostRestarted,
@@ -75,6 +84,7 @@ import {
   receiveSignInLink,
   useAgentsStore,
 } from '@renderer/stores/agents'
+import { loadProxyHealth, receiveProxyHealth } from '@renderer/stores/proxy-health'
 import { clearArtifactViewerState } from '@renderer/stores/artifact-viewer'
 import {
   artifactsAccountChanged,
@@ -112,7 +122,14 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
 import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
+import {
+  clearLocalPluginJobs,
+  loadPendingPluginJobConsents,
+  receivePluginJobEvent,
+  reloadPluginJobs,
+} from '@renderer/stores/plugin-jobs'
 import {
   clearHostPluginProjectAdds,
   loadPendingPluginProjectAdds,
@@ -133,9 +150,11 @@ import {
   botsHostClosed,
   botsHostOpened,
   followBotHosts,
+  followBotOrders,
   resolveShownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
+import { receiveBotOrder } from '@renderer/stores/bot-order'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
@@ -176,6 +195,7 @@ import {
   loadHostModelProviders,
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
+import { receiveExternalQuotasChanged } from '@renderer/stores/external-quotas'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
@@ -211,6 +231,7 @@ import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
 import { initDebug } from '@renderer/stores/debug'
+import { initKeyring } from '@renderer/stores/keyring'
 import {
   followUsageHosts,
   loadToday,
@@ -220,6 +241,7 @@ import {
   usageChanged,
 } from '@renderer/stores/usage'
 import {
+  clearLayoutForPageRecovery,
   closeHiddenArtifacts,
   lastSessionId,
   layoutSessions,
@@ -239,6 +261,7 @@ import {
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
+import { withAutomaticNavigation } from './navigation-context'
 import { followWindowTitle } from './window-title'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
@@ -248,8 +271,11 @@ export function refreshHostPlugins(
 ): void {
   void loadYuyuCommands(hostId)
   void loadYuyuRoles(hostId)
-  if (options.loadSurfaces) void loadPluginSurfaces(hostId)
-  else pluginSurfacesChanged(hostId)
+  if (options.loadSurfaces) {
+    void loadPluginSurfaces(hostId)
+    // A host that started again knows none of the pages this window shows.
+    pluginPageInvalidated(hostId)
+  } else pluginSurfacesChanged(hostId)
   void loadPluginRefs(hostId, { retryFailed: true })
   // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
   if (hostId === null) void leaveUninstalledPluginTheme()
@@ -258,6 +284,7 @@ export function refreshHostPlugins(
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
   if (receivePluginPermission(event, hostId, isWeb)) return
+  if (receivePluginJobEvent(event, hostId, isWeb)) return
   if (hostId === null) fromLocalHostEvent(event)
   // Another host's requests of devices of the account, which this computer may answer too.
   if (hostId !== null && hostRequestEvent(hostId, event)) return
@@ -266,9 +293,13 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveBatch(event.batch)
       return
     case 'session.summary': {
-      // A prepared session is New session's alone until its first message.
+      // A prepared session belongs to New session or BotEmptyComposer alone until its first message.
       if (event.summary.prepared) {
-        receivePrepared(event.summary, hostId)
+        if (event.summary.origin === 'bot_main' || event.summary.bot !== null) {
+          receiveBotPrepared(event.summary, hostId)
+        } else {
+          receivePrepared(event.summary, hostId)
+        }
         return
       }
       observeInboxSessionSummary(event.summary)
@@ -307,7 +338,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
       invalidateFilePreviewCache({ sessionId: event.sessionId })
-      if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
+      if (!preparedRemoved(event.sessionId) && !botPreparedRemoved(event.sessionId)) {
+        sessionRemoved(event.sessionId)
+      }
       if (hostId !== null) forgetSessionHost(event.sessionId)
       if (!prevSummary || prevSummary.archivedAt !== null) {
         scheduleArchivedStatsRefresh(hostId)
@@ -391,6 +424,17 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
       return
+    case 'bot.personalChanged':
+      useBotsStore
+        .getState()
+        .receivePersonalChanged(
+          { personalBotId: event.personalBotId, routingMode: event.routingMode },
+          hostId,
+        )
+      return
+    case 'bot.orderChanged':
+      receiveBotOrder(hostId, event.order)
+      return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
@@ -448,9 +492,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveArtifactEvent(event, hostId)
   if (receivePluginProjectAddEvent(event, hostId)) return
   receiveAgentProviderHostEvent(hostId, event)
+  if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
+  if (event.type === 'plugins.pageInvalidated') {
+    pluginPageInvalidated(hostId, event.pluginId, event.page)
+    return
+  }
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
     memoryChanged(hostId)
@@ -475,6 +524,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'environment.changed':
       useAgentsStore.setState({ environment: event.info })
       break
+    case 'proxy.healthChanged':
+      receiveProxyHealth(event.status)
+      break
     case 'usage.changed':
       usageChanged()
       break
@@ -492,9 +544,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         void useMarketplaceStore.getState().loadSkillTerminal()
       break
     case 'market.mcpCheckChanged':
-      useMarketplaceStore.setState((state) => ({
-        mcpChecks: { ...state.mcpChecks, [event.serverId]: event.check },
-      }))
+      useMarketplaceStore.getState().mcpCheckChanged(event.serverId, event.check)
       break
     case 'market.mcpToolsChanged':
       useMarketplaceStore.getState().mcpToolsChanged(event.serverId, event.changes)
@@ -592,6 +642,7 @@ export async function loadHostState(): Promise<void> {
   await Promise.allSettled([
     loadSessionState(),
     loadAgents(),
+    loadProxyHealth(),
     loadGitTools(),
     loadAutoFixSnapshot(null),
     loadGitHubStar(),
@@ -600,6 +651,7 @@ export async function loadHostState(): Promise<void> {
     loadHostModelProviders(null),
     loadHostSshForwards(null),
     loadPendingPluginProjectAdds(null),
+    ...(isWeb ? [] : [loadPendingPluginJobConsents(), reloadPluginJobs()]),
   ])
   scheduleMarketplaceWarmup()
 }
@@ -623,11 +675,13 @@ export async function retryHostState(): Promise<void> {
 }
 
 let launched = false
+let recoveredFromPageCrash = false
 // The sessions of the panes a launch kept for hosts not listed yet.
 const waitingSessions = new Set<string>()
 
 /** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
 async function hydrateSavedLaunchSessions(): Promise<void> {
+  if (recoveredFromPageCrash) return
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
   if (!hostSupportsArchivedLazy(null)) return
   const { byId } = useSessionsStore.getState()
@@ -666,7 +720,8 @@ function finishLaunch(): void {
   const over = main.kind === 'artifact' && main.back.kind === 'launch' ? main : null
   const { byId } = useSessionsStore.getState()
   const target = launchTarget({
-    enabled: useSettingsStore.getState().settings.general.restoreLastSession,
+    enabled:
+      !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession,
     layout: savedLayout,
     lastSessionId,
     main: over ? over.back : main,
@@ -682,26 +737,28 @@ function finishLaunch(): void {
       )
     },
   })
-  if (target?.kind === 'layout') {
-    for (const pane of allPanes(target.layout)) {
-      const view = pane.view
-      const hostId = view.kind === 'session' ? hostOfPath(view.projectPath) : null
-      if (view.kind === 'session' && hostId !== null && !byId[view.sessionId]) {
-        learnSessionHosts(hostId, [view.sessionId])
-        waitingSessions.add(view.sessionId)
+  withAutomaticNavigation(() => {
+    if (target?.kind === 'layout') {
+      for (const pane of allPanes(target.layout)) {
+        const view = pane.view
+        const hostId = view.kind === 'session' ? hostOfPath(view.projectPath) : null
+        if (view.kind === 'session' && hostId !== null && !byId[view.sessionId]) {
+          learnSessionHosts(hostId, [view.sessionId])
+          waitingSessions.add(view.sessionId)
+        }
       }
+      restoreLayout(target.layout)
+    } else if (target?.kind === 'session') {
+      resetLayout(target.summary.projectPath, null)
+      openSession(target.summary.id, target.summary.projectPath)
+    } else if (target) {
+      // New session alone, with the target host's default agent, in the selected project.
+      const selectedProject = useViewStore.getState().projectPath
+      const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
+      resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
     }
-    restoreLayout(target.layout)
-  } else if (target?.kind === 'session') {
-    resetLayout(target.summary.projectPath, null)
-    openSession(target.summary.id, target.summary.projectPath)
-  } else if (target) {
-    // New session alone, with the target host's default agent, in the selected project.
-    const selectedProject = useViewStore.getState().projectPath
-    const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
-    resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
-  }
-  if (over) openArtifact(over.id, over.history ? { history: true } : {})
+    if (over) openArtifact(over.id, over.history ? { history: true } : {})
+  })
 }
 
 const frontSessions = new FrontSessionsTracker()
@@ -757,7 +814,7 @@ function showFront(again = false): void {
     : botMainSessionId && !layoutShown.includes(botMainSessionId)
       ? [...layoutShown, botMainSessionId]
       : layoutShown
-  const layoutIds = layoutSessions(state.layout)
+  const layoutIds = state.main.kind === 'launch' ? [] : layoutSessions(state.layout)
   keepWatched(
     botMainSessionId && !layoutIds.includes(botMainSessionId)
       ? [...layoutIds, botMainSessionId]
@@ -830,6 +887,8 @@ let wasDisconnected = false
  * failed to load.
  */
 export function bootstrap(): Promise<unknown> {
+  recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
+  if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
   syncPlatformStyles(platform)
@@ -837,6 +896,7 @@ export function bootstrap(): Promise<unknown> {
   watchPresses() // yuyu
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
+    if (state.main.kind === 'launch') return new Set<string>()
     const ids = new Set<string>(layoutSessions(state.layout))
     if (state.main.kind === 'session') ids.add(state.main.sessionId)
     return ids
@@ -853,7 +913,10 @@ export function bootstrap(): Promise<unknown> {
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
-    if (state !== 'connected') usePluginPermissions.setState({ pending: [] })
+    if (state !== 'connected') {
+      usePluginPermissions.setState({ pending: [] })
+      clearLocalPluginJobs()
+    }
     // The host keeps the session through the drop: nothing is read again.
     if (state === 'resuming') return
     if (state !== 'connected') {
@@ -877,6 +940,7 @@ export function bootstrap(): Promise<unknown> {
     suggestionsHostOpened(null)
     inboxHostOpened(null)
     hostRestarted(null)
+    botPreparedHostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
     showFront(true)
     rewatchGit(null)
@@ -915,8 +979,20 @@ export function bootstrap(): Promise<unknown> {
     clearArtifactViewerState(hidden)
   })
   let seenAccountId: string | null | undefined = undefined
+  let seenAccountState: string | null = null
   useAccountStore.subscribe((state) => {
     if (state.status === null) return
+    const prevState = seenAccountState
+    seenAccountState = state.status.state
+    if (prevState === 'signing-in' && state.status.state === 'signed-in') {
+      const hidden = useSettingsStore.getState().settings.privacy.hideAccount
+      const displayName = hidden ? '•'.repeat(8) : identityOf(state.status).name
+      if (displayName) {
+        toast(i18n.t('sidebar:account.signedInToast', { name: displayName }), undefined, {
+          tone: 'success',
+        })
+      }
+    }
     const next = state.status.state === 'signed-in' ? state.status.account.id : null
     if (seenAccountId === undefined) {
       seenAccountId = next
@@ -952,6 +1028,7 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
+    initKeyring().catch((error: unknown) => console.error('Could not read the keyring', error))
     initHosts()
     const knowsRemoteHost = (id: string) =>
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)
@@ -975,6 +1052,7 @@ export function bootstrap(): Promise<unknown> {
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
+        botPreparedHostRestarted(hostId)
         hostLoadOpened(hostId)
         hostShortageOpened(hostId) // yuyu: ours
         refreshHostPlugins(hostId, { loadSurfaces: true })
@@ -1070,12 +1148,14 @@ export function bootstrap(): Promise<unknown> {
   // Asked first, so the host reads the threads before the ones the launch opens.
   void removeEmptySessions()
   refreshLocalArtifacts()
+  followBotOrders(receiveBotOrder)
   const sessionState = loadSessionState()
   void loadAgents()
   void loadGitTools()
   void loadAutoFixSnapshot(null)
   void loadGitHubStar()
   void loadPendingPluginProjectAdds(null)
+  if (!isWeb) void loadPendingPluginJobConsents()
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
   void Promise.allSettled([settingsReady, sessionState]).then(() => {

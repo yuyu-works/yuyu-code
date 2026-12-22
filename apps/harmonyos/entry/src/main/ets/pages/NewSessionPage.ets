@@ -13,6 +13,7 @@
 //   and camera/photo/file attachments.
 
 import { common } from '@kit.AbilityKit';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type {
   ArtifactSummary,
   BoundModelProvider,
@@ -41,6 +42,7 @@ import {
 } from '@yuyu/kit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
+import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { NEW_SESSION_DRAFT } from '../state/AppStore';
 import type { AppStore } from '../state/AppStore';
 import type {
@@ -77,7 +79,7 @@ import type { AgentDisplayRow } from '../components/NewSessionBlocks';
 import { ComposerMenuLayer, NewSessionComposer } from '../components/NewSessionComposer';
 import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
 import { StepPickSheet } from '../components/StepPickSheet';
-import { showAppToast } from '../components/ToastOverlay';
+import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
 import { resolveNewWorktree } from '../components/WorktreeSheet';
@@ -86,10 +88,6 @@ import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 
 type NewSessionModeTab = 'session' | 'workflow';
 
-interface GitStatusWireParams {
-  path: string;
-}
-
 interface RawGitStatusChanges {
   staged?: number;
   unstaged?: number;
@@ -97,9 +95,12 @@ interface RawGitStatusChanges {
   conflicted?: number;
 }
 
+interface RawGitStatusHead {
+  branch?: string | null;
+}
+
 interface RawGitStatusPayload {
-  branch?: string;
-  changeCount?: number;
+  head?: RawGitStatusHead;
   changes?: RawGitStatusChanges;
 }
 
@@ -543,16 +544,13 @@ export struct NewSessionPage {
     if (this.host() === undefined || proj === undefined || !this.canPickWorktree()) return;
     const currentHost = this.hostId;
     const currentPath = proj.path;
-    const params: GitStatusWireParams = { path: currentPath };
     try {
-      const raw = await this.store.requestHost(currentHost, 'git.status', params);
+      const raw = await this.store.requestHost(currentHost, 'git.status', buildGitProjectPathParams(currentPath));
       if (!this.visible || this.hostId !== currentHost || this.project()?.path !== currentPath) return;
       if (raw !== null && typeof raw === 'object') {
         const data = raw as RawGitStatusPayload;
-        this.gitBranch = typeof data.branch === 'string' ? data.branch : '';
-        if (typeof data.changeCount === 'number') {
-          this.gitChangeCount = data.changeCount;
-        } else if (data.changes !== undefined) {
+        this.gitBranch = data.head?.branch ?? '';
+        if (data.changes !== undefined) {
           const c = data.changes;
           this.gitChangeCount = (c.staged ?? 0) + (c.unstaged ?? 0) + (c.untracked ?? 0) + (c.conflicted ?? 0);
         }
@@ -829,7 +827,7 @@ export struct NewSessionPage {
     this.store.markStarOpened();
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      void ctx.openLink('https://github.com/yuyu-works/yuyu-code').catch(() => {});
+      openGuardedExternalLink(ctx, 'https://github.com/yuyu-works/yuyu-code', this.strings.language);
     } catch {
       // Ignore browser open failure.
     }
@@ -1393,12 +1391,12 @@ export struct NewSessionPage {
           onDismiss: (): void => { this.showAgentSheet = false; },
           onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
           onSignInAgent: (id: string): void => this.openManageAgents(id),
-          onInstallAgent: (id: string): void => {
-            void this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId));
-          },
-          onUpdateAgent: (id: string): void => {
-            void this.store.updateHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId));
-          },
+          onInstallAgent: (id: string): void => toastFailure(
+            this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.lang()),
+          onUpdateAgent: (id: string): void => toastFailure(
+            this.store.updateHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId)),
+            this.lang()),
           onManageAgents: (): void => this.openManageAgents(),
         });
       }

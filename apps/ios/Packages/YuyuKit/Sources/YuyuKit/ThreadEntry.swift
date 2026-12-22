@@ -41,6 +41,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case botNotice(BotNoticeEntry)
   case botEvent(BotEventEntry)
   case botDelivery(BotDeliveryEntry)
+  case botDeliverables(BotDeliverablesEntry)
   case routineChange(RoutineChangeEntry)
   /// 普通会话的托管 SSH 访问申请、命令执行审批与主机指纹阻断卡片。
   case sshAccess(SshAccessEntry)
@@ -92,6 +93,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .botNotice(let e): e.id
     case .botEvent(let e): e.id
     case .botDelivery(let e): e.id
+    case .botDeliverables(let e): e.id
     case .routineChange(let e): e.id
     case .sshAccess(let e): e.id
     case .sshExec(let e): e.id
@@ -157,6 +159,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "bot_notice": self = decode(ThreadEntry.botNotice)
     case "bot_event": self = decode(ThreadEntry.botEvent)
     case "bot_delivery": self = decode(ThreadEntry.botDelivery)
+    case "bot_deliverables": self = decode(ThreadEntry.botDeliverables)
     case "routine_change": self = decode(ThreadEntry.routineChange)
     case "ssh_access": self = decode(ThreadEntry.sshAccess)
     case "ssh_exec": self = decode(ThreadEntry.sshExec)
@@ -397,10 +400,12 @@ public struct ToolEntry: Codable, Hashable, Sendable {
   public var structured: JSONValue?
   /// An MCP server's request, kept once answered: what it asked, without a form's fields.
   public var elicitation: AskedElicitation?
+  /// For a title that Kettu wrote, for `displayTitle` to say.
+  public var titleTemplate: HostMessage? = nil
 }
 
 extension ToolEntry {
-  public var displayTitle: String { YuyuBrand.toolTitle(title) }
+  public var displayTitle: String { titleTemplate?.text ?? YuyuBrand.toolTitle(title) }
 
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
@@ -431,12 +436,27 @@ extension ToolEntry {
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
   public var isBatchSafePermission: Bool {
-    guard let permission, permissionResult == nil else { return false }
+    guard let permission, permissionResult == nil, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
     guard effectivePermissionRisk == .safe else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
+  }
+
+  /// Whether the lock screen and a widget can offer to allow it. Aligned with the desktop's
+  /// `allowOnceOption`, so buttons never appear locally and vanish when background APNs takes over.
+  public var fitsInlineApproval: Bool {
+    guard !asksForAccess else { return false }
+    switch toolKind {
+    case .execute:
+      let raw = (rawInput ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
+    case .edit, .delete, .move:
+      return true
+    default:
+      return false
+    }
   }
 }
 
@@ -585,7 +605,8 @@ public struct ToolDiff: Hashable, Sendable {
 
 public enum ToolContent: Codable, Hashable, Sendable {
   /// Tool Markdown or fenced output block; `trailingNewline` preserves streaming newline boundaries.
-  case markdown(String, trailingNewline: Bool? = nil)
+  /// `permissionLines` says what a list of the access a request asks for has, for `askedAccess`.
+  case markdown(String, trailingNewline: Bool? = nil, permissionLines: [HostMessage]? = nil)
   case diff(ToolDiff)
   case ref(ContentRef)
   case digest(ContentDigest)
@@ -609,7 +630,7 @@ public enum ToolContent: Codable, Hashable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case type, markdown, trailingNewline, path, oldText, newText, oldStart, newStart, atStart, atEnd
+    case type, markdown, trailingNewline, permissionLines, path, oldText, newText, oldStart, newStart, atStart, atEnd
     case hunks, oldLineCount, newLineCount, ref
   }
 
@@ -634,17 +655,19 @@ public enum ToolContent: Codable, Hashable, Sendable {
     default:
       self = .markdown(
         try c.decode(String.self, forKey: .markdown),
-        trailingNewline: try c.decodeIfPresent(Bool.self, forKey: .trailingNewline))
+        trailingNewline: try c.decodeIfPresent(Bool.self, forKey: .trailingNewline),
+        permissionLines: try? c.decodeIfPresent([HostMessage].self, forKey: .permissionLines))
     }
   }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     switch self {
-    case .markdown(let markdown, let trailingNewline):
+    case .markdown(let markdown, let trailingNewline, let permissionLines):
       try c.encode("markdown", forKey: .type)
       try c.encode(markdown, forKey: .markdown)
       try c.encodeIfPresent(trailingNewline, forKey: .trailingNewline)
+      try c.encodeIfPresent(permissionLines, forKey: .permissionLines)
     case .diff(let diff):
       try c.encode("diff", forKey: .type)
       try c.encode(diff.path, forKey: .path)
@@ -695,6 +718,11 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var preferred: Bool?
     /// The option goes with a note the user writes, such as what to change in a plan.
     public var note: Bool?
+    /// What an option that is remembered covers, for `shownName` to say.
+    public var ruleMeta: JSONValue?
+    /// What Kettu wrote, for `shownName` and `PermissionOptionCopy` to say.
+    public var nameTemplate: HostMessage?
+    public var descriptionTemplate: HostMessage?
 
     public init(
       id: String, name: String, kind: PermissionKind, description: String? = nil, preferred: Bool? = nil,
@@ -799,6 +827,8 @@ public enum PermissionResult: Codable, Hashable, Sendable {
   /// an ask, or the note sent with it.
   public struct AnswerDetails: Codable, Hashable, Sendable {
     public var name: String?
+    /// What the name says when Kettu wrote it, for `shownName`.
+    public var nameTemplate: HostMessage?
     public var questions: [AnsweredQuestion]?
     public var note: String?
     /// The paired device that gave the answer; the host's own windows give none.
@@ -807,10 +837,11 @@ public enum PermissionResult: Codable, Hashable, Sendable {
     public var fields: [AnsweredField]?
 
     public init(
-      name: String?, questions: [AnsweredQuestion]?, note: String?, device: FromDevice? = nil,
-      fields: [AnsweredField]? = nil
+      name: String?, nameTemplate: HostMessage? = nil, questions: [AnsweredQuestion]?, note: String?,
+      device: FromDevice? = nil, fields: [AnsweredField]? = nil
     ) {
       self.name = name
+      self.nameTemplate = nameTemplate
       self.questions = questions
       self.note = note
       self.device = device
@@ -818,7 +849,7 @@ public enum PermissionResult: Codable, Hashable, Sendable {
     }
   }
 
-  enum CodingKeys: String, CodingKey { case optionId, kind, name, questions, note, device, fields }
+  enum CodingKeys: String, CodingKey { case optionId, kind, name, nameTemplate, questions, note, device, fields }
 
   public init(from decoder: any Decoder) throws {
     if let single = try? decoder.singleValueContainer(), let word = try? single.decode(String.self) {
@@ -828,6 +859,7 @@ public enum PermissionResult: Codable, Hashable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let details = AnswerDetails(
       name: try c.decodeIfPresent(String.self, forKey: .name),
+      nameTemplate: try c.decodeIfPresent(HostMessage.self, forKey: .nameTemplate),
       questions: try c.decodeIfPresent([AnsweredQuestion].self, forKey: .questions),
       note: try c.decodeIfPresent(String.self, forKey: .note),
       device: try c.decodeIfPresent(FromDevice.self, forKey: .device),
@@ -847,6 +879,7 @@ public enum PermissionResult: Codable, Hashable, Sendable {
       try c.encode(optionId, forKey: .optionId)
       try c.encode(kind, forKey: .kind)
       try c.encodeIfPresent(details?.name, forKey: .name)
+      try c.encodeIfPresent(details?.nameTemplate, forKey: .nameTemplate)
       try c.encodeIfPresent(details?.questions, forKey: .questions)
       try c.encodeIfPresent(details?.note, forKey: .note)
       try c.encodeIfPresent(details?.device, forKey: .device)
@@ -891,6 +924,13 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var title: String
   public var description: String?
   public var cause: String?
+  /// What the title and description say, for `shownTitle` and `shownDescription`; none from an
+  /// older host. A provider's failure adds another way to reach it, a page and its own words.
+  public var titleTemplate: HostMessage?
+  public var descriptionTemplate: HostMessage?
+  public var routeTemplate: HostMessage?
+  public var link: String?
+  public var detail: String?
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {

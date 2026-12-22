@@ -135,7 +135,7 @@ enum LiveActivityPicker {
           fields["since"] = .double(since)
 
           if let ask = asks.ask(host, latest.id) {
-            if let line = requestLine(ask, folder: latest.folder) {
+            if let line = ask.widgetLine(folder: latest.folder) {
               fields["body"] = .string(line)
             }
             switch ask {
@@ -154,7 +154,7 @@ enum LiveActivityPicker {
                     fields["denyOnly"] = deny
                   }
                 }
-              } else if let perm = tool.permission, fitsInlineApproval(tool) {
+              } else if let perm = tool.permission, tool.fitsInlineApproval {
                 fields["requestId"] = .string(perm.requestId)
                 if requireFaceIDToAllow {
                   // Face ID approval lock hides Allow while keeping Deny available without unlocking.
@@ -221,7 +221,7 @@ enum LiveActivityPicker {
         if showDetails {
           fields["agentId"] = .string(latest.agentId)
           fields["title"] = .string(latest.shownTitle)
-          if let err = latest.lastTurn?.error, !err.isEmpty {
+          if let err = latest.lastTurn?.shownError, !err.isEmpty {
             fields["body"] = .string(err)
           }
           if let code = latest.lastTurn?.exitCode {
@@ -419,40 +419,11 @@ enum LiveActivityPicker {
       payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey)
   }
 
-  /// Aligns local inline-approval eligibility with desktop `allowOnceOption` so buttons never
-  /// appear locally and vanish when background APNs takes over.
-  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
-    switch tool.toolKind {
-    case .execute:
-      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
-    }
-  }
-
   private static func actionKind(for kind: ToolEntry.Kind) -> String {
     switch kind {
     case .execute: "execute"
     case .edit, .delete, .move: "edit"
     default: "review"
-    }
-  }
-
-  private static func requestLine(_ ask: OpenRequest, folder: String?) -> String? {
-    guard case .permission(let tool) = ask else { return nil }
-    let subject = PermissionSubject.of(tool, folder: folder)
-    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.displayTitle }
-    switch tool.toolKind {
-    case .execute: return "Run \(subject)"
-    case .edit: return "Edit \(subject)"
-    case .delete: return "Delete \(subject)"
-    case .move: return "Move \(subject)"
-    case .read: return "Read \(subject)"
-    case .fetch: return "Fetch \(subject)"
-    default: return tool.displayTitle
     }
   }
 
@@ -563,11 +534,13 @@ enum LiveActivityPicker {
       "questionCount": 1,
       "multiSelect": false,
       "items": .array([
-        .object(["id": .string(allowOnce.id), "label": .string(String(allowOnce.name.prefix(48))), "style": "allow"]),
-        .object(["id": .string(deny.id), "label": .string(String(deny.name.prefix(48))), "style": "deny"]),
+        .object([
+          "id": .string(allowOnce.id), "label": .string(String(allowOnce.shownName.prefix(48))), "style": "allow",
+        ]),
+        .object(["id": .string(deny.id), "label": .string(String(deny.shownName.prefix(48))), "style": "deny"]),
         .object([
           "id": .string(allowAlways.id),
-          "label": .string(String(allowAlways.name.prefix(64))),
+          "label": .string(String(allowAlways.shownName.prefix(64))),
           "style": "recommended",
         ]),
       ]),

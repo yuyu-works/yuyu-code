@@ -61,6 +61,23 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var publishedBotsById: [String: BotView] = [:]
   private(set) var botRequests: [BotRequest] = []
   private(set) var botChannels: [BotChannelView] = []
+  /// Designated Personal Agent Bot ID reported by this host (nil when unset or unsupported).
+  private(set) var personalBotId: String?
+  /// Routing mode for the Personal Agent (`auto` or `confirm`).
+  private(set) var botRoutingMode: BotRoutingMode = .auto
+  /// The order the host keeps of its Bots by ID. Nil where this device's own stands: on a host
+  /// from before it kept one, and after a move here until the host has taken it.
+  private(set) var botOrder: [String]?
+  /// A move of its Bots here that the host has not taken yet, which outlasts a launch.
+  @ObservationIgnored private var botOrderUnsent = false {
+    didSet {
+      guard botOrderUnsent != oldValue else { return }
+      HomeBotOrder.setUnsent(botOrderUnsent, for: id)
+      publish()
+    }
+  }
+  /// The last order on its way to the host; the answer to an earlier one is out of date.
+  @ObservationIgnored private var botOrderSend: UUID?
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
@@ -81,6 +98,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
+  /// Monotonic counters guarding snapshot-to-summary reconciliation against newer live events.
+  @ObservationIgnored private var summaryMutationSeq = 0
+  @ObservationIgnored private var summaryBaselineSeq = 0
+  @ObservationIgnored private var summaryMutationById: [String: Int] = [:]
   /// The requests Home's parents hold, as a scalar the notifications' tidying follows without
   /// reading every summary.
   private(set) var cachedNeedsYouCount = 0
@@ -160,6 +181,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  /// Lightweight coalesced `sessions.list` refresh used on foreground return, resumed reconnect, or global resync.
+  @ObservationIgnored private var sessionsRefreshTask: Task<Void, Never>?
+  @ObservationIgnored private var sessionsRefreshPending = false
+  @ObservationIgnored private var sessionsRefreshForceFull = false
   /// Coordinates displayed connection state, monotonic reload generations, and retry recovery.
   @ObservationIgnored private var connectionRecovery = HostConnectionRecovery()
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
@@ -191,8 +216,28 @@ final class HostModel: Identifiable {
   /// Binary values cross the connection, so the composer can upload pictures and files.
   var carriesBytes: Bool { features.contains(ByteStreams.feature) }
 
+  /// True when the connected host advertises Phase 1 Personal Agent support (`personal-agent-v1`).
+  var supportsPersonalAgent: Bool { features.contains(personalAgentV1Feature) }
+
+  /// The host's designated Personal Agent Bot when supported and present.
+  var personalBot: BotView? {
+    guard supportsPersonalAgent, let id = personalBotId else { return nil }
+    return bot(id)
+  }
+
+  /// True when `botId` is this host's active Personal Agent and the host supports `personal-agent-v1`.
+  func isPersonalBot(_ botId: String) -> Bool {
+    supportsPersonalAgent && personalBotId == botId
+  }
+
   /// Whether the host advertises `queue-reorder`, allowing queued messages to be reordered.
   var supportsQueueReorder: Bool { QueueReorder.isSupported(features: features) }
+
+  /// Whether this phone may drive the host's browser. Without it, tabs can only be watched.
+  var supportsBrowserControl: Bool { features.contains(browserControlFeature) }
+
+  /// Whether synced items and key transfers can be approved from this phone.
+  var supportsSyncApprovals: Bool { features.contains(syncApprovalsFeature) }
 
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
@@ -257,6 +302,14 @@ final class HostModel: Identifiable {
         touched.insert(id)
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
       }
+      if changed == nil {
+        summaryMutationSeq += 1
+        summaryBaselineSeq = summaryMutationSeq
+        summaryMutationById.removeAll()
+      } else if !touched.isEmpty {
+        summaryMutationSeq += 1
+        for id in touched { summaryMutationById[id] = summaryMutationSeq }
+      }
       if !touched.isEmpty {
         for model in sessionModels.values { model.summaryChanged(summaries[model.id]) }
         countPermissions(touched, before: before, whole: moved)
@@ -280,8 +333,15 @@ final class HostModel: Identifiable {
       if bots != nextBots { bots = nextBots }
     }
     let nextBotRequests = cache.botRequests.values.sorted { $0.updatedAt > $1.updatedAt }
-    if botRequests != nextBotRequests { botRequests = nextBotRequests }
+    if botRequests != nextBotRequests {
+      botRequests = nextBotRequests
+      sessionModels.values.forEach { $0.resolveDeliverableRevealIfReady() }
+    }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
+    if personalBotId != cache.personalBotId { personalBotId = cache.personalBotId }
+    if botRoutingMode != cache.botRoutingMode { botRoutingMode = cache.botRoutingMode }
+    let nextBotOrder = botOrderUnsent ? nil : cache.botOrder
+    if botOrder != nextBotOrder { botOrder = nextBotOrder }
     if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
     if projects != cache.projects {
       projects = cache.projects
@@ -467,6 +527,7 @@ final class HostModel: Identifiable {
       cache.load(saved)
       cachedAt = saved.savedAt
     }
+    botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
     // An initializer's own assignments run no observers.
     publish()
     screens.onUnwatch = { [weak self] sessionId in
@@ -505,6 +566,7 @@ final class HostModel: Identifiable {
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
+    botOrderUnsent = false
     client.artifactCache.clearAll()
   }
 
@@ -803,6 +865,9 @@ final class HostModel: Identifiable {
         sessionModels.values.forEach { $0.bumpMediaGeneration() }
       }
       followers.values.forEach { $0.yield(.foreground) }
+      if state == .connected {
+        scheduleSessionsRefresh(forceFull: false)
+      }
     }
     references.setForeground(foreground)
     guard let remote else { return }
@@ -832,6 +897,8 @@ final class HostModel: Identifiable {
     connectionRecovery.stop()
     reloadTask?.cancel()
     reloadTask = nil
+    cancelSessionsRefresh()
+    cache.markSessionsNeedSync()
     sessionModels.values.forEach { $0.cancelOpening() }
     daemonBackfillTask?.cancel()
     daemonBackfillTask = nil
@@ -921,6 +988,56 @@ final class HostModel: Identifiable {
         if let projects = try? await client.projects() { cache.load(projects: projects) }
       }
       saveLists()
+    }
+  }
+
+  /// Puts the host's Bots in `ids` order, which Home already shows and this device saved, on the
+  /// host, which tells the other devices. A host that is away takes it once it is back.
+  func setBotOrder(_ ids: [String]) {
+    if cachedAt == nil, cache.botOrder == nil { return }
+    botOrderUnsent = true
+    sendBotOrder(ids)
+  }
+
+  /// Follows the order the host sent with its Bots: sends again a move it has not taken, and hands
+  /// over this device's own order while the host has none.
+  private func settleBotOrder() {
+    let ids = HomeBotOrder.own(self)
+    guard let kept = cache.botOrder, !ids.isEmpty else {
+      botOrderUnsent = false
+      return
+    }
+    guard botOrderSend == nil else { return }
+    if botOrderUnsent {
+      sendBotOrder(ids)
+    } else if kept.isEmpty, ids != HomeBotOrder.own(self, saved: "") {
+      sendBotOrder(ids, ifUnset: true)
+    }
+  }
+
+  private func sendBotOrder(_ ids: [String], ifUnset: Bool = false) {
+    guard state.isConnected else { return }
+    let send = UUID()
+    botOrderSend = send
+    Task {
+      do {
+        let order = try await client.setBotOrder(ids, ifUnset: ifUnset)
+        guard botOrderSend == send else { return }
+        botOrderSend = nil
+        cache.load(botOrder: order)
+        botOrderUnsent = false
+        saveLists()
+      } catch {
+        guard botOrderSend == send else { return }
+        botOrderSend = nil
+        // Without an answer it stays unsent, and goes again with the host's next list.
+        let code = (error as? HostRequestError)?.code ?? ""
+        if ["offline", "host_restarted", "timeout"].contains(code) { return }
+        botOrderUnsent = false
+        guard !ifUnset else { return }
+        actionError = words(for: error)
+        await refreshBots()
+      }
     }
   }
 
@@ -1172,6 +1289,7 @@ final class HostModel: Identifiable {
     if let list = await listTask {
       cache.load(bots: list, startedAtEpoch: startedAtEpoch)
       saveLists()
+      settleBotOrder()
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
       botTargets = targets
@@ -1617,6 +1735,7 @@ final class HostModel: Identifiable {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     cache.apply(.botRemoved(botId: botId))
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    app?.prunePendingShares(forHost: id, botId: botId)
     saveLists()
   }
 
@@ -1626,6 +1745,31 @@ final class HostModel: Identifiable {
     cache.applyBotMutation(updated)
     saveLists()
     return updated
+  }
+
+  /// Designates or clears this host's Personal Agent Bot and optionally updates its routing mode.
+  @discardableResult
+  func setPersonalBot(_ botId: String?, routingMode: BotRoutingMode? = nil) async throws -> BotPersonalState {
+    try PersonalAgentHelpers.requirePersonalAgentCapability(supportsPersonalAgent)
+    let result = try await client.setPersonalBot(botId, routingMode: routingMode)
+    cache.applyPersonalBotState(result)
+    saveLists()
+    return result
+  }
+
+  /// Reassigns a Bot work request or handoff to another Bot or to self.
+  @discardableResult
+  func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    try PersonalAgentHelpers.requirePersonalAgentCapability(supportsPersonalAgent)
+    let result = try await client.reassignBotWork(params)
+    if let request = result.request {
+      cache.apply(.botRequest(request))
+    }
+    if result.handoff != nil {
+      await refreshBots()
+    }
+    saveLists()
+    return result
   }
 
   /// 列出 Bot 专属隔离工作域中的目录与文件。
@@ -1751,7 +1895,7 @@ final class HostModel: Identifiable {
     do {
       _ = try await retryBotRequest(requestId)
     } catch {
-      actionError = words(for: error)
+      actionError = botWords(for: error)
     }
   }
 
@@ -1760,7 +1904,7 @@ final class HostModel: Identifiable {
       let updated = try await client.cancelBotRequest(requestId)
       cache.apply(.botRequest(updated))
     } catch {
-      actionError = words(for: error)
+      actionError = botWords(for: error)
     }
   }
 
@@ -1911,6 +2055,8 @@ final class HostModel: Identifiable {
       if state != .connected {
         reloadTask?.cancel()
         reloadTask = nil
+        cancelSessionsRefresh()
+        cache.markSessionsNeedSync()
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
@@ -1925,6 +2071,8 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
       remoteDesktopFeeds.values.forEach { $0.yield(.state(state)) }
+      // Trying again after the computer closed the connection: why it did may be settled by now.
+      if state == .connecting { closing = nil }
       if state == .connected {
         closing = nil
         nextTry = nil
@@ -1963,10 +2111,16 @@ final class HostModel: Identifiable {
         }
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
+        } else {
+          scheduleSessionsRefresh(forceFull: false)
+          if botOrderUnsent { settleBotOrder() }
         }
         maybeBackfillDaemonAccount()
         resuming = false
         sessionModels.values.forEach { $0.sendHeld() }
+        app?.flushOfflineBotShares(for: id)
+      } else {
+        app?.announceQueuedBotShares(for: id)
       }
     case .reach(let reach):
       self.reach = reach
@@ -1983,12 +2137,17 @@ final class HostModel: Identifiable {
       } else {
         screens.releaseKept()
         for id in screens.sessionIds { sessionModels[id]?.resync() }
+        cache.markSessionsNeedSync(resetRevision: true)
+        scheduleSessionsRefresh(forceFull: true)
       }
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
-      if state.isConnected { screens.resumed() }
       welcomeGeneration += 1
       self.features = features
+      if state.isConnected {
+        screens.resumed()
+        scheduleSessionsRefresh(forceFull: false)
+      }
     case .terminal(let allowed):
       terminalAllowed = allowed
       terminalFeed?.yield(.terminal(allowed: allowed))
@@ -2000,6 +2159,7 @@ final class HostModel: Identifiable {
       if reason == .otherAccount {
         cache.resetSessionsRevision()
         hasLiveSessionSync = false
+        app?.prunePendingShares(forHost: id)
       }
       if reason.forgetsDevice {
         browserTabs.clear()
@@ -2009,6 +2169,7 @@ final class HostModel: Identifiable {
         sessionModels = [:]
         cachedAt = nil
         deleteCache()
+        app?.prunePendingShares(forHost: id)
       }
     case .deviceName(let name):
       deviceName = name
@@ -2103,8 +2264,11 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+          app?.prunePendingShares(forHost: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
+        case .botOrderChanged:
+          if botOrderUnsent { settleBotOrder() }
         default: break
         }
       }
@@ -2253,41 +2417,123 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Current mutation version of `sessionId`'s summary, used to guard snapshot reconciliation.
+  func summaryVersion(for sessionId: String) -> Int {
+    max(summaryBaselineSeq, summaryMutationById[sessionId] ?? 0)
+  }
+
+  /// Reconciles the cached summary for `view.id` from a freshly opened live snapshot when no newer
+  /// summary event touched that session while loading.
+  func reconcileSessionSummary(from view: SessionView, expectedVersion: Int) {
+    guard state == .connected, summaryVersion(for: view.id) == expectedVersion else { return }
+    if cache.reconcileSummary(from: view) {
+      saveLists()
+    }
+  }
+
+  private func cancelSessionsRefresh() {
+    sessionsRefreshTask?.cancel()
+    sessionsRefreshTask = nil
+    sessionsRefreshPending = false
+    sessionsRefreshForceFull = false
+  }
+
+  /// Schedules a coalesced `sessions.list` sync (delta when supported, or full after a global
+  /// `resync`), deferring cleanly while a full `reload()` is in flight.
+  private func scheduleSessionsRefresh(forceFull: Bool) {
+    guard state == .connected else { return }
+    if reloadTask != nil || sessionsRefreshTask != nil {
+      sessionsRefreshPending = true
+      if forceFull { sessionsRefreshForceFull = true }
+      return
+    }
+    sessionsRefreshPending = false
+    sessionsRefreshForceFull = false
+    let initialFull = forceFull
+    sessionsRefreshTask = Task { [weak self] in
+      guard let self else { return }
+      var runFull = initialFull
+      while !Task.isCancelled, self.state == .connected {
+        await self.refreshSessionsOnce(forceFull: runFull)
+        guard !Task.isCancelled, self.state == .connected, self.sessionsRefreshPending else { break }
+        runFull = self.sessionsRefreshForceFull
+        self.sessionsRefreshPending = false
+        self.sessionsRefreshForceFull = false
+      }
+      self.sessionsRefreshTask = nil
+    }
+  }
+
+  private func refreshSessionsOnce(forceFull: Bool) async {
+    let supportsDelta = features.contains(sessionListDeltaFeature)
+    let syncToken = cache.beginSessionsSync(
+      supportsDelta: supportsDelta,
+      forceFull: forceFull || !hasLiveSessionSync || !cache.loaded
+    )
+    do {
+      let synced = try await client.sessionsSync(since: syncToken.since)
+      guard !Task.isCancelled, state == .connected else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
+      if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
+        hasLiveSessionSync = true
+        if synced.runState {
+          reportsRunState = true
+        } else if synced.delta?.full != false {
+          reportsRunState = false
+        }
+        saveLists()
+      }
+    } catch {
+      cache.cancelSessionsSync(syncToken)
+    }
+  }
+
   /// Starts a full reload for `generation`, cancelling any superseded reload first.
   private func startReload(generation: Int) {
+    cancelSessionsRefresh()
     reloadTask?.cancel()
     reloadTask = Task { [weak self] in
       guard let self else { return }
       await self.reload(generation: generation)
-      if self.connectionRecovery.reloadGeneration == generation { self.reloadTask = nil }
+      if self.connectionRecovery.reloadGeneration == generation {
+        self.reloadTask = nil
+        if self.sessionsRefreshPending, self.state == .connected {
+          let forceFull = self.sessionsRefreshForceFull
+          self.sessionsRefreshPending = false
+          self.sessionsRefreshForceFull = false
+          self.scheduleSessionsRefresh(forceFull: forceFull)
+        }
+      }
     }
   }
 
   private func reload(generation: Int) async {
     // The sessions on screen are read beside the lists, not after them.
     async let screensBack: Void = reopenScreens(generation: generation)
+    let supportsDelta = features.contains(sessionListDeltaFeature)
+    let syncToken = cache.beginSessionsSync(
+      supportsDelta: supportsDelta,
+      forceFull: !hasLiveSessionSync || !cache.loaded
+    )
     do {
-      // When the host supports `session-list-delta`, send the last revision when we already have a
-      // live baseline; otherwise pass since=0 to obtain the initial full list and revision.
-      let supportsDelta = features.contains(sessionListDeltaFeature)
-      let since: Int? =
-        supportsDelta ? (hasLiveSessionSync && cache.loaded ? (cache.sessionsRevision ?? 0) : 0) : nil
-      async let sessions = client.sessionsSync(since: since)
+      // When the host supports `session-list-delta`, send the last synced revision once we have
+      // a live baseline; otherwise pass since=0 to obtain the initial full list and revision.
+      async let sessions = client.sessionsSync(since: syncToken.since)
       async let projects = client.projects()
       async let agents = client.agents()
       async let options = client.agentOptions()
       let lists = try await (sessions, projects, agents, options)
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
         await screensBack
         return
       }
-      if let delta = lists.0.delta {
-        cache.load(sessions: delta, projects: lists.1, agents: lists.2, agentOptions: lists.3)
-      } else {
-        cache.resetSessionsRevision()
-        cache.load(sessions: lists.0.sessions, projects: lists.1, agents: lists.2, agentOptions: lists.3)
+      if cache.finishSessionsSync(syncToken, sync: lists.0, clearPrepared: true) {
+        hasLiveSessionSync = true
       }
-      hasLiveSessionSync = true
+      cache.loadMetadata(projects: lists.1, agents: lists.2, agentOptions: lists.3)
       if lists.0.runState {
         reportsRunState = true
       } else if lists.0.delta?.full != false {
@@ -2316,6 +2562,7 @@ final class HostModel: Identifiable {
       if let bots {
         cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
         clearUnreadForVisibleBots()
+        app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.bots.map(\.id)))
       }
       if let targets { botTargets = targets }
       if let cloud { setCloudEnabled(cloud) }
@@ -2326,7 +2573,10 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      if bots != nil { settleBotOrder() }
+      app?.flushOfflineBotShares(for: id)
     } catch {
+      cache.cancelSessionsSync(syncToken)
       guard !Task.isCancelled, connectionRecovery.reloadFailed(generation: generation) else {
         await screensBack
         return
